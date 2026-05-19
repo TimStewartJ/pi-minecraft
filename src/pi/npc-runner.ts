@@ -3,7 +3,7 @@ import { createAgentSession, SessionManager } from "@earendil-works/pi-coding-ag
 import { MineflayerBridge } from "../mineflayer/bridge.js";
 import type { MinecraftEvent } from "../protocol/types.js";
 import { createChatPrompt } from "./chat-prompts.js";
-import { loadBridgeOptionsFromEnv } from "./config.js";
+import { loadBridgeOptionsFromEnv, loadPiRuntimeOptionsFromEnv } from "./config.js";
 import { createMinecraftTools } from "./tools.js";
 
 class ChatPromptQueue {
@@ -48,10 +48,12 @@ function logEvent(event: MinecraftEvent): void {
 
 async function main(): Promise<void> {
   const bridge = new MineflayerBridge(loadBridgeOptionsFromEnv());
+  const piRuntime = loadPiRuntimeOptionsFromEnv();
   const { session } = await createAgentSession({
+    agentDir: piRuntime.agentDir,
     noTools: "builtin",
     customTools: createMinecraftTools(bridge),
-    sessionManager: SessionManager.create(process.cwd()),
+    sessionManager: SessionManager.create(process.cwd(), piRuntime.sessionDir),
   });
 
   session.agent.followUpMode = "one-at-a-time";
@@ -64,6 +66,7 @@ async function main(): Promise<void> {
     if (event.type === "message_end") process.stdout.write("\n");
   });
 
+  console.log(`[pi-minecraft] using Pi agent dir: ${piRuntime.agentDir}`);
   console.log("[pi-minecraft] connecting to Minecraft...");
   await bridge.connect();
   console.log(`[pi-minecraft] connected as ${bridge.status().username ?? "npc"}`);

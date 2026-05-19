@@ -1,4 +1,10 @@
+import path from "node:path";
 import type { MineflayerBridgeOptions } from "../mineflayer/bridge.js";
+
+export interface PiRuntimeOptions {
+  agentDir: string;
+  sessionDir: string;
+}
 
 function readNumber(value: string | undefined, fallback: number): number {
   if (!value) return fallback;
@@ -28,4 +34,15 @@ export function loadBridgeOptionsFromEnv(env: NodeJS.ProcessEnv = process.env): 
   const wakeWords = env.MINECRAFT_WAKE_WORDS?.split(",").map((word) => word.trim()).filter(Boolean);
   if (wakeWords && wakeWords.length > 0) options.wakeWords = wakeWords;
   return options;
+}
+
+export function loadPiRuntimeOptionsFromEnv(env: NodeJS.ProcessEnv = process.env, cwd = process.cwd()): PiRuntimeOptions {
+  const agentDir = env.PI_MINECRAFT_AGENT_DIR ?? env.PI_CODING_AGENT_DIR ?? path.join(cwd, ".pi", "agent");
+  const sessionDir =
+    env.PI_MINECRAFT_SESSION_DIR ?? env.PI_CODING_AGENT_SESSION_DIR ?? path.join(agentDir, "sessions");
+
+  return {
+    agentDir,
+    sessionDir,
+  };
 }

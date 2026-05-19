@@ -54,7 +54,9 @@ The first implementation exposes typed convenience tools plus a guarded generic 
 
 ## Local runner
 
-```bash
+The runner uses an isolated Pi profile by default at `.pi\agent` under the current working directory, so it does not use your normal `~\.pi\agent` auth/settings unless you opt in.
+
+```powershell
 npm install
 npm run build
 
@@ -66,3 +68,21 @@ npm run dev:npc
 ```
 
 By default the runner wakes Pi only for whispers or chat messages that mention the bot name. Set `MINECRAFT_CHAT_MODE=all` to forward every chat message.
+
+## Pi auth
+
+For GitHub Copilot auth in the isolated profile, run Pi once with the same agent directory:
+
+```powershell
+Set-Location E:\pi-minecraft
+$env:PI_CODING_AGENT_DIR = "$PWD\.pi\agent"
+pi
+```
+
+Then use `/login`, choose GitHub Copilot, complete the browser/device flow, use `/model` to select the Copilot-backed model, and quit Pi. The NPC runner will use `.pi\agent` by default. Override the profile with:
+
+```powershell
+$env:PI_MINECRAFT_AGENT_DIR = "E:\somewhere\pi-minecraft-agent"
+```
+
+If you want the stock Pi CLI and the NPC runner to share the same non-global profile, set `PI_CODING_AGENT_DIR` and `PI_MINECRAFT_AGENT_DIR` to the same path.
