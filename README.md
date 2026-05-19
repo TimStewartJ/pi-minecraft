@@ -44,6 +44,7 @@ The first implementation exposes typed convenience tools plus a guarded generic 
 - `minecraft_api_list`
 - `minecraft_api_get`
 - `minecraft_api_call`
+- `minecraft_policy`
 - `minecraft_move_to`
 - `minecraft_follow_player`
 - `minecraft_find_block`
@@ -68,6 +69,12 @@ npm run dev:npc
 ```
 
 By default the runner forwards global chat to Pi as ambient context and lets Pi decide whether the NPC should respond or act. Whispers and direct mentions are labeled as direct; unrelated global chat is labeled as ambient. Set `MINECRAFT_CHAT_MODE=mentions` if you want to wake Pi only for whispers or messages that mention the bot name.
+
+Creative-mode Mineflayer APIs are blocked by default so the NPC cannot fake tasks with `creative.*` calls. If you intentionally want to allow those APIs for a creative-mode experiment, set:
+
+```powershell
+$env:MINECRAFT_ALLOW_CREATIVE_TOOLS = "true"
+```
 
 Runtime logs are written to:
 

@@ -53,8 +53,11 @@ export class MineflayerBridge {
   private bot: Bot | undefined;
   private spawned = false;
   private lastError: string | undefined;
+  private apiPolicy: ApiPolicy;
 
-  constructor(private readonly options: MineflayerBridgeOptions = {}) {}
+  constructor(private readonly options: MineflayerBridgeOptions = {}) {
+    this.apiPolicy = { ...options.apiPolicy };
+  }
 
   events(): AsyncIterable<MinecraftEvent> {
     return this.eventQueue;
@@ -127,6 +130,15 @@ export class MineflayerBridge {
     this.eventQueue.close();
   }
 
+  getApiPolicy(): ApiPolicy {
+    return { ...this.apiPolicy };
+  }
+
+  setCreativeToolsEnabled(enabled: boolean): ApiPolicy {
+    this.apiPolicy = { ...this.apiPolicy, allowCreativeMethods: enabled };
+    return this.getApiPolicy();
+  }
+
   status(): NpcStatus {
     const bot = this.bot;
     return {
@@ -152,7 +164,7 @@ export class MineflayerBridge {
     const bot = this.getBot();
     switch (action.type) {
       case "chat":
-        validateChatMessage(action.message, this.options.apiPolicy);
+        validateChatMessage(action.message, this.apiPolicy);
         bot.chat(action.message);
         return { ok: true, action: action.type, message: "Message sent" };
       case "api_call":
@@ -162,11 +174,11 @@ export class MineflayerBridge {
           data: await callMineflayerApi(bot, action.path, action.args, {
             timeoutMs: action.timeoutMs,
             signal,
-            policy: this.options.apiPolicy,
+            policy: this.apiPolicy,
           }),
         };
       case "api_get":
-        return { ok: true, action: action.type, data: getMineflayerApiValue(bot, action.path, this.options.apiPolicy) };
+        return { ok: true, action: action.type, data: getMineflayerApiValue(bot, action.path, this.apiPolicy) };
       case "wait":
         await this.wait(bot, action, signal);
         return { ok: true, action: action.type, message: "Wait completed" };
@@ -196,7 +208,7 @@ export class MineflayerBridge {
   }
 
   listApi(): ReturnType<typeof listMineflayerApi> {
-    return listMineflayerApi(this.getBot(), this.options.apiPolicy);
+    return listMineflayerApi(this.getBot(), this.apiPolicy);
   }
 
   shouldForwardChat(event: Extract<MinecraftEvent, { type: "chat" }>): boolean {

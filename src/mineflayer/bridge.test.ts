@@ -44,4 +44,13 @@ describe("MineflayerBridge module", () => {
       }),
     ).toBe(false);
   });
+
+  it("allows callers to toggle creative API access explicitly", async () => {
+    const { MineflayerBridge } = await import("./bridge.js");
+    const bridge = new MineflayerBridge();
+
+    expect(bridge.getApiPolicy().allowCreativeMethods).toBeUndefined();
+    expect(bridge.setCreativeToolsEnabled(true).allowCreativeMethods).toBe(true);
+    expect(bridge.setCreativeToolsEnabled(false).allowCreativeMethods).toBe(false);
+  });
 });

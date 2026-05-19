@@ -23,6 +23,10 @@ function readChatMode(value: string | undefined): MineflayerBridgeOptions["chatM
   return "intelligent";
 }
 
+function readBoolean(value: string | undefined): boolean {
+  return value === "1" || value === "true" || value === "yes" || value === "on";
+}
+
 export function loadBridgeOptionsFromEnv(env: NodeJS.ProcessEnv = process.env): MineflayerBridgeOptions {
   const options: MineflayerBridgeOptions = {
     host: env.MINECRAFT_HOST ?? "localhost",
@@ -30,6 +34,9 @@ export function loadBridgeOptionsFromEnv(env: NodeJS.ProcessEnv = process.env): 
     username: env.MINECRAFT_USERNAME ?? "pi_agent",
     auth: readAuth(env.MINECRAFT_AUTH),
     chatMode: readChatMode(env.MINECRAFT_CHAT_MODE),
+    apiPolicy: {
+      allowCreativeMethods: readBoolean(env.MINECRAFT_ALLOW_CREATIVE_TOOLS),
+    },
   };
   if (env.MINECRAFT_VERSION) options.version = env.MINECRAFT_VERSION;
   const wakeWords = env.MINECRAFT_WAKE_WORDS?.split(",").map((word) => word.trim()).filter(Boolean);

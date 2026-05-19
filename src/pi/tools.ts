@@ -70,6 +70,17 @@ export function createMinecraftTools(bridge: MineflayerBridge): ToolDefinition[]
       },
     }),
     defineTool({
+      name: "minecraft_policy",
+      label: "Minecraft Policy",
+      description: "Inspect bridge safety policy, including whether creative-mode Mineflayer APIs are operator-enabled.",
+      promptSnippet: "minecraft_policy: inspect safety settings such as creative API access.",
+      parameters: Type.Object({}),
+      async execute() {
+        const policy = bridge.getApiPolicy();
+        return textResult(JSON.stringify(policy), policy);
+      },
+    }),
+    defineTool({
       name: "minecraft_api_get",
       label: "Minecraft API Get",
       description:
@@ -92,7 +103,7 @@ export function createMinecraftTools(bridge: MineflayerBridge): ToolDefinition[]
       promptGuidelines: [
         "Prefer typed Minecraft tools over minecraft_api_call when a typed tool exists.",
         "Use minecraft_api_list before calling unfamiliar Mineflayer API paths.",
-        "Never call private, socket/client, plugin-loading, quit/end, or command-block APIs.",
+        "Never call private, socket/client, plugin-loading, quit/end, command-block, slash-command, or creative-mode APIs unless the operator explicitly enabled that policy.",
       ],
       parameters: Type.Object({
         path: Type.String({ description: "Dot path from bot to a callable method, for example lookAt or waitForTicks." }),

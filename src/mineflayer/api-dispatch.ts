@@ -110,6 +110,13 @@ export function listMineflayerApi(bot: Bot, policy?: ApiPolicy): JsonValue {
   const result: JsonObject = {};
   for (const root of roots) {
     if (!root.value) continue;
+    if (root.name.startsWith("bot.")) {
+      try {
+        validateApiPath(root.name.slice("bot.".length), policy);
+      } catch {
+        continue;
+      }
+    }
     const names = new Set<string>();
     let current: unknown = root.value;
     while (isRecord(current) || typeof current === "function") {
