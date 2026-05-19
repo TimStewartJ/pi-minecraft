@@ -6,4 +6,10 @@ describe("MineflayerBridge module", () => {
 
     expect(module.MineflayerBridge).toBeTypeOf("function");
   });
+
+  it("formats object kick reasons", async () => {
+    const { formatDisconnectReason } = await import("./bridge.js");
+
+    expect(formatDisconnectReason({ text: "Authentication servers are down" })).toContain("Authentication servers");
+  });
 });

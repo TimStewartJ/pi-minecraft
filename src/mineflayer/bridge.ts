@@ -20,6 +20,22 @@ import { serializeBlock, serializeObservation, serializeValue, serializeVec3 } f
 const require = createRequire(import.meta.url);
 const { Movements, goals, pathfinder } = require("mineflayer-pathfinder") as typeof MineflayerPathfinder;
 
+export function formatDisconnectReason(reason: unknown): string {
+  if (typeof reason === "string") return reason;
+  if (reason === null || reason === undefined) return "unknown reason";
+
+  if (typeof reason === "object" && "toString" in reason && typeof reason.toString === "function") {
+    const rendered = reason.toString();
+    if (rendered && rendered !== "[object Object]") return rendered;
+  }
+
+  try {
+    return JSON.stringify(reason);
+  } catch {
+    return String(reason);
+  }
+}
+
 export interface MineflayerBridgeOptions {
   host?: string | undefined;
   port?: number | undefined;
@@ -86,9 +102,9 @@ export class MineflayerBridge {
         cleanup();
         reject(error);
       };
-      const onKicked = (reason: string) => {
+      const onKicked = (reason: unknown) => {
         cleanup();
-        reject(new Error(`Kicked while connecting: ${reason}`));
+        reject(new Error(`Kicked while connecting: ${formatDisconnectReason(reason)}`));
       };
       const onEnd = (reason: string) => {
         cleanup();
@@ -231,7 +247,7 @@ export class MineflayerBridge {
       this.push({ type: "chat", timestamp: Date.now(), kind: "system", message, addressedToBot: this.isAddressedToBot(message) });
     });
     bot.on("kicked", (reason) => {
-      this.lastError = `Kicked: ${reason}`;
+      this.lastError = `Kicked: ${formatDisconnectReason(reason)}`;
       this.push({ type: "error", timestamp: Date.now(), message: this.lastError });
     });
     bot.on("end", (reason) => {
