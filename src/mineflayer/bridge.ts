@@ -14,6 +14,7 @@ import type {
   Vec3Like,
 } from "../protocol/types.js";
 import { type ApiPolicy } from "../safety/api-policy.js";
+import { validateChatMessage } from "../safety/api-policy.js";
 import { callMineflayerApi, getMineflayerApiValue, listMineflayerApi } from "./api-dispatch.js";
 import { serializeBlock, serializeObservation, serializeValue, serializeVec3 } from "./serializers.js";
 
@@ -151,6 +152,7 @@ export class MineflayerBridge {
     const bot = this.getBot();
     switch (action.type) {
       case "chat":
+        validateChatMessage(action.message, this.options.apiPolicy);
         bot.chat(action.message);
         return { ok: true, action: action.type, message: "Message sent" };
       case "api_call":

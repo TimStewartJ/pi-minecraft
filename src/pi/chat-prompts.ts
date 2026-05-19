@@ -26,5 +26,9 @@ Respond or act when:
 - the message is relevant to the NPC's current activity or safety;
 - a short social reply would make the NPC feel naturally present.
 
+For direct requests, send a brief in-game acknowledgement with minecraft_say before or during the task, then report the result or failure with minecraft_say when finished. Do not silently complete direct requests.
+
+Avoid slash commands such as /give, /tp, /gamemode, or /summon unless the player explicitly asks for an admin command. Prefer normal NPC actions like observing, moving, finding blocks, digging, collecting, dropping items, and chatting.
+
 Do not respond when the chat is unrelated player conversation, spam, or something the NPC has no useful reason to join. If a response/action is useful, call the Minecraft tools, especially minecraft_say for in-game speech. If not relevant, do not call any Minecraft tool.${context}`;
 }

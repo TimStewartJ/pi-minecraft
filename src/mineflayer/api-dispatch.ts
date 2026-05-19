@@ -2,7 +2,7 @@ import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import { withTimeout } from "../bridge/timeout.js";
 import type { JsonObject, JsonValue, Vec3Like } from "../protocol/types.js";
-import { validateApiPath, type ApiPolicy } from "../safety/api-policy.js";
+import { validateApiPath, validateChatMessage, type ApiPolicy } from "../safety/api-policy.js";
 import { serializeValue } from "./serializers.js";
 
 interface ResolvedPath {
@@ -74,6 +74,9 @@ export async function callMineflayerApi(
   const resolved = resolvePath(bot, path, options.policy);
   if (typeof resolved.value !== "function") {
     throw new Error(`Mineflayer API path is not callable: ${path}`);
+  }
+  if (path === "chat" && typeof args[0] === "string") {
+    validateChatMessage(args[0], options.policy);
   }
   const hydratedArgs = args.map((arg) => hydrateArgument(bot, arg));
   const result = await withTimeout(Reflect.apply(resolved.value, resolved.parent, hydratedArgs), {

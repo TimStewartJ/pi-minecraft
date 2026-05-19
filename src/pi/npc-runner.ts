@@ -4,16 +4,21 @@ import { MineflayerBridge } from "../mineflayer/bridge.js";
 import type { MinecraftEvent } from "../protocol/types.js";
 import { createChatPrompt } from "./chat-prompts.js";
 import { loadBridgeOptionsFromEnv, loadPiRuntimeOptionsFromEnv } from "./config.js";
+import { createNpcLogger, type NpcLogger } from "./logger.js";
 import { createMinecraftTools } from "./tools.js";
 
 class ChatPromptQueue {
   private readonly queue: string[] = [];
   private running = false;
 
-  constructor(private readonly session: Awaited<ReturnType<typeof createAgentSession>>["session"]) {}
+  constructor(
+    private readonly session: Awaited<ReturnType<typeof createAgentSession>>["session"],
+    private readonly logger: NpcLogger,
+  ) {}
 
   enqueue(prompt: string): void {
     this.queue.push(prompt);
+    this.logger.info("chat_prompt_queued", { queueLength: this.queue.length });
     void this.pump();
   }
 
@@ -27,9 +32,11 @@ class ChatPromptQueue {
         const options = this.session.isStreaming
           ? { expandPromptTemplates: false, streamingBehavior: "followUp" as const }
           : { expandPromptTemplates: false };
+        this.logger.info("chat_prompt_sent", { queuedRemaining: this.queue.length, streaming: this.session.isStreaming });
         await this.session.prompt(prompt, options);
       }
     } catch (error) {
+      this.logger.error("chat_prompt_failed", { message: error instanceof Error ? error.message : String(error) });
       console.error("[pi-minecraft] failed to send chat prompt to Pi:", error);
     } finally {
       this.running = false;
@@ -49,6 +56,7 @@ function logEvent(event: MinecraftEvent): void {
 async function main(): Promise<void> {
   const bridge = new MineflayerBridge(loadBridgeOptionsFromEnv());
   const piRuntime = loadPiRuntimeOptionsFromEnv();
+  const logger = createNpcLogger(piRuntime.agentDir);
   const { session } = await createAgentSession({
     agentDir: piRuntime.agentDir,
     noTools: "builtin",
@@ -64,16 +72,29 @@ async function main(): Promise<void> {
       process.stdout.write(event.assistantMessageEvent.delta);
     }
     if (event.type === "message_end") process.stdout.write("\n");
+    if (event.type === "tool_execution_start") {
+      logger.info("tool_start", { name: event.toolName, args: event.args });
+    }
+    if (event.type === "tool_execution_end") {
+      logger.info("tool_end", { name: event.toolName, isError: event.isError });
+    }
+    if (event.type === "queue_update") {
+      logger.info("pi_queue_update", { steering: event.steering.length, followUp: event.followUp.length });
+    }
+    if (event.type === "agent_end") {
+      logger.info("agent_end");
+    }
   });
 
-  console.log(`[pi-minecraft] using Pi agent dir: ${piRuntime.agentDir}`);
-  console.log("[pi-minecraft] connecting to Minecraft...");
+  logger.info("runner_start", { agentDir: piRuntime.agentDir, sessionDir: piRuntime.sessionDir });
+  logger.info("minecraft_connecting");
   await bridge.connect();
-  console.log(`[pi-minecraft] connected as ${bridge.status().username ?? "npc"}`);
+  logger.info("minecraft_connected", { username: bridge.status().username ?? "npc" });
 
-  const queue = new ChatPromptQueue(session);
+  const queue = new ChatPromptQueue(session, logger);
   for await (const event of bridge.events()) {
     logEvent(event);
+    logger.info("minecraft_event", event);
     if (event.type !== "chat" || !bridge.shouldForwardChat(event)) continue;
     queue.enqueue(createChatPrompt(event, bridge.observe({ maxBlocks: 8, maxEntities: 8, maxPlayers: 8 })));
   }

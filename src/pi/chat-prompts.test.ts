@@ -16,6 +16,8 @@ describe("createChatPrompt", () => {
     expect(prompt).toContain("Agent, follow me");
     expect(prompt).toContain("clearly addresses the NPC");
     expect(prompt).toContain("minecraft_say");
+    expect(prompt).toContain("Do not silently complete direct requests");
+    expect(prompt).toContain("Avoid slash commands");
   });
 
   it("labels non-addressed public chat as ambient context", () => {

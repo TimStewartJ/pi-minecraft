@@ -22,6 +22,7 @@ const PATH_PATTERN = /^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)*$/;
 export interface ApiPolicy {
   unsafeAllowPrivatePaths?: boolean | undefined;
   allowDangerousMethods?: boolean | undefined;
+  allowChatCommands?: boolean | undefined;
 }
 
 export function validateApiPath(path: string, policy: ApiPolicy = {}): string[] {
@@ -40,4 +41,10 @@ export function validateApiPath(path: string, policy: ApiPolicy = {}): string[] 
     }
   }
   return segments;
+}
+
+export function validateChatMessage(message: string, policy: ApiPolicy = {}): void {
+  if (!policy.allowChatCommands && message.trimStart().startsWith("/")) {
+    throw new Error("Slash commands are blocked by default. Use normal Minecraft actions instead.");
+  }
 }

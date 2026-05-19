@@ -69,6 +69,14 @@ npm run dev:npc
 
 By default the runner forwards global chat to Pi as ambient context and lets Pi decide whether the NPC should respond or act. Whispers and direct mentions are labeled as direct; unrelated global chat is labeled as ambient. Set `MINECRAFT_CHAT_MODE=mentions` if you want to wake Pi only for whispers or messages that mention the bot name.
 
+Runtime logs are written to:
+
+```text
+.pi\agent\logs\npc.jsonl
+```
+
+Pi session transcripts are written under `.pi\agent\sessions\`.
+
 ## Pi auth
 
 For GitHub Copilot auth in the isolated profile, run Pi once with the same agent directory:
