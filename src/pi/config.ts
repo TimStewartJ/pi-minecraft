@@ -19,7 +19,8 @@ function readAuth(value: string | undefined): MineflayerBridgeOptions["auth"] {
 }
 
 function readChatMode(value: string | undefined): MineflayerBridgeOptions["chatMode"] {
-  return value === "all" ? "all" : "mentions";
+  if (value === "mentions") return "mentions";
+  return "intelligent";
 }
 
 export function loadBridgeOptionsFromEnv(env: NodeJS.ProcessEnv = process.env): MineflayerBridgeOptions {

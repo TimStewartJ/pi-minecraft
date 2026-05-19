@@ -67,7 +67,7 @@ $env:MINECRAFT_AUTH = "offline"
 npm run dev:npc
 ```
 
-By default the runner wakes Pi only for whispers or chat messages that mention the bot name. Set `MINECRAFT_CHAT_MODE=all` to forward every chat message.
+By default the runner forwards global chat to Pi as ambient context and lets Pi decide whether the NPC should respond or act. Whispers and direct mentions are labeled as direct; unrelated global chat is labeled as ambient. Set `MINECRAFT_CHAT_MODE=mentions` if you want to wake Pi only for whispers or messages that mention the bot name.
 
 ## Pi auth
 

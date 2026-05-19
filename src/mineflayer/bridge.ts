@@ -42,7 +42,7 @@ export interface MineflayerBridgeOptions {
   username?: string | undefined;
   auth?: "offline" | "microsoft" | "mojang" | undefined;
   version?: string | undefined;
-  chatMode?: "mentions" | "all" | undefined;
+  chatMode?: "intelligent" | "mentions" | undefined;
   wakeWords?: string[] | undefined;
   apiPolicy?: ApiPolicy | undefined;
 }
@@ -200,8 +200,8 @@ export class MineflayerBridge {
   shouldForwardChat(event: Extract<MinecraftEvent, { type: "chat" }>): boolean {
     if (event.username === this.bot?.username) return false;
     if (event.kind === "whisper") return true;
-    if (this.options.chatMode === "all") return true;
-    return event.addressedToBot;
+    if (this.options.chatMode === "mentions") return event.addressedToBot;
+    return true;
   }
 
   private attachEventHandlers(bot: Bot): void {

@@ -12,4 +12,36 @@ describe("MineflayerBridge module", () => {
 
     expect(formatDisconnectReason({ text: "Authentication servers are down" })).toContain("Authentication servers");
   });
+
+  it("forwards global chat by default for Pi relevance decisions", async () => {
+    const { MineflayerBridge } = await import("./bridge.js");
+    const bridge = new MineflayerBridge();
+
+    expect(
+      bridge.shouldForwardChat({
+        type: "chat",
+        timestamp: 1,
+        kind: "public",
+        username: "Steve",
+        message: "anyone want to mine?",
+        addressedToBot: false,
+      }),
+    ).toBe(true);
+  });
+
+  it("can still restrict public chat to direct mentions", async () => {
+    const { MineflayerBridge } = await import("./bridge.js");
+    const bridge = new MineflayerBridge({ chatMode: "mentions" });
+
+    expect(
+      bridge.shouldForwardChat({
+        type: "chat",
+        timestamp: 1,
+        kind: "public",
+        username: "Steve",
+        message: "anyone want to mine?",
+        addressedToBot: false,
+      }),
+    ).toBe(false);
+  });
 });
