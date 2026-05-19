@@ -5,6 +5,8 @@ import type { JsonObject, JsonValue, Vec3Like } from "../protocol/types.js";
 import { validateApiPath, validateChatMessage, type ApiPolicy } from "../safety/api-policy.js";
 import { serializeValue } from "./serializers.js";
 
+const MAX_GENERIC_API_TIMEOUT_MS = 30_000;
+
 interface ResolvedPath {
   parent: unknown;
   key: string;
@@ -79,8 +81,9 @@ export async function callMineflayerApi(
     validateChatMessage(args[0], options.policy);
   }
   const hydratedArgs = args.map((arg) => hydrateArgument(bot, arg));
+  const timeoutMs = Math.min(options.timeoutMs ?? MAX_GENERIC_API_TIMEOUT_MS, MAX_GENERIC_API_TIMEOUT_MS);
   const result = await withTimeout(Reflect.apply(resolved.value, resolved.parent, hydratedArgs), {
-    timeoutMs: options.timeoutMs,
+    timeoutMs,
     signal: options.signal,
     label: `mineflayer.${path}`,
     onCancel: () => {

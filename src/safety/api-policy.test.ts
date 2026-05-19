@@ -9,6 +9,8 @@ describe("validateApiPath", () => {
   it("blocks private and dangerous paths by default", () => {
     expect(() => validateApiPath("_client")).toThrow(/Invalid|blocked/);
     expect(() => validateApiPath("quit")).toThrow(/blocked/);
+    expect(() => validateApiPath("creative.flyTo")).toThrow(/blocked/);
+    expect(() => validateApiPath("registry")).toThrow(/too broad/);
     expect(() => validateApiPath("__proto__")).toThrow(/Invalid|blocked/);
   });
 
