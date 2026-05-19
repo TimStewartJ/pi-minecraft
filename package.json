@@ -1,0 +1,49 @@
+{
+  "name": "pi-minecraft",
+  "version": "0.1.0",
+  "description": "Mineflayer-backed Minecraft body for Pi agents.",
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./pi-extension": {
+      "types": "./dist/pi/extension.d.ts",
+      "import": "./dist/pi/extension.js"
+    }
+  },
+  "bin": {
+    "pi-minecraft-npc": "dist/pi/npc-runner.js"
+  },
+  "scripts": {
+    "clean": "node -e \"import('node:fs').then(fs=>fs.rmSync('dist',{recursive:true,force:true}))\"",
+    "build": "npm run clean && tsc -p tsconfig.json",
+    "dev:npc": "tsx src/pi/npc-runner.ts",
+    "check": "npm run build && npm run test",
+    "test": "vitest run"
+  },
+  "keywords": [
+    "minecraft",
+    "mineflayer",
+    "pi",
+    "agent",
+    "npc"
+  ],
+  "author": "",
+  "license": "MIT",
+  "dependencies": {
+    "@earendil-works/pi-coding-agent": "^0.75.3",
+    "mineflayer": "^4.37.1",
+    "mineflayer-pathfinder": "^2.4.5",
+    "typebox": "^1.1.38"
+  },
+  "devDependencies": {
+    "@types/node": "^25.9.1",
+    "tsx": "^4.22.3",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.6"
+  }
+}

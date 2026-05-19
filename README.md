@@ -35,3 +35,34 @@ docs/           # Durable design docs and specs
 ## MVP
 
 A single Mineflayer NPC joins a local/offline Minecraft server, streams normalized chat/world events, exposes typed Minecraft tools to Pi, and allows a Pi-powered agent to respond to player requests such as "follow me" or "collect oak logs."
+
+The first implementation exposes typed convenience tools plus a guarded generic Mineflayer API escape hatch:
+
+- `minecraft_observe`
+- `minecraft_say`
+- `minecraft_status`
+- `minecraft_api_list`
+- `minecraft_api_get`
+- `minecraft_api_call`
+- `minecraft_move_to`
+- `minecraft_follow_player`
+- `minecraft_find_block`
+- `minecraft_dig_block`
+- `minecraft_collect_block`
+- `minecraft_wait`
+- `minecraft_cancel`
+
+## Local runner
+
+```bash
+npm install
+npm run build
+
+$env:MINECRAFT_HOST = "localhost"
+$env:MINECRAFT_PORT = "25565"
+$env:MINECRAFT_USERNAME = "pi_agent"
+$env:MINECRAFT_AUTH = "offline"
+npm run dev:npc
+```
+
+By default the runner wakes Pi only for whispers or chat messages that mention the bot name. Set `MINECRAFT_CHAT_MODE=all` to forward every chat message.

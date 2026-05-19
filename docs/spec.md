@@ -61,6 +61,10 @@ interface MinecraftBridge {
 
 - `minecraft_observe`
 - `minecraft_say`
+- `minecraft_status`
+- `minecraft_api_list`
+- `minecraft_api_get`
+- `minecraft_api_call`
 - `minecraft_get_inventory`
 - `minecraft_follow_player`
 - `minecraft_move_to`
@@ -68,6 +72,8 @@ interface MinecraftBridge {
 - `minecraft_dig_block`
 - `minecraft_collect_block`
 - `minecraft_cancel_current_action`
+
+`minecraft_api_call` is a guarded Mineflayer escape hatch for broad API coverage. It should not be the preferred interface when a typed tool exists, because typed tools can document arguments, timeouts, cancellation, and result shape more clearly.
 
 ## Long-running NPC behavior
 
@@ -100,6 +106,7 @@ The first milestone is:
 - Chat and whisper monitoring.
 - Mention/name-based wake filter.
 - Pi extension or SDK runner that registers Minecraft tools.
+- Generic Mineflayer API get/call/list tools, with private/dangerous paths blocked by default.
 - Basic observation snapshot: position, health, food, inventory, nearby players, nearby blocks.
 - Basic actions: say, observe, move/follow, find block, dig, collect block.
 - Action result objects with success/error/progress details.
