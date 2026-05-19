@@ -1,5 +1,6 @@
+import { createRequire } from "node:module";
 import mineflayer, { type Bot, type BotOptions } from "mineflayer";
-import { Movements, goals, pathfinder } from "mineflayer-pathfinder";
+import type * as MineflayerPathfinder from "mineflayer-pathfinder";
 import { Vec3 } from "vec3";
 import { AsyncQueue } from "../bridge/async-queue.js";
 import { withTimeout } from "../bridge/timeout.js";
@@ -15,6 +16,9 @@ import type {
 import { type ApiPolicy } from "../safety/api-policy.js";
 import { callMineflayerApi, getMineflayerApiValue, listMineflayerApi } from "./api-dispatch.js";
 import { serializeBlock, serializeObservation, serializeValue, serializeVec3 } from "./serializers.js";
+
+const require = createRequire(import.meta.url);
+const { Movements, goals, pathfinder } = require("mineflayer-pathfinder") as typeof MineflayerPathfinder;
 
 export interface MineflayerBridgeOptions {
   host?: string | undefined;
