@@ -1,0 +1,35 @@
+package dev.timstewart.piagent.client;
+
+import com.google.gson.JsonObject;
+import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.player.LocalPlayer;
+
+/** What {@code GET /status} reports, shaped like the TypeScript {@code NpcStatus}. Client thread only. */
+final class StatusSnapshot {
+	private StatusSnapshot() {
+	}
+
+	static JsonObject capture(Minecraft mc, ActionRunner runner) {
+		JsonObject json = new JsonObject();
+		LocalPlayer player = mc.player;
+		json.addProperty("connected", mc.getConnection() != null);
+		json.addProperty("spawned", player != null && mc.level != null);
+		json.addProperty("username", mc.getUser().getName());
+		json.addProperty("version", FabricLoader.getInstance().getModContainer("minecraft")
+			.map(c -> c.getMetadata().getVersion().getFriendlyString()).orElse("unknown"));
+		if (player != null) {
+			json.addProperty("health", player.getHealth());
+			json.addProperty("food", player.getFoodData().getFoodLevel());
+			json.add("position", ActionRunner.vec(player.position()));
+		}
+		if (mc.gameMode != null) {
+			json.addProperty("gameMode", mc.gameMode.getPlayerMode().getName());
+		}
+		String action = runner.currentType();
+		if (action != null) {
+			json.addProperty("currentAction", action);
+		}
+		return json;
+	}
+}

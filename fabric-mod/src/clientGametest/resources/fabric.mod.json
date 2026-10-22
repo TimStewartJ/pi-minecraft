@@ -1,0 +1,22 @@
+{
+	"schemaVersion": 1,
+	"id": "pi_agent_client_gametest",
+	"version": "1.0.0",
+	"name": "Pi Agent client GameTests",
+	"description": "In-game tests of the pi-agent API on a real client connected to a survival dedicated server.",
+	"license": "MIT",
+	"environment": "client",
+	"entrypoints": {
+		"preLaunch": [
+			"dev.timstewart.piagent.clientgametest.ClientGametestPreLaunch"
+		],
+		"fabric-client-gametest": [
+			"dev.timstewart.piagent.clientgametest.PiAgentClientGameTests"
+		]
+	},
+	"depends": {
+		"fabricloader": ">=0.19.5",
+		"pi_agent": "*",
+		"fabric-client-gametest-api-v1": "*"
+	}
+}

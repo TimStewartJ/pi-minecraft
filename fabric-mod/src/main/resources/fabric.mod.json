@@ -1,0 +1,23 @@
+{
+	"schemaVersion": 1,
+	"id": "pi_agent",
+	"version": "${version}",
+	"name": "Pi Agent",
+	"description": "Lets a local AI agent (Pi) observe and control this client's player through a localhost-only HTTP API. Survival actions only: no commands, block setting, item giving or teleporting.",
+	"authors": [
+		"Tim Stewart"
+	],
+	"license": "MIT",
+	"environment": "client",
+	"entrypoints": {
+		"client": [
+			"dev.timstewart.piagent.client.PiAgentClient"
+		]
+	},
+	"depends": {
+		"fabricloader": ">=${loaderVersion}",
+		"minecraft": "~${minecraftVersion}",
+		"java": ">=25",
+		"fabric-api": "*"
+	}
+}
