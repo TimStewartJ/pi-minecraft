@@ -3,13 +3,16 @@ import { createAgentSession, SessionManager } from "@earendil-works/pi-coding-ag
 import { MineflayerBridge } from "../mineflayer/bridge.js";
 import type { MinecraftEvent } from "../protocol/types.js";
 import { createChatPrompt } from "./chat-prompts.js";
-import { loadBridgeOptionsFromEnv, loadPiRuntimeOptionsFromEnv } from "./config.js";
+import { loadBridgeOptionsFromEnv, loadControlServerOptionsFromEnv, loadPiRuntimeOptionsFromEnv } from "./config.js";
+import { createControlServer } from "./control-server.js";
 import { createNpcLogger, type NpcLogger } from "./logger.js";
+import { SurvivalWatchdog } from "./survival-watchdog.js";
 import { createMinecraftTools } from "./tools.js";
 
 class ChatPromptQueue {
   private readonly queue: string[] = [];
   private running = false;
+  private suspended = false;
 
   constructor(
     private readonly session: Awaited<ReturnType<typeof createAgentSession>>["session"],
@@ -22,11 +25,39 @@ class ChatPromptQueue {
     void this.pump();
   }
 
+  clear(): string[] {
+    const cleared = this.queue.splice(0);
+    this.logger.info("chat_prompt_cleared", { count: cleared.length });
+    return cleared;
+  }
+
+  status() {
+    return {
+      queued: this.queue.length,
+      running: this.running,
+      suspended: this.suspended,
+    };
+  }
+
+  suspend(reason: string): void {
+    if (this.suspended) return;
+    this.suspended = true;
+    this.logger.info("chat_prompt_suspended", { reason, queueLength: this.queue.length });
+  }
+
+  resume(reason: string): void {
+    if (!this.suspended) return;
+    this.suspended = false;
+    this.logger.info("chat_prompt_resumed", { reason, queueLength: this.queue.length });
+    void this.pump();
+  }
+
   private async pump(): Promise<void> {
     if (this.running) return;
     this.running = true;
     try {
       while (this.queue.length > 0) {
+        if (this.suspended) return;
         const prompt = this.queue.shift();
         if (!prompt) continue;
         const options = this.session.isStreaming
@@ -40,7 +71,7 @@ class ChatPromptQueue {
       console.error("[pi-minecraft] failed to send chat prompt to Pi:", error);
     } finally {
       this.running = false;
-      if (this.queue.length > 0) void this.pump();
+      if (this.queue.length > 0 && !this.suspended) void this.pump();
     }
   }
 }
@@ -51,6 +82,10 @@ function logEvent(event: MinecraftEvent): void {
     return;
   }
   console.log(`[minecraft:${event.type}] ${JSON.stringify(event)}`);
+}
+
+function isPathStoppedRejection(reason: unknown): boolean {
+  return reason instanceof Error && reason.message.includes("Path was stopped before it could be completed");
 }
 
 async function main(): Promise<void> {
@@ -92,17 +127,38 @@ async function main(): Promise<void> {
   logger.info("minecraft_connected", { username: bridge.status().username ?? "npc" });
 
   const queue = new ChatPromptQueue(session, logger);
+  const controlServer = createControlServer(loadControlServerOptionsFromEnv(), { bridge, session, queue, logger });
+  const watchdog = new SurvivalWatchdog(bridge, session, logger, {
+    suspendPrompts: () => queue.suspend("survival_watchdog"),
+    resumePrompts: () => queue.resume("survival_watchdog"),
+    clearPrompts: () => {
+      queue.clear();
+    },
+  });
+  watchdog.start();
   for await (const event of bridge.events()) {
     logEvent(event);
     logger.info("minecraft_event", event);
+    watchdog.handleEvent(event);
     if (event.type !== "chat" || !bridge.shouldForwardChat(event)) continue;
     queue.enqueue(createChatPrompt(event, bridge.observe({ maxBlocks: 8, maxEntities: 8, maxPlayers: 8 })));
   }
+  watchdog.stop();
+  controlServer?.close();
 }
 
 process.on("SIGINT", () => {
   console.log("\n[pi-minecraft] shutting down");
   process.exit(0);
+});
+
+process.on("unhandledRejection", (reason: unknown) => {
+  if (isPathStoppedRejection(reason)) {
+    console.warn("[pi-minecraft] ignored late pathfinder stop after cancellation");
+    return;
+  }
+  console.error("[pi-minecraft] unhandled rejection:", reason);
+  process.exitCode = 1;
 });
 
 main().catch((error: unknown) => {

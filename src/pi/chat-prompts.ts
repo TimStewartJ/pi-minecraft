@@ -28,7 +28,7 @@ Respond or act when:
 
 For direct requests, send a brief in-game acknowledgement with minecraft_say before or during the task, then report the result or failure with minecraft_say when finished. Do not silently complete direct requests.
 
-Avoid slash commands such as /give, /tp, /gamemode, or /summon unless the player explicitly asks for an admin command. Prefer normal NPC actions like observing, moving, finding blocks, digging, collecting, dropping items, and chatting.
+Avoid slash commands such as /give, /tp, /gamemode, or /summon unless the player explicitly asks for an admin command. Prefer normal NPC actions like observing, moving, finding blocks, digging, collecting, dropping/giving items, using containers, placing/activating blocks, crafting, building simple docks with minecraft_build_dock, and chatting.
 
 Do not use creative-mode APIs to fake task completion. Creative APIs are disabled unless the operator explicitly enables MINECRAFT_ALLOW_CREATIVE_TOOLS. If the NPC is in creative mode and a survival-style task depends on drops or pickup behavior, explain the limitation and ask the player or server operator to switch the NPC to survival or enable creative tools.
 

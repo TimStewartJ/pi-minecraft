@@ -1,6 +1,6 @@
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { loadBridgeOptionsFromEnv, loadPiRuntimeOptionsFromEnv } from "./config.js";
+import { loadBridgeOptionsFromEnv, loadControlServerOptionsFromEnv, loadPiRuntimeOptionsFromEnv } from "./config.js";
 
 describe("loadPiRuntimeOptionsFromEnv", () => {
   it("defaults to a local Pi profile under the current working directory", () => {
@@ -35,5 +35,31 @@ describe("loadBridgeOptionsFromEnv", () => {
     const options = loadBridgeOptionsFromEnv({ MINECRAFT_ALLOW_CREATIVE_TOOLS: "true" });
 
     expect(options.apiPolicy?.allowCreativeMethods).toBe(true);
+  });
+});
+
+describe("loadControlServerOptionsFromEnv", () => {
+  it("enables a localhost control server by default", () => {
+    expect(loadControlServerOptionsFromEnv({})).toEqual({
+      enabled: true,
+      host: "127.0.0.1",
+      port: 3334,
+    });
+  });
+
+  it("allows overriding control host, port, token, and enabled flag", () => {
+    expect(
+      loadControlServerOptionsFromEnv({
+        PI_MINECRAFT_CONTROL_ENABLED: "false",
+        PI_MINECRAFT_CONTROL_HOST: "0.0.0.0",
+        PI_MINECRAFT_CONTROL_PORT: "4444",
+        PI_MINECRAFT_CONTROL_TOKEN: "secret",
+      }),
+    ).toEqual({
+      enabled: false,
+      host: "0.0.0.0",
+      port: 4444,
+      token: "secret",
+    });
   });
 });

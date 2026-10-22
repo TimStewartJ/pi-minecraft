@@ -50,8 +50,7 @@ export function serializeEntity(entity: Entity, origin?: Vec3): SerializedEntity
   const distance = origin && entity.position ? origin.distanceTo(entity.position) : undefined;
   const maybeEntity = entity as Entity & {
     username?: string;
-    mobType?: string;
-    objectType?: string;
+    displayName?: string;
     health?: number;
   };
   return {
@@ -59,7 +58,7 @@ export function serializeEntity(entity: Entity, origin?: Vec3): SerializedEntity
     uuid: entity.uuid,
     name: entity.name,
     type: maybeEntity.type,
-    kind: maybeEntity.mobType ?? maybeEntity.objectType,
+    kind: maybeEntity.displayName,
     position,
     distance,
     username: maybeEntity.username,

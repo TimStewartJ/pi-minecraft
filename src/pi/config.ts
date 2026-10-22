@@ -6,6 +6,13 @@ export interface PiRuntimeOptions {
   sessionDir: string;
 }
 
+export interface ControlServerOptions {
+  enabled: boolean;
+  host: string;
+  port: number;
+  token?: string | undefined;
+}
+
 function readNumber(value: string | undefined, fallback: number): number {
   if (!value) return fallback;
   const parsed = Number(value);
@@ -53,4 +60,16 @@ export function loadPiRuntimeOptionsFromEnv(env: NodeJS.ProcessEnv = process.env
     agentDir,
     sessionDir,
   };
+}
+
+export function loadControlServerOptionsFromEnv(env: NodeJS.ProcessEnv = process.env): ControlServerOptions {
+  const enabled = env.PI_MINECRAFT_CONTROL_ENABLED === undefined ? true : readBoolean(env.PI_MINECRAFT_CONTROL_ENABLED);
+  const token = env.PI_MINECRAFT_CONTROL_TOKEN?.trim();
+  const options: ControlServerOptions = {
+    enabled,
+    host: env.PI_MINECRAFT_CONTROL_HOST ?? "127.0.0.1",
+    port: readNumber(env.PI_MINECRAFT_CONTROL_PORT, 3334),
+  };
+  if (token) options.token = token;
+  return options;
 }

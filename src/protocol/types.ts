@@ -121,11 +121,56 @@ export type MinecraftAction =
   | { type: "api_call"; path: string; args?: JsonValue[] | undefined; timeoutMs?: number | undefined }
   | { type: "api_get"; path: string }
   | { type: "wait"; ms?: number | undefined; ticks?: number | undefined }
+  | { type: "inventory" }
+  | { type: "count_item"; item: string }
+  | { type: "drop_item"; item: string; count?: number | undefined; timeoutMs?: number | undefined }
+  | { type: "drop_inventory"; item?: string | undefined; timeoutMs?: number | undefined }
+  | {
+      type: "give_player_item";
+      username: string;
+      item: string;
+      count?: number | undefined;
+      range?: number | undefined;
+      timeoutMs?: number | undefined;
+    }
+  | {
+      type: "look_at";
+      position?: Vec3Like | undefined;
+      block?: Vec3Like | undefined;
+      username?: string | undefined;
+      entityId?: number | undefined;
+      force?: boolean | undefined;
+      timeoutMs?: number | undefined;
+    }
   | { type: "move_to"; position: Vec3Like; range?: number | undefined; timeoutMs?: number | undefined }
+  | { type: "go_to_player"; username: string; range?: number | undefined; timeoutMs?: number | undefined }
   | { type: "follow_player"; username: string; range?: number | undefined; dynamic?: boolean | undefined }
   | { type: "find_block"; block: string; radius?: number | undefined; count?: number | undefined }
   | { type: "dig_block"; position: Vec3Like; timeoutMs?: number | undefined }
   | { type: "collect_block"; block: string; count?: number | undefined; radius?: number | undefined; timeoutMs?: number | undefined }
+  | { type: "find_container"; container?: string | undefined; radius?: number | undefined; count?: number | undefined }
+  | { type: "container_contents"; position: Vec3Like; timeoutMs?: number | undefined }
+  | { type: "deposit_item"; position: Vec3Like; item: string; count?: number | undefined; timeoutMs?: number | undefined }
+  | { type: "withdraw_item"; position: Vec3Like; item: string; count?: number | undefined; timeoutMs?: number | undefined }
+  | { type: "equip_item"; item: string; destination?: string | undefined; timeoutMs?: number | undefined }
+  | { type: "place_block"; position: Vec3Like; item?: string | undefined; timeoutMs?: number | undefined }
+  | {
+      type: "build_dock";
+      item?: string | undefined;
+      length?: number | undefined;
+      width?: number | undefined;
+      radius?: number | undefined;
+      timeoutMs?: number | undefined;
+    }
+  | { type: "activate_block"; position: Vec3Like; timeoutMs?: number | undefined }
+  | {
+      type: "craft_item";
+      item: string;
+      count?: number | undefined;
+      useCraftingTable?: boolean | undefined;
+      radius?: number | undefined;
+      timeoutMs?: number | undefined;
+    }
   | { type: "cancel" };
 
 export interface ActionResult {

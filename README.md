@@ -45,11 +45,27 @@ The first implementation exposes typed convenience tools plus a guarded generic 
 - `minecraft_api_get`
 - `minecraft_api_call`
 - `minecraft_policy`
+- `minecraft_inventory`
+- `minecraft_count_item`
+- `minecraft_drop_item`
+- `minecraft_drop_inventory`
+- `minecraft_give_player_item`
+- `minecraft_look_at`
 - `minecraft_move_to`
+- `minecraft_go_to_player`
 - `minecraft_follow_player`
 - `minecraft_find_block`
 - `minecraft_dig_block`
 - `minecraft_collect_block`
+- `minecraft_find_container`
+- `minecraft_container_contents`
+- `minecraft_deposit_item`
+- `minecraft_withdraw_item`
+- `minecraft_equip_item`
+- `minecraft_place_block`
+- `minecraft_build_dock`
+- `minecraft_activate_block`
+- `minecraft_craft_item`
 - `minecraft_wait`
 - `minecraft_cancel`
 
@@ -70,6 +86,8 @@ npm run dev:npc
 
 By default the runner forwards global chat to Pi as ambient context and lets Pi decide whether the NPC should respond or act. Whispers and direct mentions are labeled as direct; unrelated global chat is labeled as ambient. Set `MINECRAFT_CHAT_MODE=mentions` if you want to wake Pi only for whispers or messages that mention the bot name.
 
+The runner also starts a survival watchdog in survival/adventure mode. If the NPC takes damage, reaches low health, dies, or sees a nearby hostile threat, the watchdog can pause queued chat prompts, cancel the current Mineflayer action, abort the active Pi turn, eat available food, sprint away from the threat, and send Pi an urgent survival interrupt before normal tasks resume. The watchdog is inactive in creative/spectator mode.
+
 Creative-mode Mineflayer APIs are blocked by default so the NPC cannot fake tasks with `creative.*` calls. If you intentionally want to allow those APIs for a creative-mode experiment, set:
 
 ```powershell
@@ -83,6 +101,29 @@ Runtime logs are written to:
 ```
 
 Pi session transcripts are written under `.pi\agent\sessions\`.
+
+## Local control API
+
+The NPC runner exposes a localhost-only control API by default so you can prompt or steer the live agent outside Minecraft chat:
+
+```powershell
+Invoke-RestMethod http://127.0.0.1:3334/status
+
+Invoke-RestMethod http://127.0.0.1:3334/prompt `
+  -Method Post `
+  -ContentType 'application/json' `
+  -Body '{"text":"Tell me your current Minecraft status, then say hi in chat."}'
+
+Invoke-RestMethod http://127.0.0.1:3334/steer `
+  -Method Post `
+  -ContentType 'application/json' `
+  -Body '{"text":"Urgent: stop the current task and return to the player."}'
+
+Invoke-RestMethod http://127.0.0.1:3334/cancel -Method Post
+Invoke-RestMethod http://127.0.0.1:3334/abort -Method Post
+```
+
+Configure it with `PI_MINECRAFT_CONTROL_ENABLED`, `PI_MINECRAFT_CONTROL_HOST`, `PI_MINECRAFT_CONTROL_PORT`, and `PI_MINECRAFT_CONTROL_TOKEN`. Binding outside localhost requires a token; pass it as `Authorization: Bearer <token>` or `X-Pi-Minecraft-Token`.
 
 ## Pi auth
 
