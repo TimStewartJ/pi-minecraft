@@ -57,7 +57,9 @@ copy fabric-mod\build\libs\pi-agent-fabric-26.3-0.1.0.jar .headless\mc\fabric-26
 tools\headless\hmc.ps1 launch fabric 26.3 --headless --offline -eula --server 127.0.0.1:25592 --jvm "-Xmx3G -XX:StackShadowPages=32"
 ```
 
-The token is in `.headless\mc\fabric-26.3\config\pi-agent.json`. For a local test world,
+The token is in `.headless\mc\fabric-26.3\config\pi-agent.json`. The NPC client needs every mod the server adds content
+with (Fabric API's registry sync disconnects otherwise): the live server needs `mightyarchitect-2.1.1+mc26.3-fabric.jar`. For a
+local test world,
 `tools\headless\hmc.ps1 server add -n npc-test vanilla 26.3` installs a server and `tools\headless\server-host.ps1`
 runs it with a scriptable console (offline mode, flat survival, `spawn-protection=0`; 26.3 servers start with the
 whitelist on, so turn it off or add the player). `--offline` is for local test servers only; joining a real world
