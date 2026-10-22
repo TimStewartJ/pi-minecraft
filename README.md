@@ -156,7 +156,7 @@ $env:PI_CODING_AGENT_DIR = "$PWD\.pi\agent"
 pi
 ```
 
-Then use `/login`, choose GitHub Copilot, complete the browser/device flow, use `/model` to select the Copilot-backed model, and quit Pi. The NPC runner will use `.pi\agent` by default. Override the profile with:
+Then use `/login`, choose GitHub Copilot, complete the browser/device flow, use `/model` to select the Copilot-backed model, and quit Pi. The NPC runner will use `.pi\agent` by default. As of 2026-10-22 Copilot rejects Pi 0.75.x's client id ("model is not available for integrator") and also `gpt-5.5` under Pi 0.85.1; `claude-sonnet-5` and `gpt-5.6-terra` work. Override the profile with:
 
 ```powershell
 $env:PI_MINECRAFT_AGENT_DIR = "E:\somewhere\pi-minecraft-agent"
