@@ -1,18 +1,12 @@
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
-import type { Bot } from "mineflayer";
-import type { Entity } from "prismarine-entity";
-import type { Item } from "prismarine-item";
-import type { MineflayerBridge } from "../mineflayer/bridge.js";
-import type { JsonValue, MinecraftEvent, Vec3Like } from "../protocol/types.js";
-import { withTimeout } from "../bridge/timeout.js";
+import type { MinecraftBackend, SurvivalBody, SurvivalThreat } from "../backend/types.js";
+import type { JsonValue, MinecraftEvent } from "../protocol/types.js";
 import type { NpcLogger } from "./logger.js";
 
-export interface SurvivalThreat {
-  id: number;
-  name: string;
-  distance: number;
-  position: Vec3Like;
-}
+export type { SurvivalThreat } from "../backend/types.js";
+
+/** The parts of a Pi session the watchdog uses. */
+export type WatchdogSession = Pick<AgentSession, "isStreaming" | "abort" | "prompt">;
 
 export interface SurvivalAssessment {
   active: boolean;
@@ -44,15 +38,6 @@ export interface SurvivalWatchdogOptions {
   suspendPrompts?: (() => void) | undefined;
   resumePrompts?: (() => void) | undefined;
   clearPrompts?: (() => void) | undefined;
-}
-
-interface FoodData {
-  foodPoints?: number | undefined;
-  saturation?: number | undefined;
-}
-
-interface RegistryWithFoods {
-  foods?: Record<string, FoodData> | undefined;
 }
 
 const DEFAULT_POLICY: SurvivalPolicy = {
@@ -106,55 +91,6 @@ const HOSTILE_NAMES = new Set([
   "zombified_piglin",
 ]);
 
-const FOOD_NAME_FALLBACK = new Set([
-  "apple",
-  "baked_potato",
-  "beef",
-  "beetroot",
-  "beetroot_soup",
-  "bread",
-  "carrot",
-  "chicken",
-  "cod",
-  "cooked_beef",
-  "cooked_chicken",
-  "cooked_cod",
-  "cooked_mutton",
-  "cooked_porkchop",
-  "cooked_rabbit",
-  "cooked_salmon",
-  "cookie",
-  "dried_kelp",
-  "golden_apple",
-  "golden_carrot",
-  "melon_slice",
-  "mushroom_stew",
-  "mutton",
-  "porkchop",
-  "potato",
-  "pumpkin_pie",
-  "rabbit",
-  "rabbit_stew",
-  "salmon",
-  "sweet_berries",
-  "suspicious_stew",
-]);
-
-const WEAPON_SCORES: Record<string, number> = {
-  netherite_sword: 100,
-  diamond_sword: 90,
-  iron_sword: 80,
-  stone_sword: 70,
-  golden_sword: 60,
-  wooden_sword: 50,
-  netherite_axe: 95,
-  diamond_axe: 85,
-  iron_axe: 75,
-  stone_axe: 65,
-  golden_axe: 55,
-  wooden_axe: 45,
-};
-
 function asJsonValue(value: unknown): JsonValue {
   return value as JsonValue;
 }
@@ -171,7 +107,13 @@ export function normalizeMobName(name: string | undefined): string {
     .replace(/[\s-]+/g, "_");
 }
 
-type EntityIdentity = Pick<Entity, "type" | "name" | "kind"> & { displayName?: string | undefined };
+/** The identifying fields of an entity, as Mineflayer and other backends report them. */
+export interface EntityIdentity {
+  type?: string | undefined;
+  name?: string | undefined;
+  kind?: string | undefined;
+  displayName?: string | undefined;
+}
 
 export function isHostileEntity(entity: EntityIdentity): boolean {
   if (entity.type === "hostile") return true;
@@ -289,8 +231,9 @@ export class SurvivalWatchdog {
   private promptsSuspended = false;
 
   constructor(
-    private readonly bridge: MineflayerBridge,
-    private readonly session: AgentSession,
+    private readonly backend: MinecraftBackend,
+    private readonly body: SurvivalBody,
+    private readonly session: WatchdogSession,
     private readonly logger: NpcLogger,
     private readonly options: SurvivalWatchdogOptions = {},
   ) {
@@ -331,19 +274,17 @@ export class SurvivalWatchdog {
   }
 
   assess(now = Date.now()): SurvivalAssessment {
-    const bot = this.bridge.getBot();
-    const gameMode = bot.game?.gameMode;
-    const active = isSurvivalWatchdogGameMode(gameMode);
-    const threats = active ? this.findThreats(bot) : [];
+    const snapshot = this.body.snapshot(this.policy.hostileRadius);
+    const active = isSurvivalWatchdogGameMode(snapshot.gameMode);
     return classifySurvivalState(
       {
         active,
-        dead: now - this.lastDeathAt <= 3_000 || bot.health <= 0,
-        health: bot.health ?? 20,
-        food: bot.food ?? 20,
-        threats,
+        dead: now - this.lastDeathAt <= 3_000 || snapshot.health <= 0,
+        health: snapshot.health,
+        food: snapshot.food,
+        threats: active ? snapshot.threats : [],
         recentDamage: now - this.lastDamageAt <= 10_000,
-        gameMode,
+        gameMode: snapshot.gameMode,
       },
       this.policy,
     );
@@ -435,25 +376,9 @@ export class SurvivalWatchdog {
     }
   }
 
-  private findThreats(bot: Bot): SurvivalThreat[] {
-    const origin = bot.entity?.position;
-    if (!origin) return [];
-
-    return Object.values(bot.entities)
-      .filter((entity) => entity !== bot.entity && entity.position && entity.isValid !== false && isHostileEntity(entity))
-      .map((entity) => ({
-        id: entity.id,
-        name: normalizeMobName(entity.name ?? (entity as EntityIdentity).displayName ?? entity.kind ?? entity.type),
-        distance: origin.distanceTo(entity.position),
-        position: { x: entity.position.x, y: entity.position.y, z: entity.position.z },
-      }))
-      .filter((threat) => threat.distance <= this.policy.hostileRadius && Math.abs(threat.position.y - origin.y) <= 8)
-      .sort((a, b) => a.distance - b.distance);
-  }
-
   private async cancelCurrentWork(): Promise<void> {
     try {
-      await this.bridge.act({ type: "cancel" });
+      await this.backend.act({ type: "cancel" });
       this.logger.info("survival_cancelled_minecraft_action");
     } catch (error) {
       this.logger.error("survival_cancel_failed", { message: error instanceof Error ? error.message : String(error) });
@@ -478,128 +403,23 @@ export class SurvivalWatchdog {
 
   private async runSurvivalActions(assessment: SurvivalAssessment): Promise<string[]> {
     const actions: string[] = [];
-    const bot = this.bridge.getBot();
 
     if (assessment.food < 20 && (assessment.health <= this.policy.minHealth || assessment.food <= this.policy.minFood)) {
-      const ate = await this.tryEat(bot);
+      const ate = await this.body.eatBestFood();
       if (ate) actions.push(`ate ${ate}`);
     }
 
     if (assessment.nearestThreat) {
-      const defended = await this.tryMeleeDefense(bot, assessment.nearestThreat);
-      if (defended > 0) actions.push(`attacked ${assessment.nearestThreat.name} ${defended} time${defended === 1 ? "" : "s"}`);
-      await this.directRetreat(bot, assessment.nearestThreat);
-      actions.push(`retreated from ${assessment.nearestThreat.name}`);
+      const threat = assessment.nearestThreat;
+      const defended = await this.body.meleeDefend(threat);
+      if (defended > 0) actions.push(`attacked ${threat.name} ${defended} time${defended === 1 ? "" : "s"}`);
+      if (await this.body.retreatFrom(threat, this.policy.retreatTicks)) actions.push(`retreated from ${threat.name}`);
     } else if (assessment.health <= this.policy.criticalHealth) {
-      bot.clearControlStates();
+      this.body.stopMovement();
       actions.push("stopped movement at critical health");
     }
 
     return actions.length > 0 ? actions : ["cancelled current task and reassessed"];
-  }
-
-  private findBestFood(bot: Bot): Item | undefined {
-    const registry = bot.registry as unknown as RegistryWithFoods;
-    return bot.inventory
-      .items()
-      .map((item) => ({ item, score: this.foodScore(item, registry) }))
-      .filter((entry) => entry.score > 0)
-      .sort((a, b) => b.score - a.score)[0]?.item;
-  }
-
-  private foodScore(item: Item, registry: RegistryWithFoods): number {
-    const food = registry.foods?.[String(item.type)];
-    if (food) return (food.foodPoints ?? 1) * 10 + (food.saturation ?? 0);
-    return FOOD_NAME_FALLBACK.has(normalizeMobName(item.name)) ? 1 : 0;
-  }
-
-  private weaponScore(item: Item): number {
-    return WEAPON_SCORES[normalizeMobName(item.name)] ?? 0;
-  }
-
-  private findBestWeapon(bot: Bot): Item | undefined {
-    return bot
-      .inventory
-      .items()
-      .map((item) => ({ item, score: this.weaponScore(item) }))
-      .filter((entry) => entry.score > 0)
-      .sort((a, b) => b.score - a.score)[0]?.item;
-  }
-
-  private async tryEat(bot: Bot): Promise<string | undefined> {
-    const food = this.findBestFood(bot);
-    if (!food) return undefined;
-
-    try {
-      await withTimeout(bot.equip(food, "hand"), { timeoutMs: 5_000, label: "survival_equip_food" });
-      await withTimeout(bot.consume(), { timeoutMs: 8_000, label: "survival_consume_food" });
-      return food.name;
-    } catch (error) {
-      this.logger.error("survival_eat_failed", { item: food.name, message: error instanceof Error ? error.message : String(error) });
-      return undefined;
-    }
-  }
-
-  private async equipBestWeapon(bot: Bot): Promise<void> {
-    const weapon = this.findBestWeapon(bot);
-    if (!weapon) return;
-    try {
-      await withTimeout(bot.equip(weapon, "hand"), { timeoutMs: 3_000, label: "survival_equip_weapon" });
-    } catch (error) {
-      this.logger.error("survival_equip_weapon_failed", { item: weapon.name, message: error instanceof Error ? error.message : String(error) });
-    }
-  }
-
-  private shouldMeleeThreat(threat: SurvivalThreat): boolean {
-    return threat.distance <= 3.4 && !threat.name.includes("creeper");
-  }
-
-  private async tryMeleeDefense(bot: Bot, threat: SurvivalThreat): Promise<number> {
-    if (!this.shouldMeleeThreat(threat)) return 0;
-    const entity = bot.entities[threat.id];
-    if (!entity || entity.isValid === false || !entity.position) return 0;
-
-    await this.equipBestWeapon(bot);
-    let attacks = 0;
-    const target = entity as Entity & { isValid?: boolean | undefined };
-    for (let i = 0; i < 3; i += 1) {
-      if (target.isValid === false || !entity.position || bot.entity.position.distanceTo(entity.position) > 3.6) break;
-      try {
-        bot.attack(entity);
-        attacks += 1;
-      } catch (error) {
-        this.logger.error("survival_attack_failed", { target: threat.name, message: error instanceof Error ? error.message : String(error) });
-        break;
-      }
-      await withTimeout(bot.waitForTicks(10), { timeoutMs: 1_500, label: "survival_attack_cooldown" });
-    }
-    return attacks;
-  }
-
-  private async directRetreat(bot: Bot, threat: SurvivalThreat): Promise<void> {
-    const origin = bot.entity.position;
-    const dx = origin.x - threat.position.x;
-    const dz = origin.z - threat.position.z;
-    const length = Math.hypot(dx, dz) || 1;
-    const lookTarget = origin.offset((dx / length) * 8, 1.5, (dz / length) * 8);
-    const strafeControl = threat.id % 2 === 0 ? "left" : "right";
-
-    bot.pathfinder?.stop();
-    bot.stopDigging?.();
-    bot.clearControlStates();
-    await withTimeout(bot.lookAt(lookTarget, true), { timeoutMs: 2_000, label: "survival_look_away" });
-    try {
-      bot.setControlState("sprint", true);
-      bot.setControlState("forward", true);
-      bot.setControlState("jump", true);
-      bot.setControlState(strafeControl, true);
-      await withTimeout(bot.waitForTicks(this.policy.retreatTicks), {
-        timeoutMs: this.policy.retreatTicks * 100 + 2_000,
-        label: "survival_direct_retreat",
-      });
-    } finally {
-      bot.clearControlStates();
-    }
   }
 
   private async notifyPi(assessment: SurvivalAssessment, actions: string[]): Promise<void> {

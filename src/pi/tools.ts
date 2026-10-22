@@ -1,7 +1,7 @@
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { defineTool } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import type { MineflayerBridge } from "../mineflayer/bridge.js";
+import type { MinecraftActionType, MinecraftBackend } from "../backend/types.js";
 import type { JsonValue, MinecraftAction } from "../protocol/types.js";
 
 function textResult(text: string, details: unknown = {}) {
@@ -15,8 +15,24 @@ function asJsonValue(value: unknown): JsonValue {
   return value as JsonValue;
 }
 
-export function createMinecraftTools(bridge: MineflayerBridge): ToolDefinition[] {
-  return [
+/** The action a tool performs, or null for tools every backend offers; "api" marks Mineflayer's raw API tools. */
+export function toolActionType(toolName: string): MinecraftActionType | "api" | null {
+  const name = toolName.replace(/^minecraft_/, "");
+  if (name === "status" || name === "observe") return null;
+  if (name === "api_list" || name === "policy") return "api";
+  if (name === "say") return "chat";
+  return name as MinecraftActionType;
+}
+
+function offeredBy(backend: MinecraftBackend, tool: ToolDefinition): boolean {
+  const action = toolActionType(tool.name);
+  if (action === null) return true;
+  if (action === "api") return backend.apiAccess !== undefined;
+  return backend.supports(action);
+}
+
+export function createMinecraftTools(backend: MinecraftBackend): ToolDefinition[] {
+  const tools: ToolDefinition[] = [
     defineTool({
       name: "minecraft_status",
       label: "Minecraft Status",
@@ -24,7 +40,7 @@ export function createMinecraftTools(bridge: MineflayerBridge): ToolDefinition[]
       promptSnippet: "minecraft_status: inspect whether the Minecraft NPC is connected and spawned.",
       parameters: Type.Object({}),
       async execute() {
-        const status = bridge.status();
+        const status = backend.status();
         return textResult(JSON.stringify(status), status);
       },
     }),
@@ -40,7 +56,7 @@ export function createMinecraftTools(bridge: MineflayerBridge): ToolDefinition[]
         maxPlayers: Type.Optional(Type.Number({ description: "Maximum players to return. Default 16." })),
       }),
       async execute(_toolCallId, params) {
-        const observation = bridge.observe(params);
+        const observation = await backend.observe(params);
         return textResult(JSON.stringify(observation), observation);
       },
     }),
@@ -53,7 +69,7 @@ export function createMinecraftTools(bridge: MineflayerBridge): ToolDefinition[]
         message: Type.String({ description: "Message to send in Minecraft chat." }),
       }),
       async execute(_toolCallId, params) {
-        const result = await bridge.act({ type: "chat", message: params.message });
+        const result = await backend.act({ type: "chat", message: params.message });
         return textResult(result.message ?? "Message sent", result);
       },
     }),
@@ -62,10 +78,10 @@ export function createMinecraftTools(bridge: MineflayerBridge): ToolDefinition[]
       label: "Minecraft API List",
       description:
         "List public Mineflayer API methods/properties currently visible on the bot. Use this before minecraft_api_call when unsure.",
-      promptSnippet: "minecraft_api_list: discover public Mineflayer methods available through the bridge.",
+      promptSnippet: "minecraft_api_list: discover public Mineflayer methods available through the backend.",
       parameters: Type.Object({}),
       async execute() {
-        const api = bridge.listApi();
+        const api = backend.apiAccess?.listApi();
         return textResult(JSON.stringify(api), api);
       },
     }),
@@ -76,7 +92,7 @@ export function createMinecraftTools(bridge: MineflayerBridge): ToolDefinition[]
       promptSnippet: "minecraft_policy: inspect safety settings such as creative API access.",
       parameters: Type.Object({}),
       async execute() {
-        const policy = bridge.getApiPolicy();
+        const policy = backend.apiAccess?.getApiPolicy();
         return textResult(JSON.stringify(policy), policy);
       },
     }),
@@ -90,7 +106,7 @@ export function createMinecraftTools(bridge: MineflayerBridge): ToolDefinition[]
         path: Type.String({ description: "Dot path from bot, for example health, food, game.dimension, entity.position." }),
       }),
       async execute(_toolCallId, params) {
-        const result = await bridge.act({ type: "api_get", path: params.path });
+        const result = await backend.act({ type: "api_get", path: params.path });
         return textResult(JSON.stringify(result.data), result);
       },
     }),
@@ -118,7 +134,7 @@ export function createMinecraftTools(bridge: MineflayerBridge): ToolDefinition[]
           args: params.args?.map(asJsonValue),
           timeoutMs: params.timeoutMs,
         };
-        const result = await bridge.act(action, signal);
+        const result = await backend.act(action, signal);
         return textResult(JSON.stringify(result.data ?? result.message ?? result), result);
       },
     }),
@@ -131,7 +147,7 @@ export function createMinecraftTools(bridge: MineflayerBridge): ToolDefinition[]
         ticks: Type.Optional(Type.Number({ description: "Minecraft ticks to wait. 20 ticks is about one second." })),
       }),
       async execute(_toolCallId, params, signal) {
-        const result = await bridge.act({ type: "wait", ms: params.ms, ticks: params.ticks }, signal);
+        const result = await backend.act({ type: "wait", ms: params.ms, ticks: params.ticks }, signal);
         return textResult(result.message ?? "Wait completed", result);
       },
     }),
@@ -142,7 +158,7 @@ export function createMinecraftTools(bridge: MineflayerBridge): ToolDefinition[]
       promptSnippet: "minecraft_inventory: inspect exactly what items the NPC has before dropping, giving, equipping, or crafting.",
       parameters: Type.Object({}),
       async execute() {
-        const result = await bridge.act({ type: "inventory" });
+        const result = await backend.act({ type: "inventory" });
         return textResult(JSON.stringify(result.data), result);
       },
     }),
@@ -155,7 +171,7 @@ export function createMinecraftTools(bridge: MineflayerBridge): ToolDefinition[]
         item: Type.String({ description: "Minecraft item registry name, display name, or spaced name, for example oak_log or oak log." }),
       }),
       async execute(_toolCallId, params) {
-        const result = await bridge.act({ type: "count_item", item: params.item });
+        const result = await backend.act({ type: "count_item", item: params.item });
         return textResult(JSON.stringify(result.data), result);
       },
     }),
@@ -171,7 +187,7 @@ export function createMinecraftTools(bridge: MineflayerBridge): ToolDefinition[]
       }),
       executionMode: "sequential",
       async execute(_toolCallId, params, signal) {
-        const result = await bridge.act({ type: "drop_item", item: params.item, count: params.count, timeoutMs: params.timeoutMs }, signal);
+        const result = await backend.act({ type: "drop_item", item: params.item, count: params.count, timeoutMs: params.timeoutMs }, signal);
         return textResult(JSON.stringify(result.data), result);
       },
     }),
@@ -186,7 +202,7 @@ export function createMinecraftTools(bridge: MineflayerBridge): ToolDefinition[]
       }),
       executionMode: "sequential",
       async execute(_toolCallId, params, signal) {
-        const result = await bridge.act({ type: "drop_inventory", item: params.item, timeoutMs: params.timeoutMs }, signal);
+        const result = await backend.act({ type: "drop_inventory", item: params.item, timeoutMs: params.timeoutMs }, signal);
         return textResult(JSON.stringify(result.data), result);
       },
     }),
@@ -204,7 +220,7 @@ export function createMinecraftTools(bridge: MineflayerBridge): ToolDefinition[]
       }),
       executionMode: "sequential",
       async execute(_toolCallId, params, signal) {
-        const result = await bridge.act(
+        const result = await backend.act(
           {
             type: "give_player_item",
             username: params.username,
@@ -246,14 +262,17 @@ export function createMinecraftTools(bridge: MineflayerBridge): ToolDefinition[]
         };
         if (coordinates && params.targetType === "block") action.block = coordinates;
         else if (coordinates) action.position = coordinates;
-        const result = await bridge.act(action, signal);
+        const result = await backend.act(action, signal);
         return textResult(result.message ?? "Looked at target", result);
       },
     }),
     defineTool({
       name: "minecraft_move_to",
       label: "Minecraft Move To",
-      description: "Move the NPC to a block position using mineflayer-pathfinder.",
+      description:
+        backend.kind === "fabric"
+          ? "Walk the NPC in a straight line toward a block position. No pathfinding yet: only use it for short, clear, flat paths with no drops, water or lava in between."
+          : "Move the NPC to a block position using mineflayer-pathfinder.",
       parameters: Type.Object({
         x: Type.Number(),
         y: Type.Number(),
@@ -263,7 +282,7 @@ export function createMinecraftTools(bridge: MineflayerBridge): ToolDefinition[]
       }),
       executionMode: "sequential",
       async execute(_toolCallId, params, signal) {
-        const result = await bridge.act(
+        const result = await backend.act(
           { type: "move_to", position: { x: params.x, y: params.y, z: params.z }, range: params.range, timeoutMs: params.timeoutMs },
           signal,
         );
@@ -282,7 +301,7 @@ export function createMinecraftTools(bridge: MineflayerBridge): ToolDefinition[]
       }),
       executionMode: "sequential",
       async execute(_toolCallId, params, signal) {
-        const result = await bridge.act({ type: "go_to_player", username: params.username, range: params.range, timeoutMs: params.timeoutMs }, signal);
+        const result = await backend.act({ type: "go_to_player", username: params.username, range: params.range, timeoutMs: params.timeoutMs }, signal);
         return textResult(result.message ?? "Arrived near player", result);
       },
     }),
@@ -296,7 +315,7 @@ export function createMinecraftTools(bridge: MineflayerBridge): ToolDefinition[]
         dynamic: Type.Optional(Type.Boolean({ description: "Keep following as the player moves. Default true." })),
       }),
       async execute(_toolCallId, params) {
-        const result = await bridge.act({
+        const result = await backend.act({
           type: "follow_player",
           username: params.username,
           range: params.range,
@@ -315,7 +334,7 @@ export function createMinecraftTools(bridge: MineflayerBridge): ToolDefinition[]
         count: Type.Optional(Type.Number({ description: "Maximum blocks to return. Default 1." })),
       }),
       async execute(_toolCallId, params) {
-        const result = await bridge.act({ type: "find_block", block: params.block, radius: params.radius, count: params.count });
+        const result = await backend.act({ type: "find_block", block: params.block, radius: params.radius, count: params.count });
         return textResult(JSON.stringify(result.data), result);
       },
     }),
@@ -331,7 +350,7 @@ export function createMinecraftTools(bridge: MineflayerBridge): ToolDefinition[]
       }),
       executionMode: "sequential",
       async execute(_toolCallId, params, signal) {
-        const result = await bridge.act(
+        const result = await backend.act(
           { type: "dig_block", position: { x: params.x, y: params.y, z: params.z }, timeoutMs: params.timeoutMs },
           signal,
         );
@@ -350,7 +369,7 @@ export function createMinecraftTools(bridge: MineflayerBridge): ToolDefinition[]
       }),
       executionMode: "sequential",
       async execute(_toolCallId, params, signal) {
-        const result = await bridge.act(
+        const result = await backend.act(
           {
             type: "collect_block",
             block: params.block,
@@ -374,7 +393,7 @@ export function createMinecraftTools(bridge: MineflayerBridge): ToolDefinition[]
         count: Type.Optional(Type.Number({ description: "Maximum containers to return. Default 8." })),
       }),
       async execute(_toolCallId, params) {
-        const result = await bridge.act({ type: "find_container", container: params.container, radius: params.radius, count: params.count });
+        const result = await backend.act({ type: "find_container", container: params.container, radius: params.radius, count: params.count });
         return textResult(JSON.stringify(result.data), result);
       },
     }),
@@ -391,7 +410,7 @@ export function createMinecraftTools(bridge: MineflayerBridge): ToolDefinition[]
       }),
       executionMode: "sequential",
       async execute(_toolCallId, params, signal) {
-        const result = await bridge.act(
+        const result = await backend.act(
           { type: "container_contents", position: { x: params.x, y: params.y, z: params.z }, timeoutMs: params.timeoutMs },
           signal,
         );
@@ -413,7 +432,7 @@ export function createMinecraftTools(bridge: MineflayerBridge): ToolDefinition[]
       }),
       executionMode: "sequential",
       async execute(_toolCallId, params, signal) {
-        const result = await bridge.act(
+        const result = await backend.act(
           {
             type: "deposit_item",
             position: { x: params.x, y: params.y, z: params.z },
@@ -441,7 +460,7 @@ export function createMinecraftTools(bridge: MineflayerBridge): ToolDefinition[]
       }),
       executionMode: "sequential",
       async execute(_toolCallId, params, signal) {
-        const result = await bridge.act(
+        const result = await backend.act(
           {
             type: "withdraw_item",
             position: { x: params.x, y: params.y, z: params.z },
@@ -466,7 +485,7 @@ export function createMinecraftTools(bridge: MineflayerBridge): ToolDefinition[]
       }),
       executionMode: "sequential",
       async execute(_toolCallId, params, signal) {
-        const result = await bridge.act(
+        const result = await backend.act(
           { type: "equip_item", item: params.item, destination: params.destination, timeoutMs: params.timeoutMs },
           signal,
         );
@@ -487,7 +506,7 @@ export function createMinecraftTools(bridge: MineflayerBridge): ToolDefinition[]
       }),
       executionMode: "sequential",
       async execute(_toolCallId, params, signal) {
-        const result = await bridge.act(
+        const result = await backend.act(
           { type: "place_block", position: { x: params.x, y: params.y, z: params.z }, item: params.item, timeoutMs: params.timeoutMs },
           signal,
         );
@@ -510,7 +529,7 @@ export function createMinecraftTools(bridge: MineflayerBridge): ToolDefinition[]
       }),
       executionMode: "sequential",
       async execute(_toolCallId, params, signal) {
-        const result = await bridge.act({
+        const result = await backend.act({
           type: "build_dock",
           item: params.item,
           length: params.length,
@@ -534,7 +553,7 @@ export function createMinecraftTools(bridge: MineflayerBridge): ToolDefinition[]
       }),
       executionMode: "sequential",
       async execute(_toolCallId, params, signal) {
-        const result = await bridge.act(
+        const result = await backend.act(
           { type: "activate_block", position: { x: params.x, y: params.y, z: params.z }, timeoutMs: params.timeoutMs },
           signal,
         );
@@ -555,7 +574,7 @@ export function createMinecraftTools(bridge: MineflayerBridge): ToolDefinition[]
       }),
       executionMode: "sequential",
       async execute(_toolCallId, params, signal) {
-        const result = await bridge.act(
+        const result = await backend.act(
           {
             type: "craft_item",
             item: params.item,
@@ -575,9 +594,10 @@ export function createMinecraftTools(bridge: MineflayerBridge): ToolDefinition[]
       description: "Cancel current Mineflayer pathfinding, digging, and movement controls.",
       parameters: Type.Object({}),
       async execute() {
-        const result = await bridge.act({ type: "cancel" });
+        const result = await backend.act({ type: "cancel" });
         return textResult(result.message ?? "Cancelled", result);
       },
     }),
   ];
+  return tools.filter((tool) => offeredBy(backend, tool));
 }

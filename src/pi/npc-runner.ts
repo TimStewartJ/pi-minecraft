@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 import { createAgentSession, SessionManager } from "@earendil-works/pi-coding-agent";
-import { MineflayerBridge } from "../mineflayer/bridge.js";
-import type { MinecraftEvent } from "../protocol/types.js";
+import { createBackendFromEnv } from "../backend/create.js";
+import type { MinecraftBackend } from "../backend/types.js";
+import type { MinecraftEvent, Observation } from "../protocol/types.js";
 import { createChatPrompt } from "./chat-prompts.js";
-import { loadBridgeOptionsFromEnv, loadControlServerOptionsFromEnv, loadPiRuntimeOptionsFromEnv } from "./config.js";
+import { loadControlServerOptionsFromEnv, loadPiRuntimeOptionsFromEnv } from "./config.js";
 import { createControlServer } from "./control-server.js";
 import { createNpcLogger, type NpcLogger } from "./logger.js";
 import { SurvivalWatchdog } from "./survival-watchdog.js";
@@ -88,14 +89,22 @@ function isPathStoppedRejection(reason: unknown): boolean {
   return reason instanceof Error && reason.message.includes("Path was stopped before it could be completed");
 }
 
+async function observeForPrompt(backend: MinecraftBackend): Promise<Observation | undefined> {
+  try {
+    return await backend.observe({ maxBlocks: 8, maxEntities: 8, maxPlayers: 8 });
+  } catch {
+    return undefined;
+  }
+}
+
 async function main(): Promise<void> {
-  const bridge = new MineflayerBridge(loadBridgeOptionsFromEnv());
   const piRuntime = loadPiRuntimeOptionsFromEnv();
   const logger = createNpcLogger(piRuntime.agentDir);
+  const backend = createBackendFromEnv(process.env, { logger });
   const { session } = await createAgentSession({
     agentDir: piRuntime.agentDir,
     noTools: "builtin",
-    customTools: createMinecraftTools(bridge),
+    customTools: createMinecraftTools(backend),
     sessionManager: SessionManager.create(process.cwd(), piRuntime.sessionDir),
   });
 
@@ -121,29 +130,32 @@ async function main(): Promise<void> {
     }
   });
 
-  logger.info("runner_start", { agentDir: piRuntime.agentDir, sessionDir: piRuntime.sessionDir });
+  logger.info("runner_start", { agentDir: piRuntime.agentDir, sessionDir: piRuntime.sessionDir, backend: backend.kind });
   logger.info("minecraft_connecting");
-  await bridge.connect();
-  logger.info("minecraft_connected", { username: bridge.status().username ?? "npc" });
+  await backend.connect();
+  logger.info("minecraft_connected", { username: backend.status().username ?? "npc" });
 
   const queue = new ChatPromptQueue(session, logger);
-  const controlServer = createControlServer(loadControlServerOptionsFromEnv(), { bridge, session, queue, logger });
-  const watchdog = new SurvivalWatchdog(bridge, session, logger, {
-    suspendPrompts: () => queue.suspend("survival_watchdog"),
-    resumePrompts: () => queue.resume("survival_watchdog"),
-    clearPrompts: () => {
-      queue.clear();
-    },
-  });
-  watchdog.start();
-  for await (const event of bridge.events()) {
+  const controlServer = createControlServer(loadControlServerOptionsFromEnv(), { backend, session, queue, logger });
+  const watchdog = backend.survivalBody
+    ? new SurvivalWatchdog(backend, backend.survivalBody, session, logger, {
+        suspendPrompts: () => queue.suspend("survival_watchdog"),
+        resumePrompts: () => queue.resume("survival_watchdog"),
+        clearPrompts: () => {
+          queue.clear();
+        },
+      })
+    : undefined;
+  if (watchdog) watchdog.start();
+  else logger.info("survival_watchdog_unavailable", { backend: backend.kind });
+  for await (const event of backend.events()) {
     logEvent(event);
     logger.info("minecraft_event", event);
-    watchdog.handleEvent(event);
-    if (event.type !== "chat" || !bridge.shouldForwardChat(event)) continue;
-    queue.enqueue(createChatPrompt(event, bridge.observe({ maxBlocks: 8, maxEntities: 8, maxPlayers: 8 })));
+    watchdog?.handleEvent(event);
+    if (event.type !== "chat" || !backend.shouldForwardChat(event)) continue;
+    queue.enqueue(createChatPrompt(event, await observeForPrompt(backend)));
   }
-  watchdog.stop();
+  watchdog?.stop();
   controlServer?.close();
 }
 

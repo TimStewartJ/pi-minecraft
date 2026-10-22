@@ -1,4 +1,6 @@
 import path from "node:path";
+import type { BackendKind } from "../backend/types.js";
+import type { FabricBackendOptions } from "../fabric/backend.js";
 import type { MineflayerBridgeOptions } from "../mineflayer/bridge.js";
 
 export interface PiRuntimeOptions {
@@ -71,5 +73,26 @@ export function loadControlServerOptionsFromEnv(env: NodeJS.ProcessEnv = process
     port: readNumber(env.PI_MINECRAFT_CONTROL_PORT, 3334),
   };
   if (token) options.token = token;
+  return options;
+}
+
+/** `MINECRAFT_BACKEND`: `mineflayer` (default; a protocol bot) or `fabric` (a real client running the pi-agent mod). */
+export function loadBackendKindFromEnv(env: NodeJS.ProcessEnv = process.env): BackendKind {
+  const raw = env.MINECRAFT_BACKEND?.trim().toLowerCase();
+  if (!raw || raw === "mineflayer") return "mineflayer";
+  if (raw === "fabric") return "fabric";
+  throw new Error(`MINECRAFT_BACKEND must be "mineflayer" or "fabric", not "${env.MINECRAFT_BACKEND}"`);
+}
+
+/**
+ * Fabric backend settings: `PI_AGENT_URL` (default from the config file's port, else http://127.0.0.1:3335),
+ * `PI_AGENT_TOKEN` or `PI_AGENT_CONFIG` (path to the mod's config/pi-agent.json), `PI_AGENT_CONNECT_TIMEOUT_MS`.
+ */
+export function loadFabricBackendOptionsFromEnv(env: NodeJS.ProcessEnv = process.env): FabricBackendOptions {
+  const options: FabricBackendOptions = {};
+  if (env.PI_AGENT_URL?.trim()) options.url = env.PI_AGENT_URL.trim();
+  if (env.PI_AGENT_TOKEN?.trim()) options.token = env.PI_AGENT_TOKEN.trim();
+  if (env.PI_AGENT_CONFIG?.trim()) options.configFile = env.PI_AGENT_CONFIG.trim();
+  if (env.PI_AGENT_CONNECT_TIMEOUT_MS) options.connectTimeoutMs = readNumber(env.PI_AGENT_CONNECT_TIMEOUT_MS, 180_000);
   return options;
 }

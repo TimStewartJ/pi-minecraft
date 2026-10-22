@@ -82,6 +82,8 @@ export interface Observation {
   entities: SerializedEntity[];
   nearbyBlocks: SerializedBlock[];
   blockAtCursor?: SerializedBlock | undefined;
+  /** Backend caveats about what this observation does not cover. */
+  notes?: string[] | undefined;
 }
 
 export type MinecraftEvent =

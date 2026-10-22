@@ -13,7 +13,7 @@ Pi / external agent runtime
       -> Minecraft server
 ```
 
-We are not building a competing agent loop or a Minecraft mod. The first target is a long-running NPC process that joins a server, listens to player chat, wakes a Pi agent when relevant, and lets Pi call Minecraft tools.
+We are not building a competing agent loop. The first target is a long-running NPC process that joins a server, listens to player chat, wakes a Pi agent when relevant, and lets Pi call Minecraft tools. The game connection is a backend (`src/backend/`): Mineflayer by default, or a real Minecraft client running the thin pi-agent Fabric mod (`fabric-mod/`) for Minecraft versions Mineflayer does not support yet.
 
 ## Spec
 
@@ -83,6 +83,27 @@ $env:MINECRAFT_USERNAME = "pi_agent"
 $env:MINECRAFT_AUTH = "offline"
 npm run dev:npc
 ```
+
+### Real-client backend (Fabric mod)
+
+Mineflayer only supports Minecraft up to 26.1. To run the NPC as a real Minecraft client instead (any version the
+`fabric-mod/` pi-agent mod is built for, currently 26.3), start that client first (headless: see
+`fabric-mod/README.md`, "Run headless"), then point the runner at its localhost API:
+
+```powershell
+$env:MINECRAFT_BACKEND = "fabric"
+$env:PI_AGENT_CONFIG = "$PWD\.headless\mc\fabric-26.3\config\pi-agent.json"   # token and port
+# or: $env:PI_AGENT_URL = "http://127.0.0.1:3335"; $env:PI_AGENT_TOKEN = "..."
+npm run dev:npc
+```
+
+The runner waits up to `PI_AGENT_CONNECT_TIMEOUT_MS` (default 180000) for the client's player to spawn. Pi is only
+offered the tools the backend can perform: today `minecraft_status`, `minecraft_observe` (position, health, food and
+game mode only), `minecraft_move_to` (straight line, no pathfinding), `minecraft_dig_block`, `minecraft_wait` and
+`minecraft_cancel`. There are no chat events yet, so Pi is reached through the control API below rather than in-game
+chat. The survival watchdog sees health, food, damage and death, and pauses prompts and cancels the current action,
+but cannot eat, fight or retreat on this backend yet. `tools/headless/live-check-fabric-backend.mjs` drives these
+tools against a running client and a local test server.
 
 By default the runner forwards global chat to Pi as ambient context and lets Pi decide whether the NPC should respond or act. Whispers and direct mentions are labeled as direct; unrelated global chat is labeled as ambient. Set `MINECRAFT_CHAT_MODE=mentions` if you want to wake Pi only for whispers or messages that mention the bot name.
 

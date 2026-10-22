@@ -1,6 +1,6 @@
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
-import type { MineflayerBridge } from "../mineflayer/bridge.js";
+import type { MinecraftBackend } from "../backend/types.js";
 import type { JsonValue } from "../protocol/types.js";
 import type { ControlServerOptions } from "./config.js";
 import type { NpcLogger } from "./logger.js";
@@ -16,7 +16,7 @@ export interface ControlPromptQueue {
 }
 
 export interface ControlServerDependencies {
-  bridge: MineflayerBridge;
+  backend: MinecraftBackend;
   session: AgentSession;
   queue: ControlPromptQueue;
   logger: NpcLogger;
@@ -87,7 +87,8 @@ function externalPrompt(text: string): string {
 function controlStatus(deps: ControlServerDependencies) {
   return {
     ok: true,
-    minecraft: deps.bridge.status(),
+    minecraft: deps.backend.status(),
+    backend: deps.backend.kind,
     session: {
       isStreaming: deps.session.isStreaming,
       pendingMessageCount: deps.session.pendingMessageCount,
@@ -124,14 +125,14 @@ async function handleCommand(deps: ControlServerDependencies, body: unknown): Pr
     case "status":
       return controlStatus(deps);
     case "cancel": {
-      const result = await deps.bridge.act({ type: "cancel" });
+      const result = await deps.backend.act({ type: "cancel" });
       deps.logger.info("control_command_cancel");
       return { ok: true, result };
     }
     case "abort": {
       const cleared = deps.queue.clear();
       try {
-        await deps.bridge.act({ type: "cancel" });
+        await deps.backend.act({ type: "cancel" });
       } finally {
         if (deps.session.isStreaming) await deps.session.abort();
       }

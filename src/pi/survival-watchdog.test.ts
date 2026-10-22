@@ -1,5 +1,55 @@
-import { describe, expect, it } from "vitest";
-import { classifySurvivalState, isHostileEntity, isSurvivalWatchdogGameMode, normalizeMobName } from "./survival-watchdog.js";
+import { describe, expect, it, vi } from "vitest";
+import type { MinecraftBackend, SurvivalBody, SurvivalSnapshot } from "../backend/types.js";
+import type { NpcLogger } from "./logger.js";
+import {
+  classifySurvivalState,
+  isHostileEntity,
+  isSurvivalWatchdogGameMode,
+  normalizeMobName,
+  SurvivalWatchdog,
+  type WatchdogSession,
+} from "./survival-watchdog.js";
+
+function fakeBody(snapshot: SurvivalSnapshot) {
+  return {
+    snapshot: vi.fn(() => snapshot),
+    eatBestFood: vi.fn(async () => "bread"),
+    meleeDefend: vi.fn(async () => 0),
+    retreatFrom: vi.fn(async () => true),
+    stopMovement: vi.fn(),
+  } satisfies SurvivalBody;
+}
+
+const quietLogger = { info: () => {}, error: () => {} } as unknown as NpcLogger;
+
+describe("SurvivalWatchdog with a survival body", () => {
+  it("is inactive outside survival and safe when healthy", () => {
+    const backend = { act: vi.fn() } as unknown as MinecraftBackend;
+    const session = { isStreaming: false, abort: vi.fn(), prompt: vi.fn() } as unknown as WatchdogSession;
+    expect(new SurvivalWatchdog(backend, fakeBody({ gameMode: "creative", health: 2, food: 2, threats: [] }), session, quietLogger).assess().active).toBe(false);
+    expect(new SurvivalWatchdog(backend, fakeBody({ gameMode: "survival", health: 20, food: 20, threats: [] }), session, quietLogger).assess().mode).toBe("safe");
+  });
+
+  it("cancels the current action, pauses prompts and uses the body's reflexes when in danger", async () => {
+    const act = vi.fn(async () => ({ ok: true, action: "cancel" as const }));
+    const backend = { act } as unknown as MinecraftBackend;
+    const session = { isStreaming: false, abort: vi.fn(), prompt: vi.fn(async () => {}) } as unknown as WatchdogSession;
+    const threat = { id: 7, name: "zombie", distance: 3, position: { x: 1, y: 64, z: 1 } };
+    const body = fakeBody({ gameMode: "survival", health: 8, food: 6, threats: [threat] });
+    const suspendPrompts = vi.fn();
+
+    const watchdog = new SurvivalWatchdog(backend, body, session, quietLogger, { policy: { intervalMs: 5 }, suspendPrompts });
+    watchdog.start();
+    await vi.waitFor(() => expect(body.retreatFrom).toHaveBeenCalled());
+    watchdog.stop();
+
+    expect(act).toHaveBeenCalledWith({ type: "cancel" });
+    expect(suspendPrompts).toHaveBeenCalled();
+    expect(body.eatBestFood).toHaveBeenCalled();
+    expect(body.meleeDefend).toHaveBeenCalledWith(threat);
+    expect(body.retreatFrom).toHaveBeenCalledWith(threat, 100);
+  });
+});
 
 describe("survival watchdog helpers", () => {
   it("only runs in non-creative player modes", () => {
