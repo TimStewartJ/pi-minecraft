@@ -1,0 +1,198 @@
+// Shared pieces of the local NPC stack, used by the live test (tools/live/live-test.mjs) and the local launcher
+// (tools/npc-local.mjs): the isolated HeadlessMC client in <repo>\.headless with the pi-agent mod and Baritone, vanilla
+// 26.3 servers managed by HeadlessMC, and process helpers. Everything stays inside .headless; nothing touches
+// %APPDATA%\.minecraft or HeadlessMC's per-user folders.
+import { spawn, spawnSync } from "node:child_process";
+import { copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import net from "node:net";
+import path from "node:path";
+import { javaExe, root, runGradle } from "../gradle.mjs";
+
+export { root };
+export const headless = path.join(root, ".headless");
+export const mcDir = path.join(headless, "mc");
+export const gameDir = path.join(mcDir, "fabric-26.3");
+export const modsDir = path.join(gameDir, "mods");
+/** The client mod's config: API port and token. */
+export const agentConfigFile = path.join(gameDir, "config", "pi-agent.json");
+export const java = javaExe();
+export const HMC_VERSION = "3.0.0-RC8";
+export const MC_VERSION = "26.3";
+/** Heap for the headless client; it uses well under 1 GB of it on a small world. */
+export const CLIENT_HEAP = "2G";
+
+export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+export function createLog(prefix) {
+  const started = Date.now();
+  return (message) => console.log(`[${prefix} ${((Date.now() - started) / 1000).toFixed(1).padStart(5)}s] ${message}`);
+}
+
+export async function waitFor(what, timeoutMs, check, intervalMs = 250) {
+  const deadline = Date.now() + timeoutMs;
+  let lastError;
+  while (Date.now() < deadline) {
+    try {
+      const value = await check();
+      if (value) return value;
+    } catch (error) {
+      lastError = error;
+    }
+    await sleep(intervalMs);
+  }
+  throw new Error(`timed out after ${timeoutMs} ms waiting for ${what}${lastError ? ` (${lastError.message})` : ""}`);
+}
+
+export function isAlive(pid) {
+  if (!pid) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function killTree(pid) {
+  if (!isAlive(pid)) return;
+  if (process.platform === "win32") spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], { stdio: "ignore" });
+  else process.kill(-pid, "SIGTERM");
+}
+
+/** Whether something already listens on a local TCP port. */
+export function portInUse(port) {
+  return new Promise((resolve) => {
+    const socket = net.connect({ host: "127.0.0.1", port });
+    socket.once("connect", () => {
+      socket.destroy();
+      resolve(true);
+    });
+    socket.once("error", () => resolve(false));
+    socket.setTimeout(1_000, () => {
+      socket.destroy();
+      resolve(false);
+    });
+  });
+}
+
+function hmcEnv() {
+  return {
+    ...process.env,
+    XDG_DATA_HOME: path.join(headless, "xdg", "data"),
+    XDG_CONFIG_HOME: path.join(headless, "xdg", "config"),
+    XDG_STATE_HOME: path.join(headless, "xdg", "state"),
+    XDG_CACHE_HOME: path.join(headless, "xdg", "cache"),
+  };
+}
+
+function hmcArgs(...rest) {
+  return [`-Dhmc.files.mc=${mcDir}`, "-Dhmc.jline.enabled=false", "-Dhmc.assets.dummy=true", "-jar", path.join(headless, "bin", "headlessmc.jar"), ...rest];
+}
+
+function hmc(...rest) {
+  const result = spawnSync(java, hmcArgs(...rest), { env: hmcEnv(), encoding: "utf8" });
+  if (result.status !== 0) throw new Error(`headlessmc ${rest.join(" ")} failed:\n${result.stdout}\n${result.stderr}`);
+  return result.stdout;
+}
+
+/** Downloads HeadlessMC if needed, builds the mod (incremental) and installs it, Baritone and Fabric API into the client. */
+export async function prepareClient(log) {
+  if (!existsSync(java)) throw new Error(`Java 25 not found at ${java}; set PI_JAVA_HOME`);
+  const hmcJar = path.join(headless, "bin", "headlessmc.jar");
+  if (!existsSync(hmcJar)) {
+    log(`downloading HeadlessMC ${HMC_VERSION}`);
+    mkdirSync(path.dirname(hmcJar), { recursive: true });
+    const response = await fetch(`https://github.com/headlesshq/headlessmc/releases/download/${HMC_VERSION}/headlessmc.jar`);
+    if (!response.ok) throw new Error(`HeadlessMC download failed: ${response.status}`);
+    writeFileSync(hmcJar, Buffer.from(await response.arrayBuffer()));
+  }
+
+  log("building the pi-agent mod (incremental)");
+  const gradle = runGradle(["jar", "fetchBaritone", "--console=plain", "-q"], { capture: true });
+  if (gradle.status !== 0) throw new Error(`mod build failed:\n${gradle.stdout}\n${gradle.stderr}`);
+
+  if (!existsSync(modsDir) || !readdirSync(modsDir).some((name) => name.startsWith("fabric-api-"))) {
+    log("installing Fabric API into the headless client");
+    hmc("mod", "add", "mod", "fabric-api", "fabric", MC_VERSION);
+  }
+  const libs = path.join(root, "fabric-mod", "build", "libs");
+  const modJar = readdirSync(libs)
+    .filter((name) => name.startsWith("pi-agent-fabric-") && name.endsWith(".jar") && !name.includes("sources"))
+    .map((name) => path.join(libs, name))
+    .sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)[0];
+  if (!modJar) throw new Error("no pi-agent jar in fabric-mod/build/libs");
+  for (const name of readdirSync(modsDir)) {
+    if (name.startsWith("pi-agent-fabric-") && name !== path.basename(modJar)) rmSync(path.join(modsDir, name));
+  }
+  copyFileSync(modJar, path.join(modsDir, path.basename(modJar)));
+  const deps = path.join(root, "fabric-mod", "build", "deps");
+  for (const name of readdirSync(deps).filter((name) => name.startsWith("baritone-api-fabric-"))) {
+    copyFileSync(path.join(deps, name), path.join(modsDir, name));
+  }
+}
+
+/** Directory of a HeadlessMC-managed vanilla server, installed on first use. */
+export function installServer(name, log) {
+  const dir = path.join(headless, "xdg", "data", "headlessmc", "server", name);
+  if (!existsSync(path.join(dir, "server.jar"))) {
+    log(`installing the vanilla ${MC_VERSION} server "${name}"`);
+    hmc("server", "add", "-n", name, "vanilla", MC_VERSION);
+  }
+  writeFileSync(path.join(dir, "eula.txt"), "eula=true\n");
+  return dir;
+}
+
+/** Writes server.properties from an object; `:` in values is escaped as the format requires. */
+export function writeServerProperties(dir, properties) {
+  const lines = Object.entries(properties).map(([key, value]) => `${key}=${String(value).replace(/:/g, "\\:")}`);
+  writeFileSync(path.join(dir, "server.properties"), `${lines.join("\n")}\n`);
+}
+
+/** Starts a server in its own process group (Ctrl+C in this console does not reach it, so it can be stopped cleanly). */
+export function startServer(dir, logFile, heap = "2G") {
+  const out = openSync(logFile, "w");
+  const server = spawn(java, [`-Xmx${heap}`, "-jar", "server.jar", "nogui"], { cwd: dir, stdio: ["ignore", out, out], detached: true, windowsHide: true });
+  server.unref();
+  return server;
+}
+
+/** Starts the headless client as an offline player that joins `address`. */
+export function startClient({ address, name, logFile }) {
+  const out = openSync(logFile, "w");
+  const client = spawn(
+    java,
+    hmcArgs(
+      "launch", "fabric", MC_VERSION, "--headless", "--offline", "-eula", "--server", address,
+      "--game", `--username ${name}`, "--jvm", `-Xmx${CLIENT_HEAP} -XX:StackShadowPages=32`,
+    ),
+    { env: hmcEnv(), stdio: ["ignore", out, out], detached: true, windowsHide: true },
+  );
+  client.unref();
+  return client;
+}
+
+/** The mod's /status if a pi-agent client answers on the configured port, else undefined. */
+export async function agentStatus(configFile = agentConfigFile) {
+  try {
+    const config = JSON.parse(readFileSync(configFile, "utf8"));
+    const response = await fetch(`http://127.0.0.1:${config.port}/status`, {
+      headers: { authorization: `Bearer ${config.token}` },
+      signal: AbortSignal.timeout(2_000),
+    });
+    return response.ok ? await response.json() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** POST /act on the mod (operator use: disconnect before shutting down). */
+export async function agentAct(body, configFile = agentConfigFile) {
+  const config = JSON.parse(readFileSync(configFile, "utf8"));
+  const response = await fetch(`http://127.0.0.1:${config.port}/act`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${config.token}`, "content-type": "application/json" },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(10_000),
+  });
+  return await response.json();
+}

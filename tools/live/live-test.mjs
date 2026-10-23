@@ -11,160 +11,69 @@
 //
 // Never touches %APPDATA%\.minecraft or a real server: offline mode on 127.0.0.1 only. With --keep you can join the
 // test server (127.0.0.1:25594) from your own 26.3 client and chat with the NPC.
-import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { javaExe, root, runGradle } from "../gradle.mjs";
 import { Rcon } from "./rcon.mjs";
+import {
+  agentConfigFile,
+  agentStatus,
+  createLog,
+  headless,
+  installServer,
+  isAlive,
+  killTree,
+  prepareClient,
+  sleep,
+  startClient,
+  startServer,
+  waitFor,
+  writeServerProperties,
+} from "./stack.mjs";
 
-const headless = path.join(root, ".headless");
 const work = path.join(headless, "live-test");
-const mcDir = path.join(headless, "mc");
-const gameDir = path.join(mcDir, "fabric-26.3");
-const modsDir = path.join(gameDir, "mods");
-const serverDir = path.join(headless, "xdg", "data", "headlessmc", "server", "live-test");
 const stateFile = path.join(work, "state.json");
-const java = javaExe();
-const HMC_VERSION = "3.0.0-RC8";
-const MC_VERSION = "26.3";
 const SERVER_PORT = 25594;
 const RCON_PORT = 25595;
 
-const args = new Set(process.argv.slice(2).filter((arg) => !arg.startsWith("--only=")));
+const args = new Set(process.argv.slice(2).filter((arg) => !arg.startsWith("--only=") && !arg.startsWith("--name=")));
 const only = new Set((process.argv.find((arg) => arg.startsWith("--only="))?.slice(7) ?? "").split(",").filter(Boolean));
 const keep = args.has("--keep");
 // offline name of the NPC: never the name of a real account, so you can join the test server yourself
 const NPC_NAME = process.argv.find((arg) => arg.startsWith("--name="))?.slice(7) || process.env.PI_NPC_NAME || "PiBot";
 if (!/^[A-Za-z0-9_]{3,16}$/.test(NPC_NAME)) throw new Error(`invalid offline name: ${NPC_NAME}`);
 const started = Date.now();
-
-function log(message) {
-  console.log(`[live ${((Date.now() - started) / 1000).toFixed(1).padStart(5)}s] ${message}`);
-}
-
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
-async function waitFor(what, timeoutMs, check, intervalMs = 250) {
-  const deadline = Date.now() + timeoutMs;
-  let lastError;
-  while (Date.now() < deadline) {
-    try {
-      const value = await check();
-      if (value) return value;
-    } catch (error) {
-      lastError = error;
-    }
-    await sleep(intervalMs);
-  }
-  throw new Error(`timed out after ${timeoutMs} ms waiting for ${what}${lastError ? ` (${lastError.message})` : ""}`);
-}
-
-function isAlive(pid) {
-  if (!pid) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function killTree(pid) {
-  if (!isAlive(pid)) return;
-  if (process.platform === "win32") spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], { stdio: "ignore" });
-  else process.kill(-pid, "SIGTERM");
-}
-
-function hmcEnv() {
-  return {
-    ...process.env,
-    XDG_DATA_HOME: path.join(headless, "xdg", "data"),
-    XDG_CONFIG_HOME: path.join(headless, "xdg", "config"),
-    XDG_STATE_HOME: path.join(headless, "xdg", "state"),
-    XDG_CACHE_HOME: path.join(headless, "xdg", "cache"),
-  };
-}
-
-function hmcArgs(...rest) {
-  return [`-Dhmc.files.mc=${mcDir}`, "-Dhmc.jline.enabled=false", "-Dhmc.assets.dummy=true", "-jar", path.join(headless, "bin", "headlessmc.jar"), ...rest];
-}
-
-function hmc(...rest) {
-  const result = spawnSync(java, hmcArgs(...rest), { env: hmcEnv(), encoding: "utf8" });
-  if (result.status !== 0) throw new Error(`headlessmc ${rest.join(" ")} failed:\n${result.stdout}\n${result.stderr}`);
-  return result.stdout;
-}
-
-// ---- setup ----------------------------------------------------------------------------------------------------
+const log = createLog("live");
+let serverDir;
 
 async function prepare() {
   mkdirSync(work, { recursive: true });
-  if (!existsSync(java)) throw new Error(`Java 25 not found at ${java}; set PI_LIVE_JAVA`);
-  const hmcJar = path.join(headless, "bin", "headlessmc.jar");
-  if (!existsSync(hmcJar)) {
-    log(`downloading HeadlessMC ${HMC_VERSION}`);
-    mkdirSync(path.dirname(hmcJar), { recursive: true });
-    const response = await fetch(`https://github.com/headlesshq/headlessmc/releases/download/${HMC_VERSION}/headlessmc.jar`);
-    if (!response.ok) throw new Error(`HeadlessMC download failed: ${response.status}`);
-    writeFileSync(hmcJar, Buffer.from(await response.arrayBuffer()));
-  }
-
-  log("building the pi-agent mod (incremental)");
-  const gradle = runGradle(["jar", "fetchBaritone", "--console=plain", "-q"], { capture: true });
-  if (gradle.status !== 0) throw new Error(`mod build failed:\n${gradle.stdout}\n${gradle.stderr}`);
-
-  if (!existsSync(modsDir) || !readdirSync(modsDir).some((name) => name.startsWith("fabric-api-"))) {
-    log("installing Fabric API into the headless client");
-    hmc("mod", "add", "mod", "fabric-api", "fabric", MC_VERSION);
-  }
-  const libs = path.join(root, "fabric-mod", "build", "libs");
-  const modJar = readdirSync(libs)
-    .filter((name) => name.startsWith("pi-agent-fabric-") && name.endsWith(".jar") && !name.includes("sources"))
-    .map((name) => path.join(libs, name))
-    .sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)[0];
-  if (!modJar) throw new Error("no pi-agent jar in fabric-mod/build/libs");
-  for (const name of readdirSync(modsDir)) {
-    if (name.startsWith("pi-agent-fabric-") && name !== path.basename(modJar)) rmSync(path.join(modsDir, name));
-  }
-  copyFileSync(modJar, path.join(modsDir, path.basename(modJar)));
-  const deps = path.join(root, "fabric-mod", "build", "deps");
-  for (const name of readdirSync(deps).filter((name) => name.startsWith("baritone-api-fabric-"))) {
-    copyFileSync(path.join(deps, name), path.join(modsDir, name));
-  }
+  await prepareClient(log);
 }
 
 function writeServerFiles(rconPassword) {
-  if (!existsSync(path.join(serverDir, "server.jar"))) {
-    log("installing the vanilla 26.3 test server");
-    hmc("server", "add", "-n", "live-test", "vanilla", MC_VERSION);
-  }
-  writeFileSync(path.join(serverDir, "eula.txt"), "eula=true\n");
-  writeFileSync(
-    path.join(serverDir, "server.properties"),
-    [
-      "online-mode=false",
-      `server-port=${SERVER_PORT}`,
-      "server-ip=127.0.0.1",
-      "gamemode=survival",
-      "difficulty=peaceful",
-      "level-type=minecraft\\:flat",
-      "generate-structures=false",
-      "spawn-protection=0",
-      "white-list=false",
-      "enforce-whitelist=false",
-      "enforce-secure-profile=false",
-      "view-distance=6",
-      "simulation-distance=6",
-      "max-players=4",
-      "enable-rcon=true",
-      `rcon.port=${RCON_PORT}`,
-      `rcon.password=${rconPassword}`,
-      "broadcast-rcon-to-ops=false",
-      "motd=pi-agent live test",
-      "",
-    ].join("\n"),
-  );
+  serverDir = installServer("live-test", log);
+  writeServerProperties(serverDir, {
+    "online-mode": false,
+    "server-port": SERVER_PORT,
+    "server-ip": "127.0.0.1",
+    gamemode: "survival",
+    difficulty: "peaceful",
+    "level-type": "minecraft:flat",
+    "generate-structures": false,
+    "spawn-protection": 0,
+    "white-list": false,
+    "enforce-whitelist": false,
+    "enforce-secure-profile": false,
+    "view-distance": 6,
+    "simulation-distance": 6,
+    "max-players": 4,
+    "enable-rcon": true,
+    "rcon.port": RCON_PORT,
+    "rcon.password": rconPassword,
+    "broadcast-rcon-to-ops": false,
+    motd: "pi-agent live test",
+  });
 }
 
 function serverLog() {
@@ -172,15 +81,7 @@ function serverLog() {
   return existsSync(file) ? readFileSync(file, "utf8") : "";
 }
 
-async function agentUp(configFile) {
-  try {
-    const config = JSON.parse(readFileSync(configFile, "utf8"));
-    const response = await fetch(`http://127.0.0.1:${config.port}/status`, { headers: { authorization: `Bearer ${config.token}` }, signal: AbortSignal.timeout(2_000) });
-    return response.ok ? await response.json() : undefined;
-  } catch {
-    return undefined;
-  }
-}
+const agentUp = agentStatus;
 
 /** Starts (or, after --keep, reuses) the server and the client. Returns the RCON connection and the state. */
 async function startStack(configFile) {
@@ -206,14 +107,7 @@ async function startStack(configFile) {
   writeServerFiles(state.rconPassword);
   rmSync(path.join(serverDir, "world"), { recursive: true, force: true });
   log("starting the test server (fresh flat world)");
-  const serverOut = openSync(path.join(work, "server.log"), "w");
-  const server = spawn(java, ["-Xmx2G", "-jar", "server.jar", "nogui"], {
-    cwd: serverDir,
-    stdio: ["ignore", serverOut, serverOut],
-    detached: true,
-    windowsHide: true,
-  });
-  server.unref();
+  const server = startServer(serverDir, path.join(work, "server.log"));
   state.serverPid = server.pid;
   const rcon = await waitFor("the server's RCON", 120_000, async () => {
     if (!isAlive(server.pid)) throw new Error(`server exited; see ${path.join(work, "server.log")}`);
@@ -221,16 +115,7 @@ async function startStack(configFile) {
   }, 500);
 
   log(`starting the headless client as ${NPC_NAME} (offline)`);
-  const clientOut = openSync(path.join(work, "client.log"), "w");
-  const client = spawn(
-    java,
-    hmcArgs(
-      "launch", "fabric", MC_VERSION, "--headless", "--offline", "-eula", "--server", `127.0.0.1:${SERVER_PORT}`,
-      "--game", `--username ${NPC_NAME}`, "--jvm", "-Xmx3G -XX:StackShadowPages=32",
-    ),
-    { env: hmcEnv(), stdio: ["ignore", clientOut, clientOut], detached: true, windowsHide: true },
-  );
-  client.unref();
+  const client = startClient({ address: `127.0.0.1:${SERVER_PORT}`, name: NPC_NAME, logFile: path.join(work, "client.log") });
   state.clientPid = client.pid;
   writeFileSync(stateFile, JSON.stringify(state));
   return { rcon, state, reused: false };
@@ -263,7 +148,7 @@ async function main() {
   }
 
   await prepare();
-  const configFile = path.join(gameDir, "config", "pi-agent.json");
+  const configFile = agentConfigFile;
   const { rcon, state, reused } = await startStack(configFile);
   const { createBackendFromEnv } = await import(new URL("../../dist/backend/create.js", import.meta.url));
   const { createMinecraftTools } = await import(new URL("../../dist/pi/tools.js", import.meta.url));
@@ -283,8 +168,13 @@ async function main() {
     })();
     const tools = new Map(createMinecraftTools(backend).map((tool) => [tool.name, tool]));
     const tool = async (name, params = {}) => {
-      const result = await tools.get(name).execute(`live-${name}`, params, undefined, undefined, undefined);
-      return result.details;
+      try {
+        const result = await tools.get(name).execute(`live-${name}`, params, undefined, undefined, undefined);
+        return result.details;
+      } catch (error) {
+        // a failed action is a tool error, as Pi sees it
+        return { ok: false, message: error instanceof Error ? error.message : String(error) };
+      }
     };
     const me = backend.status().username;
     const here = () => {
@@ -299,6 +189,12 @@ async function main() {
     const assert = (condition, message) => {
       if (!condition) throw new Error(message);
     };
+    /** How many of an item the server sees in a player's or block's container ("Test passed, count: N"). */
+    const countItems = async (target, item) => {
+      const out = await cmd(`execute if items ${target} container.* minecraft:${item}`);
+      const match = /count: (\d+)/i.exec(out);
+      return match ? Number(match[1]) : 0;
+    };
     // reused (--keep) worlds keep whatever earlier runs built: start building scenarios from bare flat ground
     const clearArena = async () => {
       const p = here();
@@ -312,7 +208,8 @@ async function main() {
         const status = await tool("minecraft_status");
         assert(status.spawned && status.username === me, `status: ${JSON.stringify(status)}`);
         const names = [...tools.keys()];
-        for (const name of ["minecraft_say", "minecraft_move_to", "minecraft_go_to_player", "minecraft_follow_player", "minecraft_find_block", "minecraft_collect_block"]) {
+        for (const name of ["minecraft_say", "minecraft_move_to", "minecraft_go_to_player", "minecraft_follow_player", "minecraft_find_block", "minecraft_collect_block",
+          "minecraft_craft_item", "minecraft_place_block", "minecraft_deposit_item", "minecraft_eat", "minecraft_attack_entity", "minecraft_give_player_item"]) {
           assert(names.includes(name), `tool ${name} is not offered to Pi`);
         }
       }],
@@ -367,6 +264,86 @@ async function main() {
         const observation = await tool("minecraft_observe", { maxBlocks: 0, maxEntities: 0 });
         const count = observation.inventory.filter((item) => item.name === "minecraft:oak_log").reduce((n, item) => n + item.count, 0);
         assert(count >= 3, `oak logs in inventory: ${count}`);
+      }],
+      ["craft-and-place", async () => {
+        const p = await clearArena();
+        await cmd(`clear ${me}`);
+        await cmd(`give ${me} minecraft:oak_log 2`);
+        await sleep(1_000); // recipes unlock when the server sees the logs
+        for (const [item, count] of [["oak_planks", 8], ["crafting_table", 1], ["stick", 4]]) {
+          const crafted = await tool("minecraft_craft_item", { item, count });
+          assert(crafted.ok, `craft ${item}: ${JSON.stringify(crafted)}`);
+        }
+        await cmd(`give ${me} minecraft:oak_planks 1`);
+        const placed = await tool("minecraft_place_block", { x: p.x + 3, y: p.y, z: p.z + 2, item: "crafting_table" });
+        assert(placed.ok, `place the table: ${JSON.stringify(placed)}`);
+        await expectPassed(`execute if block ${p.x + 3} ${p.y} ${p.z + 2} minecraft:crafting_table`, "no crafting table on the server");
+        const pickaxe = await tool("minecraft_craft_item", { item: "wooden_pickaxe" });
+        assert(pickaxe.ok, `craft a pickaxe at the table: ${JSON.stringify(pickaxe)}`);
+        assert((await countItems(`entity ${me}`, "wooden_pickaxe")) === 1, "the server has no wooden pickaxe in the inventory");
+        const locked = await tool("minecraft_craft_item", { item: "diamond_pickaxe" });
+        assert(!locked.ok && /no unlocked crafting recipe/.test(locked.message), `locked recipe: ${JSON.stringify(locked)}`);
+      }],
+      ["chest", async () => {
+        const p = await clearArena();
+        const [x, y, z] = [p.x + 4, p.y, p.z + 1];
+        await cmd(`setblock ${x} ${y} ${z} minecraft:chest`);
+        await cmd(`clear ${me}`);
+        await cmd(`give ${me} minecraft:cobblestone 20`);
+        await sleep(500);
+        const deposited = await tool("minecraft_deposit_item", { x, y, z, item: "cobblestone", count: 5 });
+        assert(deposited.ok && deposited.data?.deposited === 5, `deposit: ${JSON.stringify(deposited)}`);
+        assert((await countItems(`block ${x} ${y} ${z}`, "cobblestone")) === 5, "the chest does not hold 5 cobblestone");
+        const withdrawn = await tool("minecraft_withdraw_item", { x, y, z, item: "cobblestone", count: 2 });
+        assert(withdrawn.ok && withdrawn.data?.withdrawn === 2, `withdraw: ${JSON.stringify(withdrawn)}`);
+        assert((await countItems(`entity ${me}`, "cobblestone")) === 17, "the NPC does not carry 17 cobblestone");
+        const contents = await tool("minecraft_container_contents", { x, y, z });
+        assert(contents.ok && contents.data?.container?.items?.[0]?.count === 3, `contents: ${JSON.stringify(contents)}`);
+      }],
+      ["hunt", async () => {
+        const p = await clearArena();
+        await cmd(`clear ${me}`);
+        await cmd(`give ${me} minecraft:stone_sword`);
+        await cmd("kill @e[type=minecraft:pig]"); // flat worlds spawn their own animals: hunt only ours
+        await cmd(`summon minecraft:pig ${p.x + 5} ${p.y} ${p.z + 2} {NoAI:1b,Tags:["live_hunt"]}`);
+        const pig = await waitFor("the pig to be visible", 5_000, async () =>
+          (await tool("minecraft_observe", { maxBlocks: 0 })).entities.find((entity) => entity.name === "minecraft:pig"),
+        );
+        const attacked = await tool("minecraft_attack_entity", { entityId: pig.id });
+        assert(attacked.ok && attacked.data?.killed, `attack: ${JSON.stringify(attacked)}`);
+        await expectPassed("execute unless entity @e[type=minecraft:pig,tag=live_hunt]", "the hunted pig is still alive");
+      }],
+      ["survival-reflexes", async () => {
+        await clearArena();
+        const body = backend.survivalBody;
+        await cmd(`clear ${me}`);
+        await cmd(`give ${me} minecraft:bread 3`);
+        // peaceful never lowers the food level (and refills it): be on easy just long enough to get hungry and eat
+        await cmd("difficulty easy");
+        try {
+          await cmd(`effect give ${me} minecraft:hunger 10 255`);
+          await waitFor("the NPC to get hungry", 15_000, () => (backend.status().food ?? 20) <= 14);
+          await cmd(`effect clear ${me} minecraft:hunger`);
+          assert((await body.eatBestFood()) === "bread", "the watchdog's eat reflex did not eat bread");
+        } finally {
+          await cmd("difficulty peaceful");
+        }
+        const breadLeft = await countItems(`entity ${me}`, "bread");
+        assert(breadLeft === 2, `bread left on the server: ${breadLeft} (expected 2)`);
+        const before = backend.status().position;
+        const threat = { id: -1, name: "zombie", distance: 1, position: { x: before.x + 1, y: before.y, z: before.z } };
+        assert(await body.retreatFrom(threat, 100), "the retreat reflex failed");
+        const after = backend.status().position;
+        const away = Math.hypot(after.x - threat.position.x, after.z - threat.position.z);
+        assert(away >= 6, `retreated only ${away.toFixed(1)} blocks from the threat`);
+      }],
+      ["kick-and-rejoin", async () => {
+        const joins = () => serverLog().split(`${me} joined the game`).length - 1;
+        const before = joins();
+        await cmd(`kick ${me} live test kick`);
+        await waitFor("the server to log the kick", 10_000, () => serverLog().includes(`${me} lost connection`));
+        await waitFor("the NPC to rejoin by itself", 60_000, () => joins() > before, 500);
+        await waitFor("the backend to see the NPC spawned again", 30_000, () => backend.status().spawned);
       }],
       ["wait-and-cancel", async () => {
         assert((await tool("minecraft_wait", { ms: 200 })).ok, "wait failed");
