@@ -4,46 +4,67 @@ A client-side Fabric mod for Minecraft 26.3 that lets Pi control the player of t
 localhost-only HTTP API. It replaces Mineflayer as the NPC's connection to the game: the NPC is a real Minecraft client,
 so it supports whatever version the mod is built for. Plan: Bridge doc `minecraft-agent/headless-client-plan`.
 
-Status: walking skeleton (Phase 0). Supported actions: `move_to` (straight-line walk, no pathfinding yet),
-`dig_block` (walk into reach, break by hand) and `cancel`. Everything else answers `ok: false`.
+Status: Phase 2 steps 1 and 2 (chat, full observations, Baritone pathfinding). Actions: `chat`, `move_to`,
+`go_to_player`, `follow_player`, `find_block`, `dig_block`, `collect_block`, `cancel` and `disconnect`. Crafting,
+placing, equipping, eating and attacking answer `ok: false` for now.
 
 ## Rules
 
 - Survival only. The mod has no commands, block setting, item giving or teleporting; it presses the same keys and calls
-  the same block-breaking code as a player.
+  the same block-breaking code as a player. `chat` refuses slash commands.
 - The API listens on `127.0.0.1` only and every request needs the bearer token.
+
+## Pathfinding (Baritone)
+
+Movement uses [Baritone](https://github.com/cabaletta/baritone) 1.20.0 for 26.3 through its public API when its jar is
+in `mods` (recommended dependency); without it `move_to` and `go_to_player` walk in a straight line and
+`follow_player` and `collect_block` answer `ok: false`. Gradle downloads the jar (`gradlew fetchBaritone`, SHA-1
+checked) to `build/deps/`. The mod sets Baritone
+up for an NPC: no chat commands, no path rendering, never places blocks, parkour off, no inventory shuffling, and it
+breaks blocks only while `collect_block` runs (`move_to`, `go_to_player` and `follow_player` walk around obstacles).
+`/status` reports `pathfinding` (`baritone` or `straight-line`), the current `navigation` state and who the bot is
+`following`.
 
 ## API
 
 Config: `config/pi-agent.json` in the game directory, created on first launch with port `3335` and a random token.
+Every request needs the header `Authorization: Bearer <token>`.
 
 ```
-GET  /status   Authorization: Bearer <token>
-POST /act      Authorization: Bearer <token>
-               {"type":"dig_block","position":{"x":7,"y":-60,"z":0},"timeoutMs":20000}
+GET  /status    connection, player, health, food, position, current action, navigation
+POST /observe   {"radius":12,"maxBlocks":64,"maxEntities":32,"maxPlayers":32}
+                status + inventory, notable nearby blocks, entities, players, time, weather, dimension
+GET  /events?after=<seq>&waitMs=10000
+                long poll: chat (kind chat, whisper or system), player_joined, player_left
+POST /act       {"type":"collect_block","block":"oak_log","count":3,"radius":32,"timeoutMs":120000}
 ```
 
 `/act` bodies and results use the same JSON shape as `MinecraftAction` and `ActionResult` in
 `../src/protocol/types.ts`. A request answers when the action finishes, fails or times out; a new action supersedes
-the running one.
+the running one. `follow_player` answers at once and keeps following until `cancel` or another action. `/events` keeps
+the last 500 events with increasing `seq` numbers and sets `dropped` when a caller fell behind.
 
 ## Build and test
 
-Needs JDK 25 for Gradle (`JAVA_HOME=%USERPROFILE%\.jdks\jdk-25.0.3+9` on this PC).
+Needs JDK 25 for Gradle (`JAVA_HOME=%USERPROFILE%\.jdks\jdk-25.0.3+9` on this PC; `node ../tools/gradle.mjs <task>`
+sets it for you).
 
 ```
-gradlew build              # jar in build/libs, unit tests
+gradlew test               # unit tests only (protocol parsing, event log), a few seconds
 gradlew runClientGametest  # in-game test: real client + survival dedicated server, window never takes focus
-gradlew check              # both
+gradlew build              # jar in build/libs, unit tests and the in-game test
 ```
 
-The client GameTest joins a dedicated server in survival, checks status and authentication over HTTP, and asks the
-player to break a dirt block 7 blocks away; it passes only if the server agrees the block is gone.
-
+The client GameTest (`src/clientGametest`) joins a dedicated server in survival with a fake second player and drives
+the HTTP API like the TypeScript backend does: status and auth, observe, find_block, chat in and out, Baritone paths
+around a wall, digging behind a wall, collecting logs, going to and following the other player, and disconnecting.
+Each scenario passes only if the server agrees (blocks gone, items in inventory, chat seen). Results are written to
+`build/client-gametest/pi-agent-results.txt`; `-Dpiagent.gametest.only=chat-in,collect-logs` runs some of them. The
+whole stack including Pi's tools is covered by `npm run test:live` at the repository root.
 ## Install
 
-Copy `build/libs/pi-agent-fabric-26.3-<version>.jar` and Fabric API into the `mods` folder of the NPC's own 26.3 Fabric
-instance (not your play instance).
+Copy `build/libs/pi-agent-fabric-26.3-<version>.jar`, Fabric API and (for pathfinding) `build/deps/baritone-api-fabric-1.20.0.jar`
+into the `mods` folder of the NPC's own 26.3 Fabric instance (not your play instance).
 
 ## Run headless
 

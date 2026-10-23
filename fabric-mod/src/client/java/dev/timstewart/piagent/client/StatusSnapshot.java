@@ -26,9 +26,20 @@ final class StatusSnapshot {
 		if (mc.gameMode != null) {
 			json.addProperty("gameMode", mc.gameMode.getPlayerMode().getName());
 		}
+		if (mc.getCurrentServer() != null) {
+			json.addProperty("server", mc.getCurrentServer().ip);
+		}
 		String action = runner.currentType();
 		if (action != null) {
 			json.addProperty("currentAction", action);
+		}
+		if (runner.following() != null) {
+			json.addProperty("following", runner.following());
+		}
+		Navigator navigator = runner.navigator();
+		json.addProperty("pathfinding", navigator == null ? "none" : navigator.name());
+		if (navigator != null) {
+			json.addProperty("navigation", navigator.activity());
 		}
 		return json;
 	}

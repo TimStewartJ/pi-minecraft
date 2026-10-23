@@ -13,6 +13,30 @@ repositories {
 	mavenCentral()
 }
 
+// Baritone (LGPL-3.0) provides pathfinding. The mod compiles against its API but does not bundle it: the NPC client
+// installs the jar next to this mod. Pinned to the 26.3 release and checked against the release's checksums.txt.
+def baritoneVersion = project.baritone_version
+def baritoneJar = layout.buildDirectory.file("deps/baritone-api-fabric-${baritoneVersion}.jar")
+def fetchBaritone = tasks.register('fetchBaritone') {
+	description = 'Downloads the pinned Baritone API jar (pathfinding) into build/deps.'
+	outputs.file(baritoneJar)
+	doLast {
+		def target = baritoneJar.get().asFile
+		if (target.isFile() && target.bytes.digest('SHA-1') == project.baritone_sha1) {
+			return
+		}
+		target.parentFile.mkdirs()
+		def url = "https://github.com/cabaletta/baritone/releases/download/v${baritoneVersion}/baritone-api-fabric-${baritoneVersion}.jar"
+		logger.lifecycle("Downloading ${url}")
+		new URI(url).toURL().withInputStream { input -> target.withOutputStream { it << input } }
+		def actual = target.bytes.digest('SHA-1')
+		if (actual != project.baritone_sha1) {
+			target.delete()
+			throw new GradleException("Baritone jar SHA-1 ${actual} does not match ${project.baritone_sha1}")
+		}
+	}
+}
+
 sourceSets {
 	// Fabric client GameTests: a real client driven tick by tick against an in-process dedicated server.
 	clientGametest {
@@ -64,6 +88,14 @@ dependencies {
 	testImplementation 'org.junit.jupiter:junit-jupiter:5.10.2'
 	testRuntimeOnly 'org.junit.jupiter:junit-jupiter-engine:5.10.2'
 	testRuntimeOnly 'org.junit.platform:junit-platform-launcher:1.10.2'
+
+	clientCompileOnly files(baritoneJar)
+	clientGametestCompileOnly files(baritoneJar)
+	clientGametestRuntimeOnly files(baritoneJar)
+}
+
+tasks.matching { it.name in ['compileClientJava', 'compileClientGametestJava', 'runClientGametest', 'runClient'] }.configureEach {
+	dependsOn fetchBaritone
 }
 
 processResources {

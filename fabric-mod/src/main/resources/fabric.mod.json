@@ -19,5 +19,8 @@
 		"minecraft": "~${minecraftVersion}",
 		"java": ">=25",
 		"fabric-api": "*"
+	},
+	"recommends": {
+		"baritone": "*"
 	}
 }

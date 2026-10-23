@@ -1,24 +1,31 @@
 package dev.timstewart.piagent.client;
 
+import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import dev.timstewart.piagent.ActionResult;
 import dev.timstewart.piagent.AgentAction;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.player.AbstractClientPlayer;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.commands.arguments.EntityAnchorArgument;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.Identifier;
 import net.minecraft.util.Mth;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.Vec3;
 
 /**
- * Runs one agent action at a time on the client thread, a little every tick, through the same calls the player's
- * keys and mouse make (movement keys, look direction, the game mode's block breaking). A new action supersedes the
- * running one; every key the runner pressed is released when an action ends.
+ * Runs one agent action at a time on the client thread, a little every tick, through what a player's keys and mouse
+ * do (movement keys, look direction, the game mode's block breaking, chat) or through Baritone, which drives the same
+ * inputs. A new action supersedes the running one; every key the runner pressed is released when an action ends.
  */
 public final class ActionRunner {
 	/** Ticks a broken block must stay air before the break counts as accepted by the server. */
@@ -27,6 +34,9 @@ public final class ActionRunner {
 	static final double REACH_MARGIN = 0.5;
 
 	private Running current;
+	private Navigator navigator;
+	private boolean navigatorResolved;
+	private String following;
 
 	private static final class Running {
 		final AgentAction action;
@@ -35,8 +45,12 @@ public final class ActionRunner {
 		final Vec3 start;
 		int tick;
 		boolean digStarted;
+		boolean navStarted;
 		int airTicks;
 		String brokenBlock;
+		Identifier collectItem;
+		int collectBaseline;
+		BlockPos goalTarget;
 
 		Running(AgentAction action, CompletableFuture<ActionResult> result, Vec3 start) {
 			this.action = action;
@@ -58,32 +72,111 @@ public final class ActionRunner {
 		return current == null ? null : current.action.type();
 	}
 
+	/** The player being followed, or null. Client thread only. */
+	String following() {
+		return following;
+	}
+
+	/** Baritone if installed, else null. Created on first use, once the game is running. Client thread only. */
+	Navigator navigator() {
+		if (!navigatorResolved) {
+			navigatorResolved = true;
+			navigator = Navigator.create();
+			PiAgentClient.LOG.info("pi-agent pathfinding: {}", navigator == null ? "none (straight-line walking only)" : navigator.name());
+		}
+		return navigator;
+	}
+
 	private void start(Minecraft mc, AgentAction action, CompletableFuture<ActionResult> result) {
 		if (action instanceof AgentAction.Cancel) {
-			String cancelled = currentType();
+			String cancelled = current != null ? current.action.type() : following != null ? "follow_player" : null;
 			end(mc, ActionResult.fail(cancelled == null ? "cancel" : cancelled, "cancelled"));
+			stopNavigation();
 			result.complete(ActionResult.ok("cancel", cancelled == null ? "nothing was running" : "cancelled " + cancelled, null));
 			return;
 		}
 		if (current != null) {
 			end(mc, ActionResult.fail(current.action.type(), "superseded by " + action.type()));
 		}
+		stopNavigation();
 		LocalPlayer player = mc.player;
-		if (player == null || mc.level == null || mc.gameMode == null) {
+		ClientLevel level = mc.level;
+		if (player == null || level == null || mc.gameMode == null || mc.getConnection() == null) {
 			result.complete(ActionResult.fail(action.type(), "not in a world"));
 			return;
 		}
-		current = new Running(action, result, player.position());
+		switch (action) {
+			case AgentAction.Chat chat -> {
+				mc.getConnection().sendChat(chat.message());
+				result.complete(ActionResult.ok(chat.type(), "said: " + chat.message(), null));
+			}
+			case AgentAction.FindBlock find -> {
+				Optional<Block> block = resolveBlock(find.block());
+				if (block.isEmpty()) {
+					result.complete(ActionResult.fail(find.type(), "unknown block " + find.block()));
+					return;
+				}
+				JsonArray blocks = Observer.findBlocks(level, player, block.get(), find.radius(), find.count());
+				JsonObject data = new JsonObject();
+				data.add("blocks", blocks);
+				result.complete(ActionResult.ok(find.type(), "found " + blocks.size() + " " + find.block() + " within " + find.radius() + " blocks", data));
+			}
+			case AgentAction.FollowPlayer follow -> {
+				if (Observer.findPlayer(level, follow.username()) == null) {
+					result.complete(ActionResult.fail(follow.type(), follow.username() + " is not visible"));
+					return;
+				}
+				Navigator nav = navigator();
+				if (nav == null) {
+					result.complete(ActionResult.fail(follow.type(), "following needs Baritone, which is not installed"));
+					return;
+				}
+				nav.follow(follow.username(), follow.range());
+				following = follow.username();
+				result.complete(ActionResult.ok(follow.type(), "following " + follow.username() + " until cancelled", null));
+			}
+			case AgentAction.Disconnect disconnect -> {
+				mc.disconnectFromWorld(ClientLevel.DEFAULT_QUIT_MESSAGE);
+				result.complete(ActionResult.ok(disconnect.type(), "left the server", null));
+			}
+			case AgentAction.CollectBlock collect -> {
+				Optional<Block> block = resolveBlock(collect.block());
+				if (block.isEmpty()) {
+					result.complete(ActionResult.fail(collect.type(), "unknown block " + collect.block()));
+					return;
+				}
+				if (navigator() == null) {
+					result.complete(ActionResult.fail(collect.type(), "collecting needs Baritone, which is not installed"));
+					return;
+				}
+				if (block.get().asItem() == Items.AIR) {
+					result.complete(ActionResult.fail(collect.type(), collect.block() + " has no item form to collect"));
+					return;
+				}
+				if (Observer.findBlocks(level, player, block.get(), collect.radius(), 1).isEmpty()) {
+					result.complete(ActionResult.fail(collect.type(), "no " + collect.block() + " within " + collect.radius() + " blocks"));
+					return;
+				}
+				Running run = new Running(action, result, player.position());
+				run.collectItem = BuiltInRegistries.ITEM.getKey(block.get().asItem());
+				run.collectBaseline = Observer.countItem(player, run.collectItem);
+				current = run;
+			}
+			default -> current = new Running(action, result, player.position());
+		}
 	}
 
 	void tick(Minecraft mc) {
 		Running run = current;
-		if (run == null) {
-			return;
-		}
 		LocalPlayer player = mc.player;
 		if (player == null || mc.level == null || mc.gameMode == null) {
-			end(mc, ActionResult.fail(run.action.type(), "left the world"));
+			if (run != null) {
+				end(mc, ActionResult.fail(run.action.type(), "left the world"));
+			}
+			stopNavigation();
+			return;
+		}
+		if (run == null) {
 			return;
 		}
 		if (++run.tick > run.deadlineTick) {
@@ -93,18 +186,91 @@ public final class ActionRunner {
 		switch (run.action) {
 			case AgentAction.MoveTo move -> tickMove(mc, player, run, move);
 			case AgentAction.DigBlock dig -> tickDig(mc, player, run, dig);
-			case AgentAction.Cancel ignored -> end(mc, ActionResult.ok("cancel", "cancelled", null));
+			case AgentAction.GoToPlayer go -> tickGoToPlayer(mc, player, run, go);
+			case AgentAction.CollectBlock collect -> tickCollect(mc, player, run, collect);
+			default -> end(mc, ActionResult.fail(run.action.type(), "no tick handler for " + run.action.type()));
 		}
 	}
 
 	private void tickMove(Minecraft mc, LocalPlayer player, Running run, AgentAction.MoveTo move) {
-		Vec3 target = Vec3.atBottomCenterOf(toBlockPos(move.position()));
-		if (walkToward(mc, player, target, move.range())) {
-			JsonObject data = new JsonObject();
-			data.add("position", vec(player.position()));
-			data.addProperty("distanceMoved", player.position().distanceTo(run.start));
-			end(mc, ActionResult.ok(move.type(), "arrived", data));
+		BlockPos target = toBlockPos(move.position());
+		Navigator nav = navigator();
+		if (nav == null) {
+			if (walkToward(mc, player, Vec3.atBottomCenterOf(target), move.range())) {
+				end(mc, ActionResult.ok(move.type(), "arrived (straight line)", arrival(player, run)));
+			}
+			return;
 		}
+		if (!run.navStarted) {
+			run.navStarted = true;
+			nav.goTo(target, move.range());
+			return;
+		}
+		Navigator.State state = nav.poll();
+		if (state.phase() == Navigator.Phase.DONE) {
+			end(mc, ActionResult.ok(move.type(), "arrived", arrival(player, run)));
+		} else if (state.phase() == Navigator.Phase.FAILED) {
+			end(mc, ActionResult.fail(move.type(), state.message()));
+		}
+	}
+
+	private void tickGoToPlayer(Minecraft mc, LocalPlayer player, Running run, AgentAction.GoToPlayer go) {
+		AbstractClientPlayer target = Observer.findPlayer(mc.level, go.username());
+		if (target == null) {
+			end(mc, ActionResult.fail(go.type(), go.username() + " is not visible"));
+			return;
+		}
+		if (player.position().distanceTo(target.position()) <= go.range() + 0.5) {
+			JsonObject data = arrival(player, run);
+			data.addProperty("distanceToPlayer", player.position().distanceTo(target.position()));
+			end(mc, ActionResult.ok(go.type(), "arrived near " + go.username(), data));
+			return;
+		}
+		Navigator nav = navigator();
+		if (nav == null) {
+			walkToward(mc, player, target.position(), go.range());
+			return;
+		}
+		// re-aim when the player has moved more than two blocks from where the path was planned to
+		if (!run.navStarted || run.goalTarget.distSqr(target.blockPosition()) > 4) {
+			run.navStarted = true;
+			run.goalTarget = target.blockPosition();
+			nav.goTo(target.blockPosition(), go.range());
+			return;
+		}
+		Navigator.State state = nav.poll();
+		if (state.phase() == Navigator.Phase.FAILED) {
+			end(mc, ActionResult.fail(go.type(), state.message()));
+		}
+	}
+
+	private void tickCollect(Minecraft mc, LocalPlayer player, Running run, AgentAction.CollectBlock collect) {
+		Navigator nav = navigator();
+		int collected = Observer.countItem(player, run.collectItem) - run.collectBaseline;
+		if (!run.navStarted) {
+			run.navStarted = true;
+			nav.mine(BuiltInRegistries.BLOCK.getValue(Identifier.parse(collect.block())), run.collectBaseline + collect.count());
+			return;
+		}
+		if (collected >= collect.count()) {
+			end(mc, ActionResult.ok(collect.type(), "collected " + collected + " " + run.collectItem, collected(run, collected)));
+			return;
+		}
+		Navigator.State state = nav.poll();
+		if (state.phase() != Navigator.Phase.RUNNING) {
+			if (collected > 0) {
+				end(mc, ActionResult.ok(collect.type(), "collected " + collected + " of " + collect.count() + " " + run.collectItem + " (no more reachable)", collected(run, collected)));
+			} else {
+				end(mc, ActionResult.fail(collect.type(), "could not collect any " + collect.block() + ": " + state.message()));
+			}
+		}
+	}
+
+	private static JsonObject collected(Running run, int collected) {
+		JsonObject data = new JsonObject();
+		data.addProperty("item", run.collectItem.toString());
+		data.addProperty("collected", collected);
+		return data;
 	}
 
 	private void tickDig(Minecraft mc, LocalPlayer player, Running run, AgentAction.DigBlock dig) {
@@ -116,10 +282,9 @@ public final class ActionRunner {
 				return;
 			}
 			if (++run.airTicks >= CONFIRM_TICKS) {
-				JsonObject data = new JsonObject();
+				JsonObject data = arrival(player, run);
 				data.addProperty("block", run.brokenBlock);
 				data.add("position", dig.position().toJson());
-				data.addProperty("distanceMoved", player.position().distanceTo(run.start));
 				end(mc, ActionResult.ok(dig.type(), "broke " + run.brokenBlock, data));
 			}
 			return;
@@ -131,15 +296,35 @@ public final class ActionRunner {
 		Vec3 center = Vec3.atCenterOf(pos);
 		Vec3 eye = player.getEyePosition();
 		double reach = player.blockInteractionRange() - REACH_MARGIN;
-		double dy = center.y - eye.y;
-		if (Math.abs(dy) > reach) {
-			end(mc, ActionResult.fail(dig.type(), "block is out of vertical reach; walking cannot reach it yet"));
-			return;
-		}
 		if (eye.distanceTo(center) > reach) {
 			stopDigging(mc, run);
+			Navigator nav = navigator();
+			if (nav != null) {
+				if (!run.navStarted) {
+					run.navStarted = true;
+					nav.goToReach(pos);
+					return;
+				}
+				Navigator.State navState = nav.poll();
+				if (navState.phase() == Navigator.Phase.FAILED) {
+					end(mc, ActionResult.fail(dig.type(), "could not reach the block: " + navState.message()));
+				} else if (navState.phase() == Navigator.Phase.DONE) {
+					// arrived but still out of reach (the goal allows standing next to it): get closer on foot
+					walkToward(mc, player, center, Math.sqrt(Math.max(0, reach * reach - Math.pow(center.y - eye.y, 2))));
+				}
+				return;
+			}
+			double dy = center.y - eye.y;
+			if (Math.abs(dy) > reach) {
+				end(mc, ActionResult.fail(dig.type(), "block is out of vertical reach and pathfinding is not installed"));
+				return;
+			}
 			walkToward(mc, player, center, Math.sqrt(reach * reach - dy * dy));
 			return;
+		}
+		if (run.navStarted && navigator() != null) {
+			navigator().cancel();
+			run.navStarted = false;
 		}
 		releaseMovement(mc);
 		player.lookAt(EntityAnchorArgument.Anchor.EYES, center);
@@ -152,6 +337,18 @@ public final class ActionRunner {
 		}
 		// as vanilla's Minecraft.continueAttack does after continueDestroyBlock
 		player.swing(InteractionHand.MAIN_HAND, player.getMainHandItem().getAttackAnimation(), false);
+	}
+
+	private static JsonObject arrival(LocalPlayer player, Running run) {
+		JsonObject data = new JsonObject();
+		data.add("position", vec(player.position()));
+		data.addProperty("distanceMoved", player.position().distanceTo(run.start));
+		return data;
+	}
+
+	static Optional<Block> resolveBlock(String id) {
+		Identifier key = Identifier.tryParse(id);
+		return key == null ? Optional.empty() : BuiltInRegistries.BLOCK.getOptional(key);
 	}
 
 	/** Faces and walks toward {@code target}; true (keys released) once within {@code range} blocks horizontally. */
@@ -190,7 +387,17 @@ public final class ActionRunner {
 		releaseMovement(mc);
 		if (run != null) {
 			stopDigging(mc, run);
+			if (run.navStarted && navigator != null) {
+				navigator.cancel();
+			}
 			run.result.complete(result);
+		}
+	}
+
+	private void stopNavigation() {
+		following = null;
+		if (navigator != null) {
+			navigator.cancel();
 		}
 	}
 

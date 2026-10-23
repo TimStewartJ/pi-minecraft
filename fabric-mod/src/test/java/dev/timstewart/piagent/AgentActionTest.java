@@ -42,6 +42,44 @@ class AgentActionTest {
 	}
 
 	@Test
+	void parsesChatAndRefusesCommandsAndForbiddenCharacters() {
+		AgentAction.Chat chat = assertInstanceOf(AgentAction.Chat.class, AgentAction.parse(json("{\"type\":\"chat\",\"message\":\"  hi there \"}")));
+		assertEquals("hi there", chat.message());
+		assertThrows(IllegalArgumentException.class, () -> AgentAction.parse(json("{\"type\":\"chat\",\"message\":\"/op me\"}")));
+		assertThrows(IllegalArgumentException.class, () -> AgentAction.parse(json("{\"type\":\"chat\",\"message\":\"   \"}")));
+		assertThrows(IllegalArgumentException.class, () -> AgentAction.parse(json("{\"type\":\"chat\",\"message\":\"\\u00a7cred\"}")));
+		assertThrows(IllegalArgumentException.class, () -> AgentAction.parse(json("{\"type\":\"chat\",\"message\":\"" + "x".repeat(257) + "\"}")));
+	}
+
+	@Test
+	void parsesPlayerAndBlockActionsWithDefaults() {
+		AgentAction.GoToPlayer go = assertInstanceOf(AgentAction.GoToPlayer.class, AgentAction.parse(json("{\"type\":\"go_to_player\",\"username\":\"Steve_1\"}")));
+		assertEquals(2.0, go.range());
+		assertInstanceOf(AgentAction.FollowPlayer.class, AgentAction.parse(json("{\"type\":\"follow_player\",\"username\":\"Steve\",\"range\":3}")));
+		assertThrows(IllegalArgumentException.class, () -> AgentAction.parse(json("{\"type\":\"go_to_player\",\"username\":\"not a name\"}")));
+
+		AgentAction.FindBlock find = assertInstanceOf(AgentAction.FindBlock.class, AgentAction.parse(json("{\"type\":\"find_block\",\"block\":\"Oak_Log\"}")));
+		assertEquals("minecraft:oak_log", find.block());
+		assertEquals(32, find.radius());
+		assertEquals(1, find.count());
+		assertThrows(IllegalArgumentException.class, () -> AgentAction.parse(json("{\"type\":\"find_block\",\"block\":\"oak_log\",\"radius\":500}")));
+
+		AgentAction.CollectBlock collect = assertInstanceOf(AgentAction.CollectBlock.class,
+			AgentAction.parse(json("{\"type\":\"collect_block\",\"block\":\"minecraft:oak_log\",\"count\":3}")));
+		assertEquals(3, collect.count());
+		assertEquals(120_000, collect.timeoutMs());
+		assertInstanceOf(AgentAction.Disconnect.class, AgentAction.parse(json("{\"type\":\"disconnect\"}")));
+	}
+
+	@Test
+	void parsesObserveLimitsAndClampsThem() {
+		ObserveRequest request = ObserveRequest.parse(json("{\"radius\":500,\"maxBlocks\":5}"));
+		assertEquals(64, request.radius());
+		assertEquals(5, request.maxBlocks());
+		assertEquals(ObserveRequest.DEFAULT.maxEntities(), request.maxEntities());
+	}
+
+	@Test
 	void rejectsMalformedRequests() {
 		assertThrows(IllegalArgumentException.class, () -> AgentAction.parse(json("{}")));
 		assertThrows(IllegalArgumentException.class, () -> AgentAction.parse(json("{\"type\":\"dig_block\"}")));

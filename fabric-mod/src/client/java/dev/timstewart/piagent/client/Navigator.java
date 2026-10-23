@@ -1,0 +1,57 @@
+package dev.timstewart.piagent.client;
+
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.block.Block;
+
+/** Pathfinding for agent actions. {@link BaritoneNavigator} when Baritone is installed; otherwise none. */
+interface Navigator {
+	enum Phase { RUNNING, DONE, FAILED }
+
+	record State(Phase phase, String message) {
+		static State running() {
+			return new State(Phase.RUNNING, null);
+		}
+
+		static State done(String message) {
+			return new State(Phase.DONE, message);
+		}
+
+		static State failed(String message) {
+			return new State(Phase.FAILED, message);
+		}
+	}
+
+	/** Walk (no breaking or placing) until within {@code range} blocks of {@code target}. */
+	void goTo(BlockPos target, double range);
+
+	/** Walk to a spot from which {@code block} can be reached. */
+	void goToReach(BlockPos block);
+
+	/** Keep following the named player at about {@code range} blocks until cancelled. */
+	void follow(String username, double range);
+
+	/** Mine until the inventory holds {@code totalWanted} items of the block's drop (breaking only what mining needs). */
+	void mine(Block block, int totalWanted);
+
+	/** Progress of the latest goTo, goToReach or mine; follow stays RUNNING. Client thread, once per tick. */
+	State poll();
+
+	/** What the navigator is doing, for status: "idle", "pathing", "following", "mining". */
+	String activity();
+
+	void cancel();
+
+	/** "baritone" or "none". */
+	String name();
+
+	static Navigator create() {
+		if (net.fabricmc.loader.api.FabricLoader.getInstance().isModLoaded("baritone")) {
+			try {
+				return new BaritoneNavigator();
+			} catch (LinkageError | RuntimeException e) {
+				PiAgentClient.LOG.error("Baritone is installed but could not be used; pathfinding is off", e);
+			}
+		}
+		return null;
+	}
+}
