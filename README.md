@@ -178,7 +178,7 @@ If you want the stock Pi CLI and the NPC runner to share the same non-global pro
 
 `npm run test:live -- --keep` leaves the server and client running and the next `--keep` run reuses them (~20 s;
 building scenarios clear the area around the NPC first). `-- --only=chat-in,collect-logs` runs some scenarios and
-`-- --stop` stops a kept stack. Results and logs are in `.headless\live-test\` (`results.txt`, `server.log`,
+`-- --stop` stops a kept stack. The NPC joins as the offline name `PiBot` (`-- --name=X` or `PI_NPC_NAME`), never a real account, so with `--keep` you can join `127.0.0.1:25594` from your own 26.3 client (vanilla is fine) and chat with it. Offline names only work on offline-mode servers: a real server such as the live server needs a real account for the NPC. Results and logs are in `.headless\live-test\` (`results.txt`, `server.log`,
 `client.log`). The live test uses ports 25594 (server) and 25595 (RCON), offline mode on 127.0.0.1 only, and refuses
 to start while another pi-agent client is answering on port 3335. Gradle needs JDK 25: `tools/gradle.mjs` finds it
 (`PI_JAVA_HOME`, `~/.jdks/jdk-25.0.3+9`, then `JAVA_HOME`).

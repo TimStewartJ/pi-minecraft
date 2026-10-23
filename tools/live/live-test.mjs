@@ -7,8 +7,10 @@
 //   npm run test:live -- --keep          leave server and client running; the next run reuses them (much faster)
 //   npm run test:live -- --stop          stop a kept server and client
 //   npm run test:live -- --only=chat-in,collect-logs
+//   npm run test:live -- --name=PiBot    the NPC's offline name (default PiBot, or PI_NPC_NAME)
 //
-// Never touches %APPDATA%\.minecraft or a real server: offline mode on 127.0.0.1 only.
+// Never touches %APPDATA%\.minecraft or a real server: offline mode on 127.0.0.1 only. With --keep you can join the
+// test server (127.0.0.1:25594) from your own 26.3 client and chat with the NPC.
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -32,6 +34,9 @@ const RCON_PORT = 25595;
 const args = new Set(process.argv.slice(2).filter((arg) => !arg.startsWith("--only=")));
 const only = new Set((process.argv.find((arg) => arg.startsWith("--only="))?.slice(7) ?? "").split(",").filter(Boolean));
 const keep = args.has("--keep");
+// offline name of the NPC: never the name of a real account, so you can join the test server yourself
+const NPC_NAME = process.argv.find((arg) => arg.startsWith("--name="))?.slice(7) || process.env.PI_NPC_NAME || "PiBot";
+if (!/^[A-Za-z0-9_]{3,16}$/.test(NPC_NAME)) throw new Error(`invalid offline name: ${NPC_NAME}`);
 const started = Date.now();
 
 function log(message) {
@@ -180,7 +185,7 @@ async function agentUp(configFile) {
 /** Starts (or, after --keep, reuses) the server and the client. Returns the RCON connection and the state. */
 async function startStack(configFile) {
   const previous = existsSync(stateFile) ? JSON.parse(readFileSync(stateFile, "utf8")) : undefined;
-  if (previous && isAlive(previous.serverPid) && isAlive(previous.clientPid)) {
+  if (previous && previous.npcName === NPC_NAME && isAlive(previous.serverPid) && isAlive(previous.clientPid)) {
     try {
       const rcon = await Rcon.connect({ port: RCON_PORT, password: previous.rconPassword });
       const status = await agentUp(configFile);
@@ -197,7 +202,7 @@ async function startStack(configFile) {
   const running = await agentUp(configFile);
   if (running) throw new Error("another pi-agent client already answers on its port (an NPC on a real server?); stop it before a live test");
 
-  const state = { rconPassword: randomBytes(12).toString("hex") };
+  const state = { rconPassword: randomBytes(12).toString("hex"), npcName: NPC_NAME };
   writeServerFiles(state.rconPassword);
   rmSync(path.join(serverDir, "world"), { recursive: true, force: true });
   log("starting the test server (fresh flat world)");
@@ -215,11 +220,14 @@ async function startStack(configFile) {
     return await Rcon.connect({ port: RCON_PORT, password: state.rconPassword, timeoutMs: 1_000 });
   }, 500);
 
-  log("starting the headless client");
+  log(`starting the headless client as ${NPC_NAME} (offline)`);
   const clientOut = openSync(path.join(work, "client.log"), "w");
   const client = spawn(
     java,
-    hmcArgs("launch", "fabric", MC_VERSION, "--headless", "--offline", "-eula", "--server", `127.0.0.1:${SERVER_PORT}`, "--jvm", "-Xmx3G -XX:StackShadowPages=32"),
+    hmcArgs(
+      "launch", "fabric", MC_VERSION, "--headless", "--offline", "-eula", "--server", `127.0.0.1:${SERVER_PORT}`,
+      "--game", `--username ${NPC_NAME}`, "--jvm", "-Xmx3G -XX:StackShadowPages=32",
+    ),
     { env: hmcEnv(), stdio: ["ignore", clientOut, clientOut], detached: true, windowsHide: true },
   );
   client.unref();
