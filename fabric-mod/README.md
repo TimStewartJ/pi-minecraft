@@ -68,6 +68,14 @@ the last 500 events with increasing `seq` numbers and sets `dropped` when a call
 last server after a kick or lost connection: after 5 s, doubling up to 60 s; never after the agent's own `disconnect`).
 Both default to `true`; `-Dpiagent.autoReconnect=false` overrides the file.
 
+## Game speed
+
+A vanilla client follows a server's `/tick rate` only when it is slower than 20 per second. The mod's one mixin
+(`MinecraftTickRateMixin`) makes the agent's client follow faster rates too, so a test server can run the whole game
+faster than real time (the in-game suite runs at 100 by default: `gradlew runClientGametest -PtickRate=20` for normal
+speed). Normal servers run at 20, where it changes nothing. Action timeouts (`timeoutMs`), the retreat duration and
+reconnect pauses are real time; waits for the game to react (a block staying broken, a container syncing) are game ticks.
+
 ## Build and test
 
 Needs JDK 25 for Gradle (`JAVA_HOME=%USERPROFILE%\.jdks\jdk-25.0.3+9` on this PC; `node ../tools/gradle.mjs <task>`

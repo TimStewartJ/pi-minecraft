@@ -46,6 +46,10 @@ const THREAT_SCAN_INTERVAL_MS = 1_000;
 const THREAT_RADIUS = 16;
 /** Melee reach for the watchdog's defence; the mod does not chase. */
 const DEFEND_REACH = 3.4;
+/** How long give_player_item watches its thrown items for someone to pick them up (2 s of game time, then some). */
+const GIVE_CONFIRM_MS = 6_000;
+const GIVE_SPAWN_GRACE_MS = 1_000;
+const GIVE_POLL_MS = 200;
 
 export interface FabricBackendOptions {
   /** Base URL of the pi-agent API. Defaults to the port in `configFile`, else http://127.0.0.1:3335. */
@@ -250,7 +254,7 @@ export class FabricBackend implements MinecraftBackend {
       const { inventory } = await this.observe({ maxBlocks: 0, maxEntities: 0, maxPlayers: 0 });
       if (action.type === "inventory") return { ok: true, action: action.type, data: inventory as unknown as JsonValue };
       const wanted = action.item.trim().toLowerCase();
-      const id = wanted.includes(":") ? wanted.replace(/ /g, "_") : `minecraft:${wanted.replace(/ /g, "_")}`;
+      const id = itemIdOf(wanted);
       const matching = inventory.filter((item) => item.name === id || item.displayName?.toLowerCase() === wanted);
       const count = matching.reduce((total, item) => total + item.count, 0);
       return { ok: true, action: action.type, data: { item: matching[0]?.name ?? id, count } };
@@ -259,24 +263,78 @@ export class FabricBackend implements MinecraftBackend {
     }
   }
 
-  /** Walk to the player, face them and throw the items toward them. */
+  /**
+   * Walk to the player, face them, throw the items toward them and watch the thrown items until someone picks them up:
+   * a throw that falls short lies on the ground or is picked back up by the bot itself, and Pi has to know.
+   */
   private async givePlayerItem(action: Extract<MinecraftAction, { type: "give_player_item" }>, signal?: AbortSignal): Promise<ActionResult> {
-    const fail = (message: string): ActionResult => ({ ok: false, action: action.type, message });
+    const fail = (message: string, data?: JsonValue): ActionResult => ({ ok: false, action: action.type, message, ...(data === undefined ? {} : { data }) });
     const timeoutMs = actionTimeout(action);
     const went = await this.act({ type: "go_to_player", username: action.username, range: action.range ?? 2, timeoutMs }, signal);
     if (!went.ok) return fail(`could not get to ${action.username}: ${went.message ?? "unknown error"}`);
-    const looked = await this.sendAction({ type: "look_at", username: action.username }, "look_at", 5_000, signal);
+    // aim at their feet: a level throw carries about 3 blocks and sails past a player standing 1-2 blocks away
+    const feet = await this.playerFeet(action.username).catch(() => undefined);
+    const aim: Record<string, JsonValue> = feet ? { type: "look_at", position: feet } : { type: "look_at", username: action.username };
+    const looked = await this.sendAction(aim, "look_at", 5_000, signal);
     if (!looked.ok) return fail(`could not face ${action.username}: ${looked.message ?? "unknown error"}`);
+    const itemId = itemIdOf(action.item);
+    const before = await this.groundItems(itemId).catch(() => undefined);
     const dropped = await this.sendAction(withOptional({ type: "drop_item", item: action.item, timeoutMs }, "count", action.count), "drop_item", timeoutMs, signal);
     if (this.running) await this.refreshStatus();
     if (!dropped.ok) return fail(dropped.message ?? "could not drop the items");
     const total = isRecord(dropped.data) && typeof dropped.data.dropped === "number" ? dropped.data.dropped : undefined;
+    const thrownId = isRecord(dropped.data) && typeof dropped.data.item === "string" ? dropped.data.item : itemId;
+    const data = { username: action.username, dropped: dropped.data ?? null };
+    const what = `${total ?? "the"} ${action.item}`;
+    if (!before || total === undefined) return { ok: true, action: action.type, message: `threw ${what} to ${action.username}`, data };
+
+    const landed = await this.watchThrow(thrownId, before, signal).catch(() => undefined);
+    if (!landed) return { ok: true, action: action.type, message: `threw ${what} to ${action.username}`, data };
+    if (landed.onGround.length > 0) {
+      const spot = landed.onGround[0]?.position;
+      const where = spot ? ` at ${Math.round(spot.x)} ${Math.round(spot.y)} ${Math.round(spot.z)}` : "";
+      return fail(`threw ${what} toward ${action.username}, but nobody picked them up: they are on the ground${where}`, data);
+    }
+    const kept = landed.held - (before.held - total);
+    if (kept > 0) {
+      return fail(`threw ${what} toward ${action.username}, but they fell short and I picked ${kept} back up; get closer and try again`, data);
+    }
+    return { ok: true, action: action.type, message: `gave ${what} to ${action.username} (picked up)`, data };
+  }
+
+  /** Where a visible player stands (the bottom of their hitbox), or undefined. */
+  private async playerFeet(username: string): Promise<{ x: number; y: number; z: number } | undefined> {
+    const { players } = await this.observe({ radius: 16, maxBlocks: 0, maxEntities: 0, maxPlayers: 32 });
+    const position = players.find((player) => player.username.toLowerCase() === username.toLowerCase())?.position;
+    return position ? { x: position.x, y: position.y, z: position.z } : undefined;
+  }
+
+  /** Dropped item entities of one item near the bot, and how many of that item the bot holds. */
+  private async groundItems(itemId: string): Promise<{ entities: SerializedEntity[]; held: number }> {
+    const { entities, inventory } = await this.observe({ radius: 16, maxBlocks: 0, maxEntities: 64, maxPlayers: 0 });
     return {
-      ok: true,
-      action: action.type,
-      message: `threw ${total ?? "the"} ${action.item} to ${action.username}`,
-      data: { username: action.username, dropped: dropped.data ?? null },
+      entities: entities.filter((entity) => entity.type === "item" && entity.item?.name === itemId),
+      held: inventory.filter((item) => item.name === itemId).reduce((sum, item) => sum + item.count, 0),
     };
+  }
+
+  /**
+   * Waits until the items thrown since `before` are gone (someone picked them up) or {@link GIVE_CONFIRM_MS} passes.
+   * Thrown items can't be picked up for 2 s of game time, so a short throw lies there for at least that long.
+   */
+  private async watchThrow(itemId: string, before: { entities: SerializedEntity[] }, signal?: AbortSignal): Promise<{ onGround: SerializedEntity[]; held: number }> {
+    const old = new Set(before.entities.map((entity) => entity.id));
+    const started = Date.now();
+    let seen = false;
+    for (;;) {
+      const now = await this.groundItems(itemId);
+      const thrown = now.entities.filter((entity) => !old.has(entity.id));
+      seen ||= thrown.length > 0;
+      // the item entities may reach the client a moment after the drop: an empty first look is not a pickup yet
+      const settled = seen || Date.now() - started >= GIVE_SPAWN_GRACE_MS;
+      if ((thrown.length === 0 && settled) || Date.now() - started >= GIVE_CONFIRM_MS || signal?.aborted) return { onGround: thrown, held: now.held };
+      await sleep(GIVE_POLL_MS, signal).catch(() => undefined);
+    }
   }
 
   events(): AsyncIterable<MinecraftEvent> {
@@ -622,6 +680,12 @@ function toModAction(action: MinecraftAction): Record<string, JsonValue> {
 }
 
 /** Search limits (radius, how many results) are capped to what the mod allows; a larger ask still gets an answer. */
+/** oak log, oak_log and minecraft:oak_log all mean minecraft:oak_log. */
+function itemIdOf(name: string): string {
+  const id = name.trim().toLowerCase().replace(/ /g, "_");
+  return id.includes(":") ? id : `minecraft:${id}`;
+}
+
 function clamp(value: number | undefined, min: number, max: number): number | undefined {
   return value === undefined || !Number.isFinite(value) ? undefined : Math.min(max, Math.max(min, Math.round(value)));
 }

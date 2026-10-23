@@ -27,6 +27,8 @@ export interface SerializedEntity {
   distance?: number | undefined;
   username?: string | undefined;
   health?: number | undefined;
+  /** What a dropped item entity holds. */
+  item?: SerializedItem | undefined;
 }
 
 export interface SerializedPlayer {

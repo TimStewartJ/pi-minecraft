@@ -121,6 +121,13 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 			TestDedicatedServerConnection ignored = server.connect()) {
 			ctx.waitFor(mc -> mc.player != null && mc.level != null && mc.player.onGround(), 1200);
 			Scenarios s = new Scenarios(ctx, server, new Api(ctx, agent.port(), token), token, serverChat);
+			// the whole game faster than real time (the client follows the server's rate through the mod's mixin)
+			int tickRate = Integer.getInteger("piagent.gametest.tickRate", 20);
+			if (tickRate != 20) {
+				s.command("tick rate %d", tickRate);
+				ctx.waitFor(mc -> Math.abs(mc.level.tickRateManager().tickrate() - tickRate) < 0.01f, 100);
+				LOG.info("running at tick rate {}", tickRate);
+			}
 			List<Scenario> selected = scenarios().stream().filter(sc -> only.isEmpty() || only.contains(sc.name())).toList();
 			for (int index = 0; index < selected.size(); index++) {
 				Scenario scenario = selected.get(index);

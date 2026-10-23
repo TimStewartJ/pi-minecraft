@@ -79,6 +79,8 @@ loom {
 			if (project.hasProperty('only')) {
 				vmArg '-Dpiagent.gametest.only=' + project.property('only')
 			}
+			// game ticks per second: 100 (5x real time) by default; -PtickRate=20 runs at normal speed
+			vmArg '-Dpiagent.gametest.tickRate=' + (project.findProperty('tickRate') ?: '100')
 		}
 	}
 }

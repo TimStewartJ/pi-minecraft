@@ -3,6 +3,7 @@
 // 26.3 servers managed by HeadlessMC, and process helpers. Everything stays inside .headless; nothing touches
 // %APPDATA%\.minecraft or HeadlessMC's per-user folders.
 import { spawn, spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import path from "node:path";
@@ -124,19 +125,40 @@ export async function prepareClient(log) {
     log("installing Fabric API into the headless client");
     hmc("mod", "add", "mod", "fabric-api", "fabric", MC_VERSION);
   }
+  try {
+    installMods(modsDir);
+  } catch (error) {
+    // Windows locks the jars of a running client (npc:local): it keeps its mods until it restarts
+    if (!["EBUSY", "EPERM"].includes(error.code)) throw error;
+    log("the main client is running and keeps its current mod jars until it restarts");
+  }
+}
+
+/** The mod jars every NPC client needs: the freshly built pi-agent mod, Baritone and Fabric API. */
+function modJars() {
   const libs = path.join(root, "fabric-mod", "build", "libs");
   const modJar = readdirSync(libs)
     .filter((name) => name.startsWith("pi-agent-fabric-") && name.endsWith(".jar") && !name.includes("sources"))
     .map((name) => path.join(libs, name))
     .sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)[0];
   if (!modJar) throw new Error("no pi-agent jar in fabric-mod/build/libs");
-  for (const name of readdirSync(modsDir)) {
-    if (name.startsWith("pi-agent-fabric-") && name !== path.basename(modJar)) rmSync(path.join(modsDir, name));
-  }
-  copyFileSync(modJar, path.join(modsDir, path.basename(modJar)));
   const deps = path.join(root, "fabric-mod", "build", "deps");
-  for (const name of readdirSync(deps).filter((name) => name.startsWith("baritone-api-fabric-"))) {
-    copyFileSync(path.join(deps, name), path.join(modsDir, name));
+  const baritone = readdirSync(deps).filter((name) => name.startsWith("baritone-api-fabric-")).map((name) => path.join(deps, name));
+  const fabricApi = readdirSync(modsDir).filter((name) => name.startsWith("fabric-api-")).map((name) => path.join(modsDir, name));
+  return [modJar, ...baritone, ...fabricApi];
+}
+
+/** Puts exactly {@link modJars} into a mods folder (other pi-agent versions are removed). */
+function installMods(dir) {
+  mkdirSync(dir, { recursive: true });
+  const jars = modJars();
+  const names = new Set(jars.map((jar) => path.basename(jar)));
+  for (const name of readdirSync(dir)) {
+    if (name.endsWith(".jar") && name.startsWith("pi-agent-fabric-") && !names.has(name)) rmSync(path.join(dir, name));
+  }
+  for (const jar of jars) {
+    const target = path.join(dir, path.basename(jar));
+    if (path.resolve(jar) !== path.resolve(target)) copyFileSync(jar, target);
   }
 }
 
@@ -180,13 +202,13 @@ export function prepareExtraClient(name, port) {
     if (!existsSync(link)) symlinkSync(path.join(mcDir, shared), link, "junction");
   }
   for (const file of readdirSync(path.join(game, "mods"))) rmSync(path.join(game, "mods", file));
-  for (const file of readdirSync(modsDir).filter((jar) => jar.endsWith(".jar"))) {
-    copyFileSync(path.join(modsDir, file), path.join(game, "mods", file));
-  }
-  const token = JSON.parse(readFileSync(agentConfigFile, "utf8")).token;
+  installMods(path.join(game, "mods"));
+
+  // the same token as the main client when it has one (any 16+ characters work)
+  const token = existsSync(agentConfigFile) ? JSON.parse(readFileSync(agentConfigFile, "utf8")).token : randomBytes(32).toString("hex");
   const configFile = path.join(game, "config", "pi-agent.json");
   writeFileSync(configFile, JSON.stringify({ port, token, autoRespawn: true, autoReconnect: true }, null, 2));
-  copyFileSync(path.join(gameDir, "options.txt"), path.join(game, "options.txt"));
+  if (existsSync(path.join(gameDir, "options.txt"))) copyFileSync(path.join(gameDir, "options.txt"), path.join(game, "options.txt"));
   return { mcRoot, gameDir: game, configFile };
 }
 

@@ -17,7 +17,8 @@ final class RetreatTask implements Task {
 	private final ActionRunner runner;
 	private final AgentAction.Retreat action;
 	private final Vec3 from;
-	private final int lastTick;
+	/** Ends (successfully) a little before the action's timeout, in real time. */
+	private final long endNanos;
 	private Vec3 start;
 	private boolean useNav;
 	private int ticks;
@@ -26,7 +27,7 @@ final class RetreatTask implements Task {
 		this.runner = runner;
 		this.action = action;
 		this.from = new Vec3(action.from().x(), action.from().y(), action.from().z());
-		this.lastTick = (int)Math.max(1, action.timeoutMs() / 50 - 1);
+		this.endNanos = System.nanoTime() + Math.max(50, action.timeoutMs() - 100) * 1_000_000L;
 	}
 
 	@Override
@@ -41,7 +42,7 @@ final class RetreatTask implements Task {
 		}
 		mc.options.keySprint.setDown(true);
 		double distance = horizontal(player.position(), from);
-		if (distance >= action.distance() || ticks >= lastTick) {
+		if (distance >= action.distance() || System.nanoTime() - endNanos > 0) {
 			return done(player, distance);
 		}
 		if (useNav) {

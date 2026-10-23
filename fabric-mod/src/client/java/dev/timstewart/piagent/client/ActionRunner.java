@@ -46,7 +46,8 @@ public final class ActionRunner {
 	private static final class Running {
 		final AgentAction action;
 		final CompletableFuture<ActionResult> result;
-		final int deadlineTick;
+		/** System.nanoTime() after which the action times out: timeouts are real time, whatever the tick rate. */
+		final long deadlineNanos;
 		final Vec3 start;
 		Task task;
 		int tick;
@@ -64,7 +65,7 @@ public final class ActionRunner {
 		Running(AgentAction action, CompletableFuture<ActionResult> result, Vec3 start) {
 			this.action = action;
 			this.result = result;
-			this.deadlineTick = (int)Math.max(1, action.timeoutMs() / 50);
+			this.deadlineNanos = System.nanoTime() + Math.max(1, action.timeoutMs()) * 1_000_000L;
 			this.start = start;
 		}
 	}
@@ -275,7 +276,8 @@ public final class ActionRunner {
 		if (run == null) {
 			return;
 		}
-		if (++run.tick > run.deadlineTick) {
+		run.tick++;
+		if (System.nanoTime() - run.deadlineNanos > 0) {
 			if (run.action instanceof AgentAction.CollectBlock collect) {
 				int collected = Observer.countItem(player, run.collectItem) - run.collectBaseline;
 				end(mc, ActionResult.fail(collect.type(), "timed out after " + collect.timeoutMs() + " ms with " + collected + " of "

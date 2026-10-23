@@ -165,8 +165,8 @@ If you want the stock Pi CLI and the NPC runner to share the same non-global pro
 | Command | What it runs | Time |
 | --- | --- | --- |
 | `npm run test:fast` | typecheck, vitest (backends, tools, config, against fake servers) and the mod's JUnit tests | ~5 s |
-| `npm run test:game` | the mod's Fabric client GameTest: a real 26.3 client and server in one Gradle run, 18 scenarios with a fake second player (chat, observe, Baritone paths, digging, collecting, following, equipping, placing, 2x2 and table crafting, chests, dropping, looking, eating, attacking, retreating, levers, respawning, disconnecting), each checked on the server; the window never takes focus | ~90 s |
-| `npm run test:live` | the whole NPC stack: builds and installs the mod and Baritone into the headless client, starts a fresh local vanilla 26.3 server, launches the headless client, then drives Pi's own tools and the survival reflexes through the Fabric backend (13 scenarios, including crafting a pickaxe at a placed table, a chest, hunting, eating, retreating, and rejoining after a kick) and checks results over RCON | ~75 s |
+| `npm run test:game` | the mod's Fabric client GameTest at 5x game speed (`-PtickRate=`; 20 is normal): a real 26.3 client and server in one Gradle run, 18 scenarios with a fake second player (chat, observe, Baritone paths, digging, collecting, following, equipping, placing, 2x2 and table crafting, chests, dropping, looking, eating, attacking, retreating, levers, respawning, disconnecting), each checked on the server; the window never takes focus | ~40 s |
+| `npm run test:live` | the whole NPC stack: builds and installs the mod and Baritone into the headless client, starts a fresh local vanilla 26.3 server, launches the headless client, then drives Pi's own tools and the survival reflexes through the Fabric backend at 5x game speed (`-- --tick-rate=`) (13 scenarios, including crafting a pickaxe at a placed table, a chest, hunting, eating, retreating, and rejoining after a kick) and checks results over RCON | ~75 s |
 | `npm run test:all` | all three | ~3 min |
 
 `npm run test:live -- --keep` leaves the server and client running and the next `--keep` run reuses them (~45 s;
@@ -189,7 +189,8 @@ npm run bench                                  # every scenario once (~8 min)
 npm run bench -- --scenario=dock --runs=5      # the acceptance smoke test, 5 times
 npm run bench -- --model=claude-sonnet-5       # another model from the Pi profile (or provider/model)
 npm run bench -- --list                        # scenarios and their time limits
-npm run bench -- --keep                        # leave the stack up; the next run reuses it (--stop stops it)
+npm run bench -- --runs=3 --parallel=3         # 3 stacks at once: every scenario 3 times in about one pass
+npm run bench -- --keep                        # leave the stacks up; the next run reuses them (--stop stops them)
 ```
 
 | Scenario | The request | Passes when |
@@ -209,7 +210,12 @@ longest pause between calls, survival interventions, what the NPC said in chat, 
 `.headless\bench\<timestamp>\summary.md` (and `summary.json`, plus `result.json`, `pi.log` and the Pi session per
 run); `.headless\bench\history.jsonl` keeps one line per run across sessions. A scenario is one file in
 `tools/bench/scenarios/` (`setup`, `start`, optional `tick`, `check`; helpers in `tools/bench/world.mjs`).
-The bench uses ports 25596-25597 (server, RCON), 3336 (the player's mod API) and 3338 (Pi's control API) and cannot run
-alongside `npc:local` or a kept live test (they share the NPC client). It makes real model requests: run it on purpose
+`--parallel=N` runs N stacks at once (a server, the NPC and Steve each, about 6 GB of RAM per stack), taking runs from
+one queue: `--runs=3 --parallel=3` takes about as long as one run of everything. The model provider's rate limits are
+the practical ceiling. `--tick-rate=40` speeds up the world, but the default stays at normal speed (20): the model's
+thinking, most of a run, does not speed up, and a faster world makes mobs relatively quicker than the watchdog and Pi.
+Stack i uses its own client folders (`.headless\bench-npc-i`, `.headless\bench-player-i`) and ports (server
+25600+10i, RCON +1, mod APIs 3340+2i and 3341+2i, Pi control 3370+i), so the bench runs alongside `npc:local` and the
+live test. It makes real model requests: run it on purpose
 (before and after prompt, tool or model changes), not per commit.
 `npm run hooks:install` enables a pre-commit hook that runs `test:fast` (skip once with `git commit --no-verify`).

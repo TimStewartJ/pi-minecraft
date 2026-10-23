@@ -13,20 +13,23 @@ import net.minecraft.client.multiplayer.resolver.ServerAddress;
  * turns rejoining off until the next {@link #connect}. Client thread only.
  */
 final class ConnectionKeeper {
+	/** Game ticks between death and pressing Respawn. */
 	private static final int RESPAWN_DELAY_TICKS = 20;
-	private static final int FIRST_RETRY_TICKS = 100;
-	private static final int MAX_RETRY_TICKS = 1_200;
+	/** Rejoin pauses and the "stable" time are real time: off the server there is no game tick rate to follow. */
+	private static final long FIRST_RETRY_MS = 5_000;
+	private static final long MAX_RETRY_MS = 60_000;
 	/** Connected this long, the next disconnect starts again from the shortest pause. */
-	private static final int STABLE_TICKS = 1_200;
+	private static final long STABLE_MS = 60_000;
 
 	private final boolean autoRespawn;
 	private final boolean autoReconnect;
 	private String lastServer;
 	private boolean wantConnected;
 	private int deathTicks;
-	private int offlineTicks;
-	private int retryTicks = FIRST_RETRY_TICKS;
-	private int connectedTicks;
+	/** When the client was last seen off the server, or 0 while connected. */
+	private long offlineSince;
+	private long retryMs = FIRST_RETRY_MS;
+	private long connectedSince;
 
 	ConnectionKeeper(boolean autoRespawn, boolean autoReconnect) {
 		this.autoRespawn = autoRespawn;
@@ -34,28 +37,33 @@ final class ConnectionKeeper {
 	}
 
 	void tick(Minecraft mc) {
+		long now = System.currentTimeMillis();
 		if (mc.level != null && mc.player != null) {
-			offlineTicks = 0;
+			offlineSince = 0;
 			if (mc.getCurrentServer() != null && !mc.isLocalServer()) {
 				lastServer = mc.getCurrentServer().ip;
 				wantConnected = true;
 			}
-			if (++connectedTicks >= STABLE_TICKS) {
-				retryTicks = FIRST_RETRY_TICKS;
+			if (connectedSince == 0) {
+				connectedSince = now;
+			} else if (now - connectedSince >= STABLE_MS) {
+				retryMs = FIRST_RETRY_MS;
 			}
 			tickRespawn(mc);
 			return;
 		}
-		connectedTicks = 0;
+		connectedSince = 0;
 		deathTicks = 0;
 		if (!autoReconnect || !wantConnected || lastServer == null || mc.gui.screen() instanceof ConnectScreen) {
-			offlineTicks = 0;
+			offlineSince = 0;
 			return;
 		}
-		if (++offlineTicks >= retryTicks) {
-			offlineTicks = 0;
-			PiAgentClient.LOG.info("pi-agent: rejoining {} (next pause {} s if this fails)", lastServer, Math.min(retryTicks * 2, MAX_RETRY_TICKS) / 20);
-			retryTicks = Math.min(retryTicks * 2, MAX_RETRY_TICKS);
+		if (offlineSince == 0) {
+			offlineSince = now;
+		} else if (now - offlineSince >= retryMs) {
+			offlineSince = 0;
+			PiAgentClient.LOG.info("pi-agent: rejoining {} (next pause {} s if this fails)", lastServer, Math.min(retryMs * 2, MAX_RETRY_MS) / 1000);
+			retryMs = Math.min(retryMs * 2, MAX_RETRY_MS);
 			join(mc, lastServer);
 		}
 	}
@@ -80,8 +88,8 @@ final class ConnectionKeeper {
 	void connect(Minecraft mc, String server) {
 		lastServer = server;
 		wantConnected = true;
-		retryTicks = FIRST_RETRY_TICKS;
-		offlineTicks = 0;
+		retryMs = FIRST_RETRY_MS;
+		offlineSince = 0;
 		join(mc, server);
 	}
 

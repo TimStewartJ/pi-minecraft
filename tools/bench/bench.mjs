@@ -10,6 +10,8 @@
 //   npm run bench -- --scenario=dock --runs=5      the acceptance smoke test, 5 times
 //   npm run bench -- --model=claude-sonnet-5       another model from the Pi profile (provider/model also works)
 //   npm run bench -- --name=Alex                   the NPC's offline name (default Alex, or PI_NPC_NAME)
+//   npm run bench -- --runs=3 --parallel=3         3 stacks (server + NPC + player each) running at once, ~3x faster
+//   npm run bench -- --tick-rate=40                a faster world (default 20: the model's thinking does not speed up)
 //   npm run bench -- --list                        list the scenarios
 //   npm run bench -- --keep                        leave server and clients running; the next --keep run reuses them
 //   npm run bench -- --stop                        stop a kept stack
@@ -25,7 +27,6 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { Rcon } from "../live/rcon.mjs";
 import {
   agentAct,
-  agentConfigFile,
   agentStatus,
   createLog,
   DEFAULT_NPC_NAME,
@@ -76,122 +77,169 @@ async function loadScenarios() {
   return scenarios.sort((a, b) => rank(a.name) - rank(b.name) || a.name.localeCompare(b.name));
 }
 
-// ---- the stack: server, NPC client, scripted player client ---------------------------------------------------
+// ---- the stacks: one server, NPC client and scripted player client each -------------------------------------
 
-function stopStack(state, rcon) {
-  killTree(state?.playerPid);
-  killTree(state?.npcPid);
-  if (rcon) rcon.command("stop").catch(() => {});
-  else killTree(state?.serverPid);
-  rmSync(stateFile, { force: true });
+/**
+ * Stack `i` has its own ports, server and client game directories, so stacks run side by side (`--parallel=N`) and the
+ * bench never touches the main client that npc:local and the live test use.
+ */
+function stackPorts(i) {
+  return { server: 25600 + 10 * i, rcon: 25601 + 10 * i, npcApi: 3340 + 2 * i, playerApi: 3341 + 2 * i, control: 3370 + i };
 }
 
-async function startStack() {
-  const previous = existsSync(stateFile) ? JSON.parse(readFileSync(stateFile, "utf8")) : undefined;
-  const player = prepareExtraClientPaths();
-  if (previous && isAlive(previous.serverPid) && isAlive(previous.npcPid) && isAlive(previous.playerPid)) {
-    try {
-      const rcon = await Rcon.connect({ port: RCON_PORT, password: previous.rconPassword });
-      if ((await agentStatus())?.spawned && (await agentStatus(player.configFile))?.spawned) {
-        log("reusing the running bench server and clients (--keep)");
-        return { rcon, state: previous, player };
-      }
-      rcon.close();
-    } catch {
-      // start fresh
-    }
-  }
-  if (previous) stopStack(previous);
-  if (await agentStatus()) throw new Error("another pi-agent client is running (npc:local or a kept live test?); stop it first");
-  for (const port of [SERVER_PORT, RCON_PORT, PLAYER_API_PORT, CONTROL_PORT]) {
-    if (await portInUse(port)) throw new Error(`port ${port} is in use; stop whatever uses it first`);
-  }
-
-  await prepareClient(log);
-  const prepared = prepareExtraClient("bench-player", PLAYER_API_PORT);
-  const state = { rconPassword: randomBytes(12).toString("hex") };
-  const serverDir = installServer("bench", log);
-  rmSync(path.join(serverDir, "world"), { recursive: true, force: true });
-  writeServerProperties(serverDir, {
-    "online-mode": false,
-    "server-ip": "127.0.0.1",
-    "server-port": SERVER_PORT,
-    gamemode: "survival",
-    difficulty: "easy",
-    "level-type": "minecraft:flat",
-    "generate-structures": false,
-    "spawn-protection": 0,
-    "white-list": false,
-    "enforce-whitelist": false,
-    "enforce-secure-profile": false,
-    "view-distance": 6,
-    "simulation-distance": 6,
-    "max-players": 4,
-    "enable-rcon": true,
-    "rcon.port": RCON_PORT,
-    "rcon.password": state.rconPassword,
-    "broadcast-rcon-to-ops": false,
-    motd: "pi-minecraft bench",
-  });
-  log("starting the bench server (fresh superflat world)");
-  const server = startServer(serverDir, path.join(benchDir, "server.log"));
-  state.serverPid = server.pid;
-  writeFileSync(stateFile, JSON.stringify(state));
-  const rcon = await waitFor("the bench server", 180_000, async () => {
-    if (!isAlive(server.pid)) throw new Error(`the server exited; see ${path.join(benchDir, "server.log")}`);
-    return await Rcon.connect({ port: RCON_PORT, password: state.rconPassword, timeoutMs: 1_000 });
-  }, 1_000);
-  // a still, quiet world: no day/night or weather changes, no natural mobs, no advancement chat waking Pi
-  for (const rule of ["advance_time false", "advance_weather false", "spawn_mobs false", "spawn_patrols false", "spawn_phantoms false",
-    "spawn_wandering_traders false", "show_advancement_messages false"]) {
-    await rcon.command(`gamerule ${rule}`);
-  }
-
-  log(`starting the NPC client (${NPC})`);
-  const npc = startClient({ address: `127.0.0.1:${SERVER_PORT}`, name: NPC, logFile: path.join(benchDir, "npc-client.log") });
-  state.npcPid = npc.pid;
-  writeFileSync(stateFile, JSON.stringify(state));
-  await waitFor(`${NPC} to join`, 300_000, async () => {
-    if (!isAlive(npc.pid)) throw new Error("the NPC client exited; see npc-client.log");
-    return (await agentStatus())?.spawned;
-  }, 1_000);
-
-  log(`starting the scripted player client (${PLAYER})`);
-  const playerClient = startClient({
-    address: `127.0.0.1:${SERVER_PORT}`,
-    name: PLAYER,
-    logFile: path.join(benchDir, "player-client.log"),
-    mcRoot: prepared.mcRoot,
-  });
-  state.playerPid = playerClient.pid;
-  writeFileSync(stateFile, JSON.stringify(state));
-  await waitFor(`${PLAYER} to join`, 300_000, async () => {
-    if (!isAlive(playerClient.pid)) throw new Error("the player client exited; see player-client.log");
-    return (await agentStatus(prepared.configFile))?.spawned;
-  }, 1_000);
-  return { rcon, state, player: prepared };
+function stackDir(i) {
+  return path.join(benchDir, `stack-${i}`);
 }
 
-/** Paths of the scripted player's client without touching its files (to check a kept stack). */
-function prepareExtraClientPaths() {
-  const mcRoot = path.join(headless, "bench-player");
+function clientPaths(name) {
+  const mcRoot = path.join(headless, name);
   const gameDir = path.join(mcRoot, "fabric-26.3");
   return { mcRoot, gameDir, configFile: path.join(gameDir, "config", "pi-agent.json") };
 }
 
+function readState() {
+  if (!existsSync(stateFile)) return undefined;
+  const state = JSON.parse(readFileSync(stateFile, "utf8"));
+  // the single-stack format of earlier versions
+  if (!Array.isArray(state.stacks)) return { stacks: [{ ...state, index: 0, rconPort: 25597, npcPid: state.npcPid, playerPid: state.playerPid }] };
+  return state;
+}
+
+async function stopStacks(state, rcons = []) {
+  for (const entry of state?.stacks ?? []) {
+    killTree(entry.playerPid);
+    killTree(entry.npcPid);
+    const rcon = rcons[entry.index];
+    if (rcon) rcon.command("stop").catch(() => {});
+    else killTree(entry.serverPid);
+  }
+  rmSync(stateFile, { force: true });
+  await Promise.all(
+    (state?.stacks ?? []).map((entry) => waitFor("a bench server to exit", 60_000, () => !isAlive(entry.serverPid)).catch(() => killTree(entry.serverPid))),
+  );
+}
+
+async function reuseStacks(count, tickRate) {
+  const state = readState();
+  if (!state || state.stacks.length !== count) return undefined;
+  const stacks = [];
+  try {
+    for (const entry of state.stacks) {
+      if (![entry.serverPid, entry.npcPid, entry.playerPid].every(isAlive)) return undefined;
+      const ports = stackPorts(entry.index);
+      const npc = clientPaths(`bench-npc-${entry.index}`);
+      const player = clientPaths(`bench-player-${entry.index}`);
+      const rcon = await Rcon.connect({ port: ports.rcon, password: entry.rconPassword });
+      stacks.push({ index: entry.index, ports, rcon, entry, npc, player, dir: stackDir(entry.index) });
+      if (!(await agentStatus(npc.configFile))?.spawned || !(await agentStatus(player.configFile))?.spawned) throw new Error("a client is not in the world");
+      await rcon.command(`tick rate ${tickRate}`);
+    }
+  } catch {
+    for (const stack of stacks) stack.rcon.close();
+    return undefined;
+  }
+  log(`reusing ${count} running bench stack(s) (--keep)`);
+  return { state, stacks };
+}
+
+async function startStacks(count, tickRate) {
+  const reused = await reuseStacks(count, tickRate);
+  if (reused) return reused;
+  const previous = readState();
+  if (previous) await stopStacks(previous);
+  for (let i = 0; i < count; i++) {
+    for (const [what, port] of Object.entries(stackPorts(i))) {
+      if (await portInUse(port)) throw new Error(`port ${port} (stack ${i} ${what}) is in use; stop whatever uses it first`);
+    }
+  }
+
+  await prepareClient(log);
+  const state = { stacks: [] };
+  const stacks = [];
+  for (let i = 0; i < count; i++) {
+    const ports = stackPorts(i);
+    const entry = { index: i, rconPassword: randomBytes(12).toString("hex"), nextArea: 0 };
+    const npc = prepareExtraClient(`bench-npc-${i}`, ports.npcApi);
+    const player = prepareExtraClient(`bench-player-${i}`, ports.playerApi);
+    const dir = stackDir(i);
+    mkdirSync(dir, { recursive: true });
+    const serverDir = installServer(`bench-${i}`, log);
+    rmSync(path.join(serverDir, "world"), { recursive: true, force: true });
+    writeServerProperties(serverDir, {
+      "online-mode": false,
+      "server-ip": "127.0.0.1",
+      "server-port": ports.server,
+      gamemode: "survival",
+      difficulty: "easy",
+      "level-type": "minecraft:flat",
+      "generate-structures": false,
+      "spawn-protection": 0,
+      "white-list": false,
+      "enforce-whitelist": false,
+      "enforce-secure-profile": false,
+      "view-distance": 6,
+      "simulation-distance": 6,
+      "max-players": 4,
+      "enable-rcon": true,
+      "rcon.port": ports.rcon,
+      "rcon.password": entry.rconPassword,
+      "broadcast-rcon-to-ops": false,
+      motd: `pi-minecraft bench ${i}`,
+    });
+    log(`stack ${i}: starting its server (fresh superflat world, port ${ports.server})`);
+    entry.serverPid = startServer(serverDir, path.join(dir, "server.log")).pid;
+    state.stacks.push(entry);
+    stacks.push({ index: i, ports, entry, npc, player, dir });
+  }
+  writeFileSync(stateFile, JSON.stringify(state));
+
+  for (const stack of stacks) {
+    stack.rcon = await waitFor(`stack ${stack.index}'s server`, 180_000, async () => {
+      if (!isAlive(stack.entry.serverPid)) throw new Error(`the server exited; see ${path.join(stack.dir, "server.log")}`);
+      return await Rcon.connect({ port: stack.ports.rcon, password: stack.entry.rconPassword, timeoutMs: 1_000 });
+    }, 1_000);
+    // a still, quiet world: no day/night or weather changes, no natural mobs, no advancement chat waking Pi
+    for (const rule of ["advance_time false", "advance_weather false", "spawn_mobs false", "spawn_patrols false", "spawn_phantoms false",
+      "spawn_wandering_traders false", "show_advancement_messages false"]) {
+      await stack.rcon.command(`gamerule ${rule}`);
+    }
+    await stack.rcon.command(`tick rate ${tickRate}`);
+  }
+
+  // clients one at a time: they share game files, and each takes 15-20 s to start anyway
+  for (const stack of stacks) {
+    for (const [role, name, client, pidKey] of [["NPC", NPC, stack.npc, "npcPid"], ["player", PLAYER, stack.player, "playerPid"]]) {
+      log(`stack ${stack.index}: starting the ${role} client (${name})`);
+      const launched = startClient({
+        address: `127.0.0.1:${stack.ports.server}`,
+        name,
+        logFile: path.join(stack.dir, `${role.toLowerCase()}-client.log`),
+        mcRoot: client.mcRoot,
+      });
+      stack.entry[pidKey] = launched.pid;
+      writeFileSync(stateFile, JSON.stringify(state));
+      await waitFor(`${name} (stack ${stack.index}) to join`, 300_000, async () => {
+        if (!isAlive(launched.pid)) throw new Error(`the ${role} client exited; see ${stack.dir}`);
+        return (await agentStatus(client.configFile))?.spawned;
+      }, 1_000);
+    }
+  }
+  return { state, stacks };
+}
+
 // ---- one run ----------------------------------------------------------------------------------------------------
 
-/** Starts a fresh Pi session (npc-runner) and turns its log lines into timestamped activity. */
-function startPi(runDir, model) {
+/** Starts a fresh Pi session (npc-runner) on a stack and turns its log lines into timestamped activity. */
+function startPi(runDir, model, stack) {
   const piLog = path.join(runDir, "pi.log");
   const runner = spawn(process.execPath, [path.join(root, "dist", "pi", "npc-runner.js")], {
     cwd: root,
     env: {
       ...process.env,
-      PI_AGENT_CONFIG: agentConfigFile,
+      PI_AGENT_CONFIG: stack.npc.configFile,
       PI_AGENT_CONNECT_TIMEOUT_MS: "60000",
       PI_MINECRAFT_SESSION_DIR: path.join(runDir, "session"),
-      PI_MINECRAFT_CONTROL_PORT: String(CONTROL_PORT),
+      PI_MINECRAFT_CONTROL_PORT: String(stack.ports.control),
       ...(model ? { PI_MINECRAFT_MODEL: model } : {}),
     },
     stdio: ["ignore", "pipe", "pipe"],
@@ -229,14 +277,14 @@ function startPi(runDir, model) {
   return pi;
 }
 
-function serverLogSize() {
-  const file = path.join(benchDir, "server.log");
+function serverLogSize(stack) {
+  const file = path.join(stack.dir, "server.log");
   return existsSync(file) ? statSync(file).size : 0;
 }
 
 /** What the NPC said in chat since a server-log offset, with the time of each line (the log has whole seconds). */
-function npcChatLinesSince(offset) {
-  const file = path.join(benchDir, "server.log");
+function npcChatLinesSince(stack, offset) {
+  const file = path.join(stack.dir, "server.log");
   if (!existsSync(file)) return [];
   const text = readFileSync(file).subarray(offset).toString("utf8");
   return [...text.matchAll(new RegExp(`^\\[(\\d\\d):(\\d\\d):(\\d\\d)\\].*<${NPC}> (.*)$`, "gm"))].map((match) => {
@@ -246,8 +294,8 @@ function npcChatLinesSince(offset) {
   });
 }
 
-function npcChatSince(offset) {
-  return npcChatLinesSince(offset).map((line) => line.text);
+function npcChatSince(stack, offset) {
+  return npcChatLinesSince(stack, offset).map((line) => line.text);
 }
 
 async function resetArea(ctx, scenario) {
@@ -271,7 +319,7 @@ async function resetArea(ctx, scenario) {
   await ctx.cmd(`kill @e[type=!minecraft:player,x=${x},y=${y},z=${z},distance=..96]`);
 }
 
-async function runOnce(scenario, run, area, sessionDir, stack, model) {
+async function runOnce(scenario, run, area, sessionDir, stack, model, prefix) {
   const runDir = path.join(sessionDir, `${scenario.name}-${run}`);
   mkdirSync(runDir, { recursive: true });
   const origin = { x: AREA_SPACING * (area + 1), y: GROUND, z: 0 };
@@ -280,40 +328,40 @@ async function runOnce(scenario, run, area, sessionDir, stack, model) {
     if (!status) throw new Error("the mod API did not answer");
     return status;
   };
-  let chatOffset = serverLogSize();
+  let chatOffset = serverLogSize(stack);
   const ctx = {
     origin,
     state: {},
-    log: (message) => log(`  [${scenario.name}] ${message}`),
+    log: (message) => log(`${prefix}  [${scenario.name}] ${message}`),
     cmd: (command) => stack.rcon.command(command),
     sleep,
-    npc: { name: NPC, status: () => status(agentConfigFile) },
+    npc: { name: NPC, status: () => status(stack.npc.configFile) },
     player: {
       name: PLAYER,
       status: () => status(stack.player.configFile),
       act: (body) => agentAct(body, stack.player.configFile, (body.timeoutMs ?? 10_000) + 10_000),
       say: (message) => agentAct({ type: "chat", message }, stack.player.configFile),
     },
-    npcChat: () => npcChatSince(chatOffset),
+    npcChat: () => npcChatSince(stack, chatOffset),
     /** Chat lines the NPC said at or after a time (Date.now() value). */
-    npcChatSince: (ms) => npcChatLinesSince(chatOffset).filter((line) => line.at >= ms - 1_000).map((line) => line.text),
+    npcChatSince: (ms) => npcChatLinesSince(stack, chatOffset).filter((line) => line.at >= ms - 1_000).map((line) => line.text),
     piEvents: () => piRef?.events ?? [],
   };
   let piRef;
 
-  log(`${scenario.name} #${run}: area at x=${origin.x}`);
+  log(`${prefix}${scenario.name} #${run}: area at x=${origin.x}`);
   await resetArea(ctx, scenario);
   await scenario.setup?.(ctx);
   await sleep(1_000);
-  const pi = startPi(runDir, model);
+  const pi = startPi(runDir, model, stack);
   piRef = pi;
-  const result = { scenario: scenario.name, run, pass: false, reason: "", detail: "", seconds: 0, origin };
+  const result = { scenario: scenario.name, run, pass: false, reason: "", detail: "", seconds: 0, origin, stack: stack.index };
   try {
     await waitFor("Pi to start", 90_000, () => {
       if (pi.exited) throw new Error(`Pi exited while starting; see ${path.join(runDir, "pi.log")}`);
       return pi.ready;
     }, 250);
-    chatOffset = serverLogSize();
+    chatOffset = serverLogSize(stack);
     const started = Date.now();
     pi.lastActivity = started;
     await scenario.start?.(ctx);
@@ -365,12 +413,12 @@ async function runOnce(scenario, run, area, sessionDir, stack, model) {
     result.reason = `error: ${error.message}`;
   } finally {
     killTree(pi.runner.pid);
-    await Promise.allSettled([agentAct({ type: "cancel" }), agentAct({ type: "cancel" }, stack.player.configFile)]);
+    await Promise.allSettled([agentAct({ type: "cancel" }, stack.npc.configFile), agentAct({ type: "cancel" }, stack.player.configFile)]);
     await ctx.state.walk?.catch(() => {});
   }
   result.model = pi.model ?? model ?? "profile default";
   writeFileSync(path.join(runDir, "result.json"), JSON.stringify(result, null, 2));
-  log(`${scenario.name} #${run}: ${result.pass ? "PASS" : "FAIL"} in ${result.seconds.toFixed(0)} s (${result.reason}) - ${result.detail}`);
+  log(`${prefix}${scenario.name} #${run}: ${result.pass ? "PASS" : "FAIL"} in ${result.seconds.toFixed(0)} s (${result.reason}) - ${result.detail}`);
   return result;
 }
 
@@ -484,16 +532,16 @@ async function main() {
     return;
   }
   if (flag("stop")) {
-    const state = existsSync(stateFile) ? JSON.parse(readFileSync(stateFile, "utf8")) : undefined;
-    let rcon;
-    try {
-      rcon = state && (await Rcon.connect({ port: RCON_PORT, password: state.rconPassword }));
-    } catch {
-      rcon = undefined;
+    const state = readState();
+    const rcons = [];
+    for (const entry of state?.stacks ?? []) {
+      try {
+        rcons[entry.index] = await Rcon.connect({ port: entry.rconPort ?? stackPorts(entry.index).rcon, password: entry.rconPassword });
+      } catch {
+        // killed instead
+      }
     }
-    stopStack(state, rcon);
-    rmSync(path.join(benchDir, "next-area"), { force: true });
-    if (state) await waitFor("the server to exit", 60_000, () => !isAlive(state.serverPid)).catch(() => killTree(state.serverPid));
+    await stopStacks(state, rcons);
     log(state ? "stopped" : "nothing was running");
     return;
   }
@@ -502,43 +550,49 @@ async function main() {
   if (unknown.length) throw new Error(`unknown scenario(s): ${unknown.join(", ")} (see --list)`);
   const selected = wanted.length ? scenarios.filter((scenario) => wanted.includes(scenario.name)) : scenarios;
   const runs = Math.max(1, Number(option("runs") ?? 1));
+  const parallel = Math.max(1, Math.min(8, Number(option("parallel") ?? 1)));
+  // game ticks per second; normal speed by default: a faster world changes what the bench measures (mobs and the
+  // watchdog's reaction time), while the model's thinking, the bench's main cost, does not speed up
+  const tickRate = Math.max(1, Math.min(1000, Number(option("tick-rate") ?? 20)));
   const model = option("model");
   if (!existsSync(path.join(root, "dist", "pi", "npc-runner.js"))) throw new Error("dist/ is missing: run through npm run bench (it builds first)");
 
   const stamp = new Date().toISOString().replace(/[-:]/g, "").replace("T", "-").slice(0, 15);
   const sessionDir = path.join(benchDir, stamp);
   mkdirSync(sessionDir, { recursive: true });
-  log(`${selected.length} scenario(s) x ${runs} run(s), model ${model ?? "from the Pi profile"}; output ${sessionDir}`);
+  log(`${selected.length} scenario(s) x ${runs} run(s) on ${parallel} stack(s), tick rate ${tickRate}, model ${model ?? "from the Pi profile"}; output ${sessionDir}`);
 
-  const stack = await startStack();
+  const { state, stacks } = await startStacks(parallel, tickRate);
+  const jobs = selected.flatMap((scenario) => Array.from({ length: runs }, (_, i) => ({ scenario, run: i + 1 })));
   const results = [];
   let stopping = false;
   process.on("SIGINT", () => {
     stopping = true;
-    log("interrupted: finishing up");
+    log("interrupted: finishing the runs in progress");
   });
-  const area = existsSync(path.join(benchDir, "next-area")) ? Number(readFileSync(path.join(benchDir, "next-area"), "utf8")) : 0;
-  let nextArea = Number.isFinite(area) ? area : 0;
-  try {
-    for (const scenario of selected) {
-      for (let run = 1; run <= runs && !stopping; run++) {
-        const result = await runOnce(scenario, run, nextArea++, sessionDir, stack, model);
-        writeFileSync(path.join(benchDir, "next-area"), String(nextArea));
-        results.push(result);
-        appendFileSync(path.join(benchDir, "history.jsonl"), `${JSON.stringify({ session: stamp, ...result, npcChat: undefined })}\n`);
-      }
+  // each stack takes the next run as soon as it is free
+  const worker = async (stack) => {
+    const prefix = parallel > 1 ? `[${stack.index}] ` : "";
+    while (!stopping && jobs.length > 0) {
+      const { scenario, run } = jobs.shift();
+      const result = await runOnce(scenario, run, stack.entry.nextArea++, sessionDir, stack, model, prefix);
+      writeFileSync(stateFile, JSON.stringify(state));
+      results.push(result);
+      appendFileSync(path.join(benchDir, "history.jsonl"), `${JSON.stringify({ session: stamp, tickRate, parallel, ...result, npcChat: undefined })}\n`);
     }
+  };
+  try {
+    await Promise.all(stacks.map(worker));
   } finally {
     if (flag("keep")) {
-      stack.rcon.close();
-      log("server and clients left running (--keep); npm run bench -- --stop stops them");
+      for (const stack of stacks) stack.rcon.close();
+      log("servers and clients left running (--keep); npm run bench -- --stop stops them");
     } else {
-      stopStack(stack.state, stack.rcon);
-      rmSync(path.join(benchDir, "next-area"), { force: true });
-      await waitFor("the server to exit", 60_000, () => !isAlive(stack.state.serverPid)).catch(() => killTree(stack.state.serverPid));
+      await stopStacks(state, stacks.map((stack) => stack.rcon));
     }
   }
-  const rows = summarize(results, sessionDir, model);
+  const order = (result) => SCENARIO_ORDER.indexOf(result.scenario) * 1000 + result.run;
+  results.sort((a, b) => order(a) - order(b));  const rows = summarize(results, sessionDir, model);
   process.exitCode = rows.every((row) => row.passed === row.runs) ? 0 : 1;
 }
 

@@ -8,6 +8,7 @@
 //   npm run test:live -- --stop          stop a kept server and client
 //   npm run test:live -- --only=chat-in,collect-logs
 //   npm run test:live -- --name=Alex     the NPC's offline name (default Alex, or PI_NPC_NAME)
+//   npm run test:live -- --tick-rate=20  game ticks per second (default 100: five times real time)
 //
 // Never touches %APPDATA%\.minecraft or a real server: offline mode on 127.0.0.1 only. With --keep you can join the
 // test server (127.0.0.1:25594) from your own 26.3 client and chat with the NPC.
@@ -37,9 +38,12 @@ const stateFile = path.join(work, "state.json");
 const SERVER_PORT = 25594;
 const RCON_PORT = 25595;
 
-const args = new Set(process.argv.slice(2).filter((arg) => !arg.startsWith("--only=") && !arg.startsWith("--name=")));
+const args = new Set(process.argv.slice(2).filter((arg) => !/^--(only|name|tick-rate)=/.test(arg)));
 const only = new Set((process.argv.find((arg) => arg.startsWith("--only="))?.slice(7) ?? "").split(",").filter(Boolean));
 const keep = args.has("--keep");
+// game ticks per second; the NPC client follows faster rates too (the mod's mixin), so the game runs faster than real time
+const TICK_RATE = Number(process.argv.find((arg) => arg.startsWith("--tick-rate="))?.slice(12) ?? 100);
+if (!(TICK_RATE >= 1 && TICK_RATE <= 1000)) throw new Error(`invalid --tick-rate: ${TICK_RATE}`);
 // offline name of the NPC: never the name of a real account, so you can join the test server yourself
 const NPC_NAME = process.argv.find((arg) => arg.startsWith("--name="))?.slice(7) || DEFAULT_NPC_NAME;
 if (!/^[A-Za-z0-9_]{3,16}$/.test(NPC_NAME)) throw new Error(`invalid offline name: ${NPC_NAME}`);
@@ -162,7 +166,8 @@ async function main() {
     await waitFor("the client's agent config", 240_000, () => existsSync(configFile), 500);
     backend = createBackendFromEnv({ PI_AGENT_CONFIG: configFile, PI_AGENT_CONNECT_TIMEOUT_MS: "240000" });
     await backend.connect();
-    log(`NPC ${backend.status().username} spawned (${reused ? "reused" : "fresh"} stack)`);
+    await rcon.command(`tick rate ${TICK_RATE}`);
+    log(`NPC ${backend.status().username} spawned (${reused ? "reused" : "fresh"} stack), tick rate ${TICK_RATE}`);
     const events = [];
     void (async () => {
       for await (const event of backend.events()) events.push(event);

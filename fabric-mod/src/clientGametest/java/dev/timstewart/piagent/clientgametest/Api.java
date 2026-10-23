@@ -63,8 +63,10 @@ final class Api {
 
 	private Response call(HttpRequest request) {
 		CompletableFuture<HttpResponse<String>> pending = http.sendAsync(request, HttpResponse.BodyHandlers.ofString());
-		for (int ticks = 0; !pending.isDone(); ticks++) {
-			Check.that(ticks < 3_000, "no HTTP answer to %s within 3000 ticks", request.uri());
+		// real time, not ticks: the test may run the game faster than normal
+		long deadline = System.nanoTime() + 150_000_000_000L;
+		while (!pending.isDone()) {
+			Check.that(System.nanoTime() - deadline < 0, "no HTTP answer to %s within 150 s", request.uri());
 			ctx.waitTick();
 		}
 		HttpResponse<String> response = pending.join();
