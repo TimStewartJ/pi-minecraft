@@ -222,6 +222,8 @@ public final class ActionRunner {
 				Running run = new Running(action, result, player.position());
 				run.collectItem = BuiltInRegistries.ITEM.getKey(block.get().asItem());
 				run.collectBaseline = Observer.countItem(player, run.collectItem);
+				// Baritone picks a better hotbar tool itself; this only stops it starting with a sword in hand
+				Inventories.sparePoorTool(player, block.get().defaultBlockState());
 				current = run;
 			}
 			default -> current = new Running(action, result, player.position());
@@ -274,6 +276,12 @@ public final class ActionRunner {
 			return;
 		}
 		if (++run.tick > run.deadlineTick) {
+			if (run.action instanceof AgentAction.CollectBlock collect) {
+				int collected = Observer.countItem(player, run.collectItem) - run.collectBaseline;
+				end(mc, ActionResult.fail(collect.type(), "timed out after " + collect.timeoutMs() + " ms with " + collected + " of "
+					+ collect.count() + " " + run.collectItem + " collected", collected(run, collected)));
+				return;
+			}
 			end(mc, ActionResult.fail(run.action.type(), "timed out after " + run.action.timeoutMs() + " ms"));
 			return;
 		}
@@ -470,6 +478,8 @@ public final class ActionRunner {
 			int tool = Inventories.bestTool(player, state);
 			if (tool >= 0) {
 				Inventories.holdInMainHand(mc, player, tool);
+			} else {
+				Inventories.sparePoorTool(player, state);
 			}
 		}
 		if (!run.digStarted) {

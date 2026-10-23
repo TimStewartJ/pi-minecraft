@@ -75,6 +75,10 @@ loom {
 			// the test framework disconnects and reconnects itself; rejoining is covered by the live test
 			vmArg '-Dpiagent.autoReconnect=false'
 			vmArg '-XX:StackShadowPages=32'
+			// gradlew runClientGametest -Ponly=collect-logs,chest runs some scenarios
+			if (project.hasProperty('only')) {
+				vmArg '-Dpiagent.gametest.only=' + project.property('only')
+			}
 		}
 	}
 }

@@ -60,6 +60,10 @@ final class BaritoneNavigator implements Navigator {
 		settings.allowParkourPlace.value = false;
 		settings.allowBreak.value = false;
 		settings.allowPlace.value = false;
+		// mine with the right tool or by hand, never with a weapon, and stop using a tool before it breaks
+		settings.autoTool.value = true;
+		settings.useSwordToMine.value = false;
+		settings.itemSaver.value = true;
 		settings.logger.value = component -> PiAgentClient.LOG.info("[baritone] {}", component.getString());
 	}
 

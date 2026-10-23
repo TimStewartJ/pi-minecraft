@@ -309,6 +309,9 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 
 		static void collectLogs(Scenarios s) {
 			s.goToArea();
+			// a sword in hand must not be used (and worn down) to chop wood
+			s.server.runOnServer(srv -> npc(srv).getInventory().setItem(npc(srv).getInventory().getSelectedSlot(), new ItemStack(Items.STONE_SWORD)));
+			s.ctx.waitFor(mc -> mc.player.getMainHandItem().is(Items.STONE_SWORD), 100);
 			int before = s.server.computeOnServer(srv -> npc(srv).getInventory().countItem(Items.OAK_LOG));
 			List<BlockPos> logs = List.of(s.area.offset(5, 0, 2), s.area.offset(6, 0, -3), s.area.offset(9, 0, 1));
 			s.setBlocks(Blocks.OAK_LOG, logs.toArray(BlockPos[]::new));
@@ -320,6 +323,9 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 			}
 			int after = s.server.computeOnServer(srv -> npc(srv).getInventory().countItem(Items.OAK_LOG));
 			Check.that(after >= before + 3, "server-side oak logs %d -> %d", before, after);
+			int swordDamage = s.server.computeOnServer(srv -> npc(srv).getInventory().getNonEquipmentItems().stream()
+				.filter(stack -> stack.is(Items.STONE_SWORD)).mapToInt(ItemStack::getDamageValue).sum());
+			Check.equal("sword damage after chopping (it must not be used)", swordDamage, 0);
 
 			Api.Response none = s.api.act("{\"type\":\"collect_block\",\"block\":\"emerald_ore\",\"radius\":16}");
 			Check.that(!none.ok() && none.message().contains("no minecraft:emerald_ore"), "collect without targets: %s", none.json());

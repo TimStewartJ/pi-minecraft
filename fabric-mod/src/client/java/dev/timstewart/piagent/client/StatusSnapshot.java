@@ -22,6 +22,9 @@ final class StatusSnapshot {
 			json.addProperty("health", player.getHealth());
 			json.addProperty("food", player.getFoodData().getFoodLevel());
 			json.add("position", ActionRunner.vec(player.position()));
+			if (!player.getMainHandItem().isEmpty()) {
+				json.addProperty("heldItem", Inventories.id(player.getMainHandItem().getItem()));
+			}
 		}
 		if (mc.gameMode != null) {
 			json.addProperty("gameMode", mc.gameMode.getPlayerMode().getName());

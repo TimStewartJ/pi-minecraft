@@ -59,11 +59,11 @@ npm run npc:local -- --op=YourName     # also make your own player an operator
 
 This starts a vanilla 26.3 server on `localhost:25565` with a persistent world (`npc-local`; `--fresh` starts a new
 one, `--flat`/`--seed=` shape a new world, `--difficulty=` defaults to easy), the headless NPC client as the offline
-player `PiBot` (`--name=`), and Pi on the Fabric backend with your `.pi\agent` profile (gpt-6-luna). Join from your own
-26.3 game (vanilla is fine) with Multiplayer > Direct Connection > `localhost` and talk to PiBot in chat. In the
+player `Alex` (`--name=` or `PI_NPC_NAME`), and Pi on the Fabric backend with your `.pi\agent` profile (gpt-6-luna). Join from your own
+26.3 game (vanilla is fine) with Multiplayer > Direct Connection > `localhost` and talk to Alex in chat. In the
 launcher's console, `/time set day` (any line starting with `/`) runs a server command and any other line is a prompt
 to Pi. The server listens on 127.0.0.1 only and in offline mode, so only this PC can join. A client or Pi that exits is
-restarted; PiBot respawns after dying and rejoins after a kick. `npm run npc:local -- --stop` stops it from another
+restarted; Alex respawns after dying and rejoins after a kick. `npm run npc:local -- --stop` stops it from another
 console (or cleans up after a crash); `--no-pi` runs only the server and NPC. First start takes about 35 s (world
 generation), later starts about 25 s. Logs: `.headless\npc-local\server.log` and `client.log`, Pi's in `.pi\agent\logs`.
 
@@ -99,6 +99,14 @@ or act. Whispers and direct mentions are labeled as direct; unrelated global cha
 `MINECRAFT_CHAT_MODE=mentions` to wake Pi only for whispers or messages that mention the NPC's name, and
 `MINECRAFT_WAKE_WORDS=buddy,npc` for extra names it answers to.
 
+While the NPC is busy with a task, new chat does not wait in line: the task keeps running and each message gets a quick
+background check (one short model call with no tools; `PI_MINECRAFT_TRIAGE_MODEL` picks another model, default the
+agent's own, with minimal reasoning). It sees the request being worked on, the running action, health, food, held item
+and inventory, and decides to **ignore** the message (chatter), **reply** at once from those facts and keep working
+("how many have you got?"), keep it for **after** the task ("then bring me coal"), or **interrupt** (the current action
+is cancelled and the message is steered into the agent's turn, which re-plans). A short direct stop command ("Alex
+stop", "wait", "never mind", or a whispered "hold on") cancels at once without asking the model. Decisions are logged as
+`chat_triage`, `chat_stop_command` and `chat_interrupt`.
 The runner also starts a survival watchdog in survival/adventure mode. It sees health, food, damage, death and hostile
 mobs within 16 blocks. When the NPC is in danger it pauses queued chat prompts, cancels the current action, aborts the
 active Pi turn, eats, fights back (three hits on a mob in reach, never a creeper) or runs away (Baritone's run-away
@@ -163,7 +171,7 @@ If you want the stock Pi CLI and the NPC runner to share the same non-global pro
 
 `npm run test:live -- --keep` leaves the server and client running and the next `--keep` run reuses them (~45 s;
 building scenarios clear the area around the NPC first). `-- --only=chat-in,collect-logs` runs some scenarios and
-`-- --stop` stops a kept stack. The NPC joins as the offline name `PiBot` (`-- --name=X` or `PI_NPC_NAME`), never a real account, so with `--keep` you can join `127.0.0.1:25594` from your own 26.3 client (vanilla is fine) and chat with it. Offline names only work on offline-mode servers: a real server such as the live server needs a real account for the NPC. Results and logs are in `.headless\live-test\` (`results.txt`, `server.log`,
+`-- --stop` stops a kept stack. The NPC joins as the offline name `Alex` (`-- --name=X` or `PI_NPC_NAME`), never a real account, so with `--keep` you can join `127.0.0.1:25594` from your own 26.3 client (vanilla is fine) and chat with it. Offline names only work on offline-mode servers: a real server such as the live server needs a real account for the NPC. Results and logs are in `.headless\live-test\` (`results.txt`, `server.log`,
 `client.log`). The live test uses ports 25594 (server) and 25595 (RCON), offline mode on 127.0.0.1 only, and refuses
 to start while another pi-agent client is answering on port 3335. Gradle needs JDK 25: `tools/gradle.mjs` finds it
 (`PI_JAVA_HOME`, `~/.jdks/jdk-25.0.3+9`, then `JAVA_HOME`).
@@ -171,7 +179,7 @@ to start while another pi-agent client is answering on port 3335. Gradle needs J
 ## Benchmark (real scenarios, real model)
 
 `npm run bench` plays end-to-end scenarios with the real model, the way a player would: a local superflat 26.3
-server, the NPC (PiBot) and a scripted player (Steve, a second headless client that speaks real player chat and walks
+server, the NPC (Alex) and a scripted player (Steve, a second headless client that speaks real player chat and walks
 through its own mod API). Every run gets a fresh area of the world and a fresh Pi session. The player makes a request
 in chat, and the scenario's check (asked of the server: inventories, blocks, distances) is polled until it passes, Pi
 ends its turn without finishing, or time runs out.

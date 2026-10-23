@@ -18,6 +18,11 @@ export const agentConfigFile = path.join(gameDir, "config", "pi-agent.json");
 export const java = javaExe();
 export const HMC_VERSION = "3.0.0-RC8";
 export const MC_VERSION = "26.3";
+/**
+ * The NPC's offline player name everywhere (npc:local, test:live, bench): `--name=` or `PI_NPC_NAME` override it. An
+ * offline name only works on offline-mode servers; it is never a real account.
+ */
+export const DEFAULT_NPC_NAME = process.env.PI_NPC_NAME?.trim() || "Alex";
 /** Heap for the headless client; it uses well under 1 GB of it on a small world. */
 export const CLIENT_HEAP = "2G";
 

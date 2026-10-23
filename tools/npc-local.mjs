@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // One command to play with the NPC locally: a persistent vanilla 26.3 server on this PC, the headless NPC client
-// (offline name PiBot by default, so your real account can join next to it) and Pi, the brain. Supervised: a client or
+// (offline name Alex by default, see DEFAULT_NPC_NAME, so your real account can join next to it) and Pi, the brain. Supervised: a client or
 // Pi that exits is restarted; Ctrl+C stops all three cleanly (the world is saved).
 //
 //   npm run npc:local                          start (or continue) the world "npc-local" on localhost:25565
@@ -25,6 +25,7 @@ import {
   agentConfigFile,
   agentStatus,
   createLog,
+  DEFAULT_NPC_NAME,
   headless,
   installServer,
   isAlive,
@@ -50,7 +51,7 @@ const option = (name, fallback) => process.argv.find((arg) => arg.startsWith(`--
 const flag = (name) => process.argv.includes(`--${name}`);
 const port = Number(option("port", "25565"));
 const rconPort = port + 1;
-const npcName = option("name", process.env.PI_NPC_NAME ?? "PiBot");
+const npcName = option("name", DEFAULT_NPC_NAME);
 const difficulty = option("difficulty", "easy");
 const controlPort = Number(process.env.PI_MINECRAFT_CONTROL_PORT ?? 3334);
 const log = createLog("npc");

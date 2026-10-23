@@ -7,7 +7,7 @@
 //   npm run test:live -- --keep          leave server and client running; the next run reuses them (much faster)
 //   npm run test:live -- --stop          stop a kept server and client
 //   npm run test:live -- --only=chat-in,collect-logs
-//   npm run test:live -- --name=PiBot    the NPC's offline name (default PiBot, or PI_NPC_NAME)
+//   npm run test:live -- --name=Alex     the NPC's offline name (default Alex, or PI_NPC_NAME)
 //
 // Never touches %APPDATA%\.minecraft or a real server: offline mode on 127.0.0.1 only. With --keep you can join the
 // test server (127.0.0.1:25594) from your own 26.3 client and chat with the NPC.
@@ -19,6 +19,7 @@ import {
   agentConfigFile,
   agentStatus,
   createLog,
+  DEFAULT_NPC_NAME,
   headless,
   installServer,
   isAlive,
@@ -40,7 +41,7 @@ const args = new Set(process.argv.slice(2).filter((arg) => !arg.startsWith("--on
 const only = new Set((process.argv.find((arg) => arg.startsWith("--only="))?.slice(7) ?? "").split(",").filter(Boolean));
 const keep = args.has("--keep");
 // offline name of the NPC: never the name of a real account, so you can join the test server yourself
-const NPC_NAME = process.argv.find((arg) => arg.startsWith("--name="))?.slice(7) || process.env.PI_NPC_NAME || "PiBot";
+const NPC_NAME = process.argv.find((arg) => arg.startsWith("--name="))?.slice(7) || DEFAULT_NPC_NAME;
 if (!/^[A-Za-z0-9_]{3,16}$/.test(NPC_NAME)) throw new Error(`invalid offline name: ${NPC_NAME}`);
 const started = Date.now();
 const log = createLog("live");

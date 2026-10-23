@@ -260,4 +260,30 @@ final class Inventories {
 	private static float toolSpeed(ItemStack stack, BlockState state) {
 		return stack.isEmpty() ? 1.0f : stack.getDestroySpeed(state);
 	}
+
+	/**
+	 * When nothing carried breaks {@code state} better than a bare hand, stop holding a tool or weapon that would only
+	 * wear down doing it (a sword mining logs): select an empty hotbar slot, or one with an item that has no durability.
+	 */
+	static void sparePoorTool(LocalPlayer player, BlockState state) {
+		ItemStack held = player.getMainHandItem();
+		if (held.isEmpty() || !held.isDamageableItem() || toolSpeed(held, state) > 1.0f || held.isCorrectToolForDrops(state)) {
+			return;
+		}
+		Inventory inventory = player.getInventory();
+		int fallback = -1;
+		for (int slot = 0; slot < 9; slot++) {
+			ItemStack stack = inventory.getItem(slot);
+			if (stack.isEmpty()) {
+				inventory.setSelectedSlot(slot);
+				return;
+			}
+			if (fallback < 0 && !stack.isDamageableItem()) {
+				fallback = slot;
+			}
+		}
+		if (fallback >= 0) {
+			inventory.setSelectedSlot(fallback);
+		}
+	}
 }

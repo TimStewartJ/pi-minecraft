@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// End-to-end benchmark: real scenarios with the real model. A local vanilla 26.3 server (superflat), the NPC (PiBot,
+// End-to-end benchmark: real scenarios with the real model. A local vanilla 26.3 server (superflat), the NPC (Alex by default,
 // headless client + pi-agent mod) and a scripted player (Steve, a second headless client driven through its own mod
 // API, so requests are real player chat from a real player body). For every run of every scenario: a fresh area of
 // the world, a fresh Pi session (npc-runner), the scenario's setup, the player's request, then the scenario's check
@@ -9,6 +9,7 @@
 //   npm run bench                                  every scenario once
 //   npm run bench -- --scenario=dock --runs=5      the acceptance smoke test, 5 times
 //   npm run bench -- --model=claude-sonnet-5       another model from the Pi profile (provider/model also works)
+//   npm run bench -- --name=Alex                   the NPC's offline name (default Alex, or PI_NPC_NAME)
 //   npm run bench -- --list                        list the scenarios
 //   npm run bench -- --keep                        leave server and clients running; the next --keep run reuses them
 //   npm run bench -- --stop                        stop a kept stack
@@ -27,6 +28,7 @@ import {
   agentConfigFile,
   agentStatus,
   createLog,
+  DEFAULT_NPC_NAME,
   headless,
   installServer,
   isAlive,
@@ -42,8 +44,9 @@ import {
   writeServerProperties,
 } from "../live/stack.mjs";
 
-const NPC = "PiBot";
+const NPC = process.argv.find((arg) => arg.startsWith("--name="))?.slice(7) || DEFAULT_NPC_NAME;
 const PLAYER = "Steve";
+if (!/^[A-Za-z0-9_]{3,16}$/.test(NPC) || NPC.toLowerCase() === PLAYER.toLowerCase()) throw new Error(`invalid NPC name for the bench: ${NPC}`);
 const SERVER_PORT = 25596;
 const RCON_PORT = 25597;
 const PLAYER_API_PORT = 3336;
@@ -54,7 +57,8 @@ const GROUND = -60;
 const AREA_SPACING = 3_000;
 const CHECK_INTERVAL_MS = 3_000;
 const DEFAULT_IDLE_FAIL_SEC = 60;
-const SCENARIO_ORDER = ["chat-hello", "come-here", "follow-me", "fetch-logs", "craft-pickaxe", "chest-store", "night-zombie", "dock"];
+const SCENARIO_ORDER = ["chat-hello", "come-here", "follow-me", "fetch-logs", "craft-pickaxe", "chest-store", "night-zombie", "dock",
+  "interrupt-stop", "interrupt-redirect", "side-question", "ignore-chatter"];
 
 const benchDir = path.join(headless, "bench");
 const stateFile = path.join(benchDir, "state.json");
@@ -218,7 +222,7 @@ function startPi(runDir, model) {
       pi.stats = details;
       pi.model = details?.model ?? pi.model;
     }
-    if (["chat_prompt_sent", "tool_start", "tool_end", "agent_end", "survival_danger_detected"].includes(event)) pi.lastActivity = now;
+    if (["chat_prompt_sent", "tool_start", "tool_end", "agent_end", "survival_danger_detected", "chat_triage", "chat_interrupt"].includes(event)) pi.lastActivity = now;
   };
   readline.createInterface({ input: runner.stdout }).on("line", onLine);
   readline.createInterface({ input: runner.stderr }).on("line", (line) => appendFileSync(piLog, `[stderr] ${line}\n`));
@@ -230,11 +234,20 @@ function serverLogSize() {
   return existsSync(file) ? statSync(file).size : 0;
 }
 
-function npcChatSince(offset) {
+/** What the NPC said in chat since a server-log offset, with the time of each line (the log has whole seconds). */
+function npcChatLinesSince(offset) {
   const file = path.join(benchDir, "server.log");
   if (!existsSync(file)) return [];
   const text = readFileSync(file).subarray(offset).toString("utf8");
-  return [...text.matchAll(new RegExp(`<${NPC}> (.*)`, "g"))].map((match) => match[1].trim());
+  return [...text.matchAll(new RegExp(`^\\[(\\d\\d):(\\d\\d):(\\d\\d)\\].*<${NPC}> (.*)$`, "gm"))].map((match) => {
+    const at = new Date();
+    at.setHours(Number(match[1]), Number(match[2]), Number(match[3]), 0);
+    return { at: at.getTime(), text: match[4].trim() };
+  });
+}
+
+function npcChatSince(offset) {
+  return npcChatLinesSince(offset).map((line) => line.text);
 }
 
 async function resetArea(ctx, scenario) {
@@ -282,13 +295,18 @@ async function runOnce(scenario, run, area, sessionDir, stack, model) {
       say: (message) => agentAct({ type: "chat", message }, stack.player.configFile),
     },
     npcChat: () => npcChatSince(chatOffset),
+    /** Chat lines the NPC said at or after a time (Date.now() value). */
+    npcChatSince: (ms) => npcChatLinesSince(chatOffset).filter((line) => line.at >= ms - 1_000).map((line) => line.text),
+    piEvents: () => piRef?.events ?? [],
   };
+  let piRef;
 
   log(`${scenario.name} #${run}: area at x=${origin.x}`);
   await resetArea(ctx, scenario);
   await scenario.setup?.(ctx);
   await sleep(1_000);
   const pi = startPi(runDir, model);
+  piRef = pi;
   const result = { scenario: scenario.name, run, pass: false, reason: "", detail: "", seconds: 0, origin };
   try {
     await waitFor("Pi to start", 90_000, () => {
@@ -307,6 +325,7 @@ async function runOnce(scenario, run, area, sessionDir, stack, model) {
         await scenario.tick?.(ctx, elapsed);
         const check = await scenario.check(ctx);
         result.detail = check.detail ?? "";
+        if (check.metric) result.metric = check.metric;
         if (check.pass) {
           result.pass = true;
           result.reason = "passed";
@@ -387,6 +406,8 @@ function metrics(pi, from, to) {
     if (event.event === "agent_end") lastToolEnd = undefined;
   }
   const survival = events.filter((event) => event.event === "survival_danger_detected").length;
+  const triage = events.filter((event) => event.event === "chat_triage").map((event) => `${event.details?.decision}:${event.details?.ms}ms`);
+  const interrupts = events.filter((event) => event.event === "chat_interrupt" || event.event === "chat_stop_command").length;
   const stats = pi.stats ?? {};
   return {
     toolCalls,
@@ -396,6 +417,8 @@ function metrics(pi, from, to) {
     longestToolSec: round(longestToolSec),
     longestThinkSec: round(longestThinkSec),
     survivalInterventions: survival,
+    chatTriage: triage,
+    interrupts,
     tokens: stats.tokens?.total ?? null,
     cost: stats.cost ?? null,
   };

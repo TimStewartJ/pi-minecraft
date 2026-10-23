@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 import { createAgentSession, SessionManager } from "@earendil-works/pi-coding-agent";
 import { createBackendFromEnv } from "../backend/create.js";
-import type { MinecraftBackend } from "../backend/types.js";
-import type { JsonValue, MinecraftEvent, Observation } from "../protocol/types.js";
-import { createChatPrompt } from "./chat-prompts.js";
+import type { JsonValue, MinecraftEvent } from "../protocol/types.js";
+import { ChatRouter, type Triage } from "./chat-router.js";
+import { buildTriagePrompt, parseTriageDecision, TRIAGE_SYSTEM_PROMPT } from "./chat-triage.js";
 import { loadControlServerOptionsFromEnv, loadPiRuntimeOptionsFromEnv } from "./config.js";
 import { createControlServer } from "./control-server.js";
 import { createNpcLogger, type NpcLogger } from "./logger.js";
@@ -18,6 +18,8 @@ class ChatPromptQueue {
   constructor(
     private readonly session: Awaited<ReturnType<typeof createAgentSession>>["session"],
     private readonly logger: NpcLogger,
+    /** Told which prompt the agent is about to work on. */
+    private readonly onSend?: (prompt: string) => void,
   ) {}
 
   enqueue(prompt: string): void {
@@ -65,6 +67,7 @@ class ChatPromptQueue {
           ? { expandPromptTemplates: false, streamingBehavior: "followUp" as const }
           : { expandPromptTemplates: false };
         this.logger.info("chat_prompt_sent", { queuedRemaining: this.queue.length, streaming: this.session.isStreaming });
+        this.onSend?.(prompt);
         await this.session.prompt(prompt, options);
       }
     } catch (error) {
@@ -85,25 +88,39 @@ function logEvent(event: MinecraftEvent): void {
   console.log(`[minecraft:${event.type}] ${JSON.stringify(event)}`);
 }
 
-async function observeForPrompt(backend: MinecraftBackend): Promise<Observation | undefined> {
-  try {
-    return await backend.observe({ maxBlocks: 8, maxEntities: 8, maxPlayers: 8 });
-  } catch {
-    return undefined;
-  }
-}
+type PiSession = Awaited<ReturnType<typeof createAgentSession>>["session"];
+type PiModel = NonNullable<PiSession["model"]>;
 
-/** `PI_MINECRAFT_MODEL`: a model id (`gpt-6-luna`) or `provider/model`, chosen among the models the profile can use. */
-async function selectModel(session: Awaited<ReturnType<typeof createAgentSession>>["session"], wanted: string): Promise<void> {
+/** A model id (`gpt-6-luna`) or `provider/model`, among the models the profile can use. */
+async function findModel(session: PiSession, wanted: string, variable: string): Promise<PiModel> {
   const slash = wanted.indexOf("/");
   const provider = slash > 0 ? wanted.slice(0, slash) : undefined;
   const id = slash > 0 ? wanted.slice(slash + 1) : wanted;
   const available = await session.modelRuntime.getAvailable(provider);
   const model = available.find((candidate) => candidate.id === id);
   if (!model) {
-    throw new Error(`PI_MINECRAFT_MODEL=${wanted} is not available; available: ${available.map((m) => `${m.provider}/${m.id}`).join(", ")}`);
+    throw new Error(`${variable}=${wanted} is not available; available: ${available.map((m) => `${m.provider}/${m.id}`).join(", ")}`);
   }
-  await session.setModel(model);
+  return model;
+}
+
+/**
+ * Background triage of chat that arrives while the agent is busy: one short model call with no tools
+ * (`PI_MINECRAFT_TRIAGE_MODEL`, default the agent's own model, minimal reasoning).
+ */
+function createTriage(session: PiSession, triageModel: PiModel | undefined): Triage {
+  return async (context, event) => {
+    const model = triageModel ?? session.model;
+    if (!model) throw new Error("no model selected");
+    const answer = await session.modelRuntime.completeSimple(
+      model,
+      { systemPrompt: TRIAGE_SYSTEM_PROMPT, messages: [{ role: "user", content: buildTriagePrompt(context, event), timestamp: Date.now() }] },
+      { reasoning: "minimal" },
+    );
+    if (answer.stopReason === "error" || answer.stopReason === "aborted") throw new Error(answer.errorMessage ?? answer.stopReason);
+    const text = answer.content.map((part) => (part.type === "text" ? part.text : "")).join("");
+    return parseTriageDecision(text);
+  };
 }
 
 function toolErrorText(result: unknown): string {
@@ -127,7 +144,10 @@ async function main(): Promise<void> {
   session.agent.followUpMode = "one-at-a-time";
   session.agent.steeringMode = "one-at-a-time";
   const wantedModel = process.env.PI_MINECRAFT_MODEL?.trim();
-  if (wantedModel) await selectModel(session, wantedModel);
+  if (wantedModel) await session.setModel(await findModel(session, wantedModel, "PI_MINECRAFT_MODEL"));
+  const triageSpec = process.env.PI_MINECRAFT_TRIAGE_MODEL?.trim();
+  const triageModel = triageSpec ? await findModel(session, triageSpec, "PI_MINECRAFT_TRIAGE_MODEL") : undefined;
+  let router: ChatRouter | undefined;
 
   let streamedText = false;
   session.subscribe((event) => {
@@ -141,12 +161,14 @@ async function main(): Promise<void> {
     }
     if (event.type === "tool_execution_start") {
       logger.info("tool_start", { name: event.toolName, args: event.args });
+      router?.toolStarted(event.toolName, event.args);
     }
     if (event.type === "tool_execution_end") {
       const details: Record<string, JsonValue> = { name: event.toolName, isError: event.isError };
       if (event.durationMs !== undefined) details.durationMs = Math.round(event.durationMs);
       if (event.isError) details.error = toolErrorText(event.result).slice(0, 300);
       logger.info("tool_end", details);
+      router?.toolEnded();
     }
     if (event.type === "queue_update") {
       logger.info("pi_queue_update", { steering: event.steering.length, followUp: event.followUp.length });
@@ -168,7 +190,16 @@ async function main(): Promise<void> {
   await backend.connect();
   logger.info("minecraft_connected", { username: backend.status().username ?? "npc" });
 
-  const queue = new ChatPromptQueue(session, logger);
+  const queue = new ChatPromptQueue(session, logger, (prompt) => router?.promptStarted(prompt));
+  router = new ChatRouter({
+    backend,
+    session,
+    queue,
+    logger,
+    triage: createTriage(session, triageModel),
+    npcName: () => backend.status().username ?? "npc",
+  });
+  const chat = router;
   const controlServer = createControlServer(loadControlServerOptionsFromEnv(), { backend, session, queue, logger });
   const watchdog = new SurvivalWatchdog(backend, backend.survivalBody, session, logger, {
     suspendPrompts: () => queue.suspend("survival_watchdog"),
@@ -183,7 +214,8 @@ async function main(): Promise<void> {
     logger.info("minecraft_event", event);
     watchdog.handleEvent(event);
     if (event.type !== "chat" || !backend.shouldForwardChat(event)) continue;
-    queue.enqueue(createChatPrompt(event, await observeForPrompt(backend)));
+    // not awaited: triage takes a moment, and events (and other chat) keep flowing meanwhile
+    void chat.handle(event).catch((error: unknown) => logger.error("chat_route_failed", { message: error instanceof Error ? error.message : String(error) }));
   }
   watchdog.stop();
   controlServer?.close();

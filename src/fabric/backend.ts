@@ -76,6 +76,7 @@ interface ModStatus {
   health?: number;
   food?: number;
   position?: Vec3Like;
+  heldItem?: string;
   gameMode?: string;
   server?: string;
   currentAction?: string;
@@ -181,6 +182,7 @@ export class FabricBackend implements MinecraftBackend {
     if (this.last?.health !== undefined) status.health = this.last.health;
     if (this.last?.food !== undefined) status.food = this.last.food;
     if (this.last?.position !== undefined) status.position = this.last.position;
+    if (this.last?.heldItem !== undefined) status.heldItem = this.last.heldItem;
     if (this.lastError !== undefined) status.lastError = this.lastError;
     return status;
   }
@@ -624,9 +626,13 @@ function clamp(value: number | undefined, min: number, max: number): number | un
   return value === undefined || !Number.isFinite(value) ? undefined : Math.min(max, Math.max(min, Math.round(value)));
 }
 
+/** Collecting takes time per block: a timeout shorter than this per block (or no timeout) is raised to it. */
+const COLLECT_MS_PER_BLOCK = 6_000;
+
 function actionTimeout(action: MinecraftAction): number {
   const fallback = DEFAULT_TIMEOUTS[action.type] ?? DEFAULT_ACTION_TIMEOUT_MS;
-  const requested = "timeoutMs" in action && typeof action.timeoutMs === "number" ? action.timeoutMs : fallback;
+  let requested = "timeoutMs" in action && typeof action.timeoutMs === "number" ? action.timeoutMs : fallback;
+  if (action.type === "collect_block") requested = Math.max(requested, (action.count ?? 1) * COLLECT_MS_PER_BLOCK);
   return Math.max(1, Math.min(MAX_ACTION_TIMEOUT_MS, Math.round(requested)));
 }
 

@@ -57,6 +57,8 @@ export interface NpcStatus {
   health?: number | undefined;
   food?: number | undefined;
   position?: Vec3Like | undefined;
+  /** Registry id of the item in the main hand, if any. */
+  heldItem?: string | undefined;
   lastError?: string | undefined;
 }
 

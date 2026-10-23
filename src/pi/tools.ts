@@ -291,7 +291,7 @@ export function createMinecraftTools(backend: MinecraftBackend): ToolDefinition[
         block: Type.String({ description: "Minecraft block registry name, for example oak_log." }),
         count: Type.Optional(Type.Number({ description: "Number of blocks to dig. Default 1." })),
         radius: Type.Optional(Type.Number({ description: "Search radius. Default 32." })),
-        timeoutMs: Type.Optional(Type.Number({ description: "Timeout for the whole collection in milliseconds. Default 120000." })),
+        timeoutMs: Type.Optional(Type.Number({ description: "Timeout for the whole collection in milliseconds. Default 120000, and at least 6000 per block requested (up to 300000)." })),
       }),
       executionMode: "sequential",
       async execute(_toolCallId, params, signal) {

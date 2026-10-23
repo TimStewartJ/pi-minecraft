@@ -48,3 +48,29 @@ export async function blockIs(ctx, dx, dy, dz, block) {
 export function horizontalDistance(a, b) {
   return Math.hypot(a.x - b.x, a.z - b.z);
 }
+
+/** A grove of 4 oak trees (20 logs) east of the origin: enough for a job that lasts a while. */
+export async function grove(ctx) {
+  await oakTree(ctx, 10, -6);
+  await oakTree(ctx, 14, 2);
+  await oakTree(ctx, 9, 8);
+  await oakTree(ctx, 18, -3);
+}
+
+/**
+ * For interrupt scenarios: once the NPC has been busy with an action for `afterSec` seconds (or after `fallbackSec`
+ * of the run anyway), the player says `message`. Call from `tick`; records when it was said in `ctx.state.saidAt`.
+ */
+export async function sayMidTask(ctx, elapsedSec, message, { afterSec = 6, fallbackSec = 45 } = {}) {
+  if (ctx.state.saidAt !== undefined) return;
+  const npc = await ctx.npc.status();
+  if (npc.currentAction && ctx.state.busySince === undefined) ctx.state.busySince = elapsedSec;
+  const busyFor = ctx.state.busySince === undefined ? 0 : elapsedSec - ctx.state.busySince;
+  if (busyFor >= afterSec || elapsedSec >= fallbackSec) {
+    ctx.state.saidAt = elapsedSec;
+    ctx.state.saidAtMs = Date.now();
+    ctx.state.actionWhenSaid = npc.currentAction ?? null;
+    ctx.log(`${ctx.player.name} says mid-task (NPC doing ${npc.currentAction ?? "nothing"}): ${message}`);
+    await ctx.player.say(message);
+  }
+}
