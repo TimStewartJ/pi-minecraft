@@ -85,10 +85,6 @@ function logEvent(event: MinecraftEvent): void {
   console.log(`[minecraft:${event.type}] ${JSON.stringify(event)}`);
 }
 
-function isPathStoppedRejection(reason: unknown): boolean {
-  return reason instanceof Error && reason.message.includes("Path was stopped before it could be completed");
-}
-
 async function observeForPrompt(backend: MinecraftBackend): Promise<Observation | undefined> {
   try {
     return await backend.observe({ maxBlocks: 8, maxEntities: 8, maxPlayers: 8 });
@@ -100,7 +96,7 @@ async function observeForPrompt(backend: MinecraftBackend): Promise<Observation 
 async function main(): Promise<void> {
   const piRuntime = loadPiRuntimeOptionsFromEnv();
   const logger = createNpcLogger(piRuntime.agentDir);
-  const backend = createBackendFromEnv(process.env, { logger });
+  const backend = createBackendFromEnv(process.env);
   const { session } = await createAgentSession({
     agentDir: piRuntime.agentDir,
     noTools: "builtin",
@@ -135,32 +131,29 @@ async function main(): Promise<void> {
     }
   });
 
-  logger.info("runner_start", { agentDir: piRuntime.agentDir, sessionDir: piRuntime.sessionDir, backend: backend.kind });
+  logger.info("runner_start", { agentDir: piRuntime.agentDir, sessionDir: piRuntime.sessionDir });
   logger.info("minecraft_connecting");
   await backend.connect();
   logger.info("minecraft_connected", { username: backend.status().username ?? "npc" });
 
   const queue = new ChatPromptQueue(session, logger);
   const controlServer = createControlServer(loadControlServerOptionsFromEnv(), { backend, session, queue, logger });
-  const watchdog = backend.survivalBody
-    ? new SurvivalWatchdog(backend, backend.survivalBody, session, logger, {
-        suspendPrompts: () => queue.suspend("survival_watchdog"),
-        resumePrompts: () => queue.resume("survival_watchdog"),
-        clearPrompts: () => {
-          queue.clear();
-        },
-      })
-    : undefined;
-  if (watchdog) watchdog.start();
-  else logger.info("survival_watchdog_unavailable", { backend: backend.kind });
+  const watchdog = new SurvivalWatchdog(backend, backend.survivalBody, session, logger, {
+    suspendPrompts: () => queue.suspend("survival_watchdog"),
+    resumePrompts: () => queue.resume("survival_watchdog"),
+    clearPrompts: () => {
+      queue.clear();
+    },
+  });
+  watchdog.start();
   for await (const event of backend.events()) {
     logEvent(event);
     logger.info("minecraft_event", event);
-    watchdog?.handleEvent(event);
+    watchdog.handleEvent(event);
     if (event.type !== "chat" || !backend.shouldForwardChat(event)) continue;
     queue.enqueue(createChatPrompt(event, await observeForPrompt(backend)));
   }
-  watchdog?.stop();
+  watchdog.stop();
   controlServer?.close();
 }
 
@@ -170,10 +163,6 @@ process.on("SIGINT", () => {
 });
 
 process.on("unhandledRejection", (reason: unknown) => {
-  if (isPathStoppedRejection(reason)) {
-    console.warn("[pi-minecraft] ignored late pathfinder stop after cancellation");
-    return;
-  }
   console.error("[pi-minecraft] unhandled rejection:", reason);
   process.exitCode = 1;
 });

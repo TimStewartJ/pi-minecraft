@@ -2,25 +2,16 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { createBackendFromEnv } from "../backend/create.js";
 import {
-  loadBackendKindFromEnv,
-  loadBridgeOptionsFromEnv,
   loadControlServerOptionsFromEnv,
   loadFabricBackendOptionsFromEnv,
   loadPiRuntimeOptionsFromEnv,
 } from "./config.js";
 
-describe("loadBackendKindFromEnv", () => {
-  it("defaults to Mineflayer and accepts fabric", () => {
-    expect(loadBackendKindFromEnv({})).toBe("mineflayer");
-    expect(loadBackendKindFromEnv({ MINECRAFT_BACKEND: "Fabric" })).toBe("fabric");
-    expect(() => loadBackendKindFromEnv({ MINECRAFT_BACKEND: "bedrock" })).toThrow("must be");
-  });
-
-  it("builds the selected backend", () => {
-    expect(createBackendFromEnv({}).kind).toBe("mineflayer");
-    const fabric = createBackendFromEnv({ MINECRAFT_BACKEND: "fabric", PI_AGENT_TOKEN: "t".repeat(32) });
-    expect(fabric.kind).toBe("fabric");
-    expect(fabric.apiAccess).toBeUndefined();
+describe("createBackendFromEnv", () => {
+  it("builds the backend from PI_AGENT_* settings", () => {
+    const backend = createBackendFromEnv({ PI_AGENT_TOKEN: "t".repeat(32) });
+    expect(backend.status()).toMatchObject({ connected: false, spawned: false });
+    expect(backend.survivalBody).toBeDefined();
   });
 });
 
@@ -66,20 +57,6 @@ describe("loadPiRuntimeOptionsFromEnv", () => {
 
     expect(options.agentDir).toBe("E:\\minecraft-pi");
     expect(options.sessionDir).toBe(path.join("E:\\minecraft-pi", "sessions"));
-  });
-});
-
-describe("loadBridgeOptionsFromEnv", () => {
-  it("keeps creative tools disabled by default", () => {
-    const options = loadBridgeOptionsFromEnv({});
-
-    expect(options.apiPolicy?.allowCreativeMethods).toBe(false);
-  });
-
-  it("enables creative tools only through an explicit operator env var", () => {
-    const options = loadBridgeOptionsFromEnv({ MINECRAFT_ALLOW_CREATIVE_TOOLS: "true" });
-
-    expect(options.apiPolicy?.allowCreativeMethods).toBe(true);
   });
 });
 

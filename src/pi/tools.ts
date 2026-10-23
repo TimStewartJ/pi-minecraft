@@ -2,17 +2,13 @@ import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { defineTool } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import type { MinecraftActionType, MinecraftBackend } from "../backend/types.js";
-import type { ActionResult, JsonValue, MinecraftAction } from "../protocol/types.js";
+import type { ActionResult, MinecraftAction } from "../protocol/types.js";
 
 function textResult(text: string, details: unknown = {}) {
   return {
     content: [{ type: "text" as const, text }],
     details,
   };
-}
-
-function asJsonValue(value: unknown): JsonValue {
-  return value as JsonValue;
 }
 
 /**
@@ -26,20 +22,12 @@ function actionResult(result: ActionResult, fallback: string) {
   return textResult(text.join("\n"), result);
 }
 
-/** The action a tool performs, or null for tools every backend offers; "api" marks Mineflayer's raw API tools. */
-export function toolActionType(toolName: string): MinecraftActionType | "api" | null {
+/** The action a tool performs, or null for the read-only status and observe tools. */
+export function toolActionType(toolName: string): MinecraftActionType | null {
   const name = toolName.replace(/^minecraft_/, "");
   if (name === "status" || name === "observe") return null;
-  if (name === "api_list" || name === "policy") return "api";
   if (name === "say") return "chat";
   return name as MinecraftActionType;
-}
-
-function offeredBy(backend: MinecraftBackend, tool: ToolDefinition): boolean {
-  const action = toolActionType(tool.name);
-  if (action === null) return true;
-  if (action === "api") return backend.apiAccess !== undefined;
-  return backend.supports(action);
 }
 
 export function createMinecraftTools(backend: MinecraftBackend): ToolDefinition[] {
@@ -85,71 +73,6 @@ export function createMinecraftTools(backend: MinecraftBackend): ToolDefinition[
       },
     }),
     defineTool({
-      name: "minecraft_api_list",
-      label: "Minecraft API List",
-      description:
-        "List public Mineflayer API methods/properties currently visible on the bot. Use this before minecraft_api_call when unsure.",
-      promptSnippet: "minecraft_api_list: discover public Mineflayer methods available through the backend.",
-      parameters: Type.Object({}),
-      async execute() {
-        const api = backend.apiAccess?.listApi();
-        return textResult(JSON.stringify(api), api);
-      },
-    }),
-    defineTool({
-      name: "minecraft_policy",
-      label: "Minecraft Policy",
-      description: "Inspect bridge safety policy, including whether creative-mode Mineflayer APIs are operator-enabled.",
-      promptSnippet: "minecraft_policy: inspect safety settings such as creative API access.",
-      parameters: Type.Object({}),
-      async execute() {
-        const policy = backend.apiAccess?.getApiPolicy();
-        return textResult(JSON.stringify(policy), policy);
-      },
-    }),
-    defineTool({
-      name: "minecraft_api_get",
-      label: "Minecraft API Get",
-      description:
-        "Read a public Mineflayer bot property by dot path, returning a cycle-safe serialized value. Private and dangerous paths are blocked.",
-      promptSnippet: "minecraft_api_get: read serialized Mineflayer bot properties by dot path.",
-      parameters: Type.Object({
-        path: Type.String({ description: "Dot path from bot, for example health, food, game.dimension, entity.position." }),
-      }),
-      async execute(_toolCallId, params) {
-        const result = await backend.act({ type: "api_get", path: params.path });
-        return actionResult(result, "Done");
-      },
-    }),
-    defineTool({
-      name: "minecraft_api_call",
-      label: "Minecraft API Call",
-      description:
-        "Call a public Mineflayer bot method by dot path. This is a guarded escape hatch for broad API coverage; prefer typed Minecraft tools when available. Args are JSON. Vec3 args can be {x,y,z} or {$type:'vec3',x,y,z}; blocks can be {$type:'block',x,y,z}; entities can be {$type:'entity',id}; player entities can be {$type:'player',username}.",
-      promptSnippet: "minecraft_api_call: guarded generic Mineflayer method call for APIs without a typed wrapper.",
-      promptGuidelines: [
-        "Prefer typed Minecraft tools over minecraft_api_call when a typed tool exists.",
-        "Use minecraft_api_list before calling unfamiliar Mineflayer API paths.",
-        "Never call private, socket/client, plugin-loading, quit/end, command-block, slash-command, or creative-mode APIs unless the operator explicitly enabled that policy.",
-      ],
-      parameters: Type.Object({
-        path: Type.String({ description: "Dot path from bot to a callable method, for example lookAt or waitForTicks." }),
-        args: Type.Optional(Type.Array(Type.Any(), { description: "JSON arguments for the method." })),
-        timeoutMs: Type.Optional(Type.Number({ description: "Timeout in milliseconds. Default 30000." })),
-      }),
-      executionMode: "sequential",
-      async execute(_toolCallId, params, signal) {
-        const action: MinecraftAction = {
-          type: "api_call",
-          path: params.path,
-          args: params.args?.map(asJsonValue),
-          timeoutMs: params.timeoutMs,
-        };
-        const result = await backend.act(action, signal);
-        return textResult(JSON.stringify(result.data ?? result.message ?? result), result);
-      },
-    }),
-    defineTool({
       name: "minecraft_wait",
       label: "Minecraft Wait",
       description: "Wait for a number of milliseconds or Minecraft ticks.",
@@ -165,7 +88,7 @@ export function createMinecraftTools(backend: MinecraftBackend): ToolDefinition[
     defineTool({
       name: "minecraft_inventory",
       label: "Minecraft Inventory",
-      description: "List the NPC's inventory with item names, numeric ids, counts, metadata, and slots.",
+      description: "List the NPC's inventory: item names, display names, counts and slots.",
       promptSnippet: "minecraft_inventory: inspect exactly what items the NPC has before dropping, giving, equipping, or crafting.",
       parameters: Type.Object({}),
       async execute() {
@@ -190,7 +113,7 @@ export function createMinecraftTools(backend: MinecraftBackend): ToolDefinition[
       name: "minecraft_drop_item",
       label: "Minecraft Drop Item",
       description: "Drop/toss an inventory item by name and count using normal player item dropping.",
-      promptSnippet: "minecraft_drop_item: drop an item by name/count; prefer this over raw Mineflayer toss calls.",
+      promptSnippet: "minecraft_drop_item: drop an item by name/count, thrown the way the NPC faces.",
       parameters: Type.Object({
         item: Type.String({ description: "Minecraft item registry name or display name." }),
         count: Type.Optional(Type.Number({ description: "Number of items to drop. Defaults to all matching items." })),
@@ -257,8 +180,6 @@ export function createMinecraftTools(backend: MinecraftBackend): ToolDefinition[
         targetType: Type.Optional(Type.String({ description: "Use 'block' to look at the center of the block at x/y/z; otherwise coordinates are exact." })),
         username: Type.Optional(Type.String({ description: "Visible player username to look at." })),
         entityId: Type.Optional(Type.Number({ description: "Visible entity id to look at." })),
-        force: Type.Optional(Type.Boolean({ description: "Force the look packet. Default false." })),
-        timeoutMs: Type.Optional(Type.Number({ description: "Timeout in milliseconds. Default 5000." })),
       }),
       executionMode: "sequential",
       async execute(_toolCallId, params, signal) {
@@ -268,8 +189,6 @@ export function createMinecraftTools(backend: MinecraftBackend): ToolDefinition[
           type: "look_at",
           username: params.username,
           entityId: params.entityId,
-          force: params.force,
-          timeoutMs: params.timeoutMs,
         };
         if (coordinates && params.targetType === "block") action.block = coordinates;
         else if (coordinates) action.position = coordinates;
@@ -281,14 +200,12 @@ export function createMinecraftTools(backend: MinecraftBackend): ToolDefinition[
       name: "minecraft_move_to",
       label: "Minecraft Move To",
       description:
-        backend.kind === "fabric"
-          ? "Walk the NPC to a block position with Baritone pathfinding: it walks around obstacles and avoids hazards, but never breaks or places blocks on the way. Fails if there is no walkable path."
-          : "Move the NPC to a block position using mineflayer-pathfinder.",
+        "Walk the NPC to a block position with Baritone pathfinding: it walks around obstacles and avoids hazards, but never breaks or places blocks on the way. Fails if there is no walkable path.",
       parameters: Type.Object({
         x: Type.Number(),
         y: Type.Number(),
         z: Type.Number(),
-        range: Type.Optional(Type.Number({ description: "Acceptable range from target. Default 0." })),
+        range: Type.Optional(Type.Number({ description: "Stop within this many blocks of the target. Default 1." })),
         timeoutMs: Type.Optional(Type.Number({ description: "Timeout in milliseconds. Default 60000." })),
       }),
       executionMode: "sequential",
@@ -323,14 +240,12 @@ export function createMinecraftTools(backend: MinecraftBackend): ToolDefinition[
       parameters: Type.Object({
         username: Type.String({ description: "Visible player username to follow." }),
         range: Type.Optional(Type.Number({ description: "Follow distance in blocks. Default 2." })),
-        dynamic: Type.Optional(Type.Boolean({ description: "Keep following as the player moves. Default true." })),
       }),
       async execute(_toolCallId, params) {
         const result = await backend.act({
           type: "follow_player",
           username: params.username,
           range: params.range,
-          dynamic: params.dynamic,
         });
         return actionResult(result, "Following player");
       },
@@ -376,7 +291,7 @@ export function createMinecraftTools(backend: MinecraftBackend): ToolDefinition[
         block: Type.String({ description: "Minecraft block registry name, for example oak_log." }),
         count: Type.Optional(Type.Number({ description: "Number of blocks to dig. Default 1." })),
         radius: Type.Optional(Type.Number({ description: "Search radius. Default 32." })),
-        timeoutMs: Type.Optional(Type.Number({ description: "Timeout per movement/dig operation. Default 120000." })),
+        timeoutMs: Type.Optional(Type.Number({ description: "Timeout for the whole collection in milliseconds. Default 120000." })),
       }),
       executionMode: "sequential",
       async execute(_toolCallId, params, signal) {
@@ -525,33 +440,6 @@ export function createMinecraftTools(backend: MinecraftBackend): ToolDefinition[
       },
     }),
     defineTool({
-      name: "minecraft_build_dock",
-      label: "Minecraft Build Dock",
-      description:
-        "Build a small simple dock from nearby shoreline into adjacent water using carried plank blocks. Prefer this over manual block-by-block placement for dock tasks.",
-      promptSnippet:
-        "minecraft_build_dock: build a simple shoreline dock from nearby water using carried planks; prefer this for dock-building requests.",
-      parameters: Type.Object({
-        item: Type.Optional(Type.String({ description: "Optional plank item name. Defaults to a plank stack in inventory." })),
-        length: Type.Optional(Type.Number({ description: "Dock length into water. Default 4." })),
-        width: Type.Optional(Type.Number({ description: "Dock width. Default 2." })),
-        radius: Type.Optional(Type.Number({ description: "Nearby shoreline water search radius. Default 24." })),
-        timeoutMs: Type.Optional(Type.Number({ description: "Timeout per placement in milliseconds. Default 15000." })),
-      }),
-      executionMode: "sequential",
-      async execute(_toolCallId, params, signal) {
-        const result = await backend.act({
-          type: "build_dock",
-          item: params.item,
-          length: params.length,
-          width: params.width,
-          radius: params.radius,
-          timeoutMs: params.timeoutMs,
-        }, signal);
-        return actionResult(result, "Done");
-      },
-    }),
-    defineTool({
       name: "minecraft_activate_block",
       label: "Minecraft Activate Block",
       description: "Right-click/use a loaded block at coordinates, such as a button, lever, door, bed, or crafting table.",
@@ -641,5 +529,5 @@ export function createMinecraftTools(backend: MinecraftBackend): ToolDefinition[
       },
     }),
   ];
-  return tools.filter((tool) => offeredBy(backend, tool));
+  return tools;
 }

@@ -17,8 +17,9 @@ describe("createChatPrompt", () => {
     expect(prompt).toContain("clearly addresses the NPC");
     expect(prompt).toContain("minecraft_say");
     expect(prompt).toContain("Do not silently complete direct requests");
-    expect(prompt).toContain("Avoid slash commands");
-    expect(prompt).toContain("Do not use creative-mode APIs");
+    expect(prompt).toContain("cannot run slash commands");
+    expect(prompt).toContain("Never claim a task is done");
+    expect(prompt).not.toContain("build_dock");
   });
 
   it("labels non-addressed public chat as ambient context", () => {

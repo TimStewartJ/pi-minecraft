@@ -15,37 +15,6 @@ import type {
 
 export const DEFAULT_FABRIC_URL = "http://127.0.0.1:3335";
 
-/** Action types the pi-agent mod (or this backend, for `wait`, `inventory`, `count_item`, `give_player_item`) can perform. */
-export const FABRIC_SUPPORTED_ACTIONS: ReadonlySet<MinecraftActionType> = new Set<MinecraftActionType>([
-  "chat",
-  "wait",
-  "inventory",
-  "count_item",
-  "drop_item",
-  "drop_inventory",
-  "give_player_item",
-  "look_at",
-  "move_to",
-  "go_to_player",
-  "follow_player",
-  "find_block",
-  "dig_block",
-  "collect_block",
-  "find_container",
-  "container_contents",
-  "deposit_item",
-  "withdraw_item",
-  "equip_item",
-  "place_block",
-  "activate_block",
-  "craft_item",
-  "eat",
-  "attack_entity",
-  "cancel",
-  "connect",
-  "disconnect",
-]);
-
 /** Actions that cannot change the bot's position, health or inventory, so status() stays valid after them. */
 const READ_ONLY_ACTIONS: ReadonlySet<MinecraftActionType> = new Set<MinecraftActionType>([
   "chat",
@@ -57,8 +26,11 @@ const READ_ONLY_ACTIONS: ReadonlySet<MinecraftActionType> = new Set<MinecraftAct
 ]);
 
 const DEFAULT_ACTION_TIMEOUT_MS = 30_000;
-/** Defaults for actions that usually take longer than {@link DEFAULT_ACTION_TIMEOUT_MS} (the same as the Mineflayer tools). */
+/** Defaults for actions that usually take longer than {@link DEFAULT_ACTION_TIMEOUT_MS}. */
 const DEFAULT_TIMEOUTS: Partial<Record<MinecraftActionType, number>> = {
+  move_to: 60_000,
+  go_to_player: 60_000,
+  dig_block: 45_000,
   collect_block: 120_000,
   craft_item: 60_000,
   place_block: 45_000,
@@ -131,12 +103,11 @@ class HttpError extends Error {
 }
 
 /**
- * {@link MinecraftBackend} over the pi-agent Fabric mod's localhost API: the NPC is a real Minecraft client (usually
+ * The NPC's {@link MinecraftBackend}: the pi-agent Fabric mod's localhost API: the NPC is a real Minecraft client (usually
  * headless, launched separately), so any Minecraft version the mod is built for works. Status is polled (health, food,
  * connection, death); chat and players joining or leaving arrive through a long-polled event stream.
  */
 export class FabricBackend implements MinecraftBackend {
-  readonly kind = "fabric" as const;
   readonly survivalBody: SurvivalBody;
 
   private readonly eventQueue = new AsyncQueue<MinecraftEvent>();
@@ -250,21 +221,14 @@ export class FabricBackend implements MinecraftBackend {
     return observation;
   }
 
-  supports(type: MinecraftActionType): boolean {
-    return FABRIC_SUPPORTED_ACTIONS.has(type);
-  }
-
   async act(action: MinecraftAction, signal?: AbortSignal): Promise<ActionResult> {
-    if (!this.supports(action.type)) {
-      return { ok: false, action: action.type, message: `${action.type} is not supported by the Fabric backend yet` };
-    }
     if (action.type === "wait") return await this.waitLocally(action, signal);
     if (action.type === "inventory" || action.type === "count_item") return await this.inventoryAction(action);
     if (action.type === "give_player_item") return await this.givePlayerItem(action, signal);
     const result = await this.sendAction(toModAction(action), action.type, actionTimeout(action), signal);
     // status() is a polled snapshot; refresh it so the caller sees where the action left the bot
     if (this.running && !READ_ONLY_ACTIONS.has(action.type)) await this.refreshStatus();
-    // the mod answers find_block and find_container with {blocks: [...]}; the Mineflayer backend answers with the list
+    // the mod answers find_block and find_container with {blocks: [...]}; Pi's tools get the list itself
     if ((action.type === "find_block" || action.type === "find_container") && result.ok && isRecord(result.data) && Array.isArray(result.data.blocks)) {
       result.data = result.data.blocks as JsonValue;
     }
@@ -293,7 +257,7 @@ export class FabricBackend implements MinecraftBackend {
     }
   }
 
-  /** Walk to the player, face them and throw the items, as the Mineflayer backend does. */
+  /** Walk to the player, face them and throw the items toward them. */
   private async givePlayerItem(action: Extract<MinecraftAction, { type: "give_player_item" }>, signal?: AbortSignal): Promise<ActionResult> {
     const fail = (message: string): ActionResult => ({ ok: false, action: action.type, message });
     const timeoutMs = actionTimeout(action);

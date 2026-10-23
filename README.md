@@ -1,76 +1,55 @@
 # pi-minecraft
 
-Mineflayer-backed Minecraft body for Pi agents.
+A Minecraft NPC whose brain is a Pi agent and whose body is a real Minecraft client.
 
-This repository is intentionally small at the core: Pi owns the agent loop, model selection, memory, planning, and tool calling. Mineflayer owns the Minecraft client protocol and low-level game interaction. This project owns the stable bridge between them: normalized Minecraft events, typed actions, observation snapshots, safety gates, and Pi integration.
+Pi owns the agent loop, model, memory, planning and tool calling. The body is a real Minecraft 26.3 client, usually
+headless, running the thin pi-agent Fabric mod (`fabric-mod/`), which acts like a survival player and answers on a
+localhost HTTP API. This project is the bridge between them: typed Pi tools, normalized chat and world events,
+observations, a survival watchdog, and the scripts that run and test the whole stack.
 
 ## Project boundary
 
 ```text
-Pi / external agent runtime
-  -> pi-minecraft bridge
-    -> Mineflayer
-      -> Minecraft server
+Pi agent session (npc-runner)
+  -> Pi tools, survival watchdog, control API      (src/)
+    -> FabricBackend over HTTP                      (src/fabric/)
+      -> pi-agent mod in a real 26.3 client          (fabric-mod/, Baritone for pathfinding)
+        -> any 26.3 server
 ```
 
-We are not building a competing agent loop. The first target is a long-running NPC process that joins a server, listens to player chat, wakes a Pi agent when relevant, and lets Pi call Minecraft tools. The game connection is a backend (`src/backend/`): Mineflayer by default, or a real Minecraft client running the thin pi-agent Fabric mod (`fabric-mod/`) for Minecraft versions Mineflayer does not support yet.
+Tools are a survival player's primitives (move, dig, craft, place, use containers, fight, eat, chat...). Bigger goals,
+such as building something, are plans Pi makes from those primitives, not dedicated tools.
 
 ## Spec
 
-The durable project spec lives in [`docs/spec.md`](docs/spec.md). Keep the README focused on orientation and setup; keep implementation rules for coding agents in [`AGENTS.md`](AGENTS.md).
+The durable project spec lives in [`docs/spec.md`](docs/spec.md); rules for coding agents are in
+[`AGENTS.md`](AGENTS.md).
 
-## Planned structure
+## Structure
 
 ```text
 src/
-  bridge/       # Runtime lifecycle, event stream, action gateway
-  mineflayer/   # Mineflayer client wrapper and mappers
-  pi/           # Pi extension/tools and long-running NPC runner
-  protocol/     # Shared event/action/observation/result types
-  safety/       # Permission and action policy
-examples/       # Minimal local demos
-docs/           # Durable design docs and specs
+  backend/      # MinecraftBackend and SurvivalBody interfaces, createBackendFromEnv
+  bridge/       # small runtime helpers (event queue)
+  fabric/       # FabricBackend: the pi-agent mod's HTTP API
+  pi/           # Pi tools, chat prompts, survival watchdog, control API, npc-runner, Pi extension
+  protocol/     # shared action/event/observation/result types
+fabric-mod/     # the pi-agent Fabric mod (Java) and its unit and in-game tests
+tools/          # npc:local launcher, live test harness, Gradle and HeadlessMC helpers
+docs/           # durable design docs
 ```
 
-## MVP
+## Tools
 
-A single Mineflayer NPC joins a local/offline Minecraft server, streams normalized chat/world events, exposes typed Minecraft tools to Pi, and allows a Pi-powered agent to respond to player requests such as "follow me" or "collect oak logs."
-
-The first implementation exposes typed convenience tools plus a guarded generic Mineflayer API escape hatch:
-
-- `minecraft_observe`
-- `minecraft_say`
-- `minecraft_status`
-- `minecraft_api_list`
-- `minecraft_api_get`
-- `minecraft_api_call`
-- `minecraft_policy`
-- `minecraft_inventory`
-- `minecraft_count_item`
-- `minecraft_drop_item`
-- `minecraft_drop_inventory`
-- `minecraft_give_player_item`
-- `minecraft_look_at`
-- `minecraft_move_to`
-- `minecraft_go_to_player`
-- `minecraft_follow_player`
-- `minecraft_find_block`
-- `minecraft_dig_block`
-- `minecraft_collect_block`
-- `minecraft_find_container`
-- `minecraft_container_contents`
-- `minecraft_deposit_item`
-- `minecraft_withdraw_item`
-- `minecraft_equip_item`
-- `minecraft_place_block`
-- `minecraft_build_dock`
-- `minecraft_activate_block`
-- `minecraft_craft_item`
-- `minecraft_eat`
-- `minecraft_attack_entity`
-- `minecraft_wait`
-- `minecraft_cancel`
-
+- `minecraft_status`, `minecraft_observe`, `minecraft_say`, `minecraft_wait`, `minecraft_cancel`
+- Inventory: `minecraft_inventory`, `minecraft_count_item`, `minecraft_equip_item`, `minecraft_drop_item`,
+  `minecraft_drop_inventory`, `minecraft_give_player_item`, `minecraft_eat`
+- Moving: `minecraft_move_to`, `minecraft_go_to_player`, `minecraft_follow_player`, `minecraft_look_at`
+- Blocks: `minecraft_find_block`, `minecraft_dig_block`, `minecraft_collect_block`, `minecraft_place_block`,
+  `minecraft_activate_block`, `minecraft_craft_item`
+- Containers: `minecraft_find_container`, `minecraft_container_contents`, `minecraft_deposit_item`,
+  `minecraft_withdraw_item`
+- Combat: `minecraft_attack_entity`
 ## Play with it locally (one command)
 
 ```powershell
@@ -90,57 +69,40 @@ generation), later starts about 25 s. Logs: `.headless\npc-local\server.log` and
 
 ## Local runner
 
-The runner uses an isolated Pi profile by default at `.pi\agent` under the current working directory, so it does not use your normal `~\.pi\agent` auth/settings unless you opt in.
+`npm run npc:local` above is the easy way. To run the pieces yourself, start the NPC client first (headless: see
+`fabric-mod/README.md`, "Run headless"), then the runner pointed at the client's localhost API:
 
 ```powershell
 npm install
 npm run build
-
-$env:MINECRAFT_HOST = "localhost"
-$env:MINECRAFT_PORT = "25565"
-$env:MINECRAFT_USERNAME = "pi_agent"
-$env:MINECRAFT_AUTH = "offline"
-npm run dev:npc
-```
-
-### Real-client backend (Fabric mod)
-
-Mineflayer only supports Minecraft up to 26.1. To run the NPC as a real Minecraft client instead (any version the
-`fabric-mod/` pi-agent mod is built for, currently 26.3), start that client first (headless: see
-`fabric-mod/README.md`, "Run headless"), then point the runner at its localhost API:
-
-```powershell
-$env:MINECRAFT_BACKEND = "fabric"
 $env:PI_AGENT_CONFIG = "$PWD\.headless\mc\fabric-26.3\config\pi-agent.json"   # token and port
 # or: $env:PI_AGENT_URL = "http://127.0.0.1:3335"; $env:PI_AGENT_TOKEN = "..."
 npm run dev:npc
 ```
 
-The runner waits up to `PI_AGENT_CONNECT_TIMEOUT_MS` (default 180000) for the client's player to spawn. Pi gets every
-tool except Mineflayer's raw API tools (`minecraft_api_*`, `minecraft_policy`) and `minecraft_build_dock`. Movement
-(`minecraft_move_to`, `minecraft_go_to_player`, `minecraft_follow_player`) paths with Baritone: around walls, up steps,
-never breaking or placing blocks. `minecraft_collect_block` lets Baritone mine the nearest matching blocks and picks up
-the drops. `minecraft_craft_item` uses the recipe book like a player (2x2 in the inventory, or walks to a crafting table
-within the radius for 3x3), so it only knows recipes the player has unlocked, which happens when an ingredient is first
-picked up. Placing, activating, containers, equipping, dropping, eating and attacking (never players) work as a
-player's clicks do. A failed action reaches Pi as a tool error with the reason. In-game chat and players joining or
-leaving reach Pi the same way as with Mineflayer (`MINECRAFT_CHAT_MODE`, `MINECRAFT_WAKE_WORDS`). The survival
-watchdog sees health, food, damage, death and hostile mobs within 16 blocks, and eats, fights back (three hits on a
-mob in reach, never a creeper) or runs away (Baritone's run-away goal) through the mod. The client presses Respawn
-after dying and rejoins the last server after a kick or a lost connection. On the control API,
-`POST /command {"command":"disconnect"}` leaves the server cleanly and `{"command":"connect","server":"host:port"}` joins
-one.
+The runner uses an isolated Pi profile at `.pi\agent` under the current working directory, so it does not use your
+normal `~\.pi\agent` auth/settings unless you opt in (see Pi auth). It waits up to `PI_AGENT_CONNECT_TIMEOUT_MS`
+(default 180000) for the client's player to spawn.
 
-By default the runner forwards global chat to Pi as ambient context and lets Pi decide whether the NPC should respond or act. Whispers and direct mentions are labeled as direct; unrelated global chat is labeled as ambient. Set `MINECRAFT_CHAT_MODE=mentions` if you want to wake Pi only for whispers or messages that mention the bot name.
+How the tools behave: movement (`minecraft_move_to`, `minecraft_go_to_player`, `minecraft_follow_player`) paths with
+Baritone, around walls and up steps, never breaking or placing blocks. `minecraft_collect_block` lets Baritone mine the
+nearest matching blocks and picks up the drops. `minecraft_craft_item` uses the recipe book like a player (2x2 in the
+inventory, or walks to a crafting table within the radius for 3x3), so it only knows recipes the player has unlocked,
+which happens when an ingredient is first picked up. Placing, activating, containers, equipping, dropping, eating and
+attacking (never players) work as a player's clicks do. A failed action reaches Pi as a tool error with the reason.
+The NPC cannot run slash commands. The client presses Respawn after dying and rejoins the last server after a kick or
+a lost connection. On the control API, `POST /command {"command":"disconnect"}` leaves the server cleanly and
+`{"command":"connect","server":"host:port"}` joins one.
 
-The runner also starts a survival watchdog in survival/adventure mode. If the NPC takes damage, reaches low health, dies, or sees a nearby hostile threat, the watchdog can pause queued chat prompts, cancel the current Mineflayer action, abort the active Pi turn, eat available food, sprint away from the threat, and send Pi an urgent survival interrupt before normal tasks resume. The watchdog is inactive in creative/spectator mode.
+By default the runner forwards global chat to Pi as ambient context and lets Pi decide whether the NPC should respond
+or act. Whispers and direct mentions are labeled as direct; unrelated global chat is labeled as ambient. Set
+`MINECRAFT_CHAT_MODE=mentions` to wake Pi only for whispers or messages that mention the NPC's name, and
+`MINECRAFT_WAKE_WORDS=buddy,npc` for extra names it answers to.
 
-Creative-mode Mineflayer APIs are blocked by default so the NPC cannot fake tasks with `creative.*` calls. If you intentionally want to allow those APIs for a creative-mode experiment, set:
-
-```powershell
-$env:MINECRAFT_ALLOW_CREATIVE_TOOLS = "true"
-```
-
+The runner also starts a survival watchdog in survival/adventure mode. It sees health, food, damage, death and hostile
+mobs within 16 blocks. When the NPC is in danger it pauses queued chat prompts, cancels the current action, aborts the
+active Pi turn, eats, fights back (three hits on a mob in reach, never a creeper) or runs away (Baritone's run-away
+goal), and sends Pi an urgent survival interrupt before normal tasks resume. It is inactive in creative/spectator mode.
 Runtime logs are written to:
 
 ```text

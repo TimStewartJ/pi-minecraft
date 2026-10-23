@@ -2,20 +2,18 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { createBackendFromEnv } from "../backend/create.js";
 import type { MinecraftBackend } from "../backend/types.js";
 import type { FabricBackendOptions } from "../fabric/backend.js";
-import type { MineflayerBridgeOptions } from "../mineflayer/bridge.js";
 import type { MinecraftEvent } from "../protocol/types.js";
 import { createChatPrompt } from "./chat-prompts.js";
 import { createMinecraftTools } from "./tools.js";
 
-/** Mineflayer settings at the top level (as before), Fabric settings under `fabric`; `MINECRAFT_BACKEND` picks one. */
-export interface MinecraftPiExtensionOptions extends MineflayerBridgeOptions {
+/** Backend settings override the environment (`PI_AGENT_*`, `MINECRAFT_CHAT_MODE`...). */
+export interface MinecraftPiExtensionOptions extends FabricBackendOptions {
   connectOnSessionStart?: boolean;
-  fabric?: FabricBackendOptions | undefined;
 }
 
 export function registerMinecraftExtension(pi: ExtensionAPI, options: MinecraftPiExtensionOptions = {}): MinecraftBackend {
-  const { connectOnSessionStart, fabric, ...mineflayer } = options;
-  const backend = createBackendFromEnv(process.env, { mineflayer, fabric });
+  const { connectOnSessionStart, ...backendOptions } = options;
+  const backend = createBackendFromEnv(process.env, backendOptions);
   let busy = false;
 
   for (const tool of createMinecraftTools(backend)) {
@@ -32,7 +30,7 @@ export function registerMinecraftExtension(pi: ExtensionAPI, options: MinecraftP
     ctx.ui.setStatus("minecraft", "connecting");
     if (connectOnSessionStart ?? true) {
       await backend.connect();
-      ctx.ui.setStatus("minecraft", `connected as ${backend.status().username ?? "npc"} (${backend.kind})`);
+      ctx.ui.setStatus("minecraft", `connected as ${backend.status().username ?? "npc"}`);
       void forwardChatsToPi(pi, backend);
     }
   });

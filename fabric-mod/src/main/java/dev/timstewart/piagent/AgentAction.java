@@ -6,7 +6,7 @@ import com.google.gson.JsonObject;
 /**
  * An action request in the same JSON shape as the TypeScript {@code MinecraftAction} union ({@code src/protocol/types.ts}),
  * plus three the survival watchdog uses ({@code eat}, {@code attack_entity}, {@code retreat}) and the operator's
- * {@code connect}. Unknown types, and Mineflayer-only ones such as {@code api_call}, are rejected with
+ * {@code connect}. Unknown types are rejected with
  * {@link UnsupportedActionException}.
  */
 public sealed interface AgentAction {
@@ -351,7 +351,7 @@ public sealed interface AgentAction {
 		};
 	}
 
-	/** Equipment destinations, as in Mineflayer's {@code bot.equip}. */
+	/** Where {@code equip_item} can put an item. */
 	java.util.Set<String> DESTINATIONS = java.util.Set.of("hand", "off-hand", "head", "torso", "legs", "feet");
 
 	private static String destination(JsonObject json) {

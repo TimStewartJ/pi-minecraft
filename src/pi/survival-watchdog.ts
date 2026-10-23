@@ -107,7 +107,7 @@ export function normalizeMobName(name: string | undefined): string {
     .replace(/[\s-]+/g, "_");
 }
 
-/** The identifying fields of an entity, as Mineflayer and other backends report them. */
+/** The identifying fields of an entity, as the backend reports them. */
 export interface EntityIdentity {
   type?: string | undefined;
   name?: string | undefined;

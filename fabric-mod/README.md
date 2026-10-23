@@ -1,12 +1,10 @@
 # pi-agent Fabric mod
 
 A client-side Fabric mod for Minecraft 26.3 that lets Pi control the player of the client it is installed in, through a
-localhost-only HTTP API. It replaces Mineflayer as the NPC's connection to the game: the NPC is a real Minecraft client,
+localhost-only HTTP API. It is the NPC's body: the NPC is a real Minecraft client,
 so it supports whatever version the mod is built for. Plan: Bridge doc `minecraft-agent/headless-client-plan`.
 
-Status: Phase 2 complete. Every action of the TypeScript protocol except Mineflayer's raw API (`api_call`, `api_get`)
-and `build_dock`, plus `eat`, `attack_entity`, `retreat` (the survival watchdog's reflexes) and the operator's `connect`
-and `disconnect`. An unattended client respawns after dying and rejoins after a kick (see Config).
+Status: Phase 2 complete. Every action of the TypeScript protocol, plus `retreat` (a survival watchdog reflex). An unattended client respawns after dying and rejoins after a kick (see Config).
 
 ## Rules
 

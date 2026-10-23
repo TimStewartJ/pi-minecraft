@@ -1,7 +1,7 @@
 {
   "name": "pi-minecraft",
   "version": "0.1.0",
-  "description": "Mineflayer-backed Minecraft body for Pi agents.",
+  "description": "A real Minecraft client (headless, driven by the pi-agent Fabric mod) as the body of a Pi agent.",
   "type": "module",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -34,7 +34,6 @@
   },
   "keywords": [
     "minecraft",
-    "mineflayer",
     "pi",
     "agent",
     "npc"
@@ -43,8 +42,6 @@
   "license": "MIT",
   "dependencies": {
     "@earendil-works/pi-coding-agent": "^1.4.0",
-    "mineflayer": "^4.37.1",
-    "mineflayer-pathfinder": "^2.4.5",
     "typebox": "1.3.27"
   },
   "devDependencies": {

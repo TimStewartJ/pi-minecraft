@@ -1,11 +1,9 @@
 import { describe, expect, it } from "vitest";
-import type { MinecraftBackend, MinecraftActionType } from "../backend/types.js";
-import { FABRIC_SUPPORTED_ACTIONS } from "../fabric/backend.js";
+import type { MinecraftActionType, MinecraftBackend } from "../backend/types.js";
 import { createMinecraftTools, toolActionType } from "./tools.js";
 
 function fakeBackend(overrides: Partial<MinecraftBackend> = {}): MinecraftBackend {
   return {
-    kind: "mineflayer",
     connect: async () => {},
     shutdown: async () => {},
     act: async () => ({ ok: true, action: "inventory", data: null }),
@@ -13,50 +11,20 @@ function fakeBackend(overrides: Partial<MinecraftBackend> = {}): MinecraftBacken
     status: () => ({ connected: false, spawned: false, host: "", port: 0 }),
     events: () => ({ [Symbol.asyncIterator]: () => ({ next: async () => ({ value: undefined, done: true }) }) }),
     shouldForwardChat: () => false,
-    supports: () => true,
-    apiAccess: { listApi: () => ({}), getApiPolicy: () => ({}) },
+    survivalBody: {
+      snapshot: () => ({ health: 20, food: 20, threats: [] }),
+      eatBestFood: async () => undefined,
+      meleeDefend: async () => 0,
+      retreatFrom: async () => false,
+      stopMovement: () => {},
+    },
     ...overrides,
   };
 }
 
 describe("createMinecraftTools", () => {
-  it("exposes native wrappers for common Mineflayer actions", () => {
-    const toolNames = createMinecraftTools(fakeBackend()).map((tool) => tool.name);
-
-    expect(toolNames).toEqual(
-      expect.arrayContaining([
-        "minecraft_api_list",
-        "minecraft_policy",
-        "minecraft_api_call",
-        "minecraft_inventory",
-        "minecraft_count_item",
-        "minecraft_drop_item",
-        "minecraft_drop_inventory",
-        "minecraft_give_player_item",
-        "minecraft_look_at",
-        "minecraft_go_to_player",
-        "minecraft_find_container",
-        "minecraft_container_contents",
-        "minecraft_deposit_item",
-        "minecraft_withdraw_item",
-        "minecraft_equip_item",
-        "minecraft_place_block",
-        "minecraft_build_dock",
-        "minecraft_activate_block",
-        "minecraft_craft_item",
-      ]),
-    );
-    expect(toolNames).toHaveLength(32);
-  });
-
-  it("offers only the tools a Fabric-like backend can perform, and no raw API tools", () => {
-    const backend = fakeBackend({
-      kind: "fabric",
-      supports: (type: MinecraftActionType) => FABRIC_SUPPORTED_ACTIONS.has(type),
-      apiAccess: undefined,
-    });
-
-    const toolNames = createMinecraftTools(backend).map((tool) => tool.name).sort();
+  it("offers the NPC's survival-player tools and no raw API or single-purpose build tools", () => {
+    const toolNames = createMinecraftTools(fakeBackend()).map((tool) => tool.name).sort();
 
     expect(toolNames).toEqual(
       [
@@ -89,20 +57,23 @@ describe("createMinecraftTools", () => {
         "minecraft_withdraw_item",
       ].sort(),
     );
-    const moveTo = createMinecraftTools(backend).find((tool) => tool.name === "minecraft_move_to");
+    const moveTo = createMinecraftTools(fakeBackend()).find((tool) => tool.name === "minecraft_move_to");
     expect(moveTo?.description).toContain("Baritone pathfinding");
+    for (const tool of createMinecraftTools(fakeBackend())) {
+      expect(`${tool.description} ${tool.promptSnippet ?? ""}`).not.toMatch(/mineflayer/i);
+    }
   });
 
   it("maps every tool to an action type the protocol knows", () => {
     const actionTypes: MinecraftActionType[] = [
-      "chat", "api_call", "api_get", "wait", "inventory", "count_item", "drop_item", "drop_inventory", "give_player_item",
-      "look_at", "move_to", "go_to_player", "follow_player", "find_block", "dig_block", "collect_block", "find_container",
-      "container_contents", "deposit_item", "withdraw_item", "equip_item", "place_block", "build_dock", "activate_block",
-      "craft_item", "eat", "attack_entity", "cancel",
+      "chat", "wait", "inventory", "count_item", "drop_item", "drop_inventory", "give_player_item", "look_at", "move_to",
+      "go_to_player", "follow_player", "find_block", "dig_block", "collect_block", "find_container", "container_contents",
+      "deposit_item", "withdraw_item", "equip_item", "place_block", "activate_block", "craft_item", "eat", "attack_entity",
+      "cancel",
     ];
     for (const tool of createMinecraftTools(fakeBackend())) {
       const action = toolActionType(tool.name);
-      if (action === null || action === "api") continue;
+      if (action === null) continue;
       expect(actionTypes).toContain(action);
     }
   });

@@ -88,7 +88,6 @@ function controlStatus(deps: ControlServerDependencies) {
   return {
     ok: true,
     minecraft: deps.backend.status(),
-    backend: deps.backend.kind,
     session: {
       isStreaming: deps.session.isStreaming,
       pendingMessageCount: deps.session.pendingMessageCount,

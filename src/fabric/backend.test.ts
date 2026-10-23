@@ -143,13 +143,13 @@ describe("FabricBackend", () => {
     await backend.act({ type: "move_to", position: { x: 5, y: 64, z: 5 }, range: 0 });
     await backend.act({ type: "chat", message: "hello" });
     await backend.act({ type: "go_to_player", username: "Alex", range: 3 });
-    await backend.act({ type: "follow_player", username: "Alex", dynamic: true });
+    await backend.act({ type: "follow_player", username: "Alex" });
     await backend.act({ type: "collect_block", block: "oak_log", count: 3 });
     expect(mod.acts).toEqual([
       { type: "dig_block", position: { x: 3, y: 64, z: 4 }, timeoutMs: 5_000 },
-      { type: "move_to", position: { x: 5, y: 64, z: 5 }, timeoutMs: 30_000, range: 0.5 },
+      { type: "move_to", position: { x: 5, y: 64, z: 5 }, timeoutMs: 60_000, range: 0.5 },
       { type: "chat", message: "hello" },
-      { type: "go_to_player", username: "Alex", timeoutMs: 30_000, range: 3 },
+      { type: "go_to_player", username: "Alex", timeoutMs: 60_000, range: 3 },
       { type: "follow_player", username: "Alex" },
       { type: "collect_block", block: "oak_log", timeoutMs: 120_000, count: 3 },
     ]);
@@ -167,7 +167,7 @@ describe("FabricBackend", () => {
     expect(backend.status().position).toEqual({ x: 40, y: 64, z: -7 });
   });
 
-  it("answers find_block with the list of blocks, like the Mineflayer backend", async () => {
+  it("answers find_block with the list of blocks", async () => {
     const mod = await fakeMod();
     const blocks = [{ name: "minecraft:oak_log", type: 1, position: { x: 1, y: 2, z: 3 } }];
     mod.actHandler = () => ({ status: 200, body: { ok: true, action: "find_block", message: "found 1", data: { blocks } } });
@@ -177,15 +177,12 @@ describe("FabricBackend", () => {
     expect(mod.acts[0]).toEqual({ type: "find_block", block: "oak_log", radius: 16 });
   });
 
-  it("passes the mod's refusals through and answers unsupported actions without calling the mod", async () => {
+  it("passes the mod's refusals through", async () => {
     const mod = await fakeMod();
     mod.actHandler = () => ({ status: 400, body: { ok: false, action: "chat", message: "bad request: slash commands are not allowed" } });
     const backend = backendFor(mod);
     expect(await backend.act({ type: "chat", message: "/op me" })).toMatchObject({ ok: false, message: "bad request: slash commands are not allowed" });
 
-    const dock = await backend.act({ type: "build_dock" });
-    expect(dock).toMatchObject({ ok: false, action: "build_dock" });
-    expect(dock.message).toContain("not supported by the Fabric backend");
     expect(mod.acts).toHaveLength(1);
   });
 
@@ -197,7 +194,7 @@ describe("FabricBackend", () => {
     await backend.act({ type: "place_block", position, item: "oak_planks" });
     await backend.act({ type: "craft_item", item: "stick", count: 4, useCraftingTable: false });
     await backend.act({ type: "deposit_item", position, item: "cobblestone", count: 5 });
-    await backend.act({ type: "look_at", username: "Alex", force: true });
+    await backend.act({ type: "look_at", username: "Alex" });
     await backend.act({ type: "eat" });
     await backend.act({ type: "attack_entity", entityId: 9, chase: false });
     expect(mod.acts).toEqual([

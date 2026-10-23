@@ -196,7 +196,6 @@ function launchRunner() {
     cwd: root,
     env: {
       ...process.env,
-      MINECRAFT_BACKEND: "fabric",
       PI_AGENT_CONFIG: agentConfigFile,
       PI_AGENT_CONNECT_TIMEOUT_MS: "300000",
     },

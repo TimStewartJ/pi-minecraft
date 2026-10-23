@@ -2,33 +2,22 @@ import type { ActionResult, MinecraftAction, MinecraftEvent, NpcStatus, Observat
 
 export type MinecraftActionType = MinecraftAction["type"];
 export type ChatEvent = Extract<MinecraftEvent, { type: "chat" }>;
-export type BackendKind = "mineflayer" | "fabric";
 
 /**
- * The NPC's body in the game, independent of how it connects: Mineflayer (a protocol bot) or the pi-agent Fabric mod
- * (a real Minecraft client). Pi's tools, the control server, the runner and the survival watchdog only use this.
+ * The NPC's body in the game: what Pi's tools, the control server, the runner and the survival watchdog use. The one
+ * implementation is {@link FabricBackend} (a real Minecraft client running the pi-agent mod); tests use fakes.
  */
 export interface MinecraftBackend {
-  readonly kind: BackendKind;
   connect(): Promise<void>;
   shutdown(): Promise<void>;
-  /** Latest known status; cheap and synchronous (the Fabric backend serves a cached copy). */
+  /** Latest known status; cheap and synchronous (a cached copy, refreshed by polling and after every action). */
   status(): NpcStatus;
   observe(request?: ObservationRequest): Promise<Observation>;
   act(action: MinecraftAction, signal?: AbortSignal): Promise<ActionResult>;
   events(): AsyncIterable<MinecraftEvent>;
   shouldForwardChat(event: ChatEvent): boolean;
-  /** Whether {@link act} can perform this action type. Tools for unsupported actions are not offered to Pi. */
-  supports(type: MinecraftActionType): boolean;
-  /** Mineflayer's raw API escape hatch (minecraft_api_* tools); absent on other backends. */
-  readonly apiAccess?: ApiAccess | undefined;
-  /** What the survival watchdog needs to sense danger and react; absent if the backend cannot provide it. */
-  readonly survivalBody?: SurvivalBody | undefined;
-}
-
-export interface ApiAccess {
-  listApi(): unknown;
-  getApiPolicy(): unknown;
+  /** What the survival watchdog needs to sense danger and react. */
+  readonly survivalBody: SurvivalBody;
 }
 
 export interface SurvivalThreat {
@@ -42,7 +31,7 @@ export interface SurvivalSnapshot {
   gameMode?: string | undefined;
   health: number;
   food: number;
-  /** Hostiles within the requested radius, nearest first. Empty if the backend cannot see entities. */
+  /** Hostiles within the requested radius, nearest first. */
   threats: SurvivalThreat[];
 }
 

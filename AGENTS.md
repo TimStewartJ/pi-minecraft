@@ -1,23 +1,27 @@
 # Agent guidance
 
-This repo is a Pi-native Minecraft bridge, not a standalone agent runtime.
+This repo is a Pi-native Minecraft NPC: Pi is the brain, a real Minecraft client running the pi-agent Fabric mod is
+the body. It is not a standalone agent runtime.
 
 ## Boundaries
 
 - Pi owns the agent loop, model calls, memory/session context, reasoning, and tool selection.
-- Mineflayer owns Minecraft protocol behavior and low-level client interaction.
-- This repo owns the bridge contract: event normalization, typed actions, observation snapshots, action results, lifecycle, safety policy, and Pi integration.
-- Do not add a custom Minecraft mod unless a feature cannot be supported through Mineflayer/RCON/server logs.
-- Do not stream raw tick-level world state directly into an LLM. Summarize and wake the agent only for meaningful events.
+- The pi-agent mod (`fabric-mod/`) owns turning an action into real player input in the client: keys, clicks, the
+  game mode's block code, Baritone. It never uses commands, block setting, item giving or teleporting.
+- The TypeScript side (`src/`) owns the contract: typed tools, event normalization, observations, action results,
+  the survival watchdog, the control API, and Pi integration.
+- Do not stream raw tick-level world state into an LLM. Summarize and wake the agent only for meaningful events.
 
 ## Design principles
 
-- Keep the bridge protocol generic enough for Pi first, MCP/Copilot SDK later.
-- Prefer small typed tools over broad string-command APIs.
-- Treat safety as part of the action gateway, not only prompt instructions.
-- Keep long-running daemon behavior resilient: reconnect, recover from death, surface errors, and preserve useful state.
-- Make Minecraft version/loader details server-target configuration, not agent-loop logic.
+- Tools are a survival player's primitives. Do not add single-purpose task tools (build a dock, build a house); goals
+  are plans Pi makes from the primitives.
+- Prefer small typed tools over broad string-command or raw-API escape hatches.
+- Treat safety as part of the action path (validation in the mod), not only prompt instructions.
+- A failed action must reach Pi with its reason.
+- Keep the NPC resilient: respawn, rejoin, surface errors, preserve useful state.
 
-## Planned validation
+## Validation
 
-Once implementation starts, add tests around protocol mapping, action validation, safety policy, and Pi tool registration before adding complex skills.
+Run `npm run test:fast` for every change, `npm run test:game` for mod changes and `npm run test:live` for changes that
+cross the stack. In-game and live tests must check results on the server, not only the API's answer.

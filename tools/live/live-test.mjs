@@ -159,7 +159,7 @@ async function main() {
   try {
     // the client writes its config (token, port) on first launch
     await waitFor("the client's agent config", 240_000, () => existsSync(configFile), 500);
-    backend = createBackendFromEnv({ MINECRAFT_BACKEND: "fabric", PI_AGENT_CONFIG: configFile, PI_AGENT_CONNECT_TIMEOUT_MS: "240000" });
+    backend = createBackendFromEnv({ PI_AGENT_CONFIG: configFile, PI_AGENT_CONNECT_TIMEOUT_MS: "240000" });
     await backend.connect();
     log(`NPC ${backend.status().username} spawned (${reused ? "reused" : "fresh"} stack)`);
     const events = [];
