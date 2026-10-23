@@ -1,0 +1,3 @@
+#!/bin/sh
+# Opt-in: npm run hooks:install. Runs the fast checks (typecheck, vitest, mod unit tests); skip once with git commit --no-verify.
+exec npm run --silent test:fast

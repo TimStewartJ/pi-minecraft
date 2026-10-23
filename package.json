@@ -23,7 +23,13 @@
     "build": "npm run clean && tsc -p tsconfig.json",
     "dev:npc": "tsx src/pi/npc-runner.ts",
     "check": "npm run build && npm run test",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:fast": "tsc -p tsconfig.json --noEmit && vitest run && node tools/gradle.mjs test --console=plain -q",
+    "test:mod": "node tools/gradle.mjs test --console=plain",
+    "test:game": "node tools/gradle.mjs runClientGametest --console=plain",
+    "test:live": "npm run build && node tools/live/live-test.mjs",
+    "test:all": "npm run test:fast && npm run test:game && npm run test:live",
+    "hooks:install": "git config core.hooksPath .githooks"
   },
   "keywords": [
     "minecraft",

@@ -98,12 +98,15 @@ npm run dev:npc
 ```
 
 The runner waits up to `PI_AGENT_CONNECT_TIMEOUT_MS` (default 180000) for the client's player to spawn. Pi is only
-offered the tools the backend can perform: today `minecraft_status`, `minecraft_observe` (position, health, food and
-game mode only), `minecraft_move_to` (straight line, no pathfinding), `minecraft_dig_block`, `minecraft_wait` and
-`minecraft_cancel`. There are no chat events yet, so Pi is reached through the control API below rather than in-game
-chat. The survival watchdog sees health, food, damage and death, and pauses prompts and cancels the current action,
-but cannot eat, fight or retreat on this backend yet. `tools/headless/live-check-fabric-backend.mjs` drives these
-tools against a running client and a local test server.
+offered the tools the backend can perform: `minecraft_status`, `minecraft_observe` (inventory, nearby blocks, entities
+and players, time, weather, dimension), `minecraft_say`, `minecraft_move_to`, `minecraft_go_to_player`,
+`minecraft_follow_player` (all three path with Baritone: around walls, up steps, never breaking or placing blocks),
+`minecraft_find_block`, `minecraft_dig_block`, `minecraft_collect_block` (Baritone mines the nearest matching blocks and
+picks up the drops), `minecraft_wait` and `minecraft_cancel`. In-game chat and players joining or leaving reach Pi the
+same way as with Mineflayer (`MINECRAFT_CHAT_MODE`, `MINECRAFT_WAKE_WORDS`). The survival watchdog sees health, food,
+damage, death and hostile mobs within 16 blocks, and pauses prompts and cancels the current action, but cannot eat,
+fight or retreat on this backend yet. Crafting, placing, equipping and attacking are Mineflayer-only for now.
+`POST /command {"command":"disconnect"}` on the control API leaves the server cleanly (the client keeps running).
 
 By default the runner forwards global chat to Pi as ambient context and lets Pi decide whether the NPC should respond or act. Whispers and direct mentions are labeled as direct; unrelated global chat is labeled as ambient. Set `MINECRAFT_CHAT_MODE=mentions` if you want to wake Pi only for whispers or messages that mention the bot name.
 
@@ -163,3 +166,21 @@ $env:PI_MINECRAFT_AGENT_DIR = "E:\somewhere\pi-minecraft-agent"
 ```
 
 If you want the stock Pi CLI and the NPC runner to share the same non-global profile, set `PI_CODING_AGENT_DIR` and `PI_MINECRAFT_AGENT_DIR` to the same path.
+
+## Tests
+
+| Command | What it runs | Time |
+| --- | --- | --- |
+| `npm run test:fast` | typecheck, vitest (backends, tools, config, against fake servers) and the mod's JUnit tests | ~5 s |
+| `npm run test:game` | the mod's Fabric client GameTest: a real 26.3 client and server in one Gradle run, 10 scenarios with a fake second player (chat, observe, Baritone paths, digging, collecting, go to and follow a player, disconnect); the window never takes focus | ~60 s |
+| `npm run test:live` | the whole NPC stack: builds and installs the mod and Baritone into the headless client, starts a fresh local vanilla 26.3 server, launches the headless client, then drives Pi's own tools through the Fabric backend and checks results over RCON | ~45 s |
+| `npm run test:all` | all three | ~2 min |
+
+`npm run test:live -- --keep` leaves the server and client running and the next `--keep` run reuses them (~20 s;
+building scenarios clear the area around the NPC first). `-- --only=chat-in,collect-logs` runs some scenarios and
+`-- --stop` stops a kept stack. Results and logs are in `.headless\live-test\` (`results.txt`, `server.log`,
+`client.log`). The live test uses ports 25594 (server) and 25595 (RCON), offline mode on 127.0.0.1 only, and refuses
+to start while another pi-agent client is answering on port 3335. Gradle needs JDK 25: `tools/gradle.mjs` finds it
+(`PI_JAVA_HOME`, `~/.jdks/jdk-25.0.3+9`, then `JAVA_HOME`).
+
+`npm run hooks:install` enables a pre-commit hook that runs `test:fast` (skip once with `git commit --no-verify`).
