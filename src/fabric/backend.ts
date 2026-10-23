@@ -571,11 +571,11 @@ function toModAction(action: MinecraftAction): Record<string, JsonValue> {
     case "follow_player":
       return withOptional({ type: "follow_player", username: action.username }, "range", action.range === undefined ? undefined : Math.max(MIN_RANGE, action.range));
     case "find_block":
-      return withOptional(withOptional({ type: "find_block", block: action.block }, "radius", action.radius), "count", action.count);
+      return withOptional(withOptional({ type: "find_block", block: action.block }, "radius", clamp(action.radius, 1, 128)), "count", clamp(action.count, 1, 64));
     case "dig_block":
       return { type: "dig_block", position: { ...action.position }, timeoutMs: actionTimeout(action) };
     case "collect_block":
-      return withOptional(withOptional({ type: "collect_block", block: action.block, timeoutMs: actionTimeout(action) }, "count", action.count), "radius", action.radius);
+      return withOptional(withOptional({ type: "collect_block", block: action.block, timeoutMs: actionTimeout(action) }, "count", action.count), "radius", clamp(action.radius, 1, 128));
     case "look_at": {
       const body: Record<string, JsonValue> = { type: "look_at" };
       if (action.position) body.position = { ...action.position };
@@ -596,12 +596,12 @@ function toModAction(action: MinecraftAction): Record<string, JsonValue> {
     case "drop_inventory":
       return withOptional({ type: "drop_inventory", timeoutMs: actionTimeout(action) }, "item", action.item);
     case "find_container":
-      return withOptional(withOptional(withOptional({ type: "find_container" }, "container", action.container), "radius", action.radius), "count", action.count);
+      return withOptional(withOptional(withOptional({ type: "find_container" }, "container", action.container), "radius", clamp(action.radius, 1, 128)), "count", clamp(action.count, 1, 64));
     case "deposit_item":
     case "withdraw_item":
       return withOptional({ type: action.type, position: { ...action.position }, item: action.item, timeoutMs: actionTimeout(action) }, "count", action.count);
     case "craft_item": {
-      const body = withOptional(withOptional({ type: "craft_item", item: action.item, timeoutMs: actionTimeout(action) }, "count", action.count), "radius", action.radius);
+      const body = withOptional(withOptional({ type: "craft_item", item: action.item, timeoutMs: actionTimeout(action) }, "count", action.count), "radius", clamp(action.radius, 1, 64));
       if (action.useCraftingTable !== undefined) body.useCraftingTable = action.useCraftingTable;
       return body;
     }
@@ -617,6 +617,11 @@ function toModAction(action: MinecraftAction): Record<string, JsonValue> {
     default:
       return { type: action.type };
   }
+}
+
+/** Search limits (radius, how many results) are capped to what the mod allows; a larger ask still gets an answer. */
+function clamp(value: number | undefined, min: number, max: number): number | undefined {
+  return value === undefined || !Number.isFinite(value) ? undefined : Math.min(max, Math.max(min, Math.round(value)));
 }
 
 function actionTimeout(action: MinecraftAction): number {
