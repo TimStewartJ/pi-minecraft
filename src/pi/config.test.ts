@@ -26,15 +26,24 @@ describe("loadBackendKindFromEnv", () => {
 
 describe("loadFabricBackendOptionsFromEnv", () => {
   it("reads the agent URL, token, config file and connect timeout", () => {
-    expect(loadFabricBackendOptionsFromEnv({})).toEqual({});
+    expect(loadFabricBackendOptionsFromEnv({})).toEqual({ chatMode: "intelligent" });
     expect(
       loadFabricBackendOptionsFromEnv({
         PI_AGENT_URL: "http://127.0.0.1:4000",
         PI_AGENT_TOKEN: " secret ",
         PI_AGENT_CONFIG: "E:\\npc\\config\\pi-agent.json",
         PI_AGENT_CONNECT_TIMEOUT_MS: "5000",
+        MINECRAFT_CHAT_MODE: "mentions",
+        MINECRAFT_WAKE_WORDS: "buddy, npc",
       }),
-    ).toEqual({ url: "http://127.0.0.1:4000", token: "secret", configFile: "E:\\npc\\config\\pi-agent.json", connectTimeoutMs: 5000 });
+    ).toEqual({
+      url: "http://127.0.0.1:4000",
+      token: "secret",
+      configFile: "E:\\npc\\config\\pi-agent.json",
+      connectTimeoutMs: 5000,
+      chatMode: "mentions",
+      wakeWords: ["buddy", "npc"],
+    });
   });
 });
 

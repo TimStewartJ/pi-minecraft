@@ -129,6 +129,11 @@ async function handleCommand(deps: ControlServerDependencies, body: unknown): Pr
       deps.logger.info("control_command_cancel");
       return { ok: true, result };
     }
+    case "disconnect": {
+      const result = await deps.backend.act({ type: "disconnect" });
+      deps.logger.info("control_command_disconnect", { ok: result.ok });
+      return { ok: result.ok, result };
+    }
     case "abort": {
       const cleared = deps.queue.clear();
       try {

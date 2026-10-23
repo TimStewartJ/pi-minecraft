@@ -12,8 +12,12 @@ const TOKEN = "0123456789abcdef0123456789abcdef";
 interface FakeMod {
   url: string;
   status: Record<string, unknown>;
+  observation: Record<string, unknown>;
+  events: Array<Record<string, unknown>>;
   acts: Array<Record<string, unknown>>;
+  observes: Array<Record<string, unknown>>;
   actHandler: (body: Record<string, unknown>) => { status: number; body: unknown } | Promise<{ status: number; body: unknown }>;
+  addEvent(event: Record<string, unknown>): void;
   close(): Promise<void>;
 }
 
@@ -21,20 +25,33 @@ const servers: FakeMod[] = [];
 
 async function fakeMod(): Promise<FakeMod> {
   const mod = {
-    status: { connected: true, spawned: true, username: "npc", version: "26.3", health: 20, food: 20, position: { x: 1, y: 64, z: 2 }, gameMode: "survival" },
+    status: { connected: true, spawned: true, username: "npc", version: "26.3", health: 20, food: 20, position: { x: 1, y: 64, z: 2 }, gameMode: "survival", server: "example.org:25570" },
+    observation: {},
+    events: [] as Array<Record<string, unknown>>,
     acts: [] as Array<Record<string, unknown>>,
+    observes: [] as Array<Record<string, unknown>>,
     actHandler: (body: Record<string, unknown>) => ({ status: 200, body: { ok: true, action: body.type, message: "done" } }),
   } as FakeMod;
+  mod.addEvent = (event) => mod.events.push({ seq: mod.events.length + 1, timestamp: Date.now(), ...event });
   const server = http.createServer(async (request, response) => {
     const send = (status: number, body: unknown) => {
       response.writeHead(status, { "content-type": "application/json" });
       response.end(JSON.stringify(body));
     };
     if (request.headers.authorization !== `Bearer ${TOKEN}`) return send(401, { ok: false, message: "unauthorized" });
-    if (request.method === "GET" && request.url === "/status") return send(200, mod.status);
-    if (request.method === "POST" && request.url === "/act") {
-      let raw = "";
-      for await (const chunk of request) raw += chunk;
+    let raw = "";
+    for await (const chunk of request) raw += chunk;
+    const url = new URL(request.url ?? "/", "http://localhost");
+    if (request.method === "GET" && url.pathname === "/status") return send(200, mod.status);
+    if (request.method === "GET" && url.pathname === "/events") {
+      const after = Number(url.searchParams.get("after") ?? 0);
+      return send(200, { events: mod.events.filter((event) => Number(event.seq) > after), last: mod.events.length, dropped: false });
+    }
+    if (request.method === "POST" && url.pathname === "/observe") {
+      mod.observes.push(raw ? (JSON.parse(raw) as Record<string, unknown>) : {});
+      return send(200, { status: mod.status, ...mod.observation });
+    }
+    if (request.method === "POST" && url.pathname === "/act") {
       const body = JSON.parse(raw) as Record<string, unknown>;
       mod.acts.push(body);
       const answer = await mod.actHandler(body);
@@ -55,22 +72,29 @@ async function fakeMod(): Promise<FakeMod> {
 
 const backends: FabricBackend[] = [];
 function backendFor(mod: FakeMod, options: ConstructorParameters<typeof FabricBackend>[0] = {}): FabricBackend {
-  const backend = new FabricBackend({ url: mod.url, token: TOKEN, pollIntervalMs: 20, connectTimeoutMs: 2_000, ...options });
+  const backend = new FabricBackend({ url: mod.url, token: TOKEN, pollIntervalMs: 20, connectTimeoutMs: 2_000, eventWaitMs: 20, ...options });
   backends.push(backend);
   return backend;
 }
 
-async function nextEvents(backend: FabricBackend, count: number, timeoutMs = 2_000): Promise<MinecraftEvent[]> {
+async function nextEvents(
+  backend: FabricBackend,
+  count: number,
+  filter: (event: MinecraftEvent) => boolean = () => true,
+  timeoutMs = 2_000,
+): Promise<MinecraftEvent[]> {
   const events: MinecraftEvent[] = [];
   const iterator = backend.events()[Symbol.asyncIterator]();
   const deadline = Date.now() + timeoutMs;
   while (events.length < count && Date.now() < deadline) {
     const next = await Promise.race([iterator.next(), new Promise<undefined>((resolve) => setTimeout(resolve, deadline - Date.now()))]);
     if (!next || next.done) break;
-    events.push(next.value);
+    if (filter(next.value)) events.push(next.value);
   }
   return events;
 }
+
+const isChatOrPlayer = (event: MinecraftEvent) => event.type === "chat" || event.type === "player_joined" || event.type === "player_left";
 
 afterEach(async () => {
   await Promise.all(backends.splice(0).map((backend) => backend.shutdown()));
@@ -78,11 +102,20 @@ afterEach(async () => {
 });
 
 describe("FabricBackend", () => {
-  it("connects once the player has spawned and reports status", async () => {
+  it("connects once the player has spawned and reports status with the server address", async () => {
     const mod = await fakeMod();
     const backend = backendFor(mod);
     await backend.connect();
-    expect(backend.status()).toMatchObject({ connected: true, spawned: true, username: "npc", health: 20, food: 20, position: { x: 1, y: 64, z: 2 } });
+    expect(backend.status()).toMatchObject({
+      connected: true,
+      spawned: true,
+      username: "npc",
+      host: "example.org",
+      port: 25570,
+      health: 20,
+      food: 20,
+      position: { x: 1, y: 64, z: 2 },
+    });
     expect(backend.gameMode()).toBe("survival");
   });
 
@@ -91,7 +124,7 @@ describe("FabricBackend", () => {
     const dir = await mkdtemp(path.join(tmpdir(), "pi-agent-"));
     const configFile = path.join(dir, "pi-agent.json");
     await writeFile(configFile, JSON.stringify({ port: Number(new URL(mod.url).port), token: TOKEN }));
-    const backend = new FabricBackend({ configFile, pollIntervalMs: 20, connectTimeoutMs: 2_000 });
+    const backend = new FabricBackend({ configFile, pollIntervalMs: 20, connectTimeoutMs: 2_000, eventWaitMs: 20 });
     backends.push(backend);
     await backend.connect();
     expect(backend.status().spawned).toBe(true);
@@ -103,22 +136,52 @@ describe("FabricBackend", () => {
     await expect(backend.connect()).rejects.toThrow(/rejected the token/);
   });
 
-  it("forwards supported actions in the mod's JSON shape", async () => {
+  it("forwards actions in the mod's JSON shape", async () => {
     const mod = await fakeMod();
     const backend = backendFor(mod);
-    const result = await backend.act({ type: "dig_block", position: { x: 3, y: 64, z: 4 }, timeoutMs: 5_000 });
-    expect(result).toEqual({ ok: true, action: "dig_block", message: "done" });
-    expect(mod.acts).toEqual([{ type: "dig_block", position: { x: 3, y: 64, z: 4 }, timeoutMs: 5_000 }]);
-
+    expect(await backend.act({ type: "dig_block", position: { x: 3, y: 64, z: 4 }, timeoutMs: 5_000 })).toEqual({ ok: true, action: "dig_block", message: "done" });
     await backend.act({ type: "move_to", position: { x: 5, y: 64, z: 5 }, range: 0 });
-    expect(mod.acts[1]).toEqual({ type: "move_to", position: { x: 5, y: 64, z: 5 }, timeoutMs: 30_000, range: 0.5 });
+    await backend.act({ type: "chat", message: "hello" });
+    await backend.act({ type: "go_to_player", username: "Alex", range: 3 });
+    await backend.act({ type: "follow_player", username: "Alex", dynamic: true });
+    await backend.act({ type: "collect_block", block: "oak_log", count: 3 });
+    expect(mod.acts).toEqual([
+      { type: "dig_block", position: { x: 3, y: 64, z: 4 }, timeoutMs: 5_000 },
+      { type: "move_to", position: { x: 5, y: 64, z: 5 }, timeoutMs: 30_000, range: 0.5 },
+      { type: "chat", message: "hello" },
+      { type: "go_to_player", username: "Alex", timeoutMs: 30_000, range: 3 },
+      { type: "follow_player", username: "Alex" },
+      { type: "collect_block", block: "oak_log", timeoutMs: 120_000, count: 3 },
+    ]);
   });
 
-  it("passes the mod's failures through and answers unsupported actions without calling the mod", async () => {
+  it("refreshes status when an action finishes, so the caller never reads a position from mid-walk", async () => {
     const mod = await fakeMod();
-    mod.actHandler = () => ({ status: 200, body: { ok: false, action: "dig_block", message: "there is no block at 3, 64, 4" } });
+    const backend = backendFor(mod, { pollIntervalMs: 60_000 });
+    await backend.connect();
+    mod.actHandler = (body) => {
+      mod.status = { ...mod.status, position: { x: 40, y: 64, z: -7 } };
+      return { status: 200, body: { ok: true, action: body.type, message: "arrived" } };
+    };
+    await backend.act({ type: "move_to", position: { x: 40, y: 64, z: -7 } });
+    expect(backend.status().position).toEqual({ x: 40, y: 64, z: -7 });
+  });
+
+  it("answers find_block with the list of blocks, like the Mineflayer backend", async () => {
+    const mod = await fakeMod();
+    const blocks = [{ name: "minecraft:oak_log", type: 1, position: { x: 1, y: 2, z: 3 } }];
+    mod.actHandler = () => ({ status: 200, body: { ok: true, action: "find_block", message: "found 1", data: { blocks } } });
     const backend = backendFor(mod);
-    expect(await backend.act({ type: "dig_block", position: { x: 3, y: 64, z: 4 } })).toMatchObject({ ok: false, message: "there is no block at 3, 64, 4" });
+    const result = await backend.act({ type: "find_block", block: "oak_log", radius: 16 });
+    expect(result.data).toEqual(blocks);
+    expect(mod.acts[0]).toEqual({ type: "find_block", block: "oak_log", radius: 16 });
+  });
+
+  it("passes the mod's refusals through and answers unsupported actions without calling the mod", async () => {
+    const mod = await fakeMod();
+    mod.actHandler = () => ({ status: 400, body: { ok: false, action: "chat", message: "bad request: slash commands are not allowed" } });
+    const backend = backendFor(mod);
+    expect(await backend.act({ type: "chat", message: "/op me" })).toMatchObject({ ok: false, message: "bad request: slash commands are not allowed" });
 
     const craft = await backend.act({ type: "craft_item", item: "oak_planks" });
     expect(craft).toMatchObject({ ok: false, action: "craft_item" });
@@ -164,22 +227,90 @@ describe("FabricBackend", () => {
     expect((await nextEvents(backend, 1)).map((event) => event.type)).toEqual(["disconnected"]);
   });
 
-  it("observes with notes about what it cannot report yet", async () => {
+  it("streams chat and player events that arrive after connecting, and decides which chat reaches Pi", async () => {
     const mod = await fakeMod();
-    const backend = backendFor(mod);
-    const observation = await backend.observe();
-    expect(observation.game?.gameMode).toBe("survival");
-    expect(observation.inventory).toEqual([]);
-    expect(observation.notes?.join(" ")).toContain("not reported yet");
+    mod.addEvent({ type: "chat", kind: "public", username: "Alex", message: "from before the agent connected" });
+    const backend = backendFor(mod, { wakeWords: ["buddy"] });
+    await backend.connect();
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    mod.addEvent({ type: "chat", kind: "public", username: "Alex", message: "hey npc, come here" });
+    mod.addEvent({ type: "chat", kind: "whisper", username: "Alex", message: "psst" });
+    mod.addEvent({ type: "chat", kind: "public", username: "Alex", message: "nice weather" });
+    mod.addEvent({ type: "chat", kind: "public", username: "Alex", message: "hey Buddy" });
+    mod.addEvent({ type: "player_joined", username: "Steve" });
+    mod.addEvent({ type: "player_left", username: "Steve" });
+    mod.addEvent({ type: "chat", kind: "public", username: "npc", message: "my own message" });
+
+    const events = await nextEvents(backend, 7, isChatOrPlayer);
+    expect(events).toMatchObject([
+      { type: "chat", kind: "public", username: "Alex", message: "hey npc, come here", addressedToBot: true },
+      { type: "chat", kind: "whisper", message: "psst", addressedToBot: true },
+      { type: "chat", message: "nice weather", addressedToBot: false },
+      { type: "chat", message: "hey Buddy", addressedToBot: true },
+      { type: "player_joined", username: "Steve" },
+      { type: "player_left", username: "Steve" },
+      { type: "chat", username: "npc", message: "my own message" },
+    ]);
+    const chats = events.filter((event): event is Extract<MinecraftEvent, { type: "chat" }> => event.type === "chat");
+    expect(chats.map((event) => backend.shouldForwardChat(event))).toEqual([true, true, true, true, false]);
+
+    const mentionsOnly = backendFor(mod, { chatMode: "mentions" });
+    await mentionsOnly.connect();
+    expect(chats.map((event) => mentionsOnly.shouldForwardChat(event))).toEqual([true, true, false, true, false]);
   });
 
-  it("gives the survival watchdog health, food and game mode, but no reflexes yet", async () => {
+  it("observes inventory, players, entities and blocks through the mod", async () => {
+    const mod = await fakeMod();
+    mod.observation = {
+      game: { dimension: "minecraft:overworld", gameMode: "survival", isDay: true },
+      inventory: [{ name: "minecraft:oak_log", type: 1, count: 5, slot: 0 }],
+      players: [{ username: "Alex", distance: 3 }],
+      entities: [{ id: 7, name: "minecraft:cow", type: "passive", distance: 4 }],
+      nearbyBlocks: [{ name: "minecraft:grass_block", type: 2, position: { x: 1, y: 63, z: 2 } }],
+      blockAtCursor: { name: "minecraft:stone", type: 3, position: { x: 2, y: 64, z: 2 } },
+    };
+    const backend = backendFor(mod);
+    const observation = await backend.observe({ radius: 8, maxBlocks: 4 });
+    expect(mod.observes.at(-1)).toEqual({ radius: 8, maxBlocks: 4 });
+    expect(observation).toMatchObject({
+      game: { dimension: "minecraft:overworld" },
+      inventory: [{ name: "minecraft:oak_log", count: 5 }],
+      players: [{ username: "Alex" }],
+      entities: [{ name: "minecraft:cow" }],
+      nearbyBlocks: [{ name: "minecraft:grass_block" }],
+      blockAtCursor: { name: "minecraft:stone" },
+      status: { spawned: true, username: "npc" },
+    });
+    expect(observation.notes).toBeUndefined();
+  });
+
+  it("gives the survival watchdog health, food, game mode and nearby hostiles", async () => {
     const mod = await fakeMod();
     mod.status = { ...mod.status, health: 7, food: 3 };
+    mod.observation = {
+      entities: [
+        { id: 1, name: "minecraft:zombie", type: "hostile", distance: 5, position: { x: 6, y: 64, z: 2 } },
+        { id: 2, name: "minecraft:cow", type: "passive", distance: 2, position: { x: 3, y: 64, z: 2 } },
+        { id: 3, name: "minecraft:skeleton", type: "hostile", distance: 30, position: { x: 31, y: 64, z: 2 } },
+      ],
+    };
     const backend = backendFor(mod);
     await backend.connect();
-    expect(backend.survivalBody.snapshot(16)).toEqual({ gameMode: "survival", health: 7, food: 3, threats: [] });
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(backend.survivalBody.snapshot(16)).toEqual({
+      gameMode: "survival",
+      health: 7,
+      food: 3,
+      threats: [{ id: 1, name: "zombie", distance: 5, position: { x: 6, y: 64, z: 2 } }],
+    });
     expect(await backend.survivalBody.eatBestFood()).toBeUndefined();
     expect(await backend.survivalBody.retreatFrom({ id: 1, name: "zombie", distance: 2, position: { x: 0, y: 0, z: 0 } }, 20)).toBe(false);
+  });
+
+  it("disconnects through the mod", async () => {
+    const mod = await fakeMod();
+    const backend = backendFor(mod);
+    expect(await backend.disconnect()).toMatchObject({ ok: true, action: "disconnect" });
+    expect(mod.acts).toEqual([{ type: "disconnect" }]);
   });
 });

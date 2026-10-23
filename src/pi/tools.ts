@@ -271,7 +271,7 @@ export function createMinecraftTools(backend: MinecraftBackend): ToolDefinition[
       label: "Minecraft Move To",
       description:
         backend.kind === "fabric"
-          ? "Walk the NPC in a straight line toward a block position. No pathfinding yet: only use it for short, clear, flat paths with no drops, water or lava in between."
+          ? "Walk the NPC to a block position with Baritone pathfinding: it walks around obstacles and avoids hazards, but never breaks or places blocks on the way. Fails if there is no walkable path."
           : "Move the NPC to a block position using mineflayer-pathfinder.",
       parameters: Type.Object({
         x: Type.Number(),
@@ -292,7 +292,7 @@ export function createMinecraftTools(backend: MinecraftBackend): ToolDefinition[
     defineTool({
       name: "minecraft_go_to_player",
       label: "Minecraft Go To Player",
-      description: "Move near a visible player once using mineflayer-pathfinder.",
+      description: "Move near a visible player once using pathfinding.",
       promptSnippet: "minecraft_go_to_player: walk near a visible player without continuing to follow them.",
       parameters: Type.Object({
         username: Type.String({ description: "Visible player username." }),
@@ -308,7 +308,7 @@ export function createMinecraftTools(backend: MinecraftBackend): ToolDefinition[
     defineTool({
       name: "minecraft_follow_player",
       label: "Minecraft Follow Player",
-      description: "Follow a visible player using mineflayer-pathfinder.",
+      description: "Follow a visible player using pathfinding until cancelled or given another action.",
       parameters: Type.Object({
         username: Type.String({ description: "Visible player username to follow." }),
         range: Type.Optional(Type.Number({ description: "Follow distance in blocks. Default 2." })),

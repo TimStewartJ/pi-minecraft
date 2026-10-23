@@ -9,24 +9,37 @@ import type {
   NpcStatus,
   Observation,
   ObservationRequest,
+  SerializedEntity,
   Vec3Like,
 } from "../protocol/types.js";
 
 export const DEFAULT_FABRIC_URL = "http://127.0.0.1:3335";
 
-/** Action types the pi-agent mod (or this backend locally, for `wait`) can perform today. */
-export const FABRIC_SUPPORTED_ACTIONS: ReadonlySet<MinecraftActionType> = new Set<MinecraftActionType>(["move_to", "dig_block", "cancel", "wait"]);
+/** Action types the pi-agent mod (or this backend locally, for `wait`) can perform. */
+export const FABRIC_SUPPORTED_ACTIONS: ReadonlySet<MinecraftActionType> = new Set<MinecraftActionType>([
+  "chat",
+  "wait",
+  "move_to",
+  "go_to_player",
+  "follow_player",
+  "find_block",
+  "dig_block",
+  "collect_block",
+  "cancel",
+  "disconnect",
+]);
 
-const MOD_ACTIONS: ReadonlySet<MinecraftActionType> = new Set<MinecraftActionType>(["move_to", "dig_block", "cancel"]);
+/** Actions that cannot change the bot's position, health or inventory, so status() stays valid after them. */
+const READ_ONLY_ACTIONS: ReadonlySet<MinecraftActionType> = new Set<MinecraftActionType>(["chat", "find_block"]);
+
 const DEFAULT_ACTION_TIMEOUT_MS = 30_000;
+const DEFAULT_COLLECT_TIMEOUT_MS = 120_000;
 const MAX_ACTION_TIMEOUT_MS = 300_000;
 const ACTION_GRACE_MS = 10_000;
-const MIN_MOVE_RANGE = 0.5;
-
-const OBSERVATION_NOTES = [
-  "Fabric backend: only status fields (position, health, food, game mode) are reported so far.",
-  "Inventory, players, entities and nearby blocks are not reported yet; empty lists here do not mean there are none.",
-];
+const MIN_RANGE = 0.5;
+const EVENT_WAIT_MS = 10_000;
+const THREAT_SCAN_INTERVAL_MS = 2_000;
+const THREAT_RADIUS = 16;
 
 export interface FabricBackendOptions {
   /** Base URL of the pi-agent API. Defaults to the port in `configFile`, else http://127.0.0.1:3335. */
@@ -39,6 +52,12 @@ export interface FabricBackendOptions {
   /** How long {@link FabricBackend.connect} waits for the player to spawn. */
   connectTimeoutMs?: number | undefined;
   requestTimeoutMs?: number | undefined;
+  /** "intelligent" (default) forwards all chat to Pi; "mentions" only whispers and messages naming the NPC. */
+  chatMode?: "intelligent" | "mentions" | undefined;
+  /** Extra words that count as addressing the NPC, besides its username. */
+  wakeWords?: string[] | undefined;
+  /** How long one GET /events waits for news; tests use a short wait. */
+  eventWaitMs?: number | undefined;
   fetch?: typeof fetch | undefined;
 }
 
@@ -52,7 +71,20 @@ interface ModStatus {
   food?: number;
   position?: Vec3Like;
   gameMode?: string;
+  server?: string;
   currentAction?: string;
+  following?: string;
+  pathfinding?: string;
+  navigation?: string;
+}
+
+interface ModEvent {
+  seq: number;
+  type: string;
+  timestamp: number;
+  kind?: string;
+  username?: string;
+  message?: string;
 }
 
 class HttpError extends Error {
@@ -66,8 +98,8 @@ class HttpError extends Error {
 
 /**
  * {@link MinecraftBackend} over the pi-agent Fabric mod's localhost API: the NPC is a real Minecraft client (usually
- * headless, launched separately), so any Minecraft version the mod is built for works. Status is polled; status
- * changes become events.
+ * headless, launched separately), so any Minecraft version the mod is built for works. Status is polled (health, food,
+ * connection, death); chat and players joining or leaving arrive through a long-polled event stream.
  */
 export class FabricBackend implements MinecraftBackend {
   readonly kind = "fabric" as const;
@@ -78,11 +110,16 @@ export class FabricBackend implements MinecraftBackend {
   private baseUrl: URL;
   private token: string | undefined;
   private poller: NodeJS.Timeout | undefined;
-  private polling = false;
+  private pollInFlight: Promise<void> | undefined;
   private resolved = false;
+  private running = false;
+  private eventLoop: Promise<void> | undefined;
+  private eventAbort: AbortController | undefined;
   private last: ModStatus | undefined;
   private reachable = false;
   private lastError: string | undefined;
+  private threats: SurvivalThreat[] = [];
+  private lastThreatScan = 0;
 
   constructor(private readonly options: FabricBackendOptions = {}) {
     this.fetchImpl = options.fetch ?? fetch;
@@ -93,6 +130,7 @@ export class FabricBackend implements MinecraftBackend {
 
   async connect(): Promise<void> {
     await this.resolveConfig();
+    this.running = true;
     if (!this.poller) {
       this.poller = setInterval(() => void this.poll(), this.options.pollIntervalMs ?? 1_000);
       this.poller.unref?.();
@@ -100,7 +138,10 @@ export class FabricBackend implements MinecraftBackend {
     const deadline = Date.now() + (this.options.connectTimeoutMs ?? 180_000);
     while (Date.now() < deadline) {
       await this.poll();
-      if (this.last?.spawned) return;
+      if (this.last?.spawned) {
+        this.startEventLoop();
+        return;
+      }
       await sleep(Math.min(1_000, this.options.pollIntervalMs ?? 1_000));
     }
     throw new Error(
@@ -110,17 +151,25 @@ export class FabricBackend implements MinecraftBackend {
   }
 
   async shutdown(): Promise<void> {
+    this.running = false;
     if (this.poller) clearInterval(this.poller);
     this.poller = undefined;
+    this.eventAbort?.abort();
+    await this.eventLoop?.catch(() => {});
     this.eventQueue.close();
+  }
+
+  /** Leaves the server cleanly; the client keeps running. */
+  async disconnect(): Promise<ActionResult> {
+    return await this.act({ type: "disconnect" });
   }
 
   status(): NpcStatus {
     const status: NpcStatus = {
       connected: this.reachable && this.last?.connected === true,
       spawned: this.reachable && this.last?.spawned === true,
-      host: this.baseUrl.hostname,
-      port: Number(this.baseUrl.port || 80),
+      host: this.serverHost(),
+      port: this.serverPort(),
     };
     if (this.last?.username !== undefined) status.username = this.last.username;
     if (this.last?.version !== undefined) status.version = this.last.version;
@@ -136,17 +185,34 @@ export class FabricBackend implements MinecraftBackend {
     return this.last?.gameMode;
   }
 
-  async observe(_request?: ObservationRequest): Promise<Observation> {
-    await this.poll();
+  /** Hostile mobs from the latest entity scan, nearest first. */
+  nearbyThreats(): SurvivalThreat[] {
+    return this.threats;
+  }
+
+  async observe(request: ObservationRequest = {}): Promise<Observation> {
+    await this.resolveConfig();
+    const body: Record<string, number> = {};
+    for (const key of ["radius", "maxBlocks", "maxEntities", "maxPlayers"] as const) {
+      if (typeof request[key] === "number") body[key] = request[key];
+    }
+    const raw = (await this.request("/observe", { method: "POST", body: JSON.stringify(body) }, this.options.requestTimeoutMs ?? 10_000)) as Record<
+      string,
+      unknown
+    >;
+    if (raw.status && typeof raw.status === "object") {
+      this.last = raw.status as ModStatus;
+      this.reachable = true;
+    }
     const observation: Observation = {
       status: this.status(),
-      inventory: [],
-      players: [],
-      entities: [],
-      nearbyBlocks: [],
-      notes: OBSERVATION_NOTES,
+      inventory: (raw.inventory as Observation["inventory"]) ?? [],
+      players: (raw.players as Observation["players"]) ?? [],
+      entities: (raw.entities as Observation["entities"]) ?? [],
+      nearbyBlocks: (raw.nearbyBlocks as Observation["nearbyBlocks"]) ?? [],
     };
-    if (this.last?.gameMode !== undefined) observation.game = { gameMode: this.last.gameMode };
+    if (raw.game && typeof raw.game === "object") observation.game = raw.game as NonNullable<Observation["game"]>;
+    if (raw.blockAtCursor && typeof raw.blockAtCursor === "object") observation.blockAtCursor = raw.blockAtCursor as Observation["blockAtCursor"];
     return observation;
   }
 
@@ -159,37 +225,73 @@ export class FabricBackend implements MinecraftBackend {
       return { ok: false, action: action.type, message: `${action.type} is not supported by the Fabric backend yet` };
     }
     if (action.type === "wait") return await this.waitLocally(action, signal);
-    if (!MOD_ACTIONS.has(action.type)) return { ok: false, action: action.type, message: `${action.type} has no mod mapping` };
-
-    await this.resolveConfig();
-    const body = toModAction(action);
-    const timeoutMs = actionTimeout(action);
-    const controller = new AbortController();
-    const onAbort = () => {
-      controller.abort();
-      if (action.type !== "cancel") void this.sendCancel();
-    };
-    if (signal?.aborted) return { ok: false, action: action.type, message: `${action.type} aborted` };
-    signal?.addEventListener("abort", onAbort, { once: true });
-    try {
-      const response = await this.request("/act", { method: "POST", body: JSON.stringify(body) }, timeoutMs + ACTION_GRACE_MS, controller.signal);
-      return toActionResult(action.type, response);
-    } catch (error) {
-      if (signal?.aborted) return { ok: false, action: action.type, message: `${action.type} aborted` };
-      const message = error instanceof HttpError ? error.message : `pi-agent API unreachable: ${errorMessage(error)}`;
-      return { ok: false, action: action.type, message };
-    } finally {
-      signal?.removeEventListener("abort", onAbort);
+    const result = await this.sendAction(toModAction(action), action.type, actionTimeout(action), signal);
+    // status() is a polled snapshot; refresh it so the caller sees where the action left the bot
+    if (this.running && !READ_ONLY_ACTIONS.has(action.type)) await this.refreshStatus();
+    // the mod answers find_block with {blocks: [...]}; the Mineflayer backend answers with the list itself
+    if (action.type === "find_block" && result.ok && isRecord(result.data) && Array.isArray(result.data.blocks)) {
+      result.data = result.data.blocks as JsonValue;
     }
+    return result;
   }
 
   events(): AsyncIterable<MinecraftEvent> {
     return this.eventQueue;
   }
 
-  shouldForwardChat(_event: ChatEvent): boolean {
-    // the mod does not report chat yet, so no chat events reach this
-    return false;
+  shouldForwardChat(event: ChatEvent): boolean {
+    if (event.username !== undefined && event.username === this.last?.username) return false;
+    if (event.kind === "whisper") return true;
+    if (this.options.chatMode === "mentions") return event.addressedToBot;
+    return true;
+  }
+
+  async sendCancel(): Promise<void> {
+    try {
+      await this.request("/act", { method: "POST", body: JSON.stringify({ type: "cancel" }) }, 5_000);
+    } catch {
+      // best effort: the next action or the watchdog will try again
+    }
+  }
+
+  private async sendAction(
+    body: Record<string, JsonValue>,
+    type: MinecraftActionType,
+    timeoutMs: number,
+    signal?: AbortSignal,
+  ): Promise<ActionResult> {
+    await this.resolveConfig();
+    if (signal?.aborted) return { ok: false, action: type, message: `${type} aborted` };
+    const controller = new AbortController();
+    const onAbort = () => {
+      controller.abort();
+      if (type !== "cancel") void this.sendCancel();
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+    try {
+      const response = await this.request("/act", { method: "POST", body: JSON.stringify(body) }, timeoutMs + ACTION_GRACE_MS, controller.signal);
+      return toActionResult(type, response);
+    } catch (error) {
+      if (signal?.aborted) return { ok: false, action: type, message: `${type} aborted` };
+      const message = error instanceof HttpError ? error.message : `pi-agent API unreachable: ${errorMessage(error)}`;
+      return { ok: false, action: type, message };
+    } finally {
+      signal?.removeEventListener("abort", onAbort);
+    }
+  }
+
+  private serverHost(): string {
+    const server = this.last?.server;
+    if (!server) return this.baseUrl.hostname;
+    const colon = server.lastIndexOf(":");
+    return colon > 0 && /^\d+$/.test(server.slice(colon + 1)) ? server.slice(0, colon) : server;
+  }
+
+  private serverPort(): number {
+    const server = this.last?.server;
+    if (!server) return Number(this.baseUrl.port || 80);
+    const colon = server.lastIndexOf(":");
+    return colon > 0 && /^\d+$/.test(server.slice(colon + 1)) ? Number(server.slice(colon + 1)) : 25565;
   }
 
   private async resolveConfig(): Promise<void> {
@@ -205,9 +307,20 @@ export class FabricBackend implements MinecraftBackend {
     this.resolved = true;
   }
 
-  private async poll(): Promise<void> {
-    if (this.polling) return;
-    this.polling = true;
+  private poll(): Promise<void> {
+    this.pollInFlight ??= this.pollOnce().finally(() => {
+      this.pollInFlight = undefined;
+    });
+    return this.pollInFlight;
+  }
+
+  /** Waits for any poll already running (it may predate the caller's action), then polls again. */
+  private async refreshStatus(): Promise<void> {
+    await this.pollInFlight;
+    await this.poll();
+  }
+
+  private async pollOnce(): Promise<void> {
     try {
       await this.resolveConfig();
       const next = (await this.request("/status", { method: "GET" }, this.options.requestTimeoutMs ?? 10_000)) as ModStatus;
@@ -216,6 +329,10 @@ export class FabricBackend implements MinecraftBackend {
       this.lastError = undefined;
       this.emitChanges(wasReachable ? this.last : undefined, next);
       this.last = next;
+      if (next.spawned && Date.now() - this.lastThreatScan >= THREAT_SCAN_INTERVAL_MS) {
+        this.lastThreatScan = Date.now();
+        await this.scanThreats();
+      }
     } catch (error) {
       this.lastError = errorMessage(error);
       if (this.reachable) {
@@ -223,9 +340,75 @@ export class FabricBackend implements MinecraftBackend {
         this.push({ type: "error", timestamp: Date.now(), message: `pi-agent API unreachable: ${this.lastError}` });
         if (this.last?.connected) this.push({ type: "disconnected", timestamp: Date.now(), reason: "pi-agent API unreachable" });
       }
-    } finally {
-      this.polling = false;
     }
+  }
+
+  private async scanThreats(): Promise<void> {
+    try {
+      const observation = await this.observe({ radius: 1, maxBlocks: 0, maxEntities: 32, maxPlayers: 0 });
+      this.threats = observation.entities
+        .filter((entity) => entity.type === "hostile" && typeof entity.distance === "number" && entity.distance <= THREAT_RADIUS)
+        .map(toThreat)
+        .sort((a, b) => a.distance - b.distance);
+    } catch {
+      // keep the previous scan; status polling reports reachability
+    }
+  }
+
+  private startEventLoop(): void {
+    if (this.eventLoop) return;
+    this.eventAbort = new AbortController();
+    this.eventLoop = this.runEventLoop(this.eventAbort.signal);
+  }
+
+  /** Long-polls GET /events and turns the mod's chat and player events into {@link MinecraftEvent}s. */
+  private async runEventLoop(signal: AbortSignal): Promise<void> {
+    let after: number | undefined;
+    const waitMs = this.options.eventWaitMs ?? EVENT_WAIT_MS;
+    while (this.running && !signal.aborted) {
+      try {
+        // the first request only learns the newest sequence number: history from before connecting is skipped
+        const page = (await this.request(`/events?after=${after ?? 0}&waitMs=${after === undefined ? 0 : waitMs}`, { method: "GET" }, waitMs + 10_000, signal)) as {
+          events?: ModEvent[];
+          last?: number;
+        };
+        if (after !== undefined) {
+          for (const event of page.events ?? []) {
+            const mapped = this.toMinecraftEvent(event);
+            if (mapped) this.push(mapped);
+          }
+        }
+        after = typeof page.last === "number" ? page.last : after ?? 0;
+      } catch {
+        if (signal.aborted) return;
+        await sleep(1_000, signal).catch(() => {});
+      }
+    }
+  }
+
+  private toMinecraftEvent(event: ModEvent): MinecraftEvent | undefined {
+    const timestamp = event.timestamp ?? Date.now();
+    if (event.type === "chat" && typeof event.message === "string") {
+      const kind = event.kind === "whisper" || event.kind === "system" ? event.kind : "public";
+      return {
+        type: "chat",
+        timestamp,
+        kind,
+        username: event.username,
+        message: event.message,
+        addressedToBot: kind === "whisper" || this.isAddressedToBot(event.message),
+      };
+    }
+    if ((event.type === "player_joined" || event.type === "player_left") && typeof event.username === "string") {
+      return { type: event.type, timestamp, username: event.username };
+    }
+    return undefined;
+  }
+
+  private isAddressedToBot(message: string): boolean {
+    const words = [this.last?.username, ...(this.options.wakeWords ?? [])].filter((word): word is string => Boolean(word));
+    const normalized = message.toLowerCase();
+    return words.some((word) => normalized.includes(word.toLowerCase()));
   }
 
   private emitChanges(previous: ModStatus | undefined, next: ModStatus): void {
@@ -255,14 +438,6 @@ export class FabricBackend implements MinecraftBackend {
     }
   }
 
-  async sendCancel(): Promise<void> {
-    try {
-      await this.request("/act", { method: "POST", body: JSON.stringify({ type: "cancel" }) }, 5_000);
-    } catch {
-      // best effort: the next action or the watchdog will try again
-    }
-  }
-
   private async request(path: string, init: RequestInit, timeoutMs: number, signal?: AbortSignal): Promise<unknown> {
     const timeout = AbortSignal.timeout(timeoutMs);
     const response = await this.fetchImpl(new URL(path, this.baseUrl), {
@@ -284,17 +459,17 @@ export class FabricBackend implements MinecraftBackend {
   }
 }
 
-/** Survival senses from the mod's status. Reflexes (eating, fighting, retreating) arrive with the mod's next actions. */
+/** Survival senses from the mod's status and entity scans. Reflexes (eating, fighting, retreating) are not in the mod yet. */
 class FabricSurvivalBody implements SurvivalBody {
   constructor(private readonly backend: FabricBackend) {}
 
-  snapshot(_hostileRadius: number): SurvivalSnapshot {
+  snapshot(hostileRadius: number): SurvivalSnapshot {
     const status = this.backend.status();
     return {
       gameMode: status.spawned ? this.backend.gameMode() : undefined,
       health: status.health ?? 20,
       food: status.food ?? 20,
-      threats: [],
+      threats: this.backend.nearbyThreats().filter((threat) => threat.distance <= hostileRadius),
     };
   }
 
@@ -315,40 +490,71 @@ class FabricSurvivalBody implements SurvivalBody {
   }
 }
 
+function toThreat(entity: SerializedEntity): SurvivalThreat {
+  return {
+    id: entity.id,
+    name: (entity.name ?? "hostile").replace(/^minecraft:/, ""),
+    distance: entity.distance ?? Number.POSITIVE_INFINITY,
+    position: entity.position ?? { x: 0, y: 0, z: 0 },
+  };
+}
+
+function withOptional(body: Record<string, JsonValue>, key: string, value: number | string | undefined): Record<string, JsonValue> {
+  if (value !== undefined) body[key] = value;
+  return body;
+}
+
 function toModAction(action: MinecraftAction): Record<string, JsonValue> {
   switch (action.type) {
-    case "move_to": {
-      const body: Record<string, JsonValue> = { type: "move_to", position: { ...action.position }, timeoutMs: actionTimeout(action) };
-      if (action.range !== undefined) body.range = Math.max(MIN_MOVE_RANGE, action.range);
-      return body;
-    }
+    case "chat":
+      return { type: "chat", message: action.message };
+    case "move_to":
+      return withOptional(
+        { type: "move_to", position: { ...action.position }, timeoutMs: actionTimeout(action) },
+        "range",
+        action.range === undefined ? undefined : Math.max(MIN_RANGE, action.range),
+      );
+    case "go_to_player":
+      return withOptional(
+        { type: "go_to_player", username: action.username, timeoutMs: actionTimeout(action) },
+        "range",
+        action.range === undefined ? undefined : Math.max(MIN_RANGE, action.range),
+      );
+    case "follow_player":
+      return withOptional({ type: "follow_player", username: action.username }, "range", action.range === undefined ? undefined : Math.max(MIN_RANGE, action.range));
+    case "find_block":
+      return withOptional(withOptional({ type: "find_block", block: action.block }, "radius", action.radius), "count", action.count);
     case "dig_block":
       return { type: "dig_block", position: { ...action.position }, timeoutMs: actionTimeout(action) };
+    case "collect_block":
+      return withOptional(withOptional({ type: "collect_block", block: action.block, timeoutMs: actionTimeout(action) }, "count", action.count), "radius", action.radius);
     default:
       return { type: action.type };
   }
 }
 
 function actionTimeout(action: MinecraftAction): number {
-  const requested = "timeoutMs" in action && typeof action.timeoutMs === "number" ? action.timeoutMs : DEFAULT_ACTION_TIMEOUT_MS;
+  const fallback = action.type === "collect_block" ? DEFAULT_COLLECT_TIMEOUT_MS : DEFAULT_ACTION_TIMEOUT_MS;
+  const requested = "timeoutMs" in action && typeof action.timeoutMs === "number" ? action.timeoutMs : fallback;
   return Math.max(1, Math.min(MAX_ACTION_TIMEOUT_MS, Math.round(requested)));
 }
 
 function toActionResult(type: MinecraftActionType, response: unknown): ActionResult {
-  if (typeof response !== "object" || response === null || typeof (response as { ok?: unknown }).ok !== "boolean") {
+  if (!isRecord(response) || typeof response.ok !== "boolean") {
     return { ok: false, action: type, message: `unexpected answer from pi-agent: ${JSON.stringify(response).slice(0, 200)}` };
   }
-  const raw = response as { ok: boolean; message?: unknown; data?: unknown };
-  const result: ActionResult = { ok: raw.ok, action: type };
-  if (typeof raw.message === "string") result.message = raw.message;
-  if (raw.data !== undefined) result.data = raw.data as JsonValue;
+  const result: ActionResult = { ok: response.ok, action: type };
+  if (typeof response.message === "string") result.message = response.message;
+  if (response.data !== undefined) result.data = response.data as JsonValue;
   return result;
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 function messageOf(json: unknown): string | undefined {
-  return typeof json === "object" && json !== null && typeof (json as { message?: unknown }).message === "string"
-    ? (json as { message: string }).message
-    : undefined;
+  return isRecord(json) && typeof json.message === "string" ? json.message : undefined;
 }
 
 function errorMessage(error: unknown): string {

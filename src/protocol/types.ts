@@ -173,7 +173,9 @@ export type MinecraftAction =
       radius?: number | undefined;
       timeoutMs?: number | undefined;
     }
-  | { type: "cancel" };
+  | { type: "cancel" }
+  /** Leave the server cleanly. Operator-only: no Pi tool sends it. */
+  | { type: "disconnect" };
 
 export interface ActionResult {
   ok: boolean;

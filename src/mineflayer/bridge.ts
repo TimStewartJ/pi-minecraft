@@ -446,6 +446,9 @@ export class MineflayerBridge {
         bot.clearControlStates();
         bot.pathfinder?.stop();
         return { ok: true, action: action.type, message: "Current Mineflayer action cancelled" };
+      case "disconnect":
+        await this.shutdown();
+        return { ok: true, action: action.type, message: "Left the server" };
     }
   }
 

@@ -59,10 +59,22 @@ describe("createMinecraftTools", () => {
     const toolNames = createMinecraftTools(backend).map((tool) => tool.name).sort();
 
     expect(toolNames).toEqual(
-      ["minecraft_cancel", "minecraft_dig_block", "minecraft_move_to", "minecraft_observe", "minecraft_status", "minecraft_wait"].sort(),
+      [
+        "minecraft_cancel",
+        "minecraft_collect_block",
+        "minecraft_dig_block",
+        "minecraft_find_block",
+        "minecraft_follow_player",
+        "minecraft_go_to_player",
+        "minecraft_move_to",
+        "minecraft_observe",
+        "minecraft_say",
+        "minecraft_status",
+        "minecraft_wait",
+      ].sort(),
     );
     const moveTo = createMinecraftTools(backend).find((tool) => tool.name === "minecraft_move_to");
-    expect(moveTo?.description).toContain("No pathfinding yet");
+    expect(moveTo?.description).toContain("Baritone pathfinding");
   });
 
   it("maps every tool to an action type the protocol knows", () => {

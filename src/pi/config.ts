@@ -94,5 +94,8 @@ export function loadFabricBackendOptionsFromEnv(env: NodeJS.ProcessEnv = process
   if (env.PI_AGENT_TOKEN?.trim()) options.token = env.PI_AGENT_TOKEN.trim();
   if (env.PI_AGENT_CONFIG?.trim()) options.configFile = env.PI_AGENT_CONFIG.trim();
   if (env.PI_AGENT_CONNECT_TIMEOUT_MS) options.connectTimeoutMs = readNumber(env.PI_AGENT_CONNECT_TIMEOUT_MS, 180_000);
+  options.chatMode = readChatMode(env.MINECRAFT_CHAT_MODE);
+  const wakeWords = env.MINECRAFT_WAKE_WORDS?.split(",").map((word) => word.trim()).filter(Boolean);
+  if (wakeWords && wakeWords.length > 0) options.wakeWords = wakeWords;
   return options;
 }
