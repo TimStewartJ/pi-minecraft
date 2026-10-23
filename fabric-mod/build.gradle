@@ -72,6 +72,8 @@ loom {
 			vmArg '-Dfabric.noGui=true'
 			vmArg '-Dfabric-api.gametest.report-file=' + file('build/client-gametest/junit.xml').absolutePath
 			vmArg '-Dpiagent.port=0'
+			// the test framework disconnects and reconnects itself; rejoining is covered by the live test
+			vmArg '-Dpiagent.autoReconnect=false'
 			vmArg '-XX:StackShadowPages=32'
 		}
 	}

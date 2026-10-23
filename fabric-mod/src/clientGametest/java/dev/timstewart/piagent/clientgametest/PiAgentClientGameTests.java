@@ -32,6 +32,7 @@ import net.minecraft.client.multiplayer.resolver.ServerAddress;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.GameType;
@@ -72,6 +73,14 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 			new Scenario("dig-behind-wall", Scenarios::digBehindWall),
 			new Scenario("collect-logs", Scenarios::collectLogs),
 			new Scenario("go-to-and-follow-player", Scenarios::goToAndFollowPlayer),
+			new Scenario("equip-and-place", Scenarios::equipAndPlace),
+			new Scenario("craft", Scenarios::craft),
+			new Scenario("chest", Scenarios::chest),
+			new Scenario("drop-and-look", Scenarios::dropAndLook),
+			new Scenario("eat", Scenarios::eat),
+			new Scenario("attack-and-retreat", Scenarios::attackAndRetreat),
+			new Scenario("activate-lever", Scenarios::activateLever),
+			new Scenario("respawn", Scenarios::respawn),
 			new Scenario("disconnect", Scenarios::disconnect));
 	}
 
@@ -351,6 +360,202 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 			s.waitForEvent(after, "player_left", "Buddy");
 		}
 
+		static void equipAndPlace(Scenarios s) {
+			s.goToArea();
+			s.giveOnly(new ItemStack(Items.OAK_PLANKS, 10), new ItemStack(Items.IRON_HELMET), new ItemStack(Items.SHIELD), new ItemStack(Items.STONE_SWORD));
+
+			Api.Response helmet = s.api.act("{\"type\":\"equip_item\",\"item\":\"iron_helmet\",\"destination\":\"head\"}");
+			Check.that(helmet.ok(), "equip helmet: %s", helmet.json());
+			Check.that(s.server.computeOnServer(srv -> npc(srv).getItemBySlot(EquipmentSlot.HEAD).is(Items.IRON_HELMET)), "the server has no helmet on the NPC");
+			Api.Response shield = s.api.act("{\"type\":\"equip_item\",\"item\":\"shield\",\"destination\":\"off-hand\"}");
+			Check.that(shield.ok(), "equip shield: %s", shield.json());
+			Check.that(s.server.computeOnServer(srv -> npc(srv).getOffhandItem().is(Items.SHIELD)), "the server has no shield in the off-hand");
+			Api.Response sword = s.api.act("{\"type\":\"equip_item\",\"item\":\"Stone Sword\"}");
+			Check.that(sword.ok(), "equip sword: %s", sword.json());
+			Check.that(s.server.computeOnServer(srv -> npc(srv).getMainHandItem().is(Items.STONE_SWORD)), "the server has no sword in the main hand");
+			Api.Response wear = s.api.act("{\"type\":\"equip_item\",\"item\":\"oak_planks\",\"destination\":\"feet\"}");
+			Check.that(!wear.ok() && wear.message().contains("cannot be worn"), "wearing planks: %s", wear.json());
+
+			BlockPos near = s.area.offset(2, 0, 0);
+			s.placeAndCheck(near, Blocks.OAK_PLANKS);
+			BlockPos far = s.area.offset(9, 0, 3);
+			s.placeAndCheck(far, Blocks.OAK_PLANKS);
+			BlockPos chest = s.area.offset(5, 0, -2);
+			s.setBlocks(Blocks.CHEST, chest);
+			s.placeAndCheck(chest.above(), Blocks.OAK_PLANKS);
+			Check.that(s.ctx.computeOnClient(mc -> mc.player.containerMenu == mc.player.inventoryMenu), "placing on a chest opened it");
+
+			Api.Response occupied = s.place(near, "oak_planks");
+			Check.that(!occupied.ok() && occupied.message().contains("occupied"), "placing into a block: %s", occupied.json());
+			Api.Response floating = s.place(s.area.offset(3, 4, 3), "oak_planks");
+			Check.that(!floating.ok() && floating.message().contains("nothing solid"), "placing in mid-air: %s", floating.json());
+			Api.Response none = s.place(s.area.offset(3, 0, 3), "cobblestone");
+			Check.that(!none.ok() && none.message().contains("no minecraft:cobblestone"), "placing what is not carried: %s", none.json());
+			Check.equal("planks left on the server", s.serverCount(Items.OAK_PLANKS), 7);
+		}
+
+		static void craft(Scenarios s) {
+			s.goToArea();
+			s.giveOnly(new ItemStack(Items.OAK_LOG, 2));
+			// recipes unlock (and reach the client's recipe book) when the server sees an ingredient in the inventory
+			s.ctx.waitTicks(20);
+
+			Api.Response planks = s.api.act("{\"type\":\"craft_item\",\"item\":\"oak_planks\",\"count\":8}");
+			Check.that(planks.ok(), "craft planks: %s", planks.json());
+			Check.equal("planks crafted", planks.data().get("crafted").getAsInt(), 8);
+			Check.equal("planks on the server", s.serverCount(Items.OAK_PLANKS), 8);
+			Check.equal("logs on the server", s.serverCount(Items.OAK_LOG), 0);
+			s.ctx.waitTicks(10);
+
+			Api.Response table = s.api.act("{\"type\":\"craft_item\",\"item\":\"crafting_table\"}");
+			Check.that(table.ok() && !table.data().get("usedCraftingTable").getAsBoolean(), "craft table: %s", table.json());
+			Api.Response sticks = s.api.act("{\"type\":\"craft_item\",\"item\":\"stick\",\"count\":4}");
+			Check.that(sticks.ok(), "craft sticks: %s", sticks.json());
+			Check.equal("sticks on the server", s.serverCount(Items.STICK), 4);
+			Check.equal("planks on the server after table and sticks", s.serverCount(Items.OAK_PLANKS), 2);
+			s.server.runOnServer(srv -> npc(srv).getInventory().add(new ItemStack(Items.OAK_PLANKS, 1)));
+			s.ctx.waitTicks(10);
+
+			Api.Response noTable = s.api.act("{\"type\":\"craft_item\",\"item\":\"wooden_pickaxe\",\"useCraftingTable\":false}");
+			Check.that(!noTable.ok() && noTable.message().contains("needs a crafting table"), "3x3 recipe without a table: %s", noTable.json());
+			Api.Response nowhere = s.api.act("{\"type\":\"craft_item\",\"item\":\"wooden_pickaxe\"}");
+			Check.that(!nowhere.ok() && nowhere.message().contains("none within"), "3x3 recipe with no table placed: %s", nowhere.json());
+
+			BlockPos tableAt = s.area.offset(6, 0, 2);
+			s.placeAndCheck(tableAt, Blocks.CRAFTING_TABLE);
+			Api.Response pickaxe = s.api.act("{\"type\":\"craft_item\",\"item\":\"wooden_pickaxe\"}");
+			Check.that(pickaxe.ok() && pickaxe.data().get("usedCraftingTable").getAsBoolean(), "craft pickaxe at the table: %s", pickaxe.json());
+			Check.equal("pickaxes on the server", s.serverCount(Items.WOODEN_PICKAXE), 1);
+			Check.equal("sticks left", s.serverCount(Items.STICK), 2);
+			Check.that(s.ctx.computeOnClient(mc -> mc.player.containerMenu == mc.player.inventoryMenu), "the crafting table was left open");
+			Check.that(s.server.computeOnServer(srv -> npc(srv).inventoryMenu.getCraftSlots().isEmpty()), "items left in the 2x2 grid");
+
+			Api.Response missing = s.api.act("{\"type\":\"craft_item\",\"item\":\"wooden_pickaxe\"}");
+			Check.that(!missing.ok() && missing.message().contains("missing ingredients"), "craft without ingredients: %s", missing.json());
+			Api.Response locked = s.api.act("{\"type\":\"craft_item\",\"item\":\"diamond_pickaxe\"}");
+			Check.that(!locked.ok() && locked.message().contains("no unlocked crafting recipe"), "craft a locked recipe: %s", locked.json());
+		}
+
+		static void chest(Scenarios s) {
+			s.goToArea();
+			s.giveOnly(new ItemStack(Items.COBBLESTONE, 20));
+			BlockPos chest = s.area.offset(5, 0, 1);
+			s.setBlocks(Blocks.CHEST, chest);
+			String at = "\"position\":{\"x\":%d,\"y\":%d,\"z\":%d}".formatted(chest.getX(), chest.getY(), chest.getZ());
+
+			Api.Response found = s.api.act("{\"type\":\"find_container\",\"radius\":16}");
+			Check.that(found.ok() && samePos(found.data().getAsJsonArray("blocks").get(0).getAsJsonObject(), chest), "find_container: %s", found.json());
+
+			Api.Response five = s.api.act("{\"type\":\"deposit_item\"," + at + ",\"item\":\"cobblestone\",\"count\":5}");
+			Check.that(five.ok() && five.data().get("deposited").getAsInt() == 5, "deposit 5: %s", five.json());
+			Check.equal("cobblestone in the chest", s.chestCount(chest, Items.COBBLESTONE), 5);
+			Check.equal("cobblestone carried", s.serverCount(Items.COBBLESTONE), 15);
+			Check.that(s.ctx.computeOnClient(mc -> mc.player.containerMenu == mc.player.inventoryMenu), "the chest was left open");
+
+			Api.Response rest = s.api.act("{\"type\":\"deposit_item\"," + at + ",\"item\":\"cobblestone\"}");
+			Check.that(rest.ok() && rest.data().get("deposited").getAsInt() == 15, "deposit the rest: %s", rest.json());
+			Check.equal("cobblestone in the chest", s.chestCount(chest, Items.COBBLESTONE), 20);
+
+			Api.Response seven = s.api.act("{\"type\":\"withdraw_item\"," + at + ",\"item\":\"cobblestone\",\"count\":7}");
+			Check.that(seven.ok() && seven.data().get("withdrawn").getAsInt() == 7, "withdraw 7: %s", seven.json());
+			Check.equal("cobblestone carried after withdrawing", s.serverCount(Items.COBBLESTONE), 7);
+			Check.equal("cobblestone left in the chest", s.chestCount(chest, Items.COBBLESTONE), 13);
+
+			Api.Response contents = s.api.act("{\"type\":\"container_contents\"," + at + "}");
+			Check.that(contents.ok(), "contents: %s", contents.json());
+			Check.equal("listed cobblestone", countItem(contents.data().getAsJsonObject("container").getAsJsonArray("items"), "minecraft:cobblestone"), 13);
+			Api.Response nothing = s.api.act("{\"type\":\"withdraw_item\"," + at + ",\"item\":\"diamond\"}");
+			Check.that(!nothing.ok() && nothing.message().contains("no minecraft:diamond in the container"), "withdraw what is not there: %s", nothing.json());
+			Api.Response notChest = s.api.act("{\"type\":\"container_contents\",\"position\":{\"x\":%d,\"y\":%d,\"z\":%d}}", chest.getX(), GROUND - 1, chest.getZ());
+			Check.that(!notChest.ok() && notChest.message().contains("not a storage container"), "contents of grass: %s", notChest.json());
+		}
+
+		static void dropAndLook(Scenarios s) {
+			s.goToArea();
+			s.giveOnly(new ItemStack(Items.DIRT, 10), new ItemStack(Items.STICK, 3));
+			Api.Response three = s.api.act("{\"type\":\"drop_item\",\"item\":\"dirt\",\"count\":3}");
+			Check.that(three.ok() && three.data().get("dropped").getAsInt() == 3, "drop 3 dirt: %s", three.json());
+			Check.equal("dirt left on the server", s.serverCount(Items.DIRT), 7);
+
+			BlockPos target = s.area.offset(0, 0, 6);
+			Api.Response look = s.api.act("{\"type\":\"look_at\",\"block\":{\"x\":%d,\"y\":%d,\"z\":%d}}", target.getX(), target.getY(), target.getZ());
+			Check.that(look.ok(), "look_at: %s", look.json());
+			float yaw = s.ctx.computeOnClient(mc -> net.minecraft.util.Mth.wrapDegrees(mc.player.getYRot()));
+			Check.that(Math.abs(yaw) < 5, "looking south should be yaw 0, was %.1f", yaw);
+			Api.Response nobody = s.api.act("{\"type\":\"look_at\",\"username\":\"Nobody\"}");
+			Check.that(!nobody.ok(), "look_at an absent player: %s", nobody.json());
+
+			Api.Response all = s.api.act("{\"type\":\"drop_inventory\"}");
+			Check.that(all.ok() && all.data().get("dropped").getAsInt() == 10, "drop_inventory: %s", all.json());
+			s.ctx.waitTicks(3);
+			Check.that(s.server.computeOnServer(srv -> npc(srv).getInventory().getNonEquipmentItems().stream().allMatch(ItemStack::isEmpty)), "items left after drop_inventory");
+		}
+
+		static void eat(Scenarios s) {
+			s.goToArea();
+			s.giveOnly(new ItemStack(Items.ROTTEN_FLESH, 3), new ItemStack(Items.BREAD, 2));
+			s.server.runOnServer(srv -> npc(srv).getFoodData().setFoodLevel(2));
+			s.ctx.waitFor(mc -> mc.player.getFoodData().getFoodLevel() < 10, 100);
+			Api.Response ate = s.api.act("{\"type\":\"eat\"}");
+			Check.that(ate.ok() && ate.data().get("item").getAsString().equals("minecraft:bread"), "eat the best food: %s", ate.json());
+			Check.equal("bread left on the server", s.serverCount(Items.BREAD), 1);
+			Check.equal("rotten flesh untouched", s.serverCount(Items.ROTTEN_FLESH), 3);
+
+			s.server.runOnServer(srv -> npc(srv).getFoodData().setFoodLevel(20));
+			s.ctx.waitFor(mc -> mc.player.getFoodData().getFoodLevel() == 20, 100);
+			Api.Response full = s.api.act("{\"type\":\"eat\"}");
+			Check.that(!full.ok() && full.message().contains("not hungry"), "eat when full: %s", full.json());
+		}
+
+		static void attackAndRetreat(Scenarios s) {
+			s.goToArea();
+			s.giveOnly(new ItemStack(Items.STONE_SWORD));
+			s.command("summon minecraft:pig %d %d %d {NoAI:1b,Tags:[\"target\"]}", s.area.getX() + 6, GROUND, s.area.getZ() + 2);
+			int pig = s.waitForClientEntity("minecraft:pig");
+			Api.Response killed = s.api.act("{\"type\":\"attack_entity\",\"entityId\":%d,\"timeoutMs\":30000}", pig);
+			Check.that(killed.ok() && killed.data().get("killed").getAsBoolean(), "attack the pig: %s", killed.json());
+			Check.that(s.server.computeOnServer(srv -> srv.overworld().getEntitiesOfClass(net.minecraft.world.entity.animal.pig.Pig.class,
+				new net.minecraft.world.phys.AABB(s.area).inflate(20)).stream().noneMatch(net.minecraft.world.entity.LivingEntity::isAlive)), "the server still has a live pig");
+			Check.that(s.server.computeOnServer(srv -> npc(srv).getMainHandItem().is(Items.STONE_SWORD)), "the sword was not used");
+
+			s.command("summon minecraft:cow %d %d %d {NoAI:1b}", s.area.getX() + 12, GROUND, s.area.getZ() - 4);
+			int cow = s.waitForClientEntity("minecraft:cow");
+			Api.Response noChase = s.api.act("{\"type\":\"attack_entity\",\"entityId\":%d,\"chase\":false}", cow);
+			Check.that(!noChase.ok() && noChase.message().contains("out of reach"), "attack out of reach without chasing: %s", noChase.json());
+
+			s.server.runOnServer(srv -> FakePlayers.spawn(srv, "Buddy", s.area.getX() + 1.5, GROUND, s.area.getZ() + 0.5));
+			s.ctx.waitFor(mc -> mc.level.players().stream().anyMatch(p -> p.getGameProfile().name().equals("Buddy")), 200);
+			int buddy = s.ctx.computeOnClient(mc -> mc.level.players().stream().filter(p -> p.getGameProfile().name().equals("Buddy")).findFirst().orElseThrow().getId());
+			Api.Response player = s.api.act("{\"type\":\"attack_entity\",\"entityId\":%d}", buddy);
+			Check.that(!player.ok() && player.message().contains("players is not allowed"), "attack a player: %s", player.json());
+
+			Vec3 from = s.ctx.computeOnClient(mc -> mc.player.position());
+			Api.Response fled = s.api.act("{\"type\":\"retreat\",\"from\":{\"x\":%.2f,\"y\":%d,\"z\":%.2f},\"distance\":8,\"timeoutMs\":8000}", from.x + 1, GROUND, from.z);
+			Check.that(fled.ok(), "retreat: %s", fled.json());
+			Vec3 to = s.ctx.computeOnClient(mc -> mc.player.position());
+			Check.that(Math.hypot(to.x - (from.x + 1), to.z - from.z) >= 6, "retreat ended only %.1f blocks away", Math.hypot(to.x - (from.x + 1), to.z - from.z));
+		}
+
+		static void activateLever(Scenarios s) {
+			s.goToArea();
+			BlockPos lever = s.area.offset(4, 0, 2);
+			s.command("setblock %d %d %d minecraft:lever[face=floor]", lever.getX(), lever.getY(), lever.getZ());
+			s.waitForBlock(lever, Blocks.LEVER);
+			Api.Response used = s.api.act("{\"type\":\"activate_block\",\"position\":{\"x\":%d,\"y\":%d,\"z\":%d}}", lever.getX(), lever.getY(), lever.getZ());
+			Check.that(used.ok() && used.data().get("stateChanged").getAsBoolean(), "activate the lever: %s", used.json());
+			Check.that(s.server.computeOnServer(srv -> srv.overworld().getBlockState(lever).getValue(net.minecraft.world.level.block.LeverBlock.POWERED)),
+				"the server's lever is not on");
+		}
+
+		static void respawn(Scenarios s) {
+			s.goToArea();
+			s.command("kill %s", NPC);
+			s.ctx.waitFor(mc -> mc.player != null && mc.player.isDeadOrDying(), 200);
+			s.ctx.waitFor(mc -> mc.player != null && !mc.player.isDeadOrDying() && mc.gui.screen() == null, 400);
+			Check.that(s.server.computeOnServer(srv -> npc(srv).isAlive()), "the server has no living NPC after respawning");
+			Check.that(s.api.get("/status").json().get("spawned").getAsBoolean(), "status after respawning");
+		}
+
 		static void disconnect(Scenarios s) {
 			Api.Response left = s.api.act("{\"type\":\"disconnect\"}");
 			Check.that(left.ok(), "disconnect failed: %s", left.json());
@@ -426,6 +631,58 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 		void command(String format, Object... args) {
 			String command = format.formatted(args);
 			server.runOnServer(srv -> srv.getCommands().performPrefixedCommand(srv.createCommandSourceStack(), command));
+		}
+
+		/** Empties the NPC's whole inventory (armor too) and gives it exactly these stacks. */
+		void giveOnly(ItemStack... stacks) {
+			server.runOnServer(srv -> {
+				ServerPlayer npc = npc(srv);
+				npc.getInventory().clearContent();
+				for (ItemStack stack : stacks) {
+					npc.getInventory().add(stack.copy());
+				}
+			});
+			ctx.waitFor(mc -> java.util.Arrays.stream(stacks).allMatch(stack -> mc.player.getInventory().countItem(stack.getItem()) == stack.getCount()), 100);
+		}
+
+		int serverCount(net.minecraft.world.item.Item item) {
+			ctx.waitTicks(3);
+			return server.computeOnServer(srv -> {
+				ServerPlayer npc = npc(srv);
+				return npc.getInventory().countItem(item);
+			});
+		}
+
+		int chestCount(BlockPos pos, net.minecraft.world.item.Item item) {
+			return server.computeOnServer(srv -> srv.overworld().getBlockEntity(pos) instanceof net.minecraft.world.Container container ? container.countItem(item) : -1);
+		}
+
+		Api.Response place(BlockPos pos, String item) {
+			return api.act("{\"type\":\"place_block\",\"position\":{\"x\":%d,\"y\":%d,\"z\":%d},\"item\":\"%s\",\"timeoutMs\":40000}", pos.getX(), pos.getY(), pos.getZ(), item);
+		}
+
+		void placeAndCheck(BlockPos pos, Block block) {
+			String id = net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(block).getPath();
+			Api.Response placed = place(pos, id);
+			Check.that(placed.ok(), "place %s at %s: %s", id, pos, placed.json());
+			Check.that(server.computeOnServer(srv -> srv.overworld().getBlockState(pos).is(block)), "the server has no %s at %s", id, pos);
+		}
+
+		/** Id of the nearest client-side entity of a type, once the client has it. */
+		int waitForClientEntity(String type) {
+			ctx.waitFor(mc -> nearestEntity(mc, type) != null, 200);
+			return ctx.computeOnClient(mc -> nearestEntity(mc, type).getId());
+		}
+
+		private static net.minecraft.world.entity.Entity nearestEntity(Minecraft mc, String type) {
+			net.minecraft.world.entity.Entity best = null;
+			for (net.minecraft.world.entity.Entity entity : mc.level.entitiesForRendering()) {
+				if (net.minecraft.world.entity.EntityType.getKey(entity.getType()).toString().equals(type) && entity.isAlive()
+					&& (best == null || entity.distanceToSqr(mc.player) < best.distanceToSqr(mc.player))) {
+					best = entity;
+				}
+			}
+			return best;
 		}
 
 		void waitForEvent(long after, String type, String username) {

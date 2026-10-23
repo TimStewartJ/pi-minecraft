@@ -4,6 +4,7 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import dev.timstewart.piagent.ActionResult;
 import dev.timstewart.piagent.AgentAction;
+import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import net.minecraft.client.Minecraft;
@@ -17,6 +18,9 @@ import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.Identifier;
 import net.minecraft.util.Mth;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.item.Item;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
@@ -37,19 +41,24 @@ public final class ActionRunner {
 	private Navigator navigator;
 	private boolean navigatorResolved;
 	private String following;
+	private ConnectionKeeper keeper;
 
 	private static final class Running {
 		final AgentAction action;
 		final CompletableFuture<ActionResult> result;
 		final int deadlineTick;
 		final Vec3 start;
+		Task task;
 		int tick;
 		boolean digStarted;
+		boolean toolChosen;
 		boolean navStarted;
 		int airTicks;
 		String brokenBlock;
 		Identifier collectItem;
 		int collectBaseline;
+		int sweepTicks;
+		int restarts;
 		BlockPos goalTarget;
 
 		Running(AgentAction action, CompletableFuture<ActionResult> result, Vec3 start) {
@@ -70,6 +79,10 @@ public final class ActionRunner {
 	/** The type of the running action, or null. Client thread only. */
 	String currentType() {
 		return current == null ? null : current.action.type();
+	}
+
+	void connectionKeeper(ConnectionKeeper keeper) {
+		this.keeper = keeper;
 	}
 
 	/** The player being followed, or null. Client thread only. */
@@ -99,6 +112,19 @@ public final class ActionRunner {
 			end(mc, ActionResult.fail(current.action.type(), "superseded by " + action.type()));
 		}
 		stopNavigation();
+		if (action instanceof AgentAction.Connect connect) {
+			if (mc.level != null) {
+				result.complete(ActionResult.fail(connect.type(), "already in a world; disconnect first"));
+				return;
+			}
+			if (keeper == null) {
+				result.complete(ActionResult.fail(connect.type(), "connecting is not available"));
+				return;
+			}
+			keeper.connect(mc, connect.server());
+			result.complete(ActionResult.ok(connect.type(), "connecting to " + connect.server(), null));
+			return;
+		}
 		LocalPlayer player = mc.player;
 		ClientLevel level = mc.level;
 		if (player == null || level == null || mc.gameMode == null || mc.getConnection() == null) {
@@ -136,8 +162,44 @@ public final class ActionRunner {
 				result.complete(ActionResult.ok(follow.type(), "following " + follow.username() + " until cancelled", null));
 			}
 			case AgentAction.Disconnect disconnect -> {
+				if (keeper != null) {
+					keeper.disconnected();
+				}
 				mc.disconnectFromWorld(ClientLevel.DEFAULT_QUIT_MESSAGE);
 				result.complete(ActionResult.ok(disconnect.type(), "left the server", null));
+			}
+			case AgentAction.LookAt look -> result.complete(lookAt(level, player, look));
+			case AgentAction.FindContainer find -> {
+				String filter = find.container();
+				List<BlockPos> found = Observer.nearest(level, player, state -> Observer.isStorageContainer(state)
+					&& (filter == null || BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString().equals(filter)), find.radius(), find.count());
+				JsonObject data = new JsonObject();
+				data.add("blocks", Observer.toJson(level, player, found));
+				result.complete(ActionResult.ok(find.type(), "found " + found.size() + " containers within " + find.radius() + " blocks", data));
+			}
+			case AgentAction.EquipItem equip -> startTask(action, result, player, new EquipTask(equip));
+			case AgentAction.PlaceBlock place -> startTask(action, result, player, new PlaceTask(this, place));
+			case AgentAction.ActivateBlock activate -> startTask(action, result, player, new ActivateTask(this, activate));
+			case AgentAction.ContainerAction container -> startTask(action, result, player, new ContainerTask(this, container));
+			case AgentAction.CraftItem craft -> startTask(action, result, player, new CraftTask(this, craft));
+			case AgentAction.Eat eat -> startTask(action, result, player, new EatTask(eat));
+			case AgentAction.AttackEntity attack -> startTask(action, result, player, new AttackTask(this, attack));
+			case AgentAction.Retreat retreat -> startTask(action, result, player, new RetreatTask(this, retreat));
+			case AgentAction.DropItem drop -> {
+				Optional<Item> item = Inventories.resolveItem(drop.item());
+				if (item.isEmpty()) {
+					result.complete(ActionResult.fail(drop.type(), "unknown item " + drop.item()));
+					return;
+				}
+				startTask(action, result, player, new DropTask(drop.type(), item.get(), drop.count()));
+			}
+			case AgentAction.DropInventory drop -> {
+				Optional<Item> item = drop.item() == null ? Optional.empty() : Inventories.resolveItem(drop.item());
+				if (drop.item() != null && item.isEmpty()) {
+					result.complete(ActionResult.fail(drop.type(), "unknown item " + drop.item()));
+					return;
+				}
+				startTask(action, result, player, new DropTask(drop.type(), item.orElse(null), null));
 			}
 			case AgentAction.CollectBlock collect -> {
 				Optional<Block> block = resolveBlock(collect.block());
@@ -166,6 +228,38 @@ public final class ActionRunner {
 		}
 	}
 
+	private void startTask(AgentAction action, CompletableFuture<ActionResult> result, LocalPlayer player, Task task) {
+		Running run = new Running(action, result, player.position());
+		run.task = task;
+		current = run;
+	}
+
+	private static ActionResult lookAt(ClientLevel level, LocalPlayer player, AgentAction.LookAt look) {
+		Vec3 target;
+		if (look.position() != null) {
+			target = new Vec3(look.position().x(), look.position().y(), look.position().z());
+		} else if (look.block() != null) {
+			target = Vec3.atCenterOf(toBlockPos(look.block()));
+		} else if (look.username() != null) {
+			AbstractClientPlayer other = Observer.findPlayer(level, look.username());
+			if (other == null) {
+				return ActionResult.fail(look.type(), look.username() + " is not visible");
+			}
+			target = other.getEyePosition();
+		} else {
+			Entity entity = level.getEntity(look.entityId());
+			if (entity == null) {
+				return ActionResult.fail(look.type(), "no entity with id " + look.entityId() + " is visible");
+			}
+			target = entity.getBoundingBox().getCenter();
+		}
+		player.lookAt(EntityAnchorArgument.Anchor.EYES, target);
+		JsonObject data = new JsonObject();
+		data.addProperty("yaw", player.getYRot());
+		data.addProperty("pitch", player.getXRot());
+		return ActionResult.ok(look.type(), "looking at " + String.format("%.1f %.1f %.1f", target.x, target.y, target.z), data);
+	}
+
 	void tick(Minecraft mc) {
 		Running run = current;
 		LocalPlayer player = mc.player;
@@ -181,6 +275,13 @@ public final class ActionRunner {
 		}
 		if (++run.tick > run.deadlineTick) {
 			end(mc, ActionResult.fail(run.action.type(), "timed out after " + run.action.timeoutMs() + " ms"));
+			return;
+		}
+		if (run.task != null) {
+			ActionResult done = run.task.tick(mc, player);
+			if (done != null && current == run) {
+				end(mc, done);
+			}
 			return;
 		}
 		switch (run.action) {
@@ -257,13 +358,48 @@ public final class ActionRunner {
 			return;
 		}
 		Navigator.State state = nav.poll();
-		if (state.phase() != Navigator.Phase.RUNNING) {
-			if (collected > 0) {
-				end(mc, ActionResult.ok(collect.type(), "collected " + collected + " of " + collect.count() + " " + run.collectItem + " (no more reachable)", collected(run, collected)));
-			} else {
-				end(mc, ActionResult.fail(collect.type(), "could not collect any " + collect.block() + ": " + state.message()));
+		if (state.phase() == Navigator.Phase.RUNNING) {
+			return;
+		}
+		// mining stopped short: pick up drops still lying nearby, then mine again while matching blocks remain
+		run.sweepTicks++;
+		ItemEntity drop = nearestDrop(mc.level, player, run.collectItem);
+		if (drop != null && run.sweepTicks <= SWEEP_LIMIT_TICKS) {
+			walkToward(mc, player, drop.position(), 0.3);
+			return;
+		}
+		releaseMovement(mc);
+		if (run.sweepTicks < SWEEP_SETTLE_TICKS) {
+			return;
+		}
+		Block block = BuiltInRegistries.BLOCK.getValue(Identifier.parse(collect.block()));
+		if (run.restarts < MAX_MINE_RESTARTS && !Observer.findBlocks(mc.level, player, block, collect.radius(), 1).isEmpty()) {
+			run.restarts++;
+			run.sweepTicks = 0;
+			nav.mine(block, run.collectBaseline + collect.count());
+			return;
+		}
+		if (collected > 0) {
+			end(mc, ActionResult.ok(collect.type(), "collected " + collected + " of " + collect.count() + " " + run.collectItem + " (no more reachable)", collected(run, collected)));
+		} else {
+			end(mc, ActionResult.fail(collect.type(), "could not collect any " + collect.block() + ": " + state.message()));
+		}
+	}
+
+	/** Ticks spent walking to leftover drops after mining stops, and waiting for pickups to register. */
+	private static final int SWEEP_LIMIT_TICKS = 100;
+	private static final int SWEEP_SETTLE_TICKS = 10;
+	private static final int MAX_MINE_RESTARTS = 2;
+
+	private static ItemEntity nearestDrop(ClientLevel level, LocalPlayer player, Identifier item) {
+		ItemEntity best = null;
+		for (ItemEntity entity : level.getEntitiesOfClass(ItemEntity.class, player.getBoundingBox().inflate(8))) {
+			if (entity.isAlive() && BuiltInRegistries.ITEM.getKey(entity.getItem().getItem()).equals(item)
+				&& (best == null || entity.distanceToSqr(player) < best.distanceToSqr(player))) {
+				best = entity;
 			}
 		}
+		return best;
 	}
 
 	private static JsonObject collected(Running run, int collected) {
@@ -329,6 +465,13 @@ public final class ActionRunner {
 		releaseMovement(mc);
 		player.lookAt(EntityAnchorArgument.Anchor.EYES, center);
 		Direction face = facing(eye.subtract(center));
+		if (!run.toolChosen) {
+			run.toolChosen = true;
+			int tool = Inventories.bestTool(player, state);
+			if (tool >= 0) {
+				Inventories.holdInMainHand(mc, player, tool);
+			}
+		}
 		if (!run.digStarted) {
 			mc.gameMode.startDestroyBlock(pos, face);
 			run.digStarted = true;
@@ -352,7 +495,7 @@ public final class ActionRunner {
 	}
 
 	/** Faces and walks toward {@code target}; true (keys released) once within {@code range} blocks horizontally. */
-	private static boolean walkToward(Minecraft mc, LocalPlayer player, Vec3 target, double range) {
+	static boolean walkToward(Minecraft mc, LocalPlayer player, Vec3 target, double range) {
 		double dx = target.x - player.getX();
 		double dz = target.z - player.getZ();
 		if (dx * dx + dz * dz <= range * range) {
@@ -368,7 +511,7 @@ public final class ActionRunner {
 		return false;
 	}
 
-	private static Direction facing(Vec3 fromBlockToEye) {
+	static Direction facing(Vec3 fromBlockToEye) {
 		double ax = Math.abs(fromBlockToEye.x);
 		double ay = Math.abs(fromBlockToEye.y);
 		double az = Math.abs(fromBlockToEye.z);
@@ -390,6 +533,13 @@ public final class ActionRunner {
 			if (run.navStarted && navigator != null) {
 				navigator.cancel();
 			}
+			if (run.task != null) {
+				try {
+					run.task.stop(mc);
+				} catch (RuntimeException e) {
+					PiAgentClient.LOG.warn("pi-agent: cleaning up {} failed", run.action.type(), e);
+				}
+			}
 			run.result.complete(result);
 		}
 	}
@@ -408,7 +558,7 @@ public final class ActionRunner {
 		run.digStarted = false;
 	}
 
-	private static void releaseMovement(Minecraft mc) {
+	static void releaseMovement(Minecraft mc) {
 		mc.options.keyUp.setDown(false);
 		mc.options.keyJump.setDown(false);
 	}

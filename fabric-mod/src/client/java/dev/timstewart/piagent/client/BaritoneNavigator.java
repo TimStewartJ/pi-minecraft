@@ -9,6 +9,7 @@ import baritone.api.pathing.goals.Goal;
 import baritone.api.pathing.goals.GoalBlock;
 import baritone.api.pathing.goals.GoalGetToBlock;
 import baritone.api.pathing.goals.GoalNear;
+import baritone.api.pathing.goals.GoalRunAway;
 import baritone.api.process.IBaritoneProcess;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
@@ -76,6 +77,11 @@ final class BaritoneNavigator implements Navigator {
 	@Override
 	public void goToReach(BlockPos block) {
 		startGoal(new GoalGetToBlock(block));
+	}
+
+	@Override
+	public void runAway(BlockPos from, int distance) {
+		startGoal(new GoalRunAway(distance, from));
 	}
 
 	private void startGoal(Goal newGoal) {

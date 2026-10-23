@@ -4,8 +4,10 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 
 /**
- * An action request in the same JSON shape as the TypeScript {@code MinecraftAction} union ({@code src/protocol/types.ts}).
- * This build supports a subset; any other known or unknown type is rejected with {@link UnsupportedActionException}.
+ * An action request in the same JSON shape as the TypeScript {@code MinecraftAction} union ({@code src/protocol/types.ts}),
+ * plus three the survival watchdog uses ({@code eat}, {@code attack_entity}, {@code retreat}) and the operator's
+ * {@code connect}. Unknown types, and Mineflayer-only ones such as {@code api_call}, are rejected with
+ * {@link UnsupportedActionException}.
  */
 public sealed interface AgentAction {
 	long DEFAULT_TIMEOUT_MS = 30_000;
@@ -120,6 +122,154 @@ public sealed interface AgentAction {
 		}
 	}
 
+	/** Exact coordinates (not floored), for look targets and retreat origins. */
+	record Pos(double x, double y, double z) {
+		static Pos parse(JsonObject json, String field) {
+			JsonElement element = json.get(field);
+			if (element == null || !element.isJsonObject()) {
+				throw new IllegalArgumentException(field + " must be an object {x, y, z}");
+			}
+			JsonObject pos = element.getAsJsonObject();
+			return new Pos(number(pos, "x", field), number(pos, "y", field), number(pos, "z", field));
+		}
+
+		private static double number(JsonObject pos, String axis, String field) {
+			JsonElement value = pos.get(axis);
+			if (value == null || !value.isJsonPrimitive() || !value.getAsJsonPrimitive().isNumber()) {
+				throw new IllegalArgumentException(field + "." + axis + " must be a number");
+			}
+			double d = value.getAsDouble();
+			if (!Double.isFinite(d) || Math.abs(d) > 30_000_000) {
+				throw new IllegalArgumentException(field + "." + axis + " is out of range");
+			}
+			return d;
+		}
+	}
+
+	/** Turn to face exact coordinates, a block's center, a visible player or a visible entity (exactly one target). */
+	record LookAt(Pos position, IntPos block, String username, Integer entityId) implements AgentAction {
+		@Override
+		public String type() {
+			return "look_at";
+		}
+
+		@Override
+		public long timeoutMs() {
+			return 5_000;
+		}
+	}
+
+	/** Move an item to the hand, off-hand or an armor slot, through the same inventory clicks a player makes. */
+	record EquipItem(String item, String destination) implements AgentAction {
+		@Override
+		public String type() {
+			return "equip_item";
+		}
+
+		@Override
+		public long timeoutMs() {
+			return 5_000;
+		}
+	}
+
+	/** Place a block (the named item, or what is in hand) so it appears at {@code position}, walking into reach first. */
+	record PlaceBlock(IntPos position, String item, long timeoutMs) implements AgentAction {
+		@Override
+		public String type() {
+			return "place_block";
+		}
+	}
+
+	/** Right-click a block (door, lever, button, bed...), walking into reach first. */
+	record ActivateBlock(IntPos position, long timeoutMs) implements AgentAction {
+		@Override
+		public String type() {
+			return "activate_block";
+		}
+	}
+
+	/** Throw {@code count} (all if null) of an item forward, as the drop key does. */
+	record DropItem(String item, Integer count, long timeoutMs) implements AgentAction {
+		@Override
+		public String type() {
+			return "drop_item";
+		}
+	}
+
+	/** Throw every main-inventory stack (armor and off-hand stay), or every stack of one item. */
+	record DropInventory(String item, long timeoutMs) implements AgentAction {
+		@Override
+		public String type() {
+			return "drop_inventory";
+		}
+	}
+
+	/** Nearest loaded storage containers (chests, barrels, shulker boxes, hoppers, dispensers, droppers). */
+	record FindContainer(String container, int radius, int count) implements AgentAction {
+		@Override
+		public String type() {
+			return "find_container";
+		}
+
+		@Override
+		public long timeoutMs() {
+			return 10_000;
+		}
+	}
+
+	/** Open a container, then list it ({@code mode} contents), or move an item in (deposit) or out (withdraw). */
+	record ContainerAction(String mode, IntPos position, String item, Integer count, long timeoutMs) implements AgentAction {
+		@Override
+		public String type() {
+			return mode;
+		}
+	}
+
+	/** Craft through the recipe book: in the inventory's 2x2 grid, or at a nearby crafting table when the recipe needs it. */
+	record CraftItem(String item, int count, Boolean useCraftingTable, int radius, long timeoutMs) implements AgentAction {
+		@Override
+		public String type() {
+			return "craft_item";
+		}
+	}
+
+	/** Eat the named food, or the best food carried. */
+	record Eat(String item, long timeoutMs) implements AgentAction {
+		@Override
+		public String type() {
+			return "eat";
+		}
+	}
+
+	/** Hit a visible non-player mob until it dies, or {@code maxHits} times (0 = until it dies); chase it unless {@code chase} is false. */
+	record AttackEntity(int entityId, int maxHits, boolean chase, long timeoutMs) implements AgentAction {
+		@Override
+		public String type() {
+			return "attack_entity";
+		}
+	}
+
+	/** Run (sprinting, pathfinding when available) until {@code distance} blocks from {@code from}, or time is up. */
+	record Retreat(Pos from, int distance, long timeoutMs) implements AgentAction {
+		@Override
+		public String type() {
+			return "retreat";
+		}
+	}
+
+	/** Join a server (operator use: after a disconnect, or to move the client to another server). */
+	record Connect(String server) implements AgentAction {
+		@Override
+		public String type() {
+			return "connect";
+		}
+
+		@Override
+		public long timeoutMs() {
+			return 60_000;
+		}
+	}
+
 	/** Leave the server cleanly (the client keeps running at the title screen). */
 	record Disconnect() implements AgentAction {
 		@Override
@@ -173,10 +323,110 @@ public sealed interface AgentAction {
 			case "follow_player" -> new FollowPlayer(username(json), range(json, 2.0));
 			case "find_block" -> new FindBlock(blockName(json), intField(json, "radius", 32, 1, 128), intField(json, "count", 1, 1, 64));
 			case "collect_block" -> new CollectBlock(blockName(json), intField(json, "count", 1, 1, 64), intField(json, "radius", 32, 1, 128), timeout(json, 120_000));
+			case "look_at" -> lookAt(json);
+			case "equip_item" -> new EquipItem(itemName(json, "item"), destination(json));
+			case "place_block" -> new PlaceBlock(IntPos.parse(json, "position"), optionalItem(json, "item"), timeout(json, 45_000));
+			case "activate_block" -> new ActivateBlock(IntPos.parse(json, "position"), timeout(json));
+			case "drop_item" -> new DropItem(itemName(json, "item"), optionalInt(json, "count", 1, 4096), timeout(json));
+			case "drop_inventory" -> new DropInventory(optionalItem(json, "item"), timeout(json));
+			case "find_container" -> new FindContainer(optionalItem(json, "container"), intField(json, "radius", 32, 1, 128), intField(json, "count", 8, 1, 64));
+			case "container_contents" -> new ContainerAction(type, IntPos.parse(json, "position"), null, null, timeout(json));
+			case "deposit_item", "withdraw_item" ->
+				new ContainerAction(type, IntPos.parse(json, "position"), itemName(json, "item"), optionalInt(json, "count", 1, 4096), timeout(json));
+			case "craft_item" -> new CraftItem(itemName(json, "item"), intField(json, "count", 1, 1, 576), optionalBoolean(json, "useCraftingTable"),
+				intField(json, "radius", 32, 1, 64), timeout(json, 60_000));
+			case "eat" -> new Eat(optionalItem(json, "item"), timeout(json, 10_000));
+			case "attack_entity" -> {
+				if (!has(json, "entityId")) {
+					throw new IllegalArgumentException("entityId must be a number");
+				}
+				Boolean chase = optionalBoolean(json, "chase");
+				yield new AttackEntity(intField(json, "entityId", 0, 0, Integer.MAX_VALUE), intField(json, "maxHits", 0, 0, 100), chase == null || chase, timeout(json));
+			}
+			case "retreat" -> new Retreat(Pos.parse(json, "from"), intField(json, "distance", 12, 2, 48), timeout(json, 6_000));
+			case "connect" -> new Connect(serverAddress(json));
 			case "disconnect" -> new Disconnect();
 			case "cancel" -> new Cancel();
 			default -> throw new UnsupportedActionException(type);
 		};
+	}
+
+	/** Equipment destinations, as in Mineflayer's {@code bot.equip}. */
+	java.util.Set<String> DESTINATIONS = java.util.Set.of("hand", "off-hand", "head", "torso", "legs", "feet");
+
+	private static String destination(JsonObject json) {
+		JsonElement element = json.get("destination");
+		if (element == null || element.isJsonNull()) {
+			return "hand";
+		}
+		String destination = stringField(json, "destination").strip().toLowerCase(java.util.Locale.ROOT);
+		if (destination.equals("offhand")) {
+			destination = "off-hand";
+		}
+		if (!DESTINATIONS.contains(destination)) {
+			throw new IllegalArgumentException("destination must be one of hand, off-hand, head, torso, legs, feet");
+		}
+		return destination;
+	}
+
+	private static LookAt lookAt(JsonObject json) {
+		Pos position = has(json, "position") ? Pos.parse(json, "position") : null;
+		IntPos block = has(json, "block") ? IntPos.parse(json, "block") : null;
+		String username = has(json, "username") ? username(json) : null;
+		Integer entityId = has(json, "entityId") ? intField(json, "entityId", 0, 0, Integer.MAX_VALUE) : null;
+		int targets = (position == null ? 0 : 1) + (block == null ? 0 : 1) + (username == null ? 0 : 1) + (entityId == null ? 0 : 1);
+		if (targets != 1) {
+			throw new IllegalArgumentException("look_at needs exactly one target: position, block, username or entityId");
+		}
+		return new LookAt(position, block, username, entityId);
+	}
+
+	private static String serverAddress(JsonObject json) {
+		String server = stringField(json, "server").strip();
+		if (!server.matches("[A-Za-z0-9.\\-]+(:[0-9]{1,5})?|\\[[0-9A-Fa-f:]+](:[0-9]{1,5})?")) {
+			throw new IllegalArgumentException("server must be host or host:port");
+		}
+		return server;
+	}
+
+	private static boolean has(JsonObject json, String field) {
+		JsonElement element = json.get(field);
+		return element != null && !element.isJsonNull();
+	}
+
+	/**
+	 * An item name as a registry id ({@code minecraft:oak_planks}). Accepts {@code oak_planks}, {@code Oak Planks} or
+	 * {@code minecraft:oak_planks}; the client resolves the id (and falls back to display names) against its registries.
+	 */
+	static String normalizeItemName(String raw) {
+		String name = raw.strip().toLowerCase(java.util.Locale.ROOT).replace(' ', '_');
+		if (!name.matches("([a-z0-9_.-]+:)?[a-z0-9_./-]+")) {
+			throw new IllegalArgumentException("item must be an item id such as oak_planks or minecraft:oak_planks");
+		}
+		return name.contains(":") ? name : "minecraft:" + name;
+	}
+
+	private static String itemName(JsonObject json, String field) {
+		return normalizeItemName(stringField(json, field));
+	}
+
+	private static String optionalItem(JsonObject json, String field) {
+		return has(json, field) ? itemName(json, field) : null;
+	}
+
+	private static Integer optionalInt(JsonObject json, String field, int min, int max) {
+		return has(json, field) ? intField(json, field, min, min, max) : null;
+	}
+
+	private static Boolean optionalBoolean(JsonObject json, String field) {
+		if (!has(json, field)) {
+			return null;
+		}
+		JsonElement element = json.get(field);
+		if (!element.isJsonPrimitive() || !element.getAsJsonPrimitive().isBoolean()) {
+			throw new IllegalArgumentException(field + " must be true or false");
+		}
+		return element.getAsBoolean();
 	}
 
 	/** Longest chat message a vanilla client may send. */

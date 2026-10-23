@@ -4,14 +4,15 @@ A client-side Fabric mod for Minecraft 26.3 that lets Pi control the player of t
 localhost-only HTTP API. It replaces Mineflayer as the NPC's connection to the game: the NPC is a real Minecraft client,
 so it supports whatever version the mod is built for. Plan: Bridge doc `minecraft-agent/headless-client-plan`.
 
-Status: Phase 2 steps 1 and 2 (chat, full observations, Baritone pathfinding). Actions: `chat`, `move_to`,
-`go_to_player`, `follow_player`, `find_block`, `dig_block`, `collect_block`, `cancel` and `disconnect`. Crafting,
-placing, equipping, eating and attacking answer `ok: false` for now.
+Status: Phase 2 complete. Every action of the TypeScript protocol except Mineflayer's raw API (`api_call`, `api_get`)
+and `build_dock`, plus `eat`, `attack_entity`, `retreat` (the survival watchdog's reflexes) and the operator's `connect`
+and `disconnect`. An unattended client respawns after dying and rejoins after a kick (see Config).
 
 ## Rules
 
-- Survival only. The mod has no commands, block setting, item giving or teleporting; it presses the same keys and calls
-  the same block-breaking code as a player. `chat` refuses slash commands.
+- Survival only. The mod has no commands, block setting, item giving or teleporting; it presses the same keys, clicks
+  the same inventory slots and calls the same block-breaking and block-using code as a player. `chat` refuses slash
+  commands and `attack_entity` refuses players.
 - The API listens on `127.0.0.1` only and every request needs the bearer token.
 
 ## Pathfinding (Baritone)
@@ -44,6 +45,31 @@ POST /act       {"type":"collect_block","block":"oak_log","count":3,"radius":32,
 the running one. `follow_player` answers at once and keeps following until `cancel` or another action. `/events` keeps
 the last 500 events with increasing `seq` numbers and sets `dropped` when a caller fell behind.
 
+## Actions
+
+| Action | How it is done |
+| --- | --- |
+| `move_to`, `go_to_player`, `follow_player` | Baritone paths (walking only) |
+| `dig_block` | walk into reach, pick the best carried tool, break it like holding the attack key |
+| `collect_block` | Baritone's mine process, then picks up drops left nearby and mines again while blocks remain |
+| `place_block` | hold the block, walk into reach, sneak and right-click a solid neighbour; done once the block stays |
+| `activate_block` | walk into reach and right-click (a container screen it opens is closed again) |
+| `container_contents`, `deposit_item`, `withdraw_item`, `find_container` | open with a right-click, shift-click whole stacks, right-click single items, close; counts what the server synced |
+| `craft_item` | recipe book placement, then shift-click the result, once per craft (2x2 inventory grid, or a crafting table within `radius`, opened); only unlocked recipes |
+| `equip_item` | hotbar select or number-key swap for the hand, F-key swap for the off-hand, pick up and click for armor |
+| `drop_item`, `drop_inventory` | hold each stack and press the drop key |
+| `look_at`, `find_block`, `chat` | immediate |
+| `eat` | hold the best (or named) food with the use key down; harmful foods are skipped |
+| `attack_entity` | full-strength hits with the best weapon until the mob dies (`maxHits`, `chase`) |
+| `retreat` | sprint away from a point, with Baritone's run-away goal when installed |
+| `connect`, `disconnect`, `cancel` | operator controls |
+
+## Config
+
+`config/pi-agent.json` also takes `"autoRespawn"` (press Respawn a second after dying) and `"autoReconnect"` (rejoin the
+last server after a kick or lost connection: after 5 s, doubling up to 60 s; never after the agent's own `disconnect`).
+Both default to `true`; `-Dpiagent.autoReconnect=false` overrides the file.
+
 ## Build and test
 
 Needs JDK 25 for Gradle (`JAVA_HOME=%USERPROFILE%\.jdks\jdk-25.0.3+9` on this PC; `node ../tools/gradle.mjs <task>`
@@ -56,11 +82,14 @@ gradlew build              # jar in build/libs, unit tests and the in-game test
 ```
 
 The client GameTest (`src/clientGametest`) joins a dedicated server in survival with a fake second player and drives
-the HTTP API like the TypeScript backend does: status and auth, observe, find_block, chat in and out, Baritone paths
-around a wall, digging behind a wall, collecting logs, going to and following the other player, and disconnecting.
-Each scenario passes only if the server agrees (blocks gone, items in inventory, chat seen). Results are written to
+the HTTP API like the TypeScript backend does, in 18 scenarios: status and auth, observe, find_block, chat in and out,
+Baritone paths around a wall, digging behind a wall, collecting logs, going to and following the other player,
+equipping and placing, crafting (2x2, then at a placed table), a chest, dropping and looking, eating, attacking and
+retreating, a lever, respawning after death, and disconnecting. Each scenario passes only if the server agrees (blocks
+placed or gone, items in inventories and chests, chat seen). Results are written to
 `build/client-gametest/pi-agent-results.txt`; `-Dpiagent.gametest.only=chat-in,collect-logs` runs some of them. The
 whole stack including Pi's tools is covered by `npm run test:live` at the repository root.
+
 ## Install
 
 Copy `build/libs/pi-agent-fabric-26.3-<version>.jar`, Fabric API and (for pathfinding) `build/deps/baritone-api-fabric-1.20.0.jar`
@@ -69,13 +98,14 @@ into the `mods` folder of the NPC's own 26.3 Fabric instance (not your play inst
 ## Run headless
 
 `tools/headless` runs the NPC client with no window or GPU through HeadlessMC (3.0.0-RC8), fully isolated in
-`<repo>\.headless` (git-ignored; your `.minecraft` and HeadlessMC's per-user folders are never touched).
+`<repo>\.headless` (git-ignored; your `.minecraft` and HeadlessMC's per-user folders are never touched). The usual way
+to run it is `npm run npc:local` (or `npm run test:live`) at the repository root, which does all of this; by hand:
 
 ```
 gh release download 3.0.0-RC8 -R headlesshq/headlessmc -p headlessmc.jar -D .headless\bin
 tools\headless\hmc.ps1 mod add mod fabric-api fabric 26.3
 copy fabric-mod\build\libs\pi-agent-fabric-26.3-0.1.0.jar .headless\mc\fabric-26.3\mods\
-tools\headless\hmc.ps1 launch fabric 26.3 --headless --offline -eula --server 127.0.0.1:25592 --jvm "-Xmx3G -XX:StackShadowPages=32"
+tools\headless\hmc.ps1 launch fabric 26.3 --headless --offline -eula --server 127.0.0.1:25592 --game "--username PiBot" --jvm "-Xmx2G -XX:StackShadowPages=32"
 ```
 
 The token is in `.headless\mc\fabric-26.3\config\pi-agent.json`. The NPC client needs every mod the server adds content
@@ -88,4 +118,5 @@ needs a real account (`hmc.ps1 login`).
 
 Measured 2026-10-22 against a local vanilla 26.3 server: API up 28 s and player spawned 33 s after launch (assets
 cached); `dig_block` 6 blocks away answered ok in 1.7 s and the server confirmed the block was gone; the client used
-about 2.45 GB RAM with `-Xmx3G` (about 670 MB heap in use) and about 13% of one core while idle.
+about 2.45 GB RAM with `-Xmx3G` (about 670 MB heap in use) and about 13% of one core while idle. Since 2026-10-23 the
+launchers use `-Xmx2G`; every test lane passes with it.

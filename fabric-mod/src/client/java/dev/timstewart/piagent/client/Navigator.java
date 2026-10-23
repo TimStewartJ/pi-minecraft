@@ -27,6 +27,9 @@ interface Navigator {
 	/** Walk to a spot from which {@code block} can be reached. */
 	void goToReach(BlockPos block);
 
+	/** Get at least {@code distance} blocks away from {@code from}, by whatever walkable way there is. */
+	void runAway(BlockPos from, int distance);
+
 	/** Keep following the named player at about {@code range} blocks until cancelled. */
 	void follow(String username, double range);
 

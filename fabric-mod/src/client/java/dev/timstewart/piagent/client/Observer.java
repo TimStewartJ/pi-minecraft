@@ -65,16 +65,33 @@ final class Observer {
 
 	/** The nearest loaded blocks of one type within {@code radius} blocks of the player, nearest first. */
 	static JsonArray findBlocks(ClientLevel level, LocalPlayer player, Block target, int radius, int count) {
-		List<BlockPos> found = scan(level, player.blockPosition(), radius, state -> state.is(target), (pos, state) -> true);
+		return toJson(level, player, nearest(level, player, state -> state.is(target), radius, count));
+	}
+
+	/** Positions of the nearest loaded blocks matching {@code test}, nearest first. */
+	static List<BlockPos> nearest(ClientLevel level, LocalPlayer player, Predicate<BlockState> test, int radius, int count) {
+		List<BlockPos> found = scan(level, player.blockPosition(), radius, test, (pos, state) -> true);
 		Vec3 eye = player.getEyePosition();
 		found.sort(Comparator.comparingDouble(pos -> Vec3.atCenterOf(pos).distanceToSqr(eye)));
+		return found.subList(0, Math.min(count, found.size()));
+	}
+
+	static JsonArray toJson(ClientLevel level, LocalPlayer player, List<BlockPos> positions) {
+		Vec3 eye = player.getEyePosition();
 		JsonArray result = new JsonArray();
-		for (BlockPos pos : found.subList(0, Math.min(count, found.size()))) {
+		for (BlockPos pos : positions) {
 			JsonObject block = block(level, pos);
 			block.addProperty("distance", Math.sqrt(Vec3.atCenterOf(pos).distanceToSqr(eye)));
 			result.add(block);
 		}
 		return result;
+	}
+
+	/** Storage a player opens to move items: chests (all kinds), barrels, shulker boxes, hoppers, dispensers, droppers. */
+	static boolean isStorageContainer(BlockState state) {
+		String path = BuiltInRegistries.BLOCK.getKey(state.getBlock()).getPath();
+		return path.endsWith("chest") || path.equals("barrel") || path.endsWith("shulker_box") || path.equals("hopper")
+			|| path.equals("dispenser") || path.equals("dropper");
 	}
 
 	static JsonObject block(ClientLevel level, BlockPos pos) {

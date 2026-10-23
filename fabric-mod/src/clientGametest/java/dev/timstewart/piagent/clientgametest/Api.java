@@ -54,7 +54,7 @@ final class Api {
 	}
 
 	Response act(String format, Object... args) {
-		return act(format.formatted(args));
+		return act(String.format(java.util.Locale.ROOT, format, args));
 	}
 
 	private HttpRequest.Builder request(String path, String bearer) {

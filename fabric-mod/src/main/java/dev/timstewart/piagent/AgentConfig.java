@@ -14,8 +14,10 @@ import java.util.HexFormat;
  * Where the agent API listens and the token a caller must present. The host is always loopback: the API controls a
  * player, so it is never reachable from another machine. Missing values are written back to the file on first load;
  * the system properties {@code piagent.port} and {@code piagent.token} override the file (tests use port 0).
+ * {@code autoRespawn} presses Respawn after death; {@code autoReconnect} rejoins the last server after a kick or a lost
+ * connection (never after the agent's own disconnect). Both default to true ({@code piagent.autoReconnect} overrides).
  */
-public record AgentConfig(String host, int port, String token) {
+public record AgentConfig(String host, int port, String token, boolean autoRespawn, boolean autoReconnect) {
 	public static final String HOST = "127.0.0.1";
 	public static final int DEFAULT_PORT = 3335;
 	private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
@@ -43,7 +45,10 @@ public record AgentConfig(String host, int port, String token) {
 		if (token.length() < 16) {
 			throw new IOException("pi-agent token is shorter than 16 characters");
 		}
-		return new AgentConfig(HOST, port, token);
+		boolean autoRespawn = !json.has("autoRespawn") || json.get("autoRespawn").getAsBoolean();
+		boolean autoReconnect = Boolean.parseBoolean(System.getProperty("piagent.autoReconnect",
+			String.valueOf(!json.has("autoReconnect") || json.get("autoReconnect").getAsBoolean())));
+		return new AgentConfig(HOST, port, token, autoRespawn, autoReconnect);
 	}
 
 	static String newToken() {

@@ -15,6 +15,7 @@ public final class PiAgentClient implements ClientModInitializer {
 	private static final EventLog EVENTS = new EventLog();
 	private static final GameEvents GAME_EVENTS = new GameEvents(EVENTS);
 	private static volatile AgentHttpServer server;
+	private static ConnectionKeeper keeper;
 
 	@Override
 	public void onInitializeClient() {
@@ -22,6 +23,9 @@ public final class PiAgentClient implements ClientModInitializer {
 		ClientTickEvents.END_CLIENT_TICK.register(mc -> {
 			RUNNER.tick(mc);
 			GAME_EVENTS.tick(mc);
+			if (keeper != null) {
+				keeper.tick(mc);
+			}
 		});
 		GAME_EVENTS.register();
 		// an agent-driven client is usually in the background; the pause menu would stop it acting
@@ -37,6 +41,8 @@ public final class PiAgentClient implements ClientModInitializer {
 		});
 		try {
 			AgentConfig config = AgentConfig.load(FabricLoader.getInstance().getConfigDir().resolve("pi-agent.json"));
+			keeper = new ConnectionKeeper(config.autoRespawn(), config.autoReconnect());
+			RUNNER.connectionKeeper(keeper);
 			server = AgentHttpServer.start(config, RUNNER, EVENTS);
 			LOG.info("pi-agent API listening on http://{}:{}", config.host(), server.port());
 		} catch (Exception e) {
