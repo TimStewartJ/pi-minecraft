@@ -1,0 +1,50 @@
+// Helpers scenarios use to build their area and check results. Coordinates are relative to the run's origin: a
+// fresh spot of the bench's superflat world where players stand at dy=0 (the grass is at dy=-1).
+
+/** Absolute coordinates of an offset from the origin, as "x y z" for commands. */
+export function at(ctx, dx, dy, dz) {
+  return `${ctx.origin.x + dx} ${ctx.origin.y + dy} ${ctx.origin.z + dz}`;
+}
+
+/** The absolute position of an offset, as {x, y, z}. */
+export function pos(ctx, dx, dy, dz) {
+  return { x: ctx.origin.x + dx, y: ctx.origin.y + dy, z: ctx.origin.z + dz };
+}
+
+export async function setblock(ctx, dx, dy, dz, block) {
+  await ctx.cmd(`setblock ${at(ctx, dx, dy, dz)} ${block}`);
+}
+
+export async function fill(ctx, [x1, y1, z1], [x2, y2, z2], block) {
+  await ctx.cmd(`fill ${at(ctx, x1, y1, z1)} ${at(ctx, x2, y2, z2)} ${block}`);
+}
+
+/** An oak tree on the grass with a fixed shape (a 5-log trunk and persistent leaves), so runs are comparable. */
+export async function oakTree(ctx, dx, dz) {
+  await fill(ctx, [dx - 2, 3, dz - 2], [dx + 2, 4, dz + 2], "minecraft:oak_leaves[persistent=true]");
+  await fill(ctx, [dx - 1, 5, dz - 1], [dx + 1, 6, dz + 1], "minecraft:oak_leaves[persistent=true]");
+  await fill(ctx, [dx, 0, dz], [dx, 4, dz], "minecraft:oak_log");
+}
+
+/** A stone wall `height` high along x = dx from z1 to z2. */
+export async function wall(ctx, dx, z1, z2, height = 3) {
+  await fill(ctx, [dx, 0, z1], [dx, height - 1, z2], "minecraft:stone");
+}
+
+/** How many of an item (or #tag) a target holds: `entity <name>` or `block <x y z>`. */
+export async function countItems(ctx, target, item) {
+  const id = item.startsWith("#") || item.includes(":") ? item : `minecraft:${item}`;
+  const out = await ctx.cmd(`execute if items ${target} container.* ${id}`);
+  const match = /count: (\d+)/i.exec(out);
+  return match ? Number(match[1]) : 0;
+}
+
+/** Whether the block (or #tag) is at the offset. */
+export async function blockIs(ctx, dx, dy, dz, block) {
+  const id = block.startsWith("#") || block.includes(":") ? block : `minecraft:${block}`;
+  return /test passed/i.test(await ctx.cmd(`execute if block ${at(ctx, dx, dy, dz)} ${id}`));
+}
+
+export function horizontalDistance(a, b) {
+  return Math.hypot(a.x - b.x, a.z - b.z);
+}

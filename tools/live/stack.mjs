@@ -3,7 +3,7 @@
 // 26.3 servers managed by HeadlessMC, and process helpers. Everything stays inside .headless; nothing touches
 // %APPDATA%\.minecraft or HeadlessMC's per-user folders.
 import { spawn, spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { javaExe, root, runGradle } from "../gradle.mjs";
@@ -86,7 +86,11 @@ function hmcEnv() {
 }
 
 function hmcArgs(...rest) {
-  return [`-Dhmc.files.mc=${mcDir}`, "-Dhmc.jline.enabled=false", "-Dhmc.assets.dummy=true", "-jar", path.join(headless, "bin", "headlessmc.jar"), ...rest];
+  return hmcArgsFor(mcDir, ...rest);
+}
+
+function hmcArgsFor(mcRoot, ...rest) {
+  return [`-Dhmc.files.mc=${mcRoot}`, "-Dhmc.jline.enabled=false", "-Dhmc.assets.dummy=true", "-jar", path.join(headless, "bin", "headlessmc.jar"), ...rest];
 }
 
 function hmc(...rest) {
@@ -156,12 +160,38 @@ export function startServer(dir, logFile, heap = "2G") {
   return server;
 }
 
-/** Starts the headless client as an offline player that joins `address`. */
-export function startClient({ address, name, logFile }) {
+/**
+ * A second headless client with its own game directory (`.headless/<name>`) for a scripted extra player. It shares
+ * the main client's versions, libraries and assets through directory junctions, gets a copy of its mods, and its mod
+ * API listens on `port` (same token as the main client). Call after {@link prepareClient}.
+ */
+export function prepareExtraClient(name, port) {
+  const mcRoot = path.join(headless, name);
+  const game = path.join(mcRoot, path.basename(gameDir));
+  mkdirSync(path.join(game, "mods"), { recursive: true });
+  mkdirSync(path.join(game, "config"), { recursive: true });
+  for (const shared of ["assets", "libraries", "versions"]) {
+    const link = path.join(mcRoot, shared);
+    if (!existsSync(link)) symlinkSync(path.join(mcDir, shared), link, "junction");
+  }
+  for (const file of readdirSync(path.join(game, "mods"))) rmSync(path.join(game, "mods", file));
+  for (const file of readdirSync(modsDir).filter((jar) => jar.endsWith(".jar"))) {
+    copyFileSync(path.join(modsDir, file), path.join(game, "mods", file));
+  }
+  const token = JSON.parse(readFileSync(agentConfigFile, "utf8")).token;
+  const configFile = path.join(game, "config", "pi-agent.json");
+  writeFileSync(configFile, JSON.stringify({ port, token, autoRespawn: true, autoReconnect: true }, null, 2));
+  copyFileSync(path.join(gameDir, "options.txt"), path.join(game, "options.txt"));
+  return { mcRoot, gameDir: game, configFile };
+}
+
+/** Starts the headless client as an offline player that joins `address` (`mcRoot`: see {@link prepareExtraClient}). */
+export function startClient({ address, name, logFile, mcRoot = mcDir }) {
   const out = openSync(logFile, "w");
   const client = spawn(
     java,
-    hmcArgs(
+    hmcArgsFor(
+      mcRoot,
       "launch", "fabric", MC_VERSION, "--headless", "--offline", "-eula", "--server", address,
       "--game", `--username ${name}`, "--jvm", `-Xmx${CLIENT_HEAP} -XX:StackShadowPages=32`,
     ),
@@ -185,14 +215,14 @@ export async function agentStatus(configFile = agentConfigFile) {
   }
 }
 
-/** POST /act on the mod (operator use: disconnect before shutting down). */
-export async function agentAct(body, configFile = agentConfigFile) {
+/** POST /act on the mod (operator use, scripted players). Waits up to `timeoutMs` for the action to finish. */
+export async function agentAct(body, configFile = agentConfigFile, timeoutMs = 10_000) {
   const config = JSON.parse(readFileSync(configFile, "utf8"));
   const response = await fetch(`http://127.0.0.1:${config.port}/act`, {
     method: "POST",
     headers: { authorization: `Bearer ${config.token}`, "content-type": "application/json" },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(10_000),
+    signal: AbortSignal.timeout(timeoutMs),
   });
   return await response.json();
 }

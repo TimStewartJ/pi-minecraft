@@ -10,6 +10,7 @@ export class Rcon {
   #buffer = Buffer.alloc(0);
   #pending = new Map();
   #nextId = 1;
+  #queue = Promise.resolve();
 
   static async connect({ host = "127.0.0.1", port, password, timeoutMs = 5_000 }) {
     const rcon = new Rcon();
@@ -28,9 +29,14 @@ export class Rcon {
     return rcon;
   }
 
-  /** Runs a server command and returns its output text. */
-  async command(command) {
-    return await this.#send(COMMAND, command, true);
+  /**
+   * Runs a server command and returns its output text. Commands go one at a time: vanilla's RCON reads one packet per
+   * socket read, so a second request sent before the first answer can be lost.
+   */
+  command(command) {
+    const result = this.#queue.then(() => this.#send(COMMAND, command, true));
+    this.#queue = result.catch(() => {});
+    return result;
   }
 
   close() {

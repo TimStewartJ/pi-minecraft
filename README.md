@@ -168,4 +168,40 @@ building scenarios clear the area around the NPC first). `-- --only=chat-in,coll
 to start while another pi-agent client is answering on port 3335. Gradle needs JDK 25: `tools/gradle.mjs` finds it
 (`PI_JAVA_HOME`, `~/.jdks/jdk-25.0.3+9`, then `JAVA_HOME`).
 
+## Benchmark (real scenarios, real model)
+
+`npm run bench` plays end-to-end scenarios with the real model, the way a player would: a local superflat 26.3
+server, the NPC (PiBot) and a scripted player (Steve, a second headless client that speaks real player chat and walks
+through its own mod API). Every run gets a fresh area of the world and a fresh Pi session. The player makes a request
+in chat, and the scenario's check (asked of the server: inventories, blocks, distances) is polled until it passes, Pi
+ends its turn without finishing, or time runs out.
+
+```powershell
+npm run bench                                  # every scenario once (~8 min)
+npm run bench -- --scenario=dock --runs=5      # the acceptance smoke test, 5 times
+npm run bench -- --model=claude-sonnet-5       # another model from the Pi profile (or provider/model)
+npm run bench -- --list                        # scenarios and their time limits
+npm run bench -- --keep                        # leave the stack up; the next run reuses it (--stop stops it)
+```
+
+| Scenario | The request | Passes when |
+| --- | --- | --- |
+| `chat-hello` | "What do you have in your inventory?" | its chat reply names the bread and torches |
+| `come-here` | "Come over here", with a wall in between | within 4 blocks of the player |
+| `follow-me` | "Follow me", then the player walks 45 blocks | within 6 blocks of the player at the end |
+| `fetch-logs` | "Bring me 4 logs from those trees" | the player holds 4 logs |
+| `craft-pickaxe` | "Make yourself a wooden pickaxe and hold it" (has 3 logs) | a wooden pickaxe in its hand |
+| `chest-store` | "Put your cobblestone in the chest, keep the dirt" | chest 20 cobblestone, NPC 0 cobblestone and 5 dirt |
+| `night-zombie` | none: a zombie at night (the survival watchdog) | the zombie is dead and the NPC alive |
+| `dock` | "Build a small wooden dock into the pond" (empty inventory) | 4 planks over the water, connected to the shore |
+
+The model does not act the same way twice, so read results as pass rates over several runs. Each run records pass or
+fail and why, time to success, tool calls (and failed ones with their errors), the longest single tool call and the
+longest pause between calls, survival interventions, what the NPC said in chat, and model tokens and cost. Output:
+`.headless\bench\<timestamp>\summary.md` (and `summary.json`, plus `result.json`, `pi.log` and the Pi session per
+run); `.headless\bench\history.jsonl` keeps one line per run across sessions. A scenario is one file in
+`tools/bench/scenarios/` (`setup`, `start`, optional `tick`, `check`; helpers in `tools/bench/world.mjs`).
+The bench uses ports 25596-25597 (server, RCON), 3336 (the player's mod API) and 3338 (Pi's control API) and cannot run
+alongside `npc:local` or a kept live test (they share the NPC client). It makes real model requests: run it on purpose
+(before and after prompt, tool or model changes), not per commit.
 `npm run hooks:install` enables a pre-commit hook that runs `test:fast` (skip once with `git commit --no-verify`).
