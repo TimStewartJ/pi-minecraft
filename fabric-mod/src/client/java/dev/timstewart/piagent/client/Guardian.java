@@ -1,0 +1,931 @@
+package dev.timstewart.piagent.client;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+import dev.timstewart.piagent.ActionResult;
+import dev.timstewart.piagent.AgentAction;
+import dev.timstewart.piagent.EventLog;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.commands.arguments.EntityAnchorArgument;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.tags.FluidTags;
+import net.minecraft.util.Mth;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.damagesource.DamageSource;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.Mob;
+import net.minecraft.world.entity.monster.Creeper;
+import net.minecraft.world.entity.monster.Enderman;
+import net.minecraft.world.entity.monster.Enemy;
+import net.minecraft.world.entity.monster.piglin.Piglin;
+import net.minecraft.world.entity.monster.spider.Spider;
+import net.minecraft.world.entity.monster.zombie.ZombifiedPiglin;
+import net.minecraft.world.item.BlockItem;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.level.GameType;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.EntityBlock;
+import net.minecraft.world.level.block.FallingBlock;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.Vec3;
+
+/**
+ * The NPC's combat reflex, run every client tick like a player's own reactions: a model thinks in seconds, a fight is
+ * decided in ticks. When a hostile mob comes for the player (chasing it, right next to it, a creeper close by, or
+ * whatever just hurt it), the guardian takes over the body until the fight is over: the agent's running action ends
+ * as interrupted, and new movement actions are refused as busy while it lasts.
+ * <ul>
+ * <li><b>Fight</b> melee and ranged mobs: best weapon in hand, full-strength hits, stepping back while the swing
+ * recharges so a zombie never gets in range, closing in on archers.</li>
+ * <li><b>Creepers</b>: hit and sprint away so the fuse never runs out; unarmed, keep away.</li>
+ * <li><b>Escape</b> when outmatched (low health, several mobs, no weapon): pillar up three blocks with blocks carried
+ * (melee mobs cannot reach up), or run.</li>
+ * <li>Afterwards <b>eat</b> to heal, and report: {@code guardian_started} / {@code guardian_ended} events, and
+ * {@code guardian} in the status.</li>
+ * </ul>
+ * Never attacks players or passive mobs, never uses commands; every move is a key press, a look or a click.
+ */
+final class Guardian {
+	enum Mode { IDLE, FIGHT, CREEPER, PILLAR, FLEE, EAT }
+
+	private static final double SCAN_RADIUS = 24;
+	/** A melee mob that is chasing the player engages within this distance; any hostile right next to it does. */
+	private static final double CHASE_RADIUS = 10;
+	private static final double CONTACT_RADIUS = 3.5;
+	private static final double CREEPER_RADIUS = 7;
+	/**
+	 * Running goes on until every chaser is this far behind, and keeps going through the calm ticks after that: a zombie
+	 * keeps chasing at under half a sprint, so this leaves a gap of 25 blocks or so, which is reported to the agent.
+	 */
+	private static final double FLEE_CLEAR_RADIUS = 20;
+	/** Ticks with nothing engaging before a fight counts as over. */
+	private static final int CALM_TICKS = 40;
+	private static final int REPLAN_TICKS = 10;
+	/** Real time after which the guardian gives control back whatever is happening (a mob it cannot reach). */
+	private static final long MAX_ENGAGEMENT_NANOS = 90_000_000_000L;
+	/** Ticks of approaching without getting closer before an unreachable mob is left alone. */
+	private static final int STUCK_TICKS = 60;
+	private static final int IGNORE_TICKS = 200;
+	private static final int PILLAR_HEIGHT = 3;
+	private static final int PILLAR_STALL_TICKS = 30;
+	/** Sprint this long away from a creeper after hitting it: well past its 7-block fuse range. */
+	private static final int CREEPER_RUN_TICKS = 14;
+	/** Eat on its own at this food level: below 7 a player can no longer sprint away. */
+	private static final int HUNGRY = 6;
+	private static final Set<String> RANGED = Set.of("minecraft:witch", "minecraft:blaze", "minecraft:ghast", "minecraft:breeze", "minecraft:shulker");
+	private static final Set<String> HAZARDS = Set.of("minecraft:fire", "minecraft:soul_fire", "minecraft:magma_block", "minecraft:cactus",
+		"minecraft:sweet_berry_bush", "minecraft:powder_snow", "minecraft:campfire", "minecraft:soul_campfire", "minecraft:wither_rose");
+	/** Blocks good for pillaring: common, solid and worthless. */
+	private static final List<String> PILLAR_BLOCKS = List.of("dirt", "coarse_dirt", "cobblestone", "cobbled_deepslate", "netherrack", "stone", "andesite",
+		"diorite", "granite", "tuff", "deepslate", "blackstone", "sandstone", "mud_bricks", "_planks");
+
+	private final ActionRunner runner;
+	private final EventLog events;
+	private final boolean enabled;
+
+	private Mode mode = Mode.IDLE;
+	private String kind;
+	private String reason;
+	private long startedNanos;
+	private float startHealth;
+	private int ticks;
+	private int calmTicks;
+	private boolean weaponChosen;
+	private boolean fled;
+	private Mob target;
+	private final Map<Integer, Mob> hit = new HashMap<>();
+	private final Map<String, Integer> killed = new LinkedHashMap<>();
+	private final Map<Integer, Integer> ignoredUntil = new HashMap<>();
+	private int clock;
+	private double bestApproach;
+	private int approachTicks;
+	private int runTicks;
+	private BlockPos pillarBase;
+	private int pillarTop;
+	private int pillarStall;
+	private boolean pillarDone;
+	private boolean fleeNav;
+	private Vec3 fleeFrom;
+	/** Toward the chasers when last seen; running continues away from there once they are out of range. */
+	private Vec3 fleeAway;
+	private int fleeCheck;
+	private EatTask eat;
+	private String ate;
+	private JsonObject lastEnded;
+
+	Guardian(ActionRunner runner, EventLog events, boolean enabled) {
+		this.runner = runner;
+		this.events = events;
+		this.enabled = enabled;
+	}
+
+	/** Whether the guardian has the body right now. Client thread. */
+	boolean active() {
+		return mode != Mode.IDLE;
+	}
+
+	/** One line for a refused action: what the guardian is busy with. */
+	String describe() {
+		String what = switch (mode) {
+			case IDLE -> "idle";
+			case FIGHT -> "fighting";
+			case CREEPER -> "dealing with a creeper";
+			case PILLAR -> "pillaring up to escape";
+			case FLEE -> "running away";
+			case EAT -> "eating";
+		};
+		return target != null && mode != Mode.EAT && mode != Mode.IDLE ? what + " (" + name(target) + ")" : what;
+	}
+
+	/** {@code guardian} for the status: what it is doing now and how the last engagement ended. */
+	JsonObject status() {
+		JsonObject json = new JsonObject();
+		json.addProperty("enabled", enabled);
+		json.addProperty("state", mode.name().toLowerCase(Locale.ROOT));
+		if (mode != Mode.IDLE) {
+			json.addProperty("doing", describe());
+			json.addProperty("reason", reason);
+		}
+		if (lastEnded != null) {
+			json.add("last", lastEnded.deepCopy());
+		}
+		return json;
+	}
+
+	void tick(Minecraft mc) {
+		clock++;
+		LocalPlayer player = mc.player;
+		if (player == null || mc.level == null || mc.gameMode == null) {
+			if (mode != Mode.IDLE) {
+				finish(mc, null, "left the world");
+			}
+			return;
+		}
+		if (!enabled) {
+			return;
+		}
+		if (player.isDeadOrDying()) {
+			if (mode != Mode.IDLE) {
+				finish(mc, player, "died");
+			}
+			return;
+		}
+		GameType gameType = mc.gameMode.getPlayerMode();
+		if (gameType != GameType.SURVIVAL && gameType != GameType.ADVENTURE) {
+			if (mode != Mode.IDLE) {
+				finish(mc, player, "game mode changed");
+			}
+			return;
+		}
+		trackKills();
+		List<Threat> threats = scan(mc.level, player);
+		if (mode == Mode.IDLE) {
+			List<Threat> engaging = engaging(threats, player);
+			if (!engaging.isEmpty()) {
+				begin(mc, player, "fight", describeThreat(engaging.get(0)), engaging);
+			} else if (player.getFoodData().getFoodLevel() <= HUNGRY && Inventories.bestFood(player) >= 0 && nearest(threats) > CHASE_RADIUS) {
+				begin(mc, player, "eat", "hungry (food " + player.getFoodData().getFoodLevel() + "/20)", List.of());
+				startEating(mc);
+			}
+			return;
+		}
+		ticks++;
+		if (System.nanoTime() - startedNanos > MAX_ENGAGEMENT_NANOS) {
+			finish(mc, player, "gave up");
+			return;
+		}
+		if (mode == Mode.EAT) {
+			tickEat(mc, player, threats);
+			return;
+		}
+		List<Threat> engaging = engaging(threats, player);
+		if (engaging.isEmpty()) {
+			if (mode == Mode.PILLAR && !pillarDone) {
+				tickPillar(mc, player, engaging);
+				return;
+			}
+			if (mode == Mode.FLEE && fleeAway != null) {
+				// keep the pace up while the chasers fall behind: stopping at the edge lets them close straight back in
+				stopNav();
+				runAway(mc, player, fleeAway);
+			} else {
+				release(mc);
+				stopNav();
+			}
+			if (++calmTicks >= CALM_TICKS) {
+				afterFight(mc, player);
+			}
+			return;
+		}
+		calmTicks = 0;
+		if (ticks == 1 || ticks % REPLAN_TICKS == 0) {
+			replan(mc, player, engaging);
+		}
+		switch (mode) {
+			case FIGHT, CREEPER -> tickFight(mc, player, engaging);
+			case PILLAR -> tickPillar(mc, player, engaging);
+			case FLEE -> tickFlee(mc, player, engaging);
+			default -> {
+			}
+		}
+	}
+
+	// ---- sensing ----------------------------------------------------------------------------------------------------
+
+	private record Threat(Mob mob, double distance, boolean creeper, boolean ranged, boolean hurtUs, boolean unreachable) {
+	}
+
+	private List<Threat> scan(ClientLevel level, LocalPlayer player) {
+		Entity attacker = attacker(player);
+		List<Threat> threats = new ArrayList<>();
+		for (Mob mob : level.getEntitiesOfClass(Mob.class, player.getBoundingBox().inflate(SCAN_RADIUS), m -> m.isAlive() && m instanceof Enemy)) {
+			double distance = mob.distanceTo(player);
+			if (distance > SCAN_RADIUS) {
+				continue;
+			}
+			boolean hurtUs = mob == attacker;
+			if (!hurtUs && !hostileNow(mob)) {
+				continue;
+			}
+			boolean creeper = mob instanceof Creeper;
+			boolean ranged = isRanged(mob);
+			// a melee mob's attack reaches sideways only: from below it cannot hit a player standing on a pillar
+			boolean unreachable = !ranged && !creeper && mob.getBoundingBox().maxY <= player.getBoundingBox().minY + 0.05;
+			threats.add(new Threat(mob, distance, creeper, ranged, hurtUs, unreachable));
+		}
+		threats.sort((a, b) -> Double.compare(a.distance(), b.distance()));
+		return threats;
+	}
+
+	/** The mob behind the latest damage (the archer for an arrow), within the last two seconds. */
+	private static Entity attacker(LocalPlayer player) {
+		DamageSource source = player.getLastDamageSource();
+		Entity entity = source == null ? null : source.getEntity();
+		return entity instanceof Mob ? entity : null;
+	}
+
+	/** Neutral mobs count only once provoked: an angry enderman, an aggressive piglin or spider. */
+	private static boolean hostileNow(Mob mob) {
+		if (mob instanceof Enderman enderman) {
+			return enderman.isCreepy();
+		}
+		if (mob instanceof ZombifiedPiglin || mob instanceof Piglin || mob instanceof Spider) {
+			return mob.isAggressive();
+		}
+		return true;
+	}
+
+	private static boolean isRanged(Mob mob) {
+		ItemStack held = mob.getMainHandItem();
+		return held.is(Items.BOW) || held.is(Items.CROSSBOW) || held.is(Items.TRIDENT) || RANGED.contains(EntityType.getKey(mob.getType()).toString());
+	}
+
+	private List<Threat> engaging(List<Threat> threats, LocalPlayer player) {
+		double chase = mode == Mode.FLEE ? FLEE_CLEAR_RADIUS : CHASE_RADIUS;
+		List<Threat> result = new ArrayList<>();
+		for (Threat threat : threats) {
+			Integer until = ignoredUntil.get(threat.mob().getId());
+			if (until != null && until > clock && !threat.hurtUs()) {
+				continue;
+			}
+			boolean engages;
+			if (threat.creeper()) {
+				engages = threat.distance() <= CREEPER_RADIUS;
+			} else if (threat.ranged()) {
+				engages = threat.hurtUs() || (threat.mob().isAggressive() && player.hasLineOfSight(threat.mob()));
+			} else {
+				engages = !threat.unreachable()
+					&& (threat.hurtUs() || threat.distance() <= CONTACT_RADIUS || (threat.mob().isAggressive() && threat.distance() <= chase));
+			}
+			if (engages) {
+				result.add(threat);
+			}
+		}
+		return result;
+	}
+
+	private static double nearest(List<Threat> threats) {
+		return threats.isEmpty() ? Double.MAX_VALUE : threats.get(0).distance();
+	}
+
+	// ---- engagement -------------------------------------------------------------------------------------------------
+
+	private void begin(Minecraft mc, LocalPlayer player, String kind, String reason, List<Threat> engaging) {
+		this.kind = kind;
+		this.reason = reason;
+		mode = kind.equals("eat") ? Mode.EAT : Mode.FIGHT;
+		startedNanos = System.nanoTime();
+		startHealth = player.getHealth();
+		ticks = 0;
+		calmTicks = 0;
+		weaponChosen = false;
+		fled = false;
+		target = null;
+		hit.clear();
+		killed.clear();
+		ignoredUntil.clear();
+		runTicks = 0;
+		pillarBase = null;
+		pillarDone = false;
+		fleeNav = false;
+		eat = null;
+		ate = null;
+		bestApproach = Double.MAX_VALUE;
+		approachTicks = 0;
+		Inventories.closeContainer(player);
+		String interrupted = runner.interruptForGuardian(mc, kind.equals("eat") ? "stopped to eat: " + reason : "had to defend itself: " + reason);
+		JsonObject event = new JsonObject();
+		event.addProperty("kind", kind);
+		event.addProperty("reason", reason);
+		event.addProperty("health", player.getHealth());
+		event.addProperty("food", player.getFoodData().getFoodLevel());
+		event.add("threats", threatsJson(engaging));
+		if (interrupted != null) {
+			event.addProperty("interrupted", interrupted);
+		}
+		events.add("guardian_started", event);
+		PiAgentClient.LOG.info("pi-agent guardian: {} ({})", kind, reason);
+	}
+
+	private void replan(Minecraft mc, LocalPlayer player, List<Threat> engaging) {
+		if (mode == Mode.PILLAR) {
+			return;
+		}
+		int melee = 0;
+		for (Threat threat : engaging) {
+			if (!threat.creeper() && !threat.ranged()) {
+				melee++;
+			}
+		}
+		boolean armed = Inventories.bestWeapon(player) >= 0;
+		float health = player.getHealth();
+		boolean outmatched = health <= 6 || (melee >= 3 && (!armed || health < 16)) || (!armed && (melee >= 2 || health < 12));
+		Threat first = pick(engaging);
+		if (outmatched) {
+			if (mode != Mode.FLEE && canPillar(mc.level, player)) {
+				startPillar(mc, player);
+			} else if (mode != Mode.FLEE) {
+				startFlee();
+			}
+			return;
+		}
+		if (mode == Mode.FLEE && (health < 12 || !armed)) {
+			// once running without a weapon, keep running until clear rather than turning to punch the nearest chaser
+			return;
+		}
+		if (first.creeper() && Inventories.bestWeapon(player) < 0) {
+			if (mode != Mode.FLEE) {
+				startFlee();
+			}
+			return;
+		}
+		Mode next = first.creeper() ? Mode.CREEPER : Mode.FIGHT;
+		if (mode == Mode.FLEE) {
+			stopNav();
+		}
+		mode = next;
+	}
+
+	/** A creeper close by first, then whatever hurt the player, then the nearest. */
+	private static Threat pick(List<Threat> engaging) {
+		for (Threat threat : engaging) {
+			if (threat.creeper() && threat.distance() <= 5) {
+				return threat;
+			}
+		}
+		for (Threat threat : engaging) {
+			if (threat.hurtUs() && threat.distance() <= 6) {
+				return threat;
+			}
+		}
+		return engaging.get(0);
+	}
+
+	private void afterFight(Minecraft mc, LocalPlayer player) {
+		int food = player.getFoodData().getFoodLevel();
+		boolean hurt = player.getHealth() < player.getMaxHealth();
+		if (ate == null && food < 20 && ((hurt && food < 18) || food <= 14) && Inventories.bestFood(player) >= 0) {
+			mode = Mode.EAT;
+			startEating(mc);
+			return;
+		}
+		finish(mc, player, null);
+	}
+
+	// ---- fighting ---------------------------------------------------------------------------------------------------
+
+	private void tickFight(Minecraft mc, LocalPlayer player, List<Threat> engaging) {
+		Threat threat = pick(engaging);
+		Mob mob = threat.mob();
+		if (target != mob) {
+			target = mob;
+			bestApproach = Double.MAX_VALUE;
+			approachTicks = 0;
+		}
+		if (!weaponChosen) {
+			weaponChosen = true;
+			int weapon = Inventories.bestWeapon(player);
+			if (weapon >= 0 && Inventories.weaponScore(player.getInventory().getItem(weapon)) > Inventories.weaponScore(player.getMainHandItem())) {
+				Inventories.holdInMainHand(mc, player, weapon);
+			}
+		}
+		release(mc);
+		double reach = player.entityInteractionRange() - 0.25;
+		double distance = Math.sqrt(mob.getBoundingBox().distanceToSqr(player.getEyePosition()));
+		boolean ready = player.getAttackStrengthScale(0.5f) >= 0.95f;
+		Vec3 toMob = mob.position().subtract(player.position()).multiply(1, 0, 1);
+		double flat = toMob.length();
+		if (threat.creeper()) {
+			tickCreeper(mc, player, (Creeper)mob, distance, reach, ready, toMob);
+			return;
+		}
+		if (distance <= reach && player.hasLineOfSight(mob)) {
+			player.lookAt(EntityAnchorArgument.Anchor.EYES, mob.getBoundingBox().getCenter());
+			if (ready) {
+				attack(mc, player, mob);
+			} else if (flat < 2.6 && safeToward(mc.level, player, toMob.scale(-1))) {
+				// out of its reach while the swing recharges: a zombie's arm is shorter than a sword
+				mc.options.keyDown.setDown(true);
+			}
+			return;
+		}
+		player.lookAt(EntityAnchorArgument.Anchor.EYES, mob.getBoundingBox().getCenter());
+		// close in on archers at once; let melee mobs walk into a charged swing
+		if (threat.ranged() || ready) {
+			approach(mc, player, toMob, flat > 6);
+			trackApproach(threat, flat);
+		}
+	}
+
+	private void tickCreeper(Minecraft mc, LocalPlayer player, Creeper creeper, double distance, double reach, boolean ready, Vec3 toMob) {
+		if (runTicks > 0) {
+			runTicks--;
+			runAway(mc, player, toMob);
+			return;
+		}
+		boolean lit = creeper.getSwelling(1.0f) > 0.15f || creeper.getSwellDir() > 0;
+		if (distance <= reach && ready && player.hasLineOfSight(creeper)) {
+			player.lookAt(EntityAnchorArgument.Anchor.EYES, creeper.getBoundingBox().getCenter());
+			attack(mc, player, creeper);
+			runTicks = CREEPER_RUN_TICKS;
+			return;
+		}
+		if (lit && toMob.length() < 6) {
+			runAway(mc, player, toMob);
+			return;
+		}
+		player.lookAt(EntityAnchorArgument.Anchor.EYES, creeper.getBoundingBox().getCenter());
+		if (ready && distance > reach && toMob.length() > 3.5) {
+			// it comes to us; stepping in only when the swing is charged keeps the first hit ours
+			approach(mc, player, toMob, false);
+		}
+	}
+
+	private void attack(Minecraft mc, LocalPlayer player, Mob mob) {
+		mc.gameMode.attack(player, mob);
+		player.swing(InteractionHand.MAIN_HAND, player.getMainHandItem().getAttackAnimation(), false);
+		hit.put(mob.getId(), mob);
+	}
+
+	/** Walks (or sprints) toward a mob if the ground that way is safe; false if it refused to step. */
+	private static boolean approach(Minecraft mc, LocalPlayer player, Vec3 toMob, boolean sprint) {
+		if (!safeToward(mc.level, player, toMob)) {
+			return false;
+		}
+		mc.options.keyUp.setDown(true);
+		mc.options.keySprint.setDown(sprint);
+		mc.options.keyJump.setDown(player.horizontalCollision && player.onGround());
+		return true;
+	}
+
+	/** Faces away from a mob and sprints, turning aside when straight away is unsafe; false if no way is safe. */
+	private static boolean runAway(Minecraft mc, LocalPlayer player, Vec3 toMob) {
+		Vec3 away = toMob.lengthSqr() < 1.0e-4 ? new Vec3(1, 0, 0) : toMob.scale(-1).normalize();
+		for (double turn : new double[] {0, 45, -45, 90, -90}) {
+			Vec3 dir = away.yRot((float)Math.toRadians(turn));
+			if (safeToward(mc.level, player, dir)) {
+				float yaw = (float)(Mth.atan2(dir.z, dir.x) * Mth.RAD_TO_DEG) - 90.0F;
+				player.setYRot(yaw);
+				player.setYHeadRot(yaw);
+				player.setXRot(0);
+				mc.options.keyUp.setDown(true);
+				mc.options.keySprint.setDown(true);
+				mc.options.keyJump.setDown(player.horizontalCollision && player.onGround());
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private void trackApproach(Threat threat, double flat) {
+		if (flat < bestApproach - 0.3) {
+			bestApproach = flat;
+			approachTicks = 0;
+		} else if (++approachTicks > STUCK_TICKS) {
+			ignore(threat);
+		}
+	}
+
+	/** Leaves a mob it cannot get to alone for a while (one on a ledge, across water), unless it keeps hurting us. */
+	private void ignore(Threat threat) {
+		ignoredUntil.put(threat.mob().getId(), clock + IGNORE_TICKS);
+		approachTicks = 0;
+		bestApproach = Double.MAX_VALUE;
+		target = null;
+	}
+
+	private void trackKills() {
+		hit.values().removeIf(mob -> {
+			if (mob.isDeadOrDying() || (mob.isRemoved() && mob.getRemovalReason() == Entity.RemovalReason.KILLED)) {
+				killed.merge(name(mob), 1, Integer::sum);
+				return true;
+			}
+			return mob.isRemoved();
+		});
+	}
+
+	// ---- escaping ---------------------------------------------------------------------------------------------------
+
+	/** Room to pillar: on solid ground, enough blocks to place, and nothing overhead. */
+	private static boolean canPillar(ClientLevel level, LocalPlayer player) {
+		if (!player.onGround() || player.isInWater() || pillarBlock(player) < 0) {
+			return false;
+		}
+		BlockPos feet = player.blockPosition();
+		for (int dy = 2; dy <= PILLAR_HEIGHT + 2; dy++) {
+			BlockPos pos = feet.above(dy);
+			if (!level.getBlockState(pos).getCollisionShape(level, pos).isEmpty()) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/** Inventory index of a stack good for pillaring with at least {@link #PILLAR_HEIGHT} blocks; -1 if none. */
+	private static int pillarBlock(LocalPlayer player) {
+		for (String wanted : PILLAR_BLOCKS) {
+			for (int i = 0; i < Inventories.MAIN_SIZE; i++) {
+				ItemStack stack = player.getInventory().getItem(i);
+				if (stack.getCount() >= PILLAR_HEIGHT && stack.getItem() instanceof BlockItem blockItem && isPillarBlock(blockItem.getBlock(), wanted)) {
+					return i;
+				}
+			}
+		}
+		return -1;
+	}
+
+	private static boolean isPillarBlock(Block block, String wanted) {
+		String path = BuiltInRegistries.BLOCK.getKey(block).getPath();
+		boolean named = wanted.startsWith("_") ? path.endsWith(wanted) : path.equals(wanted);
+		return named && !(block instanceof FallingBlock) && !(block instanceof EntityBlock);
+	}
+
+	private static boolean isAnyPillarBlock(ItemStack stack) {
+		if (!(stack.getItem() instanceof BlockItem item)) {
+			return false;
+		}
+		for (String wanted : PILLAR_BLOCKS) {
+			if (isPillarBlock(item.getBlock(), wanted)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private void startPillar(Minecraft mc, LocalPlayer player) {
+		stopNav();
+		mode = Mode.PILLAR;
+		pillarBase = player.blockPosition();
+		pillarTop = pillarBase.getY() - 1;
+		pillarStall = 0;
+		pillarDone = false;
+		Inventories.holdInMainHand(mc, player, pillarBlock(player));
+	}
+
+	/** Jump and place a block under the feet at the top of each jump, three times: melee mobs then cannot reach. */
+	private void tickPillar(Minecraft mc, LocalPlayer player, List<Threat> engaging) {
+		ClientLevel level = mc.level;
+		BlockPos column = new BlockPos(pillarBase.getX(), pillarTop + 1, pillarBase.getZ());
+		while (!level.getBlockState(column).getCollisionShape(level, column).isEmpty() && column.getY() < pillarBase.getY() + PILLAR_HEIGHT) {
+			pillarTop = column.getY();
+			column = column.above();
+			pillarStall = 0;
+		}
+		boolean high = pillarTop >= pillarBase.getY() + PILLAR_HEIGHT - 1;
+		if (high) {
+			mc.options.keyJump.setDown(false);
+			if (!pillarDone && player.onGround()) {
+				pillarDone = true;
+				PiAgentClient.LOG.info("pi-agent guardian: pillared up at {}", player.blockPosition().toShortString());
+			}
+			// stand still up there; hit anything that climbs up or flies within reach
+			release(mc);
+			for (Threat threat : engaging) {
+				double distance = Math.sqrt(threat.mob().getBoundingBox().distanceToSqr(player.getEyePosition()));
+				if (distance <= player.entityInteractionRange() - 0.25 && !threat.creeper()) {
+					player.lookAt(EntityAnchorArgument.Anchor.EYES, threat.mob().getBoundingBox().getCenter());
+					if (player.getAttackStrengthScale(0.5f) >= 0.95f) {
+						attack(mc, player, threat.mob());
+					}
+					break;
+				}
+			}
+			return;
+		}
+		if (++pillarStall > PILLAR_STALL_TICKS || Math.abs(player.getX() - (pillarBase.getX() + 0.5)) > 1.2 || Math.abs(player.getZ() - (pillarBase.getZ() + 0.5)) > 1.2) {
+			// knocked off or blocked: run instead
+			mc.options.keyJump.setDown(false);
+			startFlee();
+			return;
+		}
+		int slot = pillarBlock(player);
+		if (slot < 0) {
+			startFlee();
+			return;
+		}
+		if (!isAnyPillarBlock(player.getMainHandItem())) {
+			Inventories.holdInMainHand(mc, player, slot);
+		}
+		release(mc);
+		player.setXRot(90.0F);
+		mc.options.keyJump.setDown(true);
+		if (player.getY() >= column.getY() + 1.05 && level.getBlockState(column).canBeReplaced()) {
+			BlockPos below = column.below();
+			Vec3 hitAt = new Vec3(below.getX() + 0.5, below.getY() + 1.0, below.getZ() + 0.5);
+			mc.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, new BlockHitResult(hitAt, Direction.UP, below, false));
+			player.swing(InteractionHand.MAIN_HAND, player.getMainHandItem().getInteractAnimation(), false);
+		}
+	}
+
+	private void startFlee() {
+		mode = Mode.FLEE;
+		fled = true;
+		fleeNav = false;
+		fleeFrom = null;
+		fleeAway = null;
+	}
+
+	/**
+	 * Run from the chasers: sprint straight away (turning aside from drops and hazards), which outpaces a zombie on open
+	 * ground; when that gets stuck, Baritone's run-away goal finds a walkable way out for a few seconds.
+	 */
+	private void tickFlee(Minecraft mc, LocalPlayer player, List<Threat> engaging) {
+		Vec3 center = Vec3.ZERO;
+		for (Threat threat : engaging) {
+			center = center.add(threat.mob().position());
+		}
+		center = center.scale(1.0 / engaging.size());
+		Vec3 toThreats = center.subtract(player.position()).multiply(1, 0, 1);
+		fleeAway = toThreats;
+		Navigator nav = runner.navigator();
+		if (fleeNav) {
+			if (nav.poll().phase() == Navigator.Phase.RUNNING && ticks - fleeCheck < 100) {
+				mc.options.keySprint.setDown(true);
+				return;
+			}
+			nav.cancel();
+			fleeNav = false;
+			fleeFrom = player.position();
+			fleeCheck = ticks;
+		}
+		if (fleeFrom == null) {
+			fleeFrom = player.position();
+			fleeCheck = ticks;
+		}
+		boolean running = runAway(mc, player, toThreats);
+		if (ticks - fleeCheck >= 20) {
+			// a second of sprinting covers over 5 blocks; much less means a wall or a hole is in the way
+			boolean stuck = player.position().distanceTo(fleeFrom) < 2.5;
+			fleeFrom = player.position();
+			fleeCheck = ticks;
+			if ((stuck || !running) && nav != null) {
+				release(mc);
+				nav.runAway(BlockPos.containing(center), 24);
+				fleeNav = true;
+			}
+		}
+	}
+
+	// ---- eating -----------------------------------------------------------------------------------------------------
+
+	private void startEating(Minecraft mc) {
+		release(mc);
+		stopNav();
+		eat = new EatTask(new AgentAction.Eat(null, 10_000));
+	}
+
+	private void tickEat(Minecraft mc, LocalPlayer player, List<Threat> threats) {
+		List<Threat> engaging = engaging(threats, player);
+		if (!engaging.isEmpty()) {
+			eat.stop(mc);
+			eat = null;
+			ate = "interrupted";
+			kind = "fight";
+			mode = Mode.FIGHT;
+			replan(mc, player, engaging);
+			return;
+		}
+		ActionResult done = eat.tick(mc, player);
+		if (done == null) {
+			return;
+		}
+		eat.stop(mc);
+		eat = null;
+		ate = done.ok() && done.data() != null && done.data().has("item") ? done.data().get("item").getAsString() : "nothing";
+		finish(mc, player, null);
+	}
+
+	// ---- ending -----------------------------------------------------------------------------------------------------
+
+	private void finish(Minecraft mc, LocalPlayer player, String forced) {
+		release(mc);
+		stopNav();
+		if (eat != null) {
+			eat.stop(mc);
+			eat = null;
+		}
+		trackKills();
+		JsonObject json = new JsonObject();
+		json.addProperty("kind", kind);
+		json.addProperty("reason", reason);
+		List<Threat> remaining = player == null || mc.level == null ? List.of() : scan(mc.level, player);
+		List<Threat> chasing = new ArrayList<>();
+		for (Threat threat : remaining) {
+			if (!threat.unreachable() && (threat.mob().isAggressive() || threat.creeper())) {
+				chasing.add(threat);
+			}
+		}
+		boolean elevated = pillarDone && player != null && player.getY() >= pillarBase.getY() + 1.5;
+		String outcome;
+		if (forced != null) {
+			outcome = forced.equals("died") ? "died" : forced.equals("gave up") ? "gave_up" : "stopped";
+		} else if (kind.equals("eat")) {
+			outcome = "ate";
+		} else if (elevated) {
+			outcome = "sheltered";
+		} else if (fled) {
+			outcome = "escaped";
+		} else if (!killed.isEmpty()) {
+			outcome = "won";
+		} else {
+			outcome = "clear";
+		}
+		json.addProperty("outcome", outcome);
+		JsonObject kills = new JsonObject();
+		killed.forEach(kills::addProperty);
+		json.add("killed", kills);
+		json.add("nearby", threatsJson(remaining));
+		if (ate != null) {
+			json.addProperty("ate", ate);
+		}
+		if (player != null) {
+			json.addProperty("health", player.getHealth());
+			json.addProperty("healthBefore", startHealth);
+			json.addProperty("food", player.getFoodData().getFoodLevel());
+			json.add("position", ActionRunner.vec(player.position()));
+		}
+		json.addProperty("seconds", Math.round((System.nanoTime() - startedNanos) / 1e8) / 10.0);
+		json.addProperty("summary", summary(outcome, player, remaining, elevated));
+		lastEnded = json;
+		events.add("guardian_ended", json);
+		PiAgentClient.LOG.info("pi-agent guardian: {}", json.get("summary").getAsString());
+		mode = Mode.IDLE;
+		target = null;
+		hit.clear();
+		runner.guardianFinished(mc, outcome.equals("won") || outcome.equals("clear") || outcome.equals("ate"));
+	}
+
+	private String summary(String outcome, LocalPlayer player, List<Threat> remaining, boolean elevated) {
+		List<String> parts = new ArrayList<>();
+		switch (outcome) {
+			case "died" -> parts.add("died fighting");
+			case "gave_up" -> parts.add("stopped defending after 90 s without an end to the fight");
+			case "ate" -> parts.add("ate because it was hungry");
+			case "sheltered" -> parts.add("pillared " + PILLAR_HEIGHT + " blocks up out of reach at "
+				+ pillarBase.getX() + " " + (pillarBase.getY() + PILLAR_HEIGHT) + " " + pillarBase.getZ());
+			case "escaped" -> parts.add("ran away");
+			case "stopped" -> parts.add("stopped");
+			default -> {
+			}
+		}
+		if (!killed.isEmpty()) {
+			List<String> kills = new ArrayList<>();
+			killed.forEach((name, count) -> kills.add(count + " " + name.replace("minecraft:", "") + (count > 1 ? "s" : "")));
+			parts.add("killed " + String.join(", ", kills));
+		} else if (outcome.equals("clear")) {
+			parts.add("the threat went away");
+		}
+		if (ate != null && !ate.equals("nothing") && !ate.equals("interrupted")) {
+			parts.add("ate " + ate.replace("minecraft:", ""));
+		}
+		if (player != null) {
+			parts.add(String.format(Locale.ROOT, "health %.0f/20, food %d/20", player.getHealth(), player.getFoodData().getFoodLevel()));
+		}
+		if (!remaining.isEmpty() && !outcome.equals("ate")) {
+			Map<String, Integer> counts = new LinkedHashMap<>();
+			for (Threat threat : remaining) {
+				counts.merge(name(threat.mob()).replace("minecraft:", ""), 1, Integer::sum);
+			}
+			List<String> near = new ArrayList<>();
+			counts.forEach((name, count) -> near.add(count + " " + name + (count > 1 ? "s" : "")));
+			parts.add(String.join(", ", near) + (elevated ? " below" : " still within " + (int)SCAN_RADIUS + " blocks"));
+		}
+		return String.join("; ", parts);
+	}
+
+	private JsonArray threatsJson(List<Threat> threats) {
+		JsonArray array = new JsonArray();
+		for (Threat threat : threats) {
+			JsonObject json = new JsonObject();
+			json.addProperty("name", name(threat.mob()));
+			json.addProperty("distance", Math.round(threat.distance() * 10) / 10.0);
+			array.add(json);
+		}
+		return array;
+	}
+
+	private static String describeThreat(Threat threat) {
+		String name = name(threat.mob()).replace("minecraft:", "");
+		if (threat.hurtUs()) {
+			return "hurt by a " + name;
+		}
+		if (threat.creeper()) {
+			return String.format(Locale.ROOT, "creeper %.0f blocks away", threat.distance());
+		}
+		return String.format(Locale.ROOT, "%s %s %.0f blocks away", name, threat.mob().isAggressive() ? "coming at it" : "right next to it", threat.distance());
+	}
+
+	private static String name(Entity entity) {
+		return EntityType.getKey(entity.getType()).toString();
+	}
+
+	// ---- body -------------------------------------------------------------------------------------------------------
+
+	private void stopNav() {
+		if (fleeNav && runner.navigator() != null) {
+			runner.navigator().cancel();
+		}
+		fleeNav = false;
+	}
+
+	/** Releases every key the guardian may press. */
+	private static void release(Minecraft mc) {
+		mc.options.keyUp.setDown(false);
+		mc.options.keyDown.setDown(false);
+		mc.options.keyLeft.setDown(false);
+		mc.options.keyRight.setDown(false);
+		mc.options.keyJump.setDown(false);
+		mc.options.keySprint.setDown(false);
+	}
+
+	/**
+	 * Whether stepping a block or two in {@code direction} is safe: no lava, fire or the like, and ground no more than
+	 * three blocks down (a wall is fine: the step just does not happen).
+	 */
+	static boolean safeToward(ClientLevel level, LocalPlayer player, Vec3 direction) {
+		Vec3 flat = direction.multiply(1, 0, 1);
+		if (flat.lengthSqr() < 1.0e-6) {
+			return true;
+		}
+		flat = flat.normalize();
+		for (double step : new double[] {0.7, 1.5}) {
+			Vec3 at = player.position().add(flat.scale(step));
+			BlockPos feet = BlockPos.containing(at.x, player.getY() + 0.01, at.z);
+			if (hazard(level, feet) || hazard(level, feet.above())) {
+				return false;
+			}
+			boolean ground = false;
+			for (int dy = 0; dy <= 3 && !ground; dy++) {
+				BlockPos pos = feet.below(dy);
+				if (hazard(level, pos)) {
+					return false;
+				}
+				BlockState state = level.getBlockState(pos);
+				ground = !state.getCollisionShape(level, pos).isEmpty() || !state.getFluidState().isEmpty();
+			}
+			if (!ground) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	private static boolean hazard(ClientLevel level, BlockPos pos) {
+		BlockState state = level.getBlockState(pos);
+		return state.getFluidState().is(FluidTags.LAVA) || HAZARDS.contains(BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString());
+	}
+}

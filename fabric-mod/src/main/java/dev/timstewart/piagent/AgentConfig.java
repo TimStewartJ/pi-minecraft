@@ -16,8 +16,9 @@ import java.util.HexFormat;
  * the system properties {@code piagent.port} and {@code piagent.token} override the file (tests use port 0).
  * {@code autoRespawn} presses Respawn after death; {@code autoReconnect} rejoins the last server after a kick or a lost
  * connection (never after the agent's own disconnect). Both default to true ({@code piagent.autoReconnect} overrides).
+ * {@code guardian} turns on the combat reflex (default true; {@code piagent.guardian} overrides).
  */
-public record AgentConfig(String host, int port, String token, boolean autoRespawn, boolean autoReconnect) {
+public record AgentConfig(String host, int port, String token, boolean autoRespawn, boolean autoReconnect, boolean guardian) {
 	public static final String HOST = "127.0.0.1";
 	public static final int DEFAULT_PORT = 3335;
 	private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
@@ -48,7 +49,9 @@ public record AgentConfig(String host, int port, String token, boolean autoRespa
 		boolean autoRespawn = !json.has("autoRespawn") || json.get("autoRespawn").getAsBoolean();
 		boolean autoReconnect = Boolean.parseBoolean(System.getProperty("piagent.autoReconnect",
 			String.valueOf(!json.has("autoReconnect") || json.get("autoReconnect").getAsBoolean())));
-		return new AgentConfig(HOST, port, token, autoRespawn, autoReconnect);
+		boolean guardian = Boolean.parseBoolean(System.getProperty("piagent.guardian",
+			String.valueOf(!json.has("guardian") || json.get("guardian").getAsBoolean())));
+		return new AgentConfig(HOST, port, token, autoRespawn, autoReconnect, guardian);
 	}
 
 	static String newToken() {

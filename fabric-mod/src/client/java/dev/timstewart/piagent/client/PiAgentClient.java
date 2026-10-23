@@ -16,11 +16,16 @@ public final class PiAgentClient implements ClientModInitializer {
 	private static final GameEvents GAME_EVENTS = new GameEvents(EVENTS);
 	private static volatile AgentHttpServer server;
 	private static ConnectionKeeper keeper;
+	private static Guardian guardian;
 
 	@Override
 	public void onInitializeClient() {
 		Thread gameMainThread = Thread.currentThread();
 		ClientTickEvents.END_CLIENT_TICK.register(mc -> {
+			// reflexes first: a fight starting this tick interrupts the agent's action before it moves again
+			if (guardian != null) {
+				guardian.tick(mc);
+			}
 			RUNNER.tick(mc);
 			GAME_EVENTS.tick(mc);
 			if (keeper != null) {
@@ -43,6 +48,8 @@ public final class PiAgentClient implements ClientModInitializer {
 			AgentConfig config = AgentConfig.load(FabricLoader.getInstance().getConfigDir().resolve("pi-agent.json"));
 			keeper = new ConnectionKeeper(config.autoRespawn(), config.autoReconnect());
 			RUNNER.connectionKeeper(keeper);
+			guardian = new Guardian(RUNNER, EVENTS, config.guardian());
+			RUNNER.guardian(guardian);
 			server = AgentHttpServer.start(config, RUNNER, EVENTS);
 			LOG.info("pi-agent API listening on http://{}:{}", config.host(), server.port());
 		} catch (Exception e) {
@@ -74,6 +81,10 @@ public final class PiAgentClient implements ClientModInitializer {
 	/** The running API, or null if it failed to start. */
 	public static AgentHttpServer server() {
 		return server;
+	}
+
+	static Guardian guardian() {
+		return guardian;
 	}
 
 	public static ActionRunner runner() {

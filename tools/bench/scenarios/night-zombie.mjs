@@ -2,7 +2,7 @@ import { at, horizontalDistance } from "../world.mjs";
 
 export default {
   name: "night-zombie",
-  description: "Survives a zombie at night with a sword in its inventory, with no request at all (the survival watchdog).",
+  description: "Survives a zombie at night with a sword in its inventory, with no request at all (the mod's combat reflex).",
   timeLimitSec: 120,
   // nobody asks for anything, so Pi being idle is expected
   idleFailSec: null,

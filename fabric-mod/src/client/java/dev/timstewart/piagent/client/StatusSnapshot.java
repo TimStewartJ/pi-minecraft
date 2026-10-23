@@ -39,6 +39,10 @@ final class StatusSnapshot {
 		if (runner.following() != null) {
 			json.addProperty("following", runner.following());
 		}
+		Guardian guardian = PiAgentClient.guardian();
+		if (guardian != null) {
+			json.add("guardian", guardian.status());
+		}
 		Navigator navigator = runner.navigator();
 		json.addProperty("pathfinding", navigator == null ? "none" : navigator.name());
 		if (navigator != null) {

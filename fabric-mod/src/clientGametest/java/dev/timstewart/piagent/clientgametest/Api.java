@@ -57,16 +57,25 @@ final class Api {
 		return act(String.format(java.util.Locale.ROOT, format, args));
 	}
 
+	/** Starts an action without waiting for its answer; {@link #await} gets it later. */
+	CompletableFuture<HttpResponse<String>> actLater(String format, Object... args) {
+		String body = String.format(java.util.Locale.ROOT, format, args);
+		return http.sendAsync(request("/act", token).POST(HttpRequest.BodyPublishers.ofString(body)).build(), HttpResponse.BodyHandlers.ofString());
+	}
+
 	private HttpRequest.Builder request(String path, String bearer) {
 		return HttpRequest.newBuilder(URI.create(baseUrl + path)).timeout(Duration.ofSeconds(150)).header("Authorization", "Bearer " + bearer);
 	}
 
 	private Response call(HttpRequest request) {
-		CompletableFuture<HttpResponse<String>> pending = http.sendAsync(request, HttpResponse.BodyHandlers.ofString());
+		return await(http.sendAsync(request, HttpResponse.BodyHandlers.ofString()));
+	}
+
+	Response await(CompletableFuture<HttpResponse<String>> pending) {
 		// real time, not ticks: the test may run the game faster than normal
 		long deadline = System.nanoTime() + 150_000_000_000L;
 		while (!pending.isDone()) {
-			Check.that(System.nanoTime() - deadline < 0, "no HTTP answer to %s within 150 s", request.uri());
+			Check.that(System.nanoTime() - deadline < 0, "no HTTP answer within 150 s");
 			ctx.waitTick();
 		}
 		HttpResponse<String> response = pending.join();

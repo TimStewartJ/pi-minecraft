@@ -58,7 +58,7 @@ const GROUND = -60;
 const AREA_SPACING = 3_000;
 const CHECK_INTERVAL_MS = 3_000;
 const DEFAULT_IDLE_FAIL_SEC = 60;
-const SCENARIO_ORDER = ["chat-hello", "come-here", "follow-me", "fetch-logs", "craft-pickaxe", "chest-store", "night-zombie", "dock",
+const SCENARIO_ORDER = ["chat-hello", "come-here", "follow-me", "fetch-logs", "craft-pickaxe", "chest-store", "night-zombie", "zombie-mid-task", "dock",
   "interrupt-stop", "interrupt-redirect", "side-question", "ignore-chatter"];
 
 const benchDir = path.join(headless, "bench");
@@ -264,13 +264,13 @@ function startPi(runDir, model, stack) {
     const now = Date.now();
     pi.events.push({ at: now, event, details });
     if (event === "control_server_listening") pi.ready = true;
-    if (event === "chat_prompt_sent" || event === "tool_start" || event === "survival_danger_detected") pi.busy = true;
+    if (event === "chat_prompt_sent" || event === "tool_start" || event === "guardian_started") pi.busy = true;
     if (event === "agent_end") pi.busy = false;
     if (event === "session_stats") {
       pi.stats = details;
       pi.model = details?.model ?? pi.model;
     }
-    if (["chat_prompt_sent", "tool_start", "tool_end", "agent_end", "survival_danger_detected", "chat_triage", "chat_interrupt"].includes(event)) pi.lastActivity = now;
+    if (["chat_prompt_sent", "tool_start", "tool_end", "agent_end", "guardian_started", "guardian_ended", "chat_triage", "chat_interrupt"].includes(event)) pi.lastActivity = now;
   };
   readline.createInterface({ input: runner.stdout }).on("line", onLine);
   readline.createInterface({ input: runner.stderr }).on("line", (line) => appendFileSync(piLog, `[stderr] ${line}\n`));
@@ -453,7 +453,7 @@ function metrics(pi, from, to) {
     }
     if (event.event === "agent_end") lastToolEnd = undefined;
   }
-  const survival = events.filter((event) => event.event === "survival_danger_detected").length;
+  const survival = events.filter((event) => event.event === "guardian_started").length;
   const triage = events.filter((event) => event.event === "chat_triage").map((event) => `${event.details?.decision}:${event.details?.ms}ms`);
   const interrupts = events.filter((event) => event.event === "chat_interrupt" || event.event === "chat_stop_command").length;
   const stats = pi.stats ?? {};

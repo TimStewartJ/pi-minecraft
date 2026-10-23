@@ -79,6 +79,12 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 			new Scenario("drop-and-look", Scenarios::dropAndLook),
 			new Scenario("eat", Scenarios::eat),
 			new Scenario("attack-and-retreat", Scenarios::attackAndRetreat),
+			new Scenario("fight-zombie", Combat::fightZombie),
+			new Scenario("fight-creeper", Combat::fightCreeper),
+			new Scenario("fight-skeleton", Combat::fightSkeleton),
+			new Scenario("zombies-pillar-up", Combat::zombiesPillarUp),
+			new Scenario("zombies-run-away", Combat::zombiesRunAway),
+			new Scenario("fight-interrupts-actions", Combat::fightInterruptsActions),
 			new Scenario("activate-lever", Scenarios::activateLever),
 			new Scenario("respawn", Scenarios::respawn),
 			new Scenario("disconnect", Scenarios::disconnect));
@@ -506,9 +512,16 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 
 		static void eat(Scenarios s) {
 			s.goToArea();
-			s.giveOnly(new ItemStack(Items.ROTTEN_FLESH, 3), new ItemStack(Items.BREAD, 2));
-			s.server.runOnServer(srv -> npc(srv).getFoodData().setFoodLevel(2));
-			s.ctx.waitFor(mc -> mc.player.getFoodData().getFoodLevel() < 10, 100);
+			s.giveOnly(new ItemStack(Items.ROTTEN_FLESH, 3), new ItemStack(Items.BREAD, 3));
+			// starving: the guardian eats on its own (below 7 a player cannot sprint away from anything)
+			long after = s.lastEventSeq();
+			s.server.runOnServer(srv -> npc(srv).getFoodData().setFoodLevel(3));
+			JsonObject ended = s.waitForGuardianEnd(after, 400);
+			Check.equal("guardian outcome when starving", ended.get("outcome").getAsString(), "ate");
+			Check.equal("bread left after the reflex", s.serverCount(Items.BREAD), 2);
+
+			s.server.runOnServer(srv -> npc(srv).getFoodData().setFoodLevel(8));
+			s.ctx.waitFor(mc -> mc.player.getFoodData().getFoodLevel() <= 8, 200);
 			Api.Response ate = s.api.act("{\"type\":\"eat\"}");
 			Check.that(ate.ok() && ate.data().get("item").getAsString().equals("minecraft:bread"), "eat the best food: %s", ate.json());
 			Check.equal("bread left on the server", s.serverCount(Items.BREAD), 1);
@@ -719,9 +732,110 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 				}
 				server.runOnServer(srv -> FakePlayers.remove(srv, "Buddy"));
 				command("kill @e[type=!minecraft:player]");
+				// with the mobs gone the guardian calms down within a couple of seconds; the next scenario starts clean
+				for (int i = 0; i < 60 && ctx.computeOnClient(mc -> mc.getConnection() != null)
+					&& !"idle".equals(guardianState()); i++) {
+					ctx.waitTicks(5);
+				}
+				if (combat) {
+					combat = false;
+					// peaceful also removes any hostile left over
+					command("difficulty peaceful");
+					command("time set 1000");
+				}
+				server.runOnServer(srv -> {
+					ServerPlayer npc = srv.getPlayerList().getPlayerByName(NPC);
+					if (npc != null && npc.isAlive()) {
+						npc.setHealth(npc.getMaxHealth());
+						npc.getFoodData().setFoodLevel(20);
+					}
+				});
 			} catch (Throwable t) {
 				LOG.warn("clean-up after a scenario failed", t);
 			}
+		}
+
+		/** Set by {@link #combatNight()}; {@link #cleanUp()} puts the world back to a peaceful day. */
+		boolean combat;
+
+		/** Normal difficulty at midnight (no sunlight burning the mobs), with no natural spawns: only the test's mobs. */
+		void combatNight() {
+			combat = true;
+			command("gamerule spawn_mobs false");
+			command("gamerule advance_time false");
+			command("gamerule mob_griefing true");
+			command("difficulty normal");
+			command("time set 18000");
+			server.runOnServer(srv -> {
+				ServerPlayer npc = npc(srv);
+				npc.setHealth(npc.getMaxHealth());
+				npc.getFoodData().setFoodLevel(20);
+			});
+			ctx.waitFor(mc -> mc.player.getHealth() >= mc.player.getMaxHealth(), 100);
+		}
+
+		/** Spawns a mob server-side (no random equipment or babies), {@code dx, dz} from the area; returns its id. */
+		java.util.UUID spawn(net.minecraft.world.entity.EntityType<? extends net.minecraft.world.entity.Mob> type, double dx, double dz, ItemStack mainHand) {
+			return server.computeOnServer(srv -> {
+				net.minecraft.server.level.ServerLevel level = srv.overworld();
+				net.minecraft.world.entity.Mob mob = type.create(level, net.minecraft.world.entity.EntitySpawnReason.COMMAND);
+				mob.snapTo(area.getX() + 0.5 + dx, GROUND, area.getZ() + 0.5 + dz, 0, 0);
+				mob.setPersistenceRequired();
+				if (mainHand != null) {
+					mob.setItemSlot(EquipmentSlot.MAINHAND, mainHand.copy());
+				}
+				level.addFreshEntity(mob);
+				return mob.getUUID();
+			});
+		}
+
+		boolean alive(java.util.UUID id) {
+			return server.computeOnServer(srv -> srv.overworld().getEntity(id) instanceof net.minecraft.world.entity.LivingEntity living && living.isAlive());
+		}
+
+		int deaths() {
+			return server.computeOnServer(srv -> npc(srv).getStats().getValue(net.minecraft.stats.Stats.CUSTOM.get(net.minecraft.stats.Stats.DEATHS)));
+		}
+
+		float npcHealth() {
+			return server.computeOnServer(srv -> npc(srv).getHealth());
+		}
+
+		/** Runs part of a scenario at 20 ticks per second (whatever the suite's rate), then restores the rate. */
+		void atNormalSpeed(Runnable body) {
+			int rate = ctx.computeOnClient(mc -> Math.round(mc.level.tickRateManager().tickrate()));
+			command("tick rate 20");
+			ctx.waitFor(mc -> Math.abs(mc.level.tickRateManager().tickrate() - 20) < 0.01f, 100);
+			try {
+				body.run();
+			} finally {
+				command("tick rate %d", rate);
+				ctx.waitFor(mc -> Math.abs(mc.level.tickRateManager().tickrate() - rate) < 0.01f, 100);
+			}
+		}
+
+		String guardianState() {
+			JsonObject status = api.get("/status").json();
+			return status.has("guardian") ? status.getAsJsonObject("guardian").get("state").getAsString() : "idle";
+		}
+
+		long lastEventSeq() {
+			return api.get("/events?after=0&waitMs=0").json().get("last").getAsLong();
+		}
+
+		/** The guardian's next {@code guardian_ended} event after a sequence number, waiting up to {@code ticks}. */
+		JsonObject waitForGuardianEnd(long after, int ticks) {
+			for (int waited = 0; waited <= ticks; waited += 5) {
+				for (JsonElement e : api.get("/events?after=" + after + "&waitMs=0").json().getAsJsonArray("events")) {
+					JsonObject event = e.getAsJsonObject();
+					if (event.get("type").getAsString().equals("guardian_ended")) {
+						LOG.info("guardian: {}", event);
+						return event;
+					}
+				}
+				ctx.waitTicks(5);
+			}
+			throw new AssertionError("the guardian did not finish within " + ticks + " ticks; status " + api.get("/status").json().get("guardian"));
 		}
 
 		// ---- JSON helpers -------------------------------------------------------------------------------------

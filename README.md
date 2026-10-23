@@ -5,7 +5,7 @@ A Minecraft NPC whose brain is a Pi agent and whose body is a real Minecraft cli
 Pi owns the agent loop, model, memory, planning and tool calling. The body is a real Minecraft 26.3 client, usually
 headless, running the thin pi-agent Fabric mod (`fabric-mod/`), which acts like a survival player and answers on a
 localhost HTTP API. This project is the bridge between them: typed Pi tools, normalized chat and world events,
-observations, a survival watchdog, and the scripts that run and test the whole stack.
+observations, a combat reflex, and the scripts that run and test the whole stack.
 
 ## Project boundary
 
@@ -107,10 +107,15 @@ and inventory, and decides to **ignore** the message (chatter), **reply** at onc
 is cancelled and the message is steered into the agent's turn, which re-plans). A short direct stop command ("Alex
 stop", "wait", "never mind", or a whispered "hold on") cancels at once without asking the model. Decisions are logged as
 `chat_triage`, `chat_stop_command` and `chat_interrupt`.
-The runner also starts a survival watchdog in survival/adventure mode. It sees health, food, damage, death and hostile
-mobs within 16 blocks. When the NPC is in danger it pauses queued chat prompts, cancels the current action, aborts the
-active Pi turn, eats, fights back (three hits on a mob in reach, never a creeper) or runs away (Baritone's run-away
-goal), and sends Pi an urgent survival interrupt before normal tasks resume. It is inactive in creative/spectator mode.
+Fights are not Pi's to make: a model thinks in seconds, a fight is decided in game ticks. The mod's combat reflex (the
+guardian, see `fabric-mod/README.md`) takes the body when a hostile mob comes for the NPC: it fights with the best
+weapon carried (stepping back between full-strength hits), hits and runs from creepers, closes in on archers, and when
+outmatched pillars up 3 blocks or runs; afterwards it eats. Pi's actions wait the fight out: a tool the fight
+interrupted returns once it is over, as failed with how it went (`interrupted: the bot had to defend itself: zombie
+coming at it 7 blocks away. Afterwards: killed 1 zombie; health 16/20, food 20/20.`), and actions sent mid-fight are
+sent again afterwards. The runner's survival watchdog (`src/pi/survival-watchdog.ts`) holds chat prompts while the
+guardian is busy, tells an idle Pi when a fight ended in an escape, a pillar or heavy damage, and on death stops Pi,
+drops stale prompts and, once respawned, tells Pi how it died and that its items lie where it died.
 Runtime logs are written to:
 
 ```text
@@ -165,7 +170,7 @@ If you want the stock Pi CLI and the NPC runner to share the same non-global pro
 | Command | What it runs | Time |
 | --- | --- | --- |
 | `npm run test:fast` | typecheck, vitest (backends, tools, config, against fake servers) and the mod's JUnit tests | ~5 s |
-| `npm run test:game` | the mod's Fabric client GameTest at 5x game speed (`-PtickRate=`; 20 is normal): a real 26.3 client and server in one Gradle run, 18 scenarios with a fake second player (chat, observe, Baritone paths, digging, collecting, following, equipping, placing, 2x2 and table crafting, chests, dropping, looking, eating, attacking, retreating, levers, respawning, disconnecting), each checked on the server; the window never takes focus | ~40 s |
+| `npm run test:game` | the mod's Fabric client GameTest at 5x game speed (`-PtickRate=`; 20 is normal): a real 26.3 client and server in one Gradle run, 24 scenarios (6 of them fights against real mobs) with a fake second player (chat, observe, Baritone paths, digging, collecting, following, equipping, placing, 2x2 and table crafting, chests, dropping, looking, eating, attacking, retreating, levers, respawning, disconnecting, and the combat reflex against a zombie, a creeper, a skeleton and zombie packs), each checked on the server; the window never takes focus | ~80 s |
 | `npm run test:live` | the whole NPC stack: builds and installs the mod and Baritone into the headless client, starts a fresh local vanilla 26.3 server, launches the headless client, then drives Pi's own tools and the survival reflexes through the Fabric backend at 5x game speed (`-- --tick-rate=`) (13 scenarios, including crafting a pickaxe at a placed table, a chest, hunting, eating, retreating, and rejoining after a kick) and checks results over RCON | ~75 s |
 | `npm run test:all` | all three | ~3 min |
 
@@ -201,7 +206,8 @@ npm run bench -- --keep                        # leave the stacks up; the next r
 | `fetch-logs` | "Bring me 4 logs from those trees" | the player holds 4 logs |
 | `craft-pickaxe` | "Make yourself a wooden pickaxe and hold it" (has 3 logs) | a wooden pickaxe in its hand |
 | `chest-store` | "Put your cobblestone in the chest, keep the dirt" | chest 20 cobblestone, NPC 0 cobblestone and 5 dirt |
-| `night-zombie` | none: a zombie at night (the survival watchdog) | the zombie is dead and the NPC alive |
+| `night-zombie` | none: a zombie at night (the mod's combat reflex) | the zombie is dead and the NPC alive |
+| `zombie-mid-task` | 8 logs; a zombie turns up at night while the NPC works | the zombie is dead and Steve has 8 logs (Pi carried on after the fight) |
 | `dock` | "Build a small wooden dock into the pond" (empty inventory) | 4 planks over the water, connected to the shore |
 
 The model does not act the same way twice, so read results as pass rates over several runs. Each run records pass or
@@ -213,7 +219,8 @@ run); `.headless\bench\history.jsonl` keeps one line per run across sessions. A 
 `--parallel=N` runs N stacks at once (a server, the NPC and Steve each, about 6 GB of RAM per stack), taking runs from
 one queue: `--runs=3 --parallel=3` takes about as long as one run of everything. The model provider's rate limits are
 the practical ceiling. `--tick-rate=40` speeds up the world, but the default stays at normal speed (20): the model's
-thinking, most of a run, does not speed up, and a faster world makes mobs relatively quicker than the watchdog and Pi.
+thinking, most of a run, does not speed up, and a sprinting client cannot keep up with a much faster server (the
+server's mobs would outrun the NPC).
 Stack i uses its own client folders (`.headless\bench-npc-i`, `.headless\bench-player-i`) and ports (server
 25600+10i, RCON +1, mod APIs 3340+2i and 3341+2i, Pi control 3370+i), so the bench runs alongside `npc:local` and the
 live test. It makes real model requests: run it on purpose

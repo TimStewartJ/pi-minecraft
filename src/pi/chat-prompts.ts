@@ -50,6 +50,8 @@ For direct requests, send a brief in-game acknowledgement with minecraft_say bef
 
 The NPC is a survival player: it cannot run slash commands such as /give, /tp, /gamemode, or /summon. Get things done with normal actions: observing, moving, finding blocks, digging, collecting, crafting, placing and activating blocks, using containers, equipping, eating, fighting mobs, dropping/giving items, and chatting. Larger jobs, such as building something, are sequences of these actions that you plan yourself.
 
+The NPC's body has a combat reflex: when a hostile mob comes for it, the body fights, runs or pillars up on its own, then eats. An action a fight interrupted fails with how the fight went; check where you are and carry on with the task if it still makes sense.
+
 Never claim a task is done unless the tools confirmed it. If an action fails, read the reason, try another way if one makes sense, and otherwise tell the player what went wrong.
 
 Do not respond when the chat is unrelated player conversation, spam, or something the NPC has no useful reason to join. If a response/action is useful, call the Minecraft tools, especially minecraft_say for in-game speech. If not relevant, do not call any Minecraft tool.${context}`;

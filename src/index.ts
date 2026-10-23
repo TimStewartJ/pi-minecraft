@@ -4,9 +4,6 @@ export type {
   ChatEvent,
   MinecraftActionType,
   MinecraftBackend,
-  SurvivalBody,
-  SurvivalSnapshot,
-  SurvivalThreat,
 } from "./backend/types.js";
 export { createMinecraftTools } from "./pi/tools.js";
 export { createChatPrompt } from "./pi/chat-prompts.js";
@@ -14,6 +11,9 @@ export { loadFabricBackendOptionsFromEnv } from "./pi/config.js";
 export { registerMinecraftExtension, type MinecraftPiExtensionOptions } from "./pi/extension.js";
 export type {
   ActionResult,
+  GuardianEvent,
+  GuardianReport,
+  GuardianStatus,
   JsonObject,
   JsonPrimitive,
   JsonValue,

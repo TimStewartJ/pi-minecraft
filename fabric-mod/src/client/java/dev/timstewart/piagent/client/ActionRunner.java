@@ -41,7 +41,12 @@ public final class ActionRunner {
 	private Navigator navigator;
 	private boolean navigatorResolved;
 	private String following;
+	private double followingRange;
 	private ConnectionKeeper keeper;
+	private Guardian guardian;
+	/** A follow the guardian stopped, resumed when it gives the body back. */
+	private String resumeFollowing;
+	private double resumeFollowingRange;
 
 	private static final class Running {
 		final AgentAction action;
@@ -86,6 +91,50 @@ public final class ActionRunner {
 		this.keeper = keeper;
 	}
 
+	void guardian(Guardian guardian) {
+		this.guardian = guardian;
+	}
+
+	/**
+	 * The guardian takes the body: the running action ends as failed with {@code data.interruptedBy = "guardian"}, and
+	 * following stops (to resume afterwards). Returns the interrupted action's type, or null. Client thread.
+	 */
+	String interruptForGuardian(Minecraft mc, String why) {
+		String type = current != null ? current.action.type() : null;
+		if (current != null) {
+			JsonObject data = new JsonObject();
+			data.addProperty("interruptedBy", "guardian");
+			end(mc, ActionResult.fail(type, "interrupted: the bot " + why, data));
+		}
+		if (following != null) {
+			resumeFollowing = following;
+			resumeFollowingRange = followingRange;
+			if (type == null) {
+				type = "follow_player";
+			}
+		}
+		stopNavigation();
+		return type;
+	}
+
+	/** The guardian gave the body back; a follow it stopped resumes if the fight went well. Client thread. */
+	void guardianFinished(Minecraft mc, boolean resume) {
+		String name = resumeFollowing;
+		resumeFollowing = null;
+		if (!resume || name == null || mc.level == null || Observer.findPlayer(mc.level, name) == null || navigator() == null) {
+			return;
+		}
+		navigator().follow(name, resumeFollowingRange);
+		following = name;
+		followingRange = resumeFollowingRange;
+	}
+
+	/** Actions that do not move the body or use the hands, allowed while the guardian fights. */
+	private static boolean allowedDuringFight(AgentAction action) {
+		return action instanceof AgentAction.Chat || action instanceof AgentAction.FindBlock || action instanceof AgentAction.FindContainer
+			|| action instanceof AgentAction.Disconnect || action instanceof AgentAction.Connect;
+	}
+
 	/** The player being followed, or null. Client thread only. */
 	String following() {
 		return following;
@@ -102,6 +151,17 @@ public final class ActionRunner {
 	}
 
 	private void start(Minecraft mc, AgentAction action, CompletableFuture<ActionResult> result) {
+		if (guardian != null && guardian.active() && !allowedDuringFight(action)) {
+			if (action instanceof AgentAction.Cancel) {
+				// the guardian's own movement is not the agent's to cancel
+				result.complete(ActionResult.ok("cancel", "nothing was running (the bot is " + guardian.describe() + ")", null));
+				return;
+			}
+			JsonObject data = new JsonObject();
+			data.addProperty("busy", "guardian");
+			result.complete(ActionResult.fail(action.type(), "busy: the bot is " + guardian.describe(), data));
+			return;
+		}
 		if (action instanceof AgentAction.Cancel) {
 			String cancelled = current != null ? current.action.type() : following != null ? "follow_player" : null;
 			end(mc, ActionResult.fail(cancelled == null ? "cancel" : cancelled, "cancelled"));
@@ -160,6 +220,7 @@ public final class ActionRunner {
 				}
 				nav.follow(follow.username(), follow.range());
 				following = follow.username();
+				followingRange = follow.range();
 				result.complete(ActionResult.ok(follow.type(), "following " + follow.username() + " until cancelled", null));
 			}
 			case AgentAction.Disconnect disconnect -> {

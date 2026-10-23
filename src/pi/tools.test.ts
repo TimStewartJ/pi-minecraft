@@ -11,13 +11,6 @@ function fakeBackend(overrides: Partial<MinecraftBackend> = {}): MinecraftBacken
     status: () => ({ connected: false, spawned: false, host: "", port: 0 }),
     events: () => ({ [Symbol.asyncIterator]: () => ({ next: async () => ({ value: undefined, done: true }) }) }),
     shouldForwardChat: () => false,
-    survivalBody: {
-      snapshot: () => ({ health: 20, food: 20, threats: [] }),
-      eatBestFood: async () => undefined,
-      meleeDefend: async () => 0,
-      retreatFrom: async () => false,
-      stopMovement: () => {},
-    },
     ...overrides,
   };
 }

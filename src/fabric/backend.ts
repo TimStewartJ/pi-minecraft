@@ -1,8 +1,10 @@
 import { readFile } from "node:fs/promises";
 import { AsyncQueue } from "../bridge/async-queue.js";
-import type { ChatEvent, MinecraftActionType, MinecraftBackend, SurvivalBody, SurvivalSnapshot, SurvivalThreat } from "../backend/types.js";
+import type { ChatEvent, MinecraftActionType, MinecraftBackend } from "../backend/types.js";
 import type {
   ActionResult,
+  GuardianReport,
+  GuardianStatus,
   JsonValue,
   MinecraftAction,
   MinecraftEvent,
@@ -42,10 +44,14 @@ const MAX_ACTION_TIMEOUT_MS = 300_000;
 const ACTION_GRACE_MS = 10_000;
 const MIN_RANGE = 0.5;
 const EVENT_WAIT_MS = 10_000;
-const THREAT_SCAN_INTERVAL_MS = 1_000;
-const THREAT_RADIUS = 16;
-/** Melee reach for the watchdog's defence; the mod does not chase. */
-const DEFEND_REACH = 3.4;
+/**
+ * While the mod's combat reflex (the guardian) has the body, actions wait for it: up to this long (real time) for a
+ * fight, an escape or a meal to end, polling the status this often.
+ */
+const GUARDIAN_WAIT_MS = 120_000;
+const GUARDIAN_POLL_MS = 250;
+/** How many times an action refused as busy is sent again once the guardian is done (another fight may start). */
+const GUARDIAN_RETRIES = 3;
 /** How long give_player_item watches its thrown items for someone to pick them up (2 s of game time, then some). */
 const GIVE_CONFIRM_MS = 6_000;
 const GIVE_SPAWN_GRACE_MS = 1_000;
@@ -87,6 +93,7 @@ interface ModStatus {
   following?: string;
   pathfinding?: string;
   navigation?: string;
+  guardian?: GuardianStatus;
 }
 
 interface ModEvent {
@@ -96,6 +103,14 @@ interface ModEvent {
   kind?: string;
   username?: string;
   message?: string;
+  reason?: string;
+  outcome?: string;
+  summary?: string;
+  interrupted?: string;
+  health?: number;
+  food?: number;
+  seconds?: number;
+  killed?: Record<string, number>;
 }
 
 class HttpError extends Error {
@@ -113,8 +128,6 @@ class HttpError extends Error {
  * connection, death); chat and players joining or leaving arrive through a long-polled event stream.
  */
 export class FabricBackend implements MinecraftBackend {
-  readonly survivalBody: SurvivalBody;
-
   private readonly eventQueue = new AsyncQueue<MinecraftEvent>();
   private readonly fetchImpl: typeof fetch;
   private baseUrl: URL;
@@ -128,14 +141,11 @@ export class FabricBackend implements MinecraftBackend {
   private last: ModStatus | undefined;
   private reachable = false;
   private lastError: string | undefined;
-  private threats: SurvivalThreat[] = [];
-  private lastThreatScan = 0;
 
   constructor(private readonly options: FabricBackendOptions = {}) {
     this.fetchImpl = options.fetch ?? fetch;
     this.baseUrl = new URL(options.url ?? DEFAULT_FABRIC_URL);
     this.token = options.token;
-    this.survivalBody = new FabricSurvivalBody(this);
   }
 
   async connect(): Promise<void> {
@@ -187,6 +197,7 @@ export class FabricBackend implements MinecraftBackend {
     if (this.last?.food !== undefined) status.food = this.last.food;
     if (this.last?.position !== undefined) status.position = this.last.position;
     if (this.last?.heldItem !== undefined) status.heldItem = this.last.heldItem;
+    if (this.last?.guardian !== undefined) status.guardian = this.last.guardian;
     if (this.lastError !== undefined) status.lastError = this.lastError;
     return status;
   }
@@ -194,11 +205,6 @@ export class FabricBackend implements MinecraftBackend {
   /** The game mode from the latest status, which {@link NpcStatus} has no field for. */
   gameMode(): string | undefined {
     return this.last?.gameMode;
-  }
-
-  /** Hostile mobs from the latest entity scan, nearest first. */
-  nearbyThreats(): SurvivalThreat[] {
-    return this.threats;
   }
 
   async observe(request: ObservationRequest = {}): Promise<Observation> {
@@ -238,14 +244,6 @@ export class FabricBackend implements MinecraftBackend {
     if ((action.type === "find_block" || action.type === "find_container") && result.ok && isRecord(result.data) && Array.isArray(result.data.blocks)) {
       result.data = result.data.blocks as JsonValue;
     }
-    return result;
-  }
-
-  /** One of the survival watchdog's reflexes (eat, attack_entity, retreat), sent to the mod as is. */
-  async reflex(body: Record<string, JsonValue>, timeoutMs: number): Promise<ActionResult> {
-    const type = String(body.type) as MinecraftActionType;
-    const result = await this.sendAction(body, type, timeoutMs);
-    if (this.running) await this.refreshStatus();
     return result;
   }
 
@@ -352,11 +350,56 @@ export class FabricBackend implements MinecraftBackend {
     try {
       await this.request("/act", { method: "POST", body: JSON.stringify({ type: "cancel" }) }, 5_000);
     } catch {
-      // best effort: the next action or the watchdog will try again
+      // best effort: the next action will try again
     }
   }
 
+  /**
+   * Sends an action, minding the mod's combat reflex. An action refused because the guardian has the body waits for it
+   * to finish and is sent again; an action the guardian interrupted fails, after the fight, with how the fight went.
+   * Either way Pi's tool call simply takes longer: Pi never acts in the middle of a fight.
+   */
   private async sendAction(
+    body: Record<string, JsonValue>,
+    type: MinecraftActionType,
+    timeoutMs: number,
+    signal?: AbortSignal,
+  ): Promise<ActionResult> {
+    for (let attempt = 0; ; attempt++) {
+      const result = await this.sendOnce(body, type, timeoutMs, signal);
+      const data = isRecord(result.data) ? result.data : undefined;
+      const busy = data?.busy === "guardian";
+      const interrupted = data?.interruptedBy === "guardian";
+      if ((!busy && !interrupted) || type === "cancel" || signal?.aborted) return result;
+      const report = await this.waitForGuardian(signal);
+      if (signal?.aborted) return { ok: false, action: type, message: `${type} aborted` };
+      if (busy && attempt < GUARDIAN_RETRIES) continue;
+      const afterwards = report ? ` Afterwards: ${report.summary}.` : "";
+      return {
+        ok: false,
+        action: type,
+        message: `${result.message ?? `${type} was interrupted`}.${afterwards}`,
+        data: { ...(data as Record<string, JsonValue>), guardian: (report as unknown as JsonValue) ?? null },
+      };
+    }
+  }
+
+  /** Waits (real time) until the guardian is idle; returns how its latest engagement ended. */
+  private async waitForGuardian(signal?: AbortSignal): Promise<GuardianReport | undefined> {
+    const deadline = Date.now() + GUARDIAN_WAIT_MS;
+    for (;;) {
+      await this.refreshStatus();
+      const guardian = this.last?.guardian;
+      if (!this.reachable || !guardian || guardian.state === "idle" || Date.now() >= deadline) return guardian?.last;
+      try {
+        await sleep(GUARDIAN_POLL_MS, signal);
+      } catch {
+        return undefined;
+      }
+    }
+  }
+
+  private async sendOnce(
     body: Record<string, JsonValue>,
     type: MinecraftActionType,
     timeoutMs: number,
@@ -431,10 +474,6 @@ export class FabricBackend implements MinecraftBackend {
       this.lastError = undefined;
       this.emitChanges(wasReachable ? this.last : undefined, next);
       this.last = next;
-      if (next.spawned && Date.now() - this.lastThreatScan >= THREAT_SCAN_INTERVAL_MS) {
-        this.lastThreatScan = Date.now();
-        await this.scanThreats();
-      }
     } catch (error) {
       this.lastError = errorMessage(error);
       if (this.reachable) {
@@ -442,18 +481,6 @@ export class FabricBackend implements MinecraftBackend {
         this.push({ type: "error", timestamp: Date.now(), message: `pi-agent API unreachable: ${this.lastError}` });
         if (this.last?.connected) this.push({ type: "disconnected", timestamp: Date.now(), reason: "pi-agent API unreachable" });
       }
-    }
-  }
-
-  private async scanThreats(): Promise<void> {
-    try {
-      const observation = await this.observe({ radius: 1, maxBlocks: 0, maxEntities: 32, maxPlayers: 0 });
-      this.threats = observation.entities
-        .filter((entity) => entity.type === "hostile" && typeof entity.distance === "number" && entity.distance <= THREAT_RADIUS)
-        .map(toThreat)
-        .sort((a, b) => a.distance - b.distance);
-    } catch {
-      // keep the previous scan; status polling reports reachability
     }
   }
 
@@ -503,6 +530,24 @@ export class FabricBackend implements MinecraftBackend {
     }
     if ((event.type === "player_joined" || event.type === "player_left") && typeof event.username === "string") {
       return { type: event.type, timestamp, username: event.username };
+    }
+    const kind = event.kind === "eat" ? "eat" : "fight";
+    if (event.type === "guardian_started") {
+      return { type: event.type, timestamp, kind, reason: event.reason ?? "", health: event.health, interrupted: event.interrupted };
+    }
+    if (event.type === "guardian_ended") {
+      return {
+        type: event.type,
+        timestamp,
+        kind,
+        reason: event.reason,
+        outcome: event.outcome ?? "stopped",
+        summary: event.summary ?? "",
+        killed: event.killed,
+        health: event.health,
+        food: event.food,
+        seconds: event.seconds,
+      };
     }
     return undefined;
   }
@@ -559,52 +604,6 @@ export class FabricBackend implements MinecraftBackend {
     if (response.status >= 400 && path !== "/act") throw new HttpError(response.status, `pi-agent ${response.status}: ${messageOf(json) ?? text.slice(0, 200)}`);
     return json;
   }
-}
-
-/** Survival senses from the mod's status and entity scans; reflexes are the mod's eat, attack_entity and retreat actions. */
-class FabricSurvivalBody implements SurvivalBody {
-  constructor(private readonly backend: FabricBackend) {}
-
-  snapshot(hostileRadius: number): SurvivalSnapshot {
-    const status = this.backend.status();
-    return {
-      gameMode: status.spawned ? this.backend.gameMode() : undefined,
-      health: status.health ?? 20,
-      food: status.food ?? 20,
-      threats: this.backend.nearbyThreats().filter((threat) => threat.distance <= hostileRadius),
-    };
-  }
-
-  async eatBestFood(): Promise<string | undefined> {
-    const result = await this.backend.reflex({ type: "eat", timeoutMs: 8_000 }, 8_000);
-    return result.ok && isRecord(result.data) && typeof result.data.item === "string" ? result.data.item.replace(/^minecraft:/, "") : undefined;
-  }
-
-  async meleeDefend(threat: SurvivalThreat): Promise<number> {
-    // creepers explode when hit up close; the watchdog retreats from them instead
-    if (threat.distance > DEFEND_REACH || threat.name.includes("creeper")) return 0;
-    const result = await this.backend.reflex({ type: "attack_entity", entityId: threat.id, maxHits: 3, chase: false, timeoutMs: 4_000 }, 4_000);
-    return isRecord(result.data) && typeof result.data.hits === "number" ? result.data.hits : 0;
-  }
-
-  async retreatFrom(threat: SurvivalThreat, ticks: number): Promise<boolean> {
-    const timeoutMs = Math.max(1_000, Math.min(15_000, ticks * 50));
-    const result = await this.backend.reflex({ type: "retreat", from: { ...threat.position }, distance: 12, timeoutMs }, timeoutMs);
-    return result.ok;
-  }
-
-  stopMovement(): void {
-    void this.backend.sendCancel();
-  }
-}
-
-function toThreat(entity: SerializedEntity): SurvivalThreat {
-  return {
-    id: entity.id,
-    name: (entity.name ?? "hostile").replace(/^minecraft:/, ""),
-    distance: entity.distance ?? Number.POSITIVE_INFINITY,
-    position: entity.position ?? { x: 0, y: 0, z: 0 },
-  };
 }
 
 function withOptional(body: Record<string, JsonValue>, key: string, value: number | string | undefined): Record<string, JsonValue> {

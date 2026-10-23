@@ -4,7 +4,7 @@ A client-side Fabric mod for Minecraft 26.3 that lets Pi control the player of t
 localhost-only HTTP API. It is the NPC's body: the NPC is a real Minecraft client,
 so it supports whatever version the mod is built for. Plan: Bridge doc `minecraft-agent/headless-client-plan`.
 
-Status: Phase 2 complete. Every action of the TypeScript protocol, plus `retreat` (a survival watchdog reflex). An unattended client respawns after dying and rejoins after a kick (see Config).
+Status: Phase 2 complete. Every action of the TypeScript protocol, plus a combat reflex (the guardian, below). An unattended client respawns after dying and rejoins after a kick (see Config).
 
 ## Rules
 
@@ -30,11 +30,12 @@ Config: `config/pi-agent.json` in the game directory, created on first launch wi
 Every request needs the header `Authorization: Bearer <token>`.
 
 ```
-GET  /status    connection, player, health, food, position, current action, navigation
+GET  /status    connection, player, health, food, position, current action, navigation, guardian
 POST /observe   {"radius":12,"maxBlocks":64,"maxEntities":32,"maxPlayers":32}
                 status + inventory, notable nearby blocks, entities, players, time, weather, dimension
 GET  /events?after=<seq>&waitMs=10000
-                long poll: chat (kind chat, whisper or system), player_joined, player_left
+                long poll: chat (kind chat, whisper or system), player_joined, player_left,
+                guardian_started, guardian_ended
 POST /act       {"type":"collect_block","block":"oak_log","count":3,"radius":32,"timeoutMs":120000}
 ```
 
@@ -59,14 +60,38 @@ the last 500 events with increasing `seq` numbers and sets `dropped` when a call
 | `look_at`, `find_block`, `chat` | immediate |
 | `eat` | hold the best (or named) food with the use key down; harmful foods are skipped |
 | `attack_entity` | full-strength hits with the best weapon until the mob dies (`maxHits`, `chase`) |
-| `retreat` | sprint away from a point, with Baritone's run-away goal when installed |
+| `retreat` | sprint away from a point, with Baritone's run-away goal when installed (kept for agents; the guardian runs on its own) |
 | `connect`, `disconnect`, `cancel` | operator controls |
 
+## Guardian (combat reflex)
+
+A model thinks in seconds; a fight is decided in game ticks. So the mod reacts to mobs itself, every tick, the way a
+player's hands do, and the agent plans around it (`Guardian.java`).
+
+- **When:** a hostile mob comes for the player: it is chasing within 10 blocks (the mob's synced "aggressive" flag),
+  right next to it, a creeper within 7, an archer aiming with a clear line of sight, or whatever just hurt it. Neutral
+  mobs count only once provoked. A melee mob below the player's feet cannot reach it and is ignored.
+- **Fight:** best weapon in hand, full-strength hits only, stepping back while the swing recharges (a zombie's reach is
+  shorter than a sword's), sprinting in on archers. Mobs it cannot get closer to are left alone for a while.
+- **Creepers:** hit, then sprint away well past the fuse range; unarmed, keep away.
+- **Escape** when outmatched (health 6 or less, three or more melee mobs without a good weapon and health, two
+  unarmed): pillar 3 blocks up with dirt, cobblestone, planks or similar carried (jump and place underfoot, like a
+  player), else sprint away and keep going until every chaser is 20 blocks behind.
+- **Afterwards:** eat if hurt or hungry, and resume a `follow_player` it stopped. Also eats on its own at food 6.
+- **The agent's actions:** the running action ends as failed with `data.interruptedBy: "guardian"`; while the
+  guardian is busy, new actions (except `chat`, `find_*`, `connect`, `disconnect`) answer `ok: false` with
+  `data.busy: "guardian"`. The TypeScript backend waits these out, so Pi's tool returns once the fight is over, with how
+  it went.
+- **Reports:** `guardian_started` (`kind` fight or eat, `reason`, `interrupted`) and `guardian_ended` (`outcome`: won,
+  clear, escaped, sheltered, ate, died, gave_up; `summary` such as "killed 1 zombie; health 16/20, food 20/20";
+  `killed`, `health`, `food`, `seconds`) events, and `guardian` in `/status` (`state`, `doing`, `last`).
+- Gives up after 90 s of real time. `"guardian": false` in the config (or `-Dpiagent.guardian=false`) turns it off.
 ## Config
 
 `config/pi-agent.json` also takes `"autoRespawn"` (press Respawn a second after dying) and `"autoReconnect"` (rejoin the
 last server after a kick or lost connection: after 5 s, doubling up to 60 s; never after the agent's own `disconnect`).
-Both default to `true`; `-Dpiagent.autoReconnect=false` overrides the file.
+Both default to `true`; `-Dpiagent.autoReconnect=false` overrides the file. `"guardian"` (default `true`) turns the combat
+reflex on or off.
 
 ## Game speed
 
@@ -88,10 +113,15 @@ gradlew build              # jar in build/libs, unit tests and the in-game test
 ```
 
 The client GameTest (`src/clientGametest`) joins a dedicated server in survival with a fake second player and drives
-the HTTP API like the TypeScript backend does, in 18 scenarios: status and auth, observe, find_block, chat in and out,
+the HTTP API like the TypeScript backend does, in 24 scenarios: status and auth, observe, find_block, chat in and out,
 Baritone paths around a wall, digging behind a wall, collecting logs, going to and following the other player,
-equipping and placing, crafting (2x2, then at a placed table), a chest, dropping and looking, eating, attacking and
-retreating, a lever, respawning after death, and disconnecting. Each scenario passes only if the server agrees (blocks
+equipping and placing, crafting (2x2, then at a placed table), a chest, dropping and looking, eating (and the hunger
+reflex), attacking and retreating, a lever, respawning after death, and disconnecting. Six more pit the guardian against
+real mobs at night on normal difficulty with nobody driving: a zombie (wooden sword), a creeper (no explosion), a
+skeleton with a bow, three zombies with only dirt (pillars up and stays up a game minute), three zombies with nothing (runs
+and stays alive), and a walk the guardian interrupts (chat still works, movement is refused until the fight is over).
+The last two run at normal speed: a sprinting client keeps loading terrain and cannot keep up with a 5x server, which
+would make the server's zombies faster than the player. Each scenario passes only if the server agrees (blocks
 placed or gone, items in inventories and chests, chat seen). Results are written to
 `build/client-gametest/pi-agent-results.txt`; `-Dpiagent.gametest.only=chat-in,collect-logs` runs some of them. The
 whole stack including Pi's tools is covered by `npm run test:live` at the repository root.

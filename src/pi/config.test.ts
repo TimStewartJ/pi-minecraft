@@ -11,7 +11,6 @@ describe("createBackendFromEnv", () => {
   it("builds the backend from PI_AGENT_* settings", () => {
     const backend = createBackendFromEnv({ PI_AGENT_TOKEN: "t".repeat(32) });
     expect(backend.status()).toMatchObject({ connected: false, spawned: false });
-    expect(backend.survivalBody).toBeDefined();
   });
 });
 

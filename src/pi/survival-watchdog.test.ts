@@ -1,117 +1,97 @@
-import { describe, expect, it, vi } from "vitest";
-import type { MinecraftBackend, SurvivalBody, SurvivalSnapshot } from "../backend/types.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { MinecraftBackend } from "../backend/types.js";
+import type { MinecraftEvent } from "../protocol/types.js";
 import type { NpcLogger } from "./logger.js";
-import {
-  classifySurvivalState,
-  isHostileEntity,
-  isSurvivalWatchdogGameMode,
-  normalizeMobName,
-  SurvivalWatchdog,
-  type WatchdogSession,
-} from "./survival-watchdog.js";
-
-function fakeBody(snapshot: SurvivalSnapshot) {
-  return {
-    snapshot: vi.fn(() => snapshot),
-    eatBestFood: vi.fn(async () => "bread"),
-    meleeDefend: vi.fn(async () => 0),
-    retreatFrom: vi.fn(async () => true),
-    stopMovement: vi.fn(),
-  } satisfies SurvivalBody;
-}
+import { isDeathMessage, SurvivalWatchdog, type WatchdogSession } from "./survival-watchdog.js";
 
 const quietLogger = { info: () => {}, error: () => {} } as unknown as NpcLogger;
 
-describe("SurvivalWatchdog with a survival body", () => {
-  it("is inactive outside survival and safe when healthy", () => {
-    const backend = { act: vi.fn() } as unknown as MinecraftBackend;
-    const session = { isStreaming: false, abort: vi.fn(), prompt: vi.fn() } as unknown as WatchdogSession;
-    expect(new SurvivalWatchdog(backend, fakeBody({ gameMode: "creative", health: 2, food: 2, threats: [] }), session, quietLogger).assess().active).toBe(false);
-    expect(new SurvivalWatchdog(backend, fakeBody({ gameMode: "survival", health: 20, food: 20, threats: [] }), session, quietLogger).assess().mode).toBe("safe");
+function setup(streaming = false) {
+  const act = vi.fn(async () => ({ ok: true, action: "cancel" as const }));
+  const backend = {
+    act,
+    status: () => ({ connected: true, spawned: true, host: "", port: 0, username: "Alex", position: { x: 10.4, y: 64, z: -3.6 } }),
+  } as unknown as MinecraftBackend;
+  const session = { isStreaming: streaming, abort: vi.fn(async () => {}), prompt: vi.fn(async () => {}) };
+  const options = { suspendPrompts: vi.fn(), resumePrompts: vi.fn(), clearPrompts: vi.fn(), respawnSettleMs: 5, deathHoldMs: 1_000 };
+  const watchdog = new SurvivalWatchdog(backend, session as unknown as WatchdogSession, quietLogger, options);
+  watchdogs.push(watchdog);
+  return { watchdog, session, options, act };
+}
+
+const watchdogs: SurvivalWatchdog[] = [];
+afterEach(() => watchdogs.splice(0).forEach((watchdog) => watchdog.stop()));
+
+const started = (interrupted?: string): MinecraftEvent => ({ type: "guardian_started", timestamp: 0, kind: "fight", reason: "zombie coming at it 7 blocks away", interrupted });
+const ended = (outcome: string, summary: string, health = 18): MinecraftEvent => ({ type: "guardian_ended", timestamp: 0, kind: "fight", outcome, summary, health });
+
+describe("SurvivalWatchdog", () => {
+  it("holds chat prompts while the guardian has the body", () => {
+    const { watchdog, options } = setup();
+    watchdog.handleEvent(started());
+    expect(options.suspendPrompts).toHaveBeenCalledTimes(1);
+    expect(options.resumePrompts).not.toHaveBeenCalled();
+    watchdog.handleEvent(ended("won", "killed 1 zombie"));
+    expect(options.resumePrompts).toHaveBeenCalledTimes(1);
   });
 
-  it("cancels the current action, pauses prompts and uses the body's reflexes when in danger", async () => {
-    const act = vi.fn(async () => ({ ok: true, action: "cancel" as const }));
-    const backend = { act } as unknown as MinecraftBackend;
-    const session = { isStreaming: false, abort: vi.fn(), prompt: vi.fn(async () => {}) } as unknown as WatchdogSession;
-    const threat = { id: 7, name: "zombie", distance: 3, position: { x: 1, y: 64, z: 1 } };
-    const body = fakeBody({ gameMode: "survival", health: 8, food: 6, threats: [threat] });
-    const suspendPrompts = vi.fn();
+  it("tells an idle Pi about escapes and heavy damage, not about a clean win", async () => {
+    const { watchdog, session } = setup();
+    watchdog.handleEvent(started());
+    watchdog.handleEvent(ended("won", "killed 1 zombie; health 18/20"));
+    expect(session.prompt).not.toHaveBeenCalled();
 
-    const watchdog = new SurvivalWatchdog(backend, body, session, quietLogger, { policy: { intervalMs: 5 }, suspendPrompts });
-    watchdog.start();
-    await vi.waitFor(() => expect(body.retreatFrom).toHaveBeenCalled());
-    watchdog.stop();
+    watchdog.handleEvent(started());
+    watchdog.handleEvent(ended("sheltered", "pillared 3 blocks up out of reach at 1 67 2; 3 zombies below"));
+    await vi.waitFor(() => expect(session.prompt).toHaveBeenCalledTimes(1));
+    expect(session.prompt.mock.calls[0]?.[0]).toBe(
+      "[survival] Your combat reflex handled a fight (zombie coming at it 7 blocks away): pillared 3 blocks up out of reach at 1 67 2; 3 zombies below.",
+    );
 
-    expect(act).toHaveBeenCalledWith({ type: "cancel" });
-    expect(suspendPrompts).toHaveBeenCalled();
-    expect(body.eatBestFood).toHaveBeenCalled();
-    expect(body.meleeDefend).toHaveBeenCalledWith(threat);
-    expect(body.retreatFrom).toHaveBeenCalledWith(threat, 100);
+    // a chase is several short escapes in a row: one report is enough
+    watchdog.handleEvent(started());
+    watchdog.handleEvent(ended("escaped", "ran away"));
+    expect(session.prompt).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves the report to the interrupted tool's result while Pi is waiting on it", () => {
+    const { watchdog, session } = setup(true);
+    watchdog.handleEvent(started("collect_block"));
+    watchdog.handleEvent(ended("escaped", "ran away; 2 zombies still within 24 blocks", 9));
+    expect(session.prompt).not.toHaveBeenCalled();
+  });
+
+  it("on death stops everything, then tells Pi once it has respawned", async () => {
+    const { watchdog, session, options, act } = setup(true);
+    const death: MinecraftEvent = { type: "chat", timestamp: 0, kind: "system", message: "Alex was slain by Zombie", addressedToBot: true };
+    expect(watchdog.isOwnDeathMessage(death)).toBe(true);
+    watchdog.handleEvent(death);
+    watchdog.handleEvent({ type: "death", timestamp: 0 });
+    expect(options.suspendPrompts).toHaveBeenCalled();
+    expect(options.clearPrompts).toHaveBeenCalled();
+    await vi.waitFor(() => expect(act).toHaveBeenCalledWith({ type: "cancel" }));
+    expect(session.abort).toHaveBeenCalled();
+
+    // the guardian's own report of the lost fight is not repeated
+    watchdog.handleEvent(ended("died", "died fighting", 0));
+    watchdog.handleEvent({ type: "respawned", timestamp: 0 });
+    await vi.waitFor(() => expect(session.prompt).toHaveBeenCalledTimes(1));
+    expect(session.prompt.mock.calls[0]?.[0]).toBe(
+      "[survival] You died (Alex was slain by Zombie) and respawned at 10 64 -4. What you carried was dropped where you died; dropped items disappear after about 5 minutes.",
+    );
+    expect(options.resumePrompts).toHaveBeenCalled();
   });
 });
 
-describe("survival watchdog helpers", () => {
-  it("only runs in non-creative player modes", () => {
-    expect(isSurvivalWatchdogGameMode("survival")).toBe(true);
-    expect(isSurvivalWatchdogGameMode("adventure")).toBe(true);
-    expect(isSurvivalWatchdogGameMode("creative")).toBe(false);
-    expect(isSurvivalWatchdogGameMode("spectator")).toBe(false);
-    expect(isSurvivalWatchdogGameMode(undefined)).toBe(false);
-  });
-
-  it("normalizes mob names and detects common hostile mobs", () => {
-    expect(normalizeMobName("minecraft:Zombie Villager")).toBe("zombie_villager");
-    expect(isHostileEntity({ type: "mob", name: "zombie", displayName: undefined, kind: undefined })).toBe(true);
-    expect(isHostileEntity({ type: "hostile", name: undefined, displayName: undefined, kind: undefined })).toBe(true);
-    expect(isHostileEntity({ type: "mob", name: "cow", displayName: undefined, kind: undefined })).toBe(false);
-  });
-
-  it("interrupts on critical health and recent damage", () => {
-    expect(
-      classifySurvivalState({
-        active: true,
-        health: 6,
-        food: 20,
-        threats: [],
-        recentDamage: false,
-        gameMode: "survival",
-      }).shouldInterrupt,
-    ).toBe(true);
-
-    expect(
-      classifySurvivalState({
-        active: true,
-        health: 18,
-        food: 20,
-        threats: [],
-        recentDamage: true,
-        gameMode: "survival",
-      }).mode,
-    ).toBe("danger");
-  });
-
-  it("treats close hostiles as danger but distant hostiles as warnings", () => {
-    expect(
-      classifySurvivalState({
-        active: true,
-        health: 20,
-        food: 20,
-        threats: [{ id: 1, name: "zombie", distance: 4, position: { x: 1, y: 64, z: 1 } }],
-        recentDamage: false,
-        gameMode: "survival",
-      }).shouldInterrupt,
-    ).toBe(true);
-
-    const warning = classifySurvivalState({
-      active: true,
-      health: 20,
-      food: 20,
-      threats: [{ id: 1, name: "zombie", distance: 9, position: { x: 1, y: 64, z: 1 } }],
-      recentDamage: false,
-      gameMode: "survival",
-    });
-    expect(warning.mode).toBe("warning");
-    expect(warning.shouldInterrupt).toBe(false);
+describe("isDeathMessage", () => {
+  it("recognizes vanilla death messages about the NPC only", () => {
+    expect(isDeathMessage("Alex was shot by Skeleton", "Alex")).toBe(true);
+    expect(isDeathMessage("Alex fell from a high place", "Alex")).toBe(true);
+    expect(isDeathMessage("Alex drowned", "Alex")).toBe(true);
+    expect(isDeathMessage("Alex blew up", "Alex")).toBe(true);
+    expect(isDeathMessage("Alex joined the game", "Alex")).toBe(false);
+    expect(isDeathMessage("Alex has made the advancement [Stone Age]", "Alex")).toBe(false);
+    expect(isDeathMessage("Alexander was slain by Zombie", "Alex")).toBe(false);
+    expect(isDeathMessage("Steve was slain by Zombie", "Alex")).toBe(false);
   });
 });

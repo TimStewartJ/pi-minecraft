@@ -7,9 +7,10 @@ the body. It is not a standalone agent runtime.
 
 - Pi owns the agent loop, model calls, memory/session context, reasoning, and tool selection.
 - The pi-agent mod (`fabric-mod/`) owns turning an action into real player input in the client: keys, clicks, the
-  game mode's block code, Baritone. It never uses commands, block setting, item giving or teleporting.
+  game mode's block code, Baritone, and the tick-level combat reflex (the guardian: fights, escapes, eats after). It
+  never uses commands, block setting, item giving or teleporting.
 - The TypeScript side (`src/`) owns the contract: typed tools, event normalization, observations, action results,
-  the survival watchdog, the control API, and Pi integration.
+  the survival watchdog (keeps Pi informed about fights and deaths), the control API, and Pi integration.
 - Do not stream raw tick-level world state into an LLM. Summarize and wake the agent only for meaningful events.
 
 ## Design principles

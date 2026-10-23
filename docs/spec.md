@@ -29,8 +29,8 @@ Minecraft server (any 26.3 server, vanilla is fine)
 | Layer | Owns |
 |---|---|
 | Pi | Agent loop, model calls, tool selection, memory/session context, planning |
-| pi-minecraft (TypeScript) | Pi tools, event normalization, chat relevance, survival watchdog decisions, control API, launching and testing the stack |
-| pi-agent mod (Java) | Turning one action into ticks of real player input, observations, events, reflexes the watchdog asks for, staying connected |
+| pi-minecraft (TypeScript) | Pi tools, event normalization, chat relevance, keeping Pi informed about fights and deaths (survival watchdog), control API, launching and testing the stack |
+| pi-agent mod (Java) | Turning one action into ticks of real player input, observations, events, the combat reflex (guardian), staying connected |
 | Baritone | Paths and mining |
 | Minecraft server | World simulation, player data, permissions |
 
@@ -47,6 +47,7 @@ is its implementation and tests use fakes.
 - Players: join, leave.
 - NPC lifecycle: connected, spawned, died, respawned, disconnected.
 - Status: health and food changes.
+- Combat reflex: `guardian_started`, `guardian_ended` (outcome and a one-line summary).
 
 ## Long-running NPC behavior
 
@@ -55,7 +56,9 @@ connect -> wait for spawn -> long-poll events
   -> chat relevant to the NPC? prompt Pi (queued, one at a time)
   -> Pi calls tools -> FabricBackend -> mod -> real player input
   -> results (or the failure reason) back to Pi
-survival watchdog, every second: danger? pause prompts, cancel, eat/fight/retreat, tell Pi
+mod guardian, every tick: a mob coming? take the body (Pi's action ends as interrupted, new ones wait),
+  fight / hit-and-run a creeper / pillar up / run, eat, report; Pi's tool returns after the fight with the outcome
+survival watchdog: hold chat during fights, tell an idle Pi about escapes and heavy damage, handle death
 client: respawns after death, rejoins after a kick or lost connection
 ```
 

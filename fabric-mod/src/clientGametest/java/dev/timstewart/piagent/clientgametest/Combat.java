@@ -1,0 +1,164 @@
+package dev.timstewart.piagent.clientgametest;
+
+import com.google.gson.JsonObject;
+import java.net.http.HttpResponse;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.entity.EntityTypes;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+
+/**
+ * The guardian (the mod's combat reflex) against real mobs at night on normal difficulty: no agent drives these
+ * fights, the reflex has to win them on its own. Mobs are spawned server-side without random equipment.
+ */
+final class Combat {
+	private static final int GROUND = PiAgentClientGameTests.GROUND;
+
+	private Combat() {
+	}
+
+	/** One zombie, a wooden sword in the inventory: kill it and keep most of the health. */
+	static void fightZombie(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.WOODEN_SWORD));
+		s.combatNight();
+		int deaths = s.deaths();
+		long after = s.lastEventSeq();
+		UUID zombie = s.spawn(EntityTypes.ZOMBIE, 7, 1, null);
+		JsonObject ended = s.waitForGuardianEnd(after, 1200);
+		Check.that(!s.alive(zombie), "the zombie is still alive: %s", ended);
+		Check.equal("deaths", s.deaths(), deaths);
+		Check.equal("outcome", ended.get("outcome").getAsString(), "won");
+		Check.that(ended.getAsJsonObject("killed").has("minecraft:zombie"), "the zombie is not among the kills: %s", ended);
+		Check.that(s.npcHealth() >= 10, "health %.1f after one zombie with a sword", s.npcHealth());
+		Check.that(s.server.computeOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).getMainHandItem().is(Items.WOODEN_SWORD)), "the sword was not used");
+	}
+
+	/** A creeper, a stone sword: kill it without letting it explode (no crater, little damage). */
+	static void fightCreeper(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.STONE_SWORD));
+		s.combatNight();
+		int deaths = s.deaths();
+		long after = s.lastEventSeq();
+		UUID creeper = s.spawn(EntityTypes.CREEPER, 8, 0, null);
+		JsonObject ended = s.waitForGuardianEnd(after, 1600);
+		Check.that(!s.alive(creeper), "the creeper is still alive: %s", ended);
+		Check.equal("deaths", s.deaths(), deaths);
+		Check.equal("ground blocks blown up", craters(s, 24), 0);
+		Check.that(ended.getAsJsonObject("killed").has("minecraft:creeper"), "the creeper exploded or was not killed: %s", ended);
+		Check.that(s.npcHealth() >= 14, "health %.1f after a creeper", s.npcHealth());
+	}
+
+	/** A skeleton with a bow 12 blocks away, a stone sword: close in and kill it. */
+	static void fightSkeleton(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.STONE_SWORD));
+		s.combatNight();
+		int deaths = s.deaths();
+		long after = s.lastEventSeq();
+		UUID skeleton = s.spawn(EntityTypes.SKELETON, 12, 0, new ItemStack(Items.BOW));
+		JsonObject ended = s.waitForGuardianEnd(after, 1600);
+		Check.that(!s.alive(skeleton), "the skeleton is still alive: %s", ended);
+		Check.equal("deaths", s.deaths(), deaths);
+		Check.that(ended.getAsJsonObject("killed").has("minecraft:skeleton"), "the skeleton is not among the kills: %s", ended);
+		Check.that(s.npcHealth() >= 8, "health %.1f after a skeleton", s.npcHealth());
+	}
+
+	/** Three zombies, no weapon, a stack of dirt: pillar up out of reach and stay alive for a minute of game time. */
+	static void zombiesPillarUp(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.DIRT, 16));
+		s.combatNight();
+		int deaths = s.deaths();
+		long after = s.lastEventSeq();
+		s.spawn(EntityTypes.ZOMBIE, 6, 0, null);
+		s.spawn(EntityTypes.ZOMBIE, -5, 4, null);
+		s.spawn(EntityTypes.ZOMBIE, 0, -6, null);
+		JsonObject ended = s.waitForGuardianEnd(after, 600);
+		Check.equal("outcome", ended.get("outcome").getAsString(), "sheltered");
+		s.ctx.waitTicks(1200);
+		Check.equal("deaths", s.deaths(), deaths);
+		double y = s.server.computeOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).getY());
+		Check.that(y >= GROUND + 2.9, "not up on a pillar: y %.2f", y);
+		Check.that(s.npcHealth() >= 8, "health %.1f a minute after pillaring", s.npcHealth());
+	}
+
+	/**
+	 * Three zombies, no weapon and nothing to build with: run, and stay alive. At normal game speed: a sprinting client
+	 * loads new terrain all the time and cannot keep up with a server running five times faster, which would make the
+	 * zombies (simulated by the server) faster than the player.
+	 */
+	static void zombiesRunAway(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.BREAD, 4));
+		s.combatNight();
+		s.atNormalSpeed(() -> {
+			int deaths = s.deaths();
+			long after = s.lastEventSeq();
+			s.spawn(EntityTypes.ZOMBIE, 5, 0, null);
+			s.spawn(EntityTypes.ZOMBIE, -5, 2, null);
+			s.spawn(EntityTypes.ZOMBIE, 1, -5, null);
+			JsonObject ended = s.waitForGuardianEnd(after, 400);
+			Check.equal("outcome", ended.get("outcome").getAsString(), "escaped");
+			s.ctx.waitTicks(400);
+			Check.equal("deaths", s.deaths(), deaths);
+			Check.that(s.npcHealth() >= 8, "health %.1f 20 s after running", s.npcHealth());
+			double distance = s.server.computeOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).position().distanceTo(net.minecraft.world.phys.Vec3.atBottomCenterOf(s.area)));
+			Check.that(distance >= 15, "only %.1f blocks from where the zombies were", distance);
+		});
+	}
+
+	/**
+	 * The agent's long walk is interrupted by a zombie: the walk fails as interrupted by the guardian, chat still works
+	 * mid-fight, movement is refused as busy until the fight is over, and walking works again afterwards. Runs at
+	 * normal game speed so the fight lasts long enough to send requests into it.
+	 */
+	static void fightInterruptsActions(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.STONE_SWORD));
+		s.combatNight();
+		s.atNormalSpeed(() -> {
+			BlockPos far = s.area.offset(40, 0, 0);
+			CompletableFuture<HttpResponse<String>> walk = s.api.actLater("{\"type\":\"move_to\",\"position\":{\"x\":%d,\"y\":%d,\"z\":%d},\"timeoutMs\":60000}",
+				far.getX(), far.getY(), far.getZ());
+			s.ctx.waitTicks(10);
+			long after = s.lastEventSeq();
+			s.spawn(EntityTypes.ZOMBIE, 9, 0, null);
+			Api.Response walked = s.api.await(walk);
+			Check.that(!walked.ok() && walked.data().has("interruptedBy") && walked.data().get("interruptedBy").getAsString().equals("guardian"),
+				"the walk was not interrupted by the guardian: %s", walked.json());
+
+			Api.Response said = s.api.act("{\"type\":\"chat\",\"message\":\"hold on, zombie\"}");
+			Check.that(said.ok(), "chat during a fight: %s", said.json());
+			Api.Response busy = s.api.act("{\"type\":\"move_to\",\"position\":{\"x\":%d,\"y\":%d,\"z\":%d}}", far.getX(), far.getY(), far.getZ());
+			Check.that(!busy.ok() && busy.data().has("busy"), "moving during a fight was not refused: %s", busy.json());
+			Check.that(s.api.get("/status").json().getAsJsonObject("guardian").get("state").getAsString().equals("fight"), "status does not show the fight");
+
+			JsonObject ended = s.waitForGuardianEnd(after, 600);
+			Check.equal("outcome", ended.get("outcome").getAsString(), "won");
+			Api.Response again = s.api.act("{\"type\":\"move_to\",\"position\":{\"x\":%d,\"y\":%d,\"z\":%d},\"timeoutMs\":60000}",
+				s.area.getX() + 4, GROUND, s.area.getZ() + 4);
+			Check.that(again.ok(), "walking after the fight: %s", again.json());
+			Check.equal("status after the fight", s.api.get("/status").json().getAsJsonObject("guardian").get("state").getAsString(), "idle");
+		});
+	}
+
+	/** Air where the superflat's top layer should be, within {@code radius} of the area. */
+	private static int craters(PiAgentClientGameTests.Scenarios s, int radius) {
+		BlockPos center = s.area.below();
+		return s.server.computeOnServer(srv -> {
+			int holes = 0;
+			for (int dx = -radius; dx <= radius; dx++) {
+				for (int dz = -radius; dz <= radius; dz++) {
+					if (srv.overworld().getBlockState(center.offset(dx, 0, dz)).isAir()) {
+						holes++;
+					}
+				}
+			}
+			return holes;
+		});
+	}
+}

@@ -319,29 +319,31 @@ async function main() {
         assert(attacked.ok && attacked.data?.killed, `attack: ${JSON.stringify(attacked)}`);
         await expectPassed("execute unless entity @e[type=minecraft:pig,tag=live_hunt]", "the hunted pig is still alive");
       }],
-      ["survival-reflexes", async () => {
-        await clearArena();
-        const body = backend.survivalBody;
+      ["guardian", async () => {
+        // a walk past a zombie at night: the mod's combat reflex takes the body, and Pi's tool comes back, once the fight
+        // is over, as interrupted with how it went
+        const p = await clearArena();
         await cmd(`clear ${me}`);
-        await cmd(`give ${me} minecraft:bread 3`);
-        // peaceful never lowers the food level (and refills it): be on easy just long enough to get hungry and eat
-        await cmd("difficulty easy");
+        await cmd(`give ${me} minecraft:stone_sword`);
+        await cmd("gamerule spawn_mobs false");
+        await cmd("difficulty normal");
+        await cmd("time set 18000");
         try {
-          await cmd(`effect give ${me} minecraft:hunger 10 255`);
-          await waitFor("the NPC to get hungry", 15_000, () => (backend.status().food ?? 20) <= 14);
-          await cmd(`effect clear ${me} minecraft:hunger`);
-          assert((await body.eatBestFood()) === "bread", "the watchdog's eat reflex did not eat bread");
+          const before = events.length;
+          await cmd(`summon minecraft:zombie ${p.x + 9} ${p.y} ${p.z} {PersistenceRequired:1b,Tags:["live_guardian"]}`);
+          const walked = await tool("minecraft_move_to", { x: p.x + 30, y: p.y, z: p.z, timeoutMs: 60_000 });
+          assert(!walked.ok && /interrupted/.test(walked.message ?? "") && /Afterwards: .*killed 1 zombie/.test(walked.message ?? ""),
+            `walk past a zombie: ${JSON.stringify(walked).slice(0, 400)}`);
+          await expectPassed("execute unless entity @e[type=minecraft:zombie,tag=live_guardian]", "the zombie is still alive");
+          const seen = events.slice(before);
+          assert(seen.some((event) => event.type === "guardian_started" && event.interrupted === "move_to"), "no guardian_started event for the walk");
+          assert(seen.some((event) => event.type === "guardian_ended" && event.outcome === "won"), "no guardian_ended event with a win");
+          assert(backend.status().guardian?.state === "idle", `guardian not idle afterwards: ${JSON.stringify(backend.status().guardian)}`);
+          assert((await tool("minecraft_move_to", { x: p.x + 2, y: p.y, z: p.z + 2 })).ok, "walking again after the fight failed");
         } finally {
           await cmd("difficulty peaceful");
+          await cmd("time set 1000");
         }
-        const breadLeft = await countItems(`entity ${me}`, "bread");
-        assert(breadLeft === 2, `bread left on the server: ${breadLeft} (expected 2)`);
-        const before = backend.status().position;
-        const threat = { id: -1, name: "zombie", distance: 1, position: { x: before.x + 1, y: before.y, z: before.z } };
-        assert(await body.retreatFrom(threat, 100), "the retreat reflex failed");
-        const after = backend.status().position;
-        const away = Math.hypot(after.x - threat.position.x, after.z - threat.position.z);
-        assert(away >= 6, `retreated only ${away.toFixed(1)} blocks from the threat`);
       }],
       ["kick-and-rejoin", async () => {
         const joins = () => serverLog().split(`${me} joined the game`).length - 1;

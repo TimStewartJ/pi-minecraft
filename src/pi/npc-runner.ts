@@ -201,19 +201,18 @@ async function main(): Promise<void> {
   });
   const chat = router;
   const controlServer = createControlServer(loadControlServerOptionsFromEnv(), { backend, session, queue, logger });
-  const watchdog = new SurvivalWatchdog(backend, backend.survivalBody, session, logger, {
+  const watchdog = new SurvivalWatchdog(backend, session, logger, {
     suspendPrompts: () => queue.suspend("survival_watchdog"),
     resumePrompts: () => queue.resume("survival_watchdog"),
     clearPrompts: () => {
       queue.clear();
     },
   });
-  watchdog.start();
   for await (const event of backend.events()) {
     logEvent(event);
     logger.info("minecraft_event", event);
     watchdog.handleEvent(event);
-    if (event.type !== "chat" || !backend.shouldForwardChat(event)) continue;
+    if (event.type !== "chat" || !backend.shouldForwardChat(event) || watchdog.isOwnDeathMessage(event)) continue;
     // not awaited: triage takes a moment, and events (and other chat) keep flowing meanwhile
     void chat.handle(event).catch((error: unknown) => logger.error("chat_route_failed", { message: error instanceof Error ? error.message : String(error) }));
   }

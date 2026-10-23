@@ -361,38 +361,58 @@ describe("FabricBackend", () => {
     expect(observation.notes).toBeUndefined();
   });
 
-  it("gives the survival watchdog health, food, game mode and nearby hostiles", async () => {
+  it("waits out the guardian: a busy action is sent again afterwards, an interrupted one fails with how the fight went", async () => {
     const mod = await fakeMod();
-    mod.status = { ...mod.status, health: 7, food: 3 };
-    mod.observation = {
-      entities: [
-        { id: 1, name: "minecraft:zombie", type: "hostile", distance: 5, position: { x: 6, y: 64, z: 2 } },
-        { id: 2, name: "minecraft:cow", type: "passive", distance: 2, position: { x: 3, y: 64, z: 2 } },
-        { id: 3, name: "minecraft:skeleton", type: "hostile", distance: 30, position: { x: 31, y: 64, z: 2 } },
-      ],
+    const ended = { kind: "fight", outcome: "won", summary: "killed 1 zombie; health 16/20, food 20/20", health: 16 };
+    let fighting = 0;
+    mod.actHandler = (body) => {
+      if (body.type === "dig_block" && mod.acts.filter((act) => act.type === "dig_block").length === 1) {
+        fighting = 3;
+        return { status: 200, body: { ok: false, action: "dig_block", message: "busy: the bot is fighting (minecraft:zombie)", data: { busy: "guardian" } } };
+      }
+      if (body.type === "move_to") {
+        fighting = 3;
+        return {
+          status: 200,
+          body: { ok: false, action: "move_to", message: "interrupted: the bot had to defend itself: zombie coming at it 7 blocks away", data: { interruptedBy: "guardian" } },
+        };
+      }
+      return { status: 200, body: { ok: true, action: body.type, message: "done" } };
     };
+    // the guardian stays busy for a few status polls, then reports how the fight ended
+    const statusBase = mod.status;
+    Object.defineProperty(mod, "status", {
+      get: () => ({ ...statusBase, guardian: fighting-- > 0 ? { enabled: true, state: "fight", doing: "fighting" } : { enabled: true, state: "idle", last: ended } }),
+      set: () => {},
+    });
+    const backend = backendFor(mod);
+
+    const dug = await backend.act({ type: "dig_block", position: { x: 1, y: 64, z: 1 } });
+    expect(dug).toMatchObject({ ok: true, action: "dig_block" });
+    expect(mod.acts.filter((act) => act.type === "dig_block")).toHaveLength(2);
+
+    const walked = await backend.act({ type: "move_to", position: { x: 40, y: 64, z: 0 } });
+    expect(walked).toMatchObject({
+      ok: false,
+      action: "move_to",
+      message: "interrupted: the bot had to defend itself: zombie coming at it 7 blocks away. Afterwards: killed 1 zombie; health 16/20, food 20/20.",
+      data: { interruptedBy: "guardian", guardian: ended },
+    });
+    expect(mod.acts.filter((act) => act.type === "move_to")).toHaveLength(1);
+    expect(backend.status().guardian).toMatchObject({ state: "idle", last: { outcome: "won" } });
+  }, 10_000);
+
+  it("turns the guardian's events into Minecraft events", async () => {
+    const mod = await fakeMod();
     const backend = backendFor(mod);
     await backend.connect();
+    const events = nextEvents(backend, 2, (event) => event.type.startsWith("guardian_"));
     await new Promise((resolve) => setTimeout(resolve, 60));
-    expect(backend.survivalBody.snapshot(16)).toEqual({
-      gameMode: "survival",
-      health: 7,
-      food: 3,
-      threats: [{ id: 1, name: "zombie", distance: 5, position: { x: 6, y: 64, z: 2 } }],
-    });
-
-    mod.actHandler = (body) => ({
-      status: 200,
-      body: { ok: true, action: body.type, data: body.type === "eat" ? { item: "minecraft:bread" } : body.type === "attack_entity" ? { hits: 2 } : {} },
-    });
-    expect(await backend.survivalBody.eatBestFood()).toBe("bread");
-    expect(await backend.survivalBody.meleeDefend({ id: 1, name: "zombie", distance: 2, position: { x: 2, y: 64, z: 2 } })).toBe(2);
-    expect(await backend.survivalBody.meleeDefend({ id: 4, name: "creeper", distance: 2, position: { x: 2, y: 64, z: 2 } })).toBe(0);
-    expect(await backend.survivalBody.retreatFrom({ id: 1, name: "zombie", distance: 2, position: { x: 2, y: 64, z: 2 } }, 40)).toBe(true);
-    expect(mod.acts).toEqual([
-      { type: "eat", timeoutMs: 8_000 },
-      { type: "attack_entity", entityId: 1, maxHits: 3, chase: false, timeoutMs: 4_000 },
-      { type: "retreat", from: { x: 2, y: 64, z: 2 }, distance: 12, timeoutMs: 2_000 },
+    mod.addEvent({ type: "guardian_started", kind: "fight", reason: "creeper 7 blocks away", health: 20, interrupted: "collect_block" });
+    mod.addEvent({ type: "guardian_ended", kind: "fight", reason: "creeper 7 blocks away", outcome: "won", summary: "killed 1 creeper", killed: { "minecraft:creeper": 1 }, health: 20, food: 19, seconds: 1.5 });
+    expect(await events).toMatchObject([
+      { type: "guardian_started", kind: "fight", reason: "creeper 7 blocks away", health: 20, interrupted: "collect_block" },
+      { type: "guardian_ended", kind: "fight", outcome: "won", summary: "killed 1 creeper", killed: { "minecraft:creeper": 1 }, health: 20, food: 19, seconds: 1.5 },
     ]);
   });
 

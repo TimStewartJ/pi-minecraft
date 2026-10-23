@@ -61,8 +61,47 @@ export interface NpcStatus {
   position?: Vec3Like | undefined;
   /** Registry id of the item in the main hand, if any. */
   heldItem?: string | undefined;
+  /** What the mod's combat reflex is doing: "idle", or busy with a fight, an escape or a meal. */
+  guardian?: GuardianStatus | undefined;
   lastError?: string | undefined;
 }
+
+/**
+ * The mod's combat reflex (the guardian) takes the body when a hostile mob comes for the NPC: it fights, runs or pillars
+ * up, eats afterwards, and reports. While it is busy, actions that move the body wait (see FabricBackend).
+ */
+export type GuardianStatus = {
+  enabled: boolean;
+  state: "idle" | "fight" | "creeper" | "pillar" | "flee" | "eat";
+  doing?: string | undefined;
+  reason?: string | undefined;
+  /** How the latest engagement ended. */
+  last?: GuardianReport | undefined;
+};
+
+export type GuardianReport = {
+  kind: "fight" | "eat";
+  reason?: string | undefined;
+  /** won, clear (the threat left), escaped, sheltered (pillared up), ate, died, gave_up or stopped. */
+  outcome: string;
+  summary: string;
+  killed?: Record<string, number> | undefined;
+  health?: number | undefined;
+  food?: number | undefined;
+  seconds?: number | undefined;
+};
+
+export type GuardianEvent =
+  | {
+      type: "guardian_started";
+      timestamp: number;
+      kind: "fight" | "eat";
+      reason: string;
+      health?: number | undefined;
+      /** The action it interrupted, if any. */
+      interrupted?: string | undefined;
+    }
+  | ({ type: "guardian_ended"; timestamp: number } & GuardianReport);
 
 export interface ObservationRequest {
   radius?: number | undefined;
@@ -116,6 +155,7 @@ export type MinecraftEvent =
       food: number;
       oxygen?: number | undefined;
     }
+  | GuardianEvent
   | {
       type: "error";
       timestamp: number;
