@@ -2,7 +2,7 @@ import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { defineTool } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import type { MinecraftActionType, MinecraftBackend } from "../backend/types.js";
-import type { JsonValue, MinecraftAction } from "../protocol/types.js";
+import type { ActionResult, JsonValue, MinecraftAction } from "../protocol/types.js";
 
 function textResult(text: string, details: unknown = {}) {
   return {
@@ -13,6 +13,17 @@ function textResult(text: string, details: unknown = {}) {
 
 function asJsonValue(value: unknown): JsonValue {
   return value as JsonValue;
+}
+
+/**
+ * A tool's answer for an action: its message and data. A failed action is thrown, so Pi sees a failed tool call with
+ * the reason (and any partial result) rather than an empty answer.
+ */
+function actionResult(result: ActionResult, fallback: string) {
+  const text = [result.message ?? (result.ok ? fallback : `${result.action} failed`)];
+  if (result.data !== undefined && result.data !== null) text.push(JSON.stringify(result.data));
+  if (!result.ok) throw new Error(text.join("\n"));
+  return textResult(text.join("\n"), result);
 }
 
 /** The action a tool performs, or null for tools every backend offers; "api" marks Mineflayer's raw API tools. */
@@ -70,7 +81,7 @@ export function createMinecraftTools(backend: MinecraftBackend): ToolDefinition[
       }),
       async execute(_toolCallId, params) {
         const result = await backend.act({ type: "chat", message: params.message });
-        return textResult(result.message ?? "Message sent", result);
+        return actionResult(result, "Message sent");
       },
     }),
     defineTool({
@@ -107,7 +118,7 @@ export function createMinecraftTools(backend: MinecraftBackend): ToolDefinition[
       }),
       async execute(_toolCallId, params) {
         const result = await backend.act({ type: "api_get", path: params.path });
-        return textResult(JSON.stringify(result.data), result);
+        return actionResult(result, "Done");
       },
     }),
     defineTool({
@@ -148,7 +159,7 @@ export function createMinecraftTools(backend: MinecraftBackend): ToolDefinition[
       }),
       async execute(_toolCallId, params, signal) {
         const result = await backend.act({ type: "wait", ms: params.ms, ticks: params.ticks }, signal);
-        return textResult(result.message ?? "Wait completed", result);
+        return actionResult(result, "Wait completed");
       },
     }),
     defineTool({
@@ -159,7 +170,7 @@ export function createMinecraftTools(backend: MinecraftBackend): ToolDefinition[
       parameters: Type.Object({}),
       async execute() {
         const result = await backend.act({ type: "inventory" });
-        return textResult(JSON.stringify(result.data), result);
+        return actionResult(result, "Done");
       },
     }),
     defineTool({
@@ -172,7 +183,7 @@ export function createMinecraftTools(backend: MinecraftBackend): ToolDefinition[
       }),
       async execute(_toolCallId, params) {
         const result = await backend.act({ type: "count_item", item: params.item });
-        return textResult(JSON.stringify(result.data), result);
+        return actionResult(result, "Done");
       },
     }),
     defineTool({
@@ -188,7 +199,7 @@ export function createMinecraftTools(backend: MinecraftBackend): ToolDefinition[
       executionMode: "sequential",
       async execute(_toolCallId, params, signal) {
         const result = await backend.act({ type: "drop_item", item: params.item, count: params.count, timeoutMs: params.timeoutMs }, signal);
-        return textResult(JSON.stringify(result.data), result);
+        return actionResult(result, "Done");
       },
     }),
     defineTool({
@@ -203,7 +214,7 @@ export function createMinecraftTools(backend: MinecraftBackend): ToolDefinition[
       executionMode: "sequential",
       async execute(_toolCallId, params, signal) {
         const result = await backend.act({ type: "drop_inventory", item: params.item, timeoutMs: params.timeoutMs }, signal);
-        return textResult(JSON.stringify(result.data), result);
+        return actionResult(result, "Done");
       },
     }),
     defineTool({
@@ -231,7 +242,7 @@ export function createMinecraftTools(backend: MinecraftBackend): ToolDefinition[
           },
           signal,
         );
-        return textResult(JSON.stringify(result.data), result);
+        return actionResult(result, "Done");
       },
     }),
     defineTool({
@@ -263,7 +274,7 @@ export function createMinecraftTools(backend: MinecraftBackend): ToolDefinition[
         if (coordinates && params.targetType === "block") action.block = coordinates;
         else if (coordinates) action.position = coordinates;
         const result = await backend.act(action, signal);
-        return textResult(result.message ?? "Looked at target", result);
+        return actionResult(result, "Looked at target");
       },
     }),
     defineTool({
@@ -286,7 +297,7 @@ export function createMinecraftTools(backend: MinecraftBackend): ToolDefinition[
           { type: "move_to", position: { x: params.x, y: params.y, z: params.z }, range: params.range, timeoutMs: params.timeoutMs },
           signal,
         );
-        return textResult(result.message ?? "Arrived", result);
+        return actionResult(result, "Arrived");
       },
     }),
     defineTool({
@@ -302,7 +313,7 @@ export function createMinecraftTools(backend: MinecraftBackend): ToolDefinition[
       executionMode: "sequential",
       async execute(_toolCallId, params, signal) {
         const result = await backend.act({ type: "go_to_player", username: params.username, range: params.range, timeoutMs: params.timeoutMs }, signal);
-        return textResult(result.message ?? "Arrived near player", result);
+        return actionResult(result, "Arrived near player");
       },
     }),
     defineTool({
@@ -321,7 +332,7 @@ export function createMinecraftTools(backend: MinecraftBackend): ToolDefinition[
           range: params.range,
           dynamic: params.dynamic,
         });
-        return textResult(result.message ?? "Following player", result);
+        return actionResult(result, "Following player");
       },
     }),
     defineTool({
@@ -335,7 +346,7 @@ export function createMinecraftTools(backend: MinecraftBackend): ToolDefinition[
       }),
       async execute(_toolCallId, params) {
         const result = await backend.act({ type: "find_block", block: params.block, radius: params.radius, count: params.count });
-        return textResult(JSON.stringify(result.data), result);
+        return actionResult(result, "Done");
       },
     }),
     defineTool({
@@ -354,7 +365,7 @@ export function createMinecraftTools(backend: MinecraftBackend): ToolDefinition[
           { type: "dig_block", position: { x: params.x, y: params.y, z: params.z }, timeoutMs: params.timeoutMs },
           signal,
         );
-        return textResult(result.message ?? "Block dug", result);
+        return actionResult(result, "Block dug");
       },
     }),
     defineTool({
@@ -379,7 +390,7 @@ export function createMinecraftTools(backend: MinecraftBackend): ToolDefinition[
           },
           signal,
         );
-        return textResult(JSON.stringify(result.data), result);
+        return actionResult(result, "Done");
       },
     }),
     defineTool({
@@ -394,7 +405,7 @@ export function createMinecraftTools(backend: MinecraftBackend): ToolDefinition[
       }),
       async execute(_toolCallId, params) {
         const result = await backend.act({ type: "find_container", container: params.container, radius: params.radius, count: params.count });
-        return textResult(JSON.stringify(result.data), result);
+        return actionResult(result, "Done");
       },
     }),
     defineTool({
@@ -414,7 +425,7 @@ export function createMinecraftTools(backend: MinecraftBackend): ToolDefinition[
           { type: "container_contents", position: { x: params.x, y: params.y, z: params.z }, timeoutMs: params.timeoutMs },
           signal,
         );
-        return textResult(JSON.stringify(result.data), result);
+        return actionResult(result, "Done");
       },
     }),
     defineTool({
@@ -442,7 +453,7 @@ export function createMinecraftTools(backend: MinecraftBackend): ToolDefinition[
           },
           signal,
         );
-        return textResult(JSON.stringify(result.data), result);
+        return actionResult(result, "Done");
       },
     }),
     defineTool({
@@ -470,7 +481,7 @@ export function createMinecraftTools(backend: MinecraftBackend): ToolDefinition[
           },
           signal,
         );
-        return textResult(JSON.stringify(result.data), result);
+        return actionResult(result, "Done");
       },
     }),
     defineTool({
@@ -489,7 +500,7 @@ export function createMinecraftTools(backend: MinecraftBackend): ToolDefinition[
           { type: "equip_item", item: params.item, destination: params.destination, timeoutMs: params.timeoutMs },
           signal,
         );
-        return textResult(JSON.stringify(result.data), result);
+        return actionResult(result, "Done");
       },
     }),
     defineTool({
@@ -510,7 +521,7 @@ export function createMinecraftTools(backend: MinecraftBackend): ToolDefinition[
           { type: "place_block", position: { x: params.x, y: params.y, z: params.z }, item: params.item, timeoutMs: params.timeoutMs },
           signal,
         );
-        return textResult(JSON.stringify(result.data), result);
+        return actionResult(result, "Done");
       },
     }),
     defineTool({
@@ -537,7 +548,7 @@ export function createMinecraftTools(backend: MinecraftBackend): ToolDefinition[
           radius: params.radius,
           timeoutMs: params.timeoutMs,
         }, signal);
-        return textResult(JSON.stringify(result.data), result);
+        return actionResult(result, "Done");
       },
     }),
     defineTool({
@@ -557,7 +568,7 @@ export function createMinecraftTools(backend: MinecraftBackend): ToolDefinition[
           { type: "activate_block", position: { x: params.x, y: params.y, z: params.z }, timeoutMs: params.timeoutMs },
           signal,
         );
-        return textResult(JSON.stringify(result.data), result);
+        return actionResult(result, "Done");
       },
     }),
     defineTool({
@@ -585,17 +596,48 @@ export function createMinecraftTools(backend: MinecraftBackend): ToolDefinition[
           },
           signal,
         );
-        return textResult(JSON.stringify(result.data), result);
+        return actionResult(result, "Done");
+      },
+    }),
+    defineTool({
+      name: "minecraft_eat",
+      label: "Minecraft Eat",
+      description: "Eat the named food, or the best food carried (harmful foods such as rotten flesh are skipped). Fails when not hungry.",
+      promptSnippet: "minecraft_eat: eat food from the inventory to restore hunger.",
+      parameters: Type.Object({
+        item: Type.Optional(Type.String({ description: "Food item name. Defaults to the best food carried." })),
+      }),
+      executionMode: "sequential",
+      async execute(_toolCallId, params, signal) {
+        const result = await backend.act({ type: "eat", item: params.item }, signal);
+        return actionResult(result, "Ate");
+      },
+    }),
+    defineTool({
+      name: "minecraft_attack_entity",
+      label: "Minecraft Attack Entity",
+      description:
+        "Attack a visible mob by entity id (from minecraft_observe) with full-strength hits, holding the best weapon carried, until it dies. Walks to it first. Players cannot be attacked.",
+      promptSnippet: "minecraft_attack_entity: fight or hunt a mob by its entity id from minecraft_observe.",
+      parameters: Type.Object({
+        entityId: Type.Number({ description: "Entity id from minecraft_observe." }),
+        maxHits: Type.Optional(Type.Number({ description: "Stop after this many hits. Default: until it dies." })),
+        timeoutMs: Type.Optional(Type.Number({ description: "Timeout in milliseconds. Default 30000." })),
+      }),
+      executionMode: "sequential",
+      async execute(_toolCallId, params, signal) {
+        const result = await backend.act({ type: "attack_entity", entityId: params.entityId, maxHits: params.maxHits, timeoutMs: params.timeoutMs }, signal);
+        return actionResult(result, "Attacked");
       },
     }),
     defineTool({
       name: "minecraft_cancel",
       label: "Minecraft Cancel",
-      description: "Cancel current Mineflayer pathfinding, digging, and movement controls.",
+      description: "Cancel whatever the NPC is doing: pathfinding, following, digging, collecting, crafting, and held movement keys.",
       parameters: Type.Object({}),
       async execute() {
         const result = await backend.act({ type: "cancel" });
-        return textResult(result.message ?? "Cancelled", result);
+        return actionResult(result, "Cancelled");
       },
     }),
   ];

@@ -174,6 +174,12 @@ export type MinecraftAction =
       timeoutMs?: number | undefined;
     }
   | { type: "cancel" }
+  /** Eat the named food, or the best food carried. */
+  | { type: "eat"; item?: string | undefined; timeoutMs?: number | undefined }
+  /** Hit a visible non-player mob until it dies (or maxHits times), chasing it unless chase is false. */
+  | { type: "attack_entity"; entityId: number; maxHits?: number | undefined; chase?: boolean | undefined; timeoutMs?: number | undefined }
+  /** Join a server (host or host:port). Operator-only: no Pi tool sends it. */
+  | { type: "connect"; server: string }
   /** Leave the server cleanly. Operator-only: no Pi tool sends it. */
   | { type: "disconnect" };
 

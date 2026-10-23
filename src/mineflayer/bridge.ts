@@ -153,6 +153,12 @@ function requestedCount(count: number | undefined, fallback: number): number {
   return Math.floor(value);
 }
 
+const AVOID_EATING = new Set(["rotten_flesh", "spider_eye", "poisonous_potato", "pufferfish", "chorus_fruit", "suspicious_stew", "golden_apple", "enchanted_golden_apple"]);
+
+function foodValue(food: { foodPoints?: number; saturation?: number } | undefined): number {
+  return food ? (food.foodPoints ?? 0) + (food.saturation ?? 0) : 0;
+}
+
 function movementTimeout(timeoutMs: number): number {
   return Math.min(timeoutMs, MAX_SINGLE_MOVE_TIMEOUT_MS);
 }
@@ -441,6 +447,12 @@ export class MineflayerBridge {
             signal,
           ),
         };
+      case "eat":
+        return { ok: true, action: action.type, data: await this.eat(bot, action.item, action.timeoutMs, signal) };
+      case "attack_entity":
+        return { ok: true, action: action.type, data: await this.attackEntity(bot, action, signal) };
+      case "connect":
+        throw new Error("connect is only available on the Fabric backend; restart the runner to reconnect Mineflayer");
       case "cancel":
         bot.stopDigging();
         bot.clearControlStates();
@@ -528,6 +540,57 @@ export class MineflayerBridge {
     const wakeWords = [botName, ...(this.options.wakeWords ?? [])].filter(Boolean);
     const normalized = message.toLowerCase();
     return wakeWords.some((word) => normalized.includes(word.toLowerCase()));
+  }
+
+  private async eat(bot: Bot, itemName: string | undefined, timeoutMs = 10_000, signal?: AbortSignal): Promise<ReturnType<typeof serializeValue>> {
+    const foods = (bot.registry as unknown as { foods?: Record<string, { foodPoints?: number; saturation?: number }> }).foods ?? {};
+    const wanted = itemName ? this.resolveItem(bot, itemName) : undefined;
+    const food = bot.inventory
+      .items()
+      .filter((item) => (wanted ? item.type === wanted.id : foods[String(item.type)] !== undefined && !AVOID_EATING.has(item.name)))
+      .sort((a, b) => foodValue(foods[String(b.type)]) - foodValue(foods[String(a.type)]))[0];
+    if (!food) throw new Error(wanted ? `No ${wanted.name} in inventory` : "No food in inventory");
+    if (bot.food >= 20) throw new Error("Not hungry (food 20/20)");
+    const foodBefore = bot.food;
+    await withTimeout(bot.equip(food, "hand"), { timeoutMs: Math.min(timeoutMs, 5_000), signal, label: "equip_food" });
+    await withTimeout(bot.consume(), { timeoutMs, signal, label: "eat" });
+    return serializeValue({ item: food.name, foodBefore, food: bot.food, health: bot.health });
+  }
+
+  private async attackEntity(
+    bot: Bot,
+    action: Extract<MinecraftAction, { type: "attack_entity" }>,
+    signal?: AbortSignal,
+  ): Promise<ReturnType<typeof serializeValue>> {
+    const entity = bot.entities[action.entityId];
+    if (!entity) throw new Error(`No entity with id ${action.entityId} is visible`);
+    if (entity.type === "player") throw new Error("Attacking players is not allowed");
+    const maxHits = action.maxHits ?? 0;
+    const deadline = Date.now() + (action.timeoutMs ?? 30_000);
+    let hits = 0;
+    try {
+      while ((entity as { isValid?: boolean }).isValid !== false && (maxHits === 0 || hits < maxHits)) {
+        if (signal?.aborted) throw new Error("attack_entity aborted");
+        if (Date.now() > deadline) throw new Error(`attack_entity timed out after ${hits} hits`);
+        if (bot.entity.position.distanceTo(entity.position) > 3) {
+          if (action.chase === false) {
+            if (hits > 0) break;
+            throw new Error(`Entity ${action.entityId} is out of reach`);
+          }
+          bot.pathfinder.setGoal(new goals.GoalFollow(entity, 1), true);
+          await bot.waitForTicks(2);
+          continue;
+        }
+        bot.pathfinder.stop();
+        await bot.lookAt(entityLookPosition(entity), true);
+        bot.attack(entity);
+        hits += 1;
+        await bot.waitForTicks(12);
+      }
+    } finally {
+      bot.pathfinder.stop();
+    }
+    return serializeValue({ entityId: action.entityId, target: entity.name, hits, killed: (entity as { isValid?: boolean }).isValid === false });
   }
 
   private resolveItem(bot: Bot, itemName: string): RegistryItem {

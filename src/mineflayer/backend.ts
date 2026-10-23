@@ -49,7 +49,7 @@ export class MineflayerBackend implements MinecraftBackend {
     return this.bridge.shouldForwardChat(event);
   }
 
-  supports(_type: MinecraftActionType): boolean {
-    return true;
+  supports(type: MinecraftActionType): boolean {
+    return type !== "connect";
   }
 }

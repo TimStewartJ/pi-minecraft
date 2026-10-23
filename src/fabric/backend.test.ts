@@ -183,10 +183,52 @@ describe("FabricBackend", () => {
     const backend = backendFor(mod);
     expect(await backend.act({ type: "chat", message: "/op me" })).toMatchObject({ ok: false, message: "bad request: slash commands are not allowed" });
 
-    const craft = await backend.act({ type: "craft_item", item: "oak_planks" });
-    expect(craft).toMatchObject({ ok: false, action: "craft_item" });
-    expect(craft.message).toContain("not supported by the Fabric backend");
+    const dock = await backend.act({ type: "build_dock" });
+    expect(dock).toMatchObject({ ok: false, action: "build_dock" });
+    expect(dock.message).toContain("not supported by the Fabric backend");
     expect(mod.acts).toHaveLength(1);
+  });
+
+  it("sends inventory, crafting, container and combat actions in the mod's shape", async () => {
+    const mod = await fakeMod();
+    const backend = backendFor(mod);
+    const position = { x: 1, y: 64, z: 2 };
+    await backend.act({ type: "equip_item", item: "iron_helmet", destination: "head" });
+    await backend.act({ type: "place_block", position, item: "oak_planks" });
+    await backend.act({ type: "craft_item", item: "stick", count: 4, useCraftingTable: false });
+    await backend.act({ type: "deposit_item", position, item: "cobblestone", count: 5 });
+    await backend.act({ type: "look_at", username: "Alex", force: true });
+    await backend.act({ type: "eat" });
+    await backend.act({ type: "attack_entity", entityId: 9, chase: false });
+    expect(mod.acts).toEqual([
+      { type: "equip_item", item: "iron_helmet", destination: "head" },
+      { type: "place_block", position, timeoutMs: 45_000, item: "oak_planks" },
+      { type: "craft_item", item: "stick", timeoutMs: 60_000, count: 4, useCraftingTable: false },
+      { type: "deposit_item", position, item: "cobblestone", timeoutMs: 30_000, count: 5 },
+      { type: "look_at", username: "Alex" },
+      { type: "eat", timeoutMs: 10_000 },
+      { type: "attack_entity", entityId: 9, timeoutMs: 30_000, chase: false },
+    ]);
+  });
+
+  it("answers inventory and count_item from an observation, and gives items by walking, facing and dropping", async () => {
+    const mod = await fakeMod();
+    mod.observation = { inventory: [{ name: "minecraft:oak_log", displayName: "Oak Log", type: 1, count: 3, slot: 0 }, { name: "minecraft:oak_log", displayName: "Oak Log", type: 1, count: 2, slot: 5 }] };
+    const backend = backendFor(mod);
+    expect(await backend.act({ type: "count_item", item: "Oak Log" })).toEqual({ ok: true, action: "count_item", data: { item: "minecraft:oak_log", count: 5 } });
+    expect((await backend.act({ type: "inventory" })).data).toHaveLength(2);
+    expect(mod.acts).toEqual([]);
+
+    mod.actHandler = (body) => ({ status: 200, body: { ok: true, action: body.type, message: "done", data: body.type === "drop_item" ? { dropped: 2 } : undefined } });
+    const given = await backend.act({ type: "give_player_item", username: "Alex", item: "oak_log", count: 2 });
+    expect(given).toMatchObject({ ok: true, action: "give_player_item", message: "threw 2 oak_log to Alex" });
+    expect(mod.acts.map((act) => act.type)).toEqual(["go_to_player", "look_at", "drop_item"]);
+    expect(mod.acts[2]).toMatchObject({ item: "oak_log", count: 2 });
+
+    mod.acts.length = 0;
+    mod.actHandler = (body) => ({ status: 200, body: { ok: body.type !== "go_to_player", action: body.type, message: "Alex is not visible" } });
+    expect(await backend.act({ type: "give_player_item", username: "Alex", item: "oak_log" })).toMatchObject({ ok: false, message: "could not get to Alex: Alex is not visible" });
+    expect(mod.acts.map((act) => act.type)).toEqual(["go_to_player"]);
   });
 
   it("waits locally and cancels the mod's action when Pi aborts", async () => {
@@ -303,8 +345,20 @@ describe("FabricBackend", () => {
       food: 3,
       threats: [{ id: 1, name: "zombie", distance: 5, position: { x: 6, y: 64, z: 2 } }],
     });
-    expect(await backend.survivalBody.eatBestFood()).toBeUndefined();
-    expect(await backend.survivalBody.retreatFrom({ id: 1, name: "zombie", distance: 2, position: { x: 0, y: 0, z: 0 } }, 20)).toBe(false);
+
+    mod.actHandler = (body) => ({
+      status: 200,
+      body: { ok: true, action: body.type, data: body.type === "eat" ? { item: "minecraft:bread" } : body.type === "attack_entity" ? { hits: 2 } : {} },
+    });
+    expect(await backend.survivalBody.eatBestFood()).toBe("bread");
+    expect(await backend.survivalBody.meleeDefend({ id: 1, name: "zombie", distance: 2, position: { x: 2, y: 64, z: 2 } })).toBe(2);
+    expect(await backend.survivalBody.meleeDefend({ id: 4, name: "creeper", distance: 2, position: { x: 2, y: 64, z: 2 } })).toBe(0);
+    expect(await backend.survivalBody.retreatFrom({ id: 1, name: "zombie", distance: 2, position: { x: 2, y: 64, z: 2 } }, 40)).toBe(true);
+    expect(mod.acts).toEqual([
+      { type: "eat", timeoutMs: 8_000 },
+      { type: "attack_entity", entityId: 1, maxHits: 3, chase: false, timeoutMs: 4_000 },
+      { type: "retreat", from: { x: 2, y: 64, z: 2 }, distance: 12, timeoutMs: 2_000 },
+    ]);
   });
 
   it("disconnects through the mod", async () => {

@@ -15,31 +15,65 @@ import type {
 
 export const DEFAULT_FABRIC_URL = "http://127.0.0.1:3335";
 
-/** Action types the pi-agent mod (or this backend locally, for `wait`) can perform. */
+/** Action types the pi-agent mod (or this backend, for `wait`, `inventory`, `count_item`, `give_player_item`) can perform. */
 export const FABRIC_SUPPORTED_ACTIONS: ReadonlySet<MinecraftActionType> = new Set<MinecraftActionType>([
   "chat",
   "wait",
+  "inventory",
+  "count_item",
+  "drop_item",
+  "drop_inventory",
+  "give_player_item",
+  "look_at",
   "move_to",
   "go_to_player",
   "follow_player",
   "find_block",
   "dig_block",
   "collect_block",
+  "find_container",
+  "container_contents",
+  "deposit_item",
+  "withdraw_item",
+  "equip_item",
+  "place_block",
+  "activate_block",
+  "craft_item",
+  "eat",
+  "attack_entity",
   "cancel",
+  "connect",
   "disconnect",
 ]);
 
 /** Actions that cannot change the bot's position, health or inventory, so status() stays valid after them. */
-const READ_ONLY_ACTIONS: ReadonlySet<MinecraftActionType> = new Set<MinecraftActionType>(["chat", "find_block"]);
+const READ_ONLY_ACTIONS: ReadonlySet<MinecraftActionType> = new Set<MinecraftActionType>([
+  "chat",
+  "find_block",
+  "find_container",
+  "look_at",
+  "inventory",
+  "count_item",
+]);
 
 const DEFAULT_ACTION_TIMEOUT_MS = 30_000;
-const DEFAULT_COLLECT_TIMEOUT_MS = 120_000;
+/** Defaults for actions that usually take longer than {@link DEFAULT_ACTION_TIMEOUT_MS} (the same as the Mineflayer tools). */
+const DEFAULT_TIMEOUTS: Partial<Record<MinecraftActionType, number>> = {
+  collect_block: 120_000,
+  craft_item: 60_000,
+  place_block: 45_000,
+  give_player_item: 60_000,
+  eat: 10_000,
+  equip_item: 10_000,
+};
 const MAX_ACTION_TIMEOUT_MS = 300_000;
 const ACTION_GRACE_MS = 10_000;
 const MIN_RANGE = 0.5;
 const EVENT_WAIT_MS = 10_000;
-const THREAT_SCAN_INTERVAL_MS = 2_000;
+const THREAT_SCAN_INTERVAL_MS = 1_000;
 const THREAT_RADIUS = 16;
+/** Melee reach for the watchdog's defence; the mod does not chase. */
+const DEFEND_REACH = 3.4;
 
 export interface FabricBackendOptions {
   /** Base URL of the pi-agent API. Defaults to the port in `configFile`, else http://127.0.0.1:3335. */
@@ -225,14 +259,58 @@ export class FabricBackend implements MinecraftBackend {
       return { ok: false, action: action.type, message: `${action.type} is not supported by the Fabric backend yet` };
     }
     if (action.type === "wait") return await this.waitLocally(action, signal);
+    if (action.type === "inventory" || action.type === "count_item") return await this.inventoryAction(action);
+    if (action.type === "give_player_item") return await this.givePlayerItem(action, signal);
     const result = await this.sendAction(toModAction(action), action.type, actionTimeout(action), signal);
     // status() is a polled snapshot; refresh it so the caller sees where the action left the bot
     if (this.running && !READ_ONLY_ACTIONS.has(action.type)) await this.refreshStatus();
-    // the mod answers find_block with {blocks: [...]}; the Mineflayer backend answers with the list itself
-    if (action.type === "find_block" && result.ok && isRecord(result.data) && Array.isArray(result.data.blocks)) {
+    // the mod answers find_block and find_container with {blocks: [...]}; the Mineflayer backend answers with the list
+    if ((action.type === "find_block" || action.type === "find_container") && result.ok && isRecord(result.data) && Array.isArray(result.data.blocks)) {
       result.data = result.data.blocks as JsonValue;
     }
     return result;
+  }
+
+  /** One of the survival watchdog's reflexes (eat, attack_entity, retreat), sent to the mod as is. */
+  async reflex(body: Record<string, JsonValue>, timeoutMs: number): Promise<ActionResult> {
+    const type = String(body.type) as MinecraftActionType;
+    const result = await this.sendAction(body, type, timeoutMs);
+    if (this.running) await this.refreshStatus();
+    return result;
+  }
+
+  private async inventoryAction(action: Extract<MinecraftAction, { type: "inventory" | "count_item" }>): Promise<ActionResult> {
+    try {
+      const { inventory } = await this.observe({ maxBlocks: 0, maxEntities: 0, maxPlayers: 0 });
+      if (action.type === "inventory") return { ok: true, action: action.type, data: inventory as unknown as JsonValue };
+      const wanted = action.item.trim().toLowerCase();
+      const id = wanted.includes(":") ? wanted.replace(/ /g, "_") : `minecraft:${wanted.replace(/ /g, "_")}`;
+      const matching = inventory.filter((item) => item.name === id || item.displayName?.toLowerCase() === wanted);
+      const count = matching.reduce((total, item) => total + item.count, 0);
+      return { ok: true, action: action.type, data: { item: matching[0]?.name ?? id, count } };
+    } catch (error) {
+      return { ok: false, action: action.type, message: `pi-agent API unreachable: ${errorMessage(error)}` };
+    }
+  }
+
+  /** Walk to the player, face them and throw the items, as the Mineflayer backend does. */
+  private async givePlayerItem(action: Extract<MinecraftAction, { type: "give_player_item" }>, signal?: AbortSignal): Promise<ActionResult> {
+    const fail = (message: string): ActionResult => ({ ok: false, action: action.type, message });
+    const timeoutMs = actionTimeout(action);
+    const went = await this.act({ type: "go_to_player", username: action.username, range: action.range ?? 2, timeoutMs }, signal);
+    if (!went.ok) return fail(`could not get to ${action.username}: ${went.message ?? "unknown error"}`);
+    const looked = await this.sendAction({ type: "look_at", username: action.username }, "look_at", 5_000, signal);
+    if (!looked.ok) return fail(`could not face ${action.username}: ${looked.message ?? "unknown error"}`);
+    const dropped = await this.sendAction(withOptional({ type: "drop_item", item: action.item, timeoutMs }, "count", action.count), "drop_item", timeoutMs, signal);
+    if (this.running) await this.refreshStatus();
+    if (!dropped.ok) return fail(dropped.message ?? "could not drop the items");
+    const total = isRecord(dropped.data) && typeof dropped.data.dropped === "number" ? dropped.data.dropped : undefined;
+    return {
+      ok: true,
+      action: action.type,
+      message: `threw ${total ?? "the"} ${action.item} to ${action.username}`,
+      data: { username: action.username, dropped: dropped.data ?? null },
+    };
   }
 
   events(): AsyncIterable<MinecraftEvent> {
@@ -459,7 +537,7 @@ export class FabricBackend implements MinecraftBackend {
   }
 }
 
-/** Survival senses from the mod's status and entity scans. Reflexes (eating, fighting, retreating) are not in the mod yet. */
+/** Survival senses from the mod's status and entity scans; reflexes are the mod's eat, attack_entity and retreat actions. */
 class FabricSurvivalBody implements SurvivalBody {
   constructor(private readonly backend: FabricBackend) {}
 
@@ -474,15 +552,21 @@ class FabricSurvivalBody implements SurvivalBody {
   }
 
   async eatBestFood(): Promise<string | undefined> {
-    return undefined;
+    const result = await this.backend.reflex({ type: "eat", timeoutMs: 8_000 }, 8_000);
+    return result.ok && isRecord(result.data) && typeof result.data.item === "string" ? result.data.item.replace(/^minecraft:/, "") : undefined;
   }
 
-  async meleeDefend(_threat: SurvivalThreat): Promise<number> {
-    return 0;
+  async meleeDefend(threat: SurvivalThreat): Promise<number> {
+    // creepers explode when hit up close; the watchdog retreats from them instead
+    if (threat.distance > DEFEND_REACH || threat.name.includes("creeper")) return 0;
+    const result = await this.backend.reflex({ type: "attack_entity", entityId: threat.id, maxHits: 3, chase: false, timeoutMs: 4_000 }, 4_000);
+    return isRecord(result.data) && typeof result.data.hits === "number" ? result.data.hits : 0;
   }
 
-  async retreatFrom(_threat: SurvivalThreat, _ticks: number): Promise<boolean> {
-    return false;
+  async retreatFrom(threat: SurvivalThreat, ticks: number): Promise<boolean> {
+    const timeoutMs = Math.max(1_000, Math.min(15_000, ticks * 50));
+    const result = await this.backend.reflex({ type: "retreat", from: { ...threat.position }, distance: 12, timeoutMs }, timeoutMs);
+    return result.ok;
   }
 
   stopMovement(): void {
@@ -528,13 +612,51 @@ function toModAction(action: MinecraftAction): Record<string, JsonValue> {
       return { type: "dig_block", position: { ...action.position }, timeoutMs: actionTimeout(action) };
     case "collect_block":
       return withOptional(withOptional({ type: "collect_block", block: action.block, timeoutMs: actionTimeout(action) }, "count", action.count), "radius", action.radius);
+    case "look_at": {
+      const body: Record<string, JsonValue> = { type: "look_at" };
+      if (action.position) body.position = { ...action.position };
+      if (action.block) body.block = { ...action.block };
+      if (action.username !== undefined) body.username = action.username;
+      if (action.entityId !== undefined) body.entityId = action.entityId;
+      return body;
+    }
+    case "equip_item":
+      return withOptional({ type: "equip_item", item: action.item }, "destination", action.destination);
+    case "place_block":
+      return withOptional({ type: "place_block", position: { ...action.position }, timeoutMs: actionTimeout(action) }, "item", action.item);
+    case "activate_block":
+    case "container_contents":
+      return { type: action.type, position: { ...action.position }, timeoutMs: actionTimeout(action) };
+    case "drop_item":
+      return withOptional({ type: "drop_item", item: action.item, timeoutMs: actionTimeout(action) }, "count", action.count);
+    case "drop_inventory":
+      return withOptional({ type: "drop_inventory", timeoutMs: actionTimeout(action) }, "item", action.item);
+    case "find_container":
+      return withOptional(withOptional(withOptional({ type: "find_container" }, "container", action.container), "radius", action.radius), "count", action.count);
+    case "deposit_item":
+    case "withdraw_item":
+      return withOptional({ type: action.type, position: { ...action.position }, item: action.item, timeoutMs: actionTimeout(action) }, "count", action.count);
+    case "craft_item": {
+      const body = withOptional(withOptional({ type: "craft_item", item: action.item, timeoutMs: actionTimeout(action) }, "count", action.count), "radius", action.radius);
+      if (action.useCraftingTable !== undefined) body.useCraftingTable = action.useCraftingTable;
+      return body;
+    }
+    case "eat":
+      return withOptional({ type: "eat", timeoutMs: actionTimeout(action) }, "item", action.item);
+    case "attack_entity": {
+      const body = withOptional({ type: "attack_entity", entityId: action.entityId, timeoutMs: actionTimeout(action) }, "maxHits", action.maxHits);
+      if (action.chase !== undefined) body.chase = action.chase;
+      return body;
+    }
+    case "connect":
+      return { type: "connect", server: action.server };
     default:
       return { type: action.type };
   }
 }
 
 function actionTimeout(action: MinecraftAction): number {
-  const fallback = action.type === "collect_block" ? DEFAULT_COLLECT_TIMEOUT_MS : DEFAULT_ACTION_TIMEOUT_MS;
+  const fallback = DEFAULT_TIMEOUTS[action.type] ?? DEFAULT_ACTION_TIMEOUT_MS;
   const requested = "timeoutMs" in action && typeof action.timeoutMs === "number" ? action.timeoutMs : fallback;
   return Math.max(1, Math.min(MAX_ACTION_TIMEOUT_MS, Math.round(requested)));
 }

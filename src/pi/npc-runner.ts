@@ -111,11 +111,16 @@ async function main(): Promise<void> {
   session.agent.followUpMode = "one-at-a-time";
   session.agent.steeringMode = "one-at-a-time";
 
+  let streamedText = false;
   session.subscribe((event) => {
     if (event.type === "message_update" && event.assistantMessageEvent.type === "text_delta") {
       process.stdout.write(event.assistantMessageEvent.delta);
+      streamedText = true;
     }
-    if (event.type === "message_end") process.stdout.write("\n");
+    if (event.type === "message_end" && streamedText) {
+      process.stdout.write("\n");
+      streamedText = false;
+    }
     if (event.type === "tool_execution_start") {
       logger.info("tool_start", { name: event.toolName, args: event.args });
     }

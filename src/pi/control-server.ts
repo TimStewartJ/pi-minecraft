@@ -134,6 +134,12 @@ async function handleCommand(deps: ControlServerDependencies, body: unknown): Pr
       deps.logger.info("control_command_disconnect", { ok: result.ok });
       return { ok: result.ok, result };
     }
+    case "connect": {
+      if (typeof body.server !== "string" || body.server.trim() === "") throw new Error("Expected server string (host or host:port)");
+      const result = await deps.backend.act({ type: "connect", server: body.server.trim() });
+      deps.logger.info("control_command_connect", { ok: result.ok, server: body.server });
+      return { ok: result.ok, result };
+    }
     case "abort": {
       const cleared = deps.queue.clear();
       try {
