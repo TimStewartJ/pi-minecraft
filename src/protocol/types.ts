@@ -63,8 +63,19 @@ export interface NpcStatus {
   heldItem?: string | undefined;
   /** What the mod's combat reflex is doing: "idle", or busy with a fight, an escape or a meal. */
   guardian?: GuardianStatus | undefined;
+  /** Free main-inventory slots and the tidying reflex's settings. */
+  inventory?: InventoryStatus | undefined;
   lastError?: string | undefined;
 }
+
+export type InventoryStatus = { freeSlots: number; slots: number; autoTidy: boolean; tidyAt: number; full?: boolean | undefined };
+
+/**
+ * What to carry and what may be thrown away, for the items a rule matches (item ids, #tags, @tools/@armor/@food/@blocks,
+ * comma-separated): carry that many (or all); the rest is thrown away never (put it in a chest), if_full (when room is
+ * needed) or always (worthless).
+ */
+export type InventoryRule = { match: string; carry?: number | "all" | undefined; discard?: "never" | "if_full" | "always" | undefined };
 
 /**
  * The mod's combat reflex (the guardian) takes the body when a hostile mob comes for the NPC: it fights, runs or pillars
@@ -225,6 +236,10 @@ export type MinecraftAction =
       wait?: boolean | undefined;
       timeoutMs?: number | undefined;
     }
+  /** Set the agent's inventory rules (checked before the built-in ones) and the tidying reflex; answers with the effective policy. */
+  | { type: "inventory_policy"; rules?: InventoryRule[] | undefined; tidyAt?: number | undefined; autoTidy?: boolean | undefined; reset?: boolean | undefined }
+  /** Merge stacks and throw away what the rules let go; with chest, put away everything beyond what the rules keep carried. */
+  | { type: "tidy_inventory"; chest?: Vec3Like | undefined; keep?: string[] | undefined; timeoutMs?: number | undefined }
   /** Place (or with block "air", clear) up to 512 blocks; scaffolding is used and removed. */
   | { type: "build"; blocks: BuildBlock[]; timeoutMs?: number | undefined }
   | {

@@ -419,6 +419,10 @@ final class TreeTask implements Task {
 	}
 
 	private boolean wanted(ItemEntity entity) {
+		Housekeeping housekeeping = runner.housekeeping();
+		if (housekeeping != null && housekeeping.recentlyThrown(entity)) {
+			return false;
+		}
 		var stack = entity.getItem();
 		return stack.is(logItem) || (sapling != null && stack.is(sapling)) || stack.is(Items.APPLE) || stack.is(Items.STICK) || Inventories.isScaffold(stack);
 	}

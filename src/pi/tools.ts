@@ -4,6 +4,7 @@ import { Type } from "typebox";
 import type { MinecraftActionType, MinecraftBackend } from "../backend/types.js";
 import type { ActionResult, MinecraftAction } from "../protocol/types.js";
 import { materials, planBuild } from "./build-plan.js";
+import { describePolicy, InventoryPolicyStore } from "./inventory-policy.js";
 import type { NpcMemory } from "./memory.js";
 
 function textResult(text: string, details: unknown = {}) {
@@ -29,6 +30,7 @@ export function toolActionType(toolName: string): MinecraftActionType | null {
   const name = toolName.replace(/^minecraft_/, "");
   if (name === "status" || name === "observe" || name === "remember") return null;
   if (name === "say") return "chat";
+  if (name === "inventory_rules") return "inventory_policy";
   return name as MinecraftActionType;
 }
 
@@ -102,9 +104,12 @@ async function activateArea(
 export interface MinecraftToolOptions {
   /** The NPC's notebook; adds minecraft_remember. */
   memory?: NpcMemory | undefined;
+  /** Where the NPC's own inventory rules are kept (default: in memory only). */
+  inventory?: InventoryPolicyStore | undefined;
 }
 
 export function createMinecraftTools(backend: MinecraftBackend, options: MinecraftToolOptions = {}): ToolDefinition[] {
+  const inventoryRules = options.inventory ?? new InventoryPolicyStore();
   const tools: ToolDefinition[] = [
     defineTool({
       name: "minecraft_status",
@@ -742,8 +747,59 @@ export function createMinecraftTools(backend: MinecraftBackend, options: Minecra
       },
     }),
     defineTool({
-      name: "minecraft_cancel",
-      label: "Minecraft Cancel",
+      name: "minecraft_tidy_inventory",
+      label: "Minecraft Tidy Inventory",
+      description:
+        "Sort out the inventory like a player. Without chest: merge part stacks and throw away everything the inventory rules let go (worthless things such as leaf litter and rotten flesh, and spare dirt, stone and seeds beyond the working stock) to make room now. With chest: walk to that chest and put away everything beyond what the rules keep carried (tools, armor, food, torches, a stock of dirt, cobblestone, saplings and seeds stay; materials, ores, loot go in), throwing worthless things away instead. keep names more things to keep carried this time (item names, #tags, @tools/@armor/@food/@blocks). The body also tidies on its own when nearly full.",
+      promptSnippet: "minecraft_tidy_inventory: make room (throw away junk) or put things away in a chest, keeping tools and food.",
+      parameters: Type.Object({
+        chest: Type.Optional(Type.Object({ x: Type.Number(), y: Type.Number(), z: Type.Number() }, { description: "Chest (or barrel) to put things away in." })),
+        keep: Type.Optional(Type.Array(Type.String(), { description: "More to keep carried this time, for example oak_planks, #logs, @blocks." })),
+        timeoutMs: Type.Optional(Type.Number({ description: "Timeout in milliseconds. Default 60000." })),
+      }),
+      executionMode: "sequential",
+      async execute(_toolCallId, params, signal) {
+        const result = await backend.act({ type: "tidy_inventory", chest: params.chest, keep: params.keep, timeoutMs: params.timeoutMs }, signal);
+        return actionResult(result, "Tidied");
+      },
+    }),
+    defineTool({
+      name: "minecraft_inventory_rules",
+      label: "Minecraft Inventory Rules",
+      description:
+        "See or change what you carry and what your body may throw away. A rule matches items (names, #tags, @tools/@armor/@food/@blocks, comma-separated) and says how many to carry (a number or all) and what may happen to the rest: never thrown away (put in a chest), if_full (thrown when room is needed), always (worthless). Your rules come first, then the built-in ones; they are remembered across restarts. Use it when a player says what to keep (\"don't throw away my cobblestone\" -> {match: cobblestone, carry: all}) or what is junk (\"granite is rubbish\" -> {match: granite, carry: 0, discard: always}). With no parameters it shows the rules and free slots.",
+      promptSnippet: "minecraft_inventory_rules: show or change what to carry and what may be thrown away (remembered).",
+      parameters: Type.Object({
+        set: Type.Optional(
+          Type.Array(
+            Type.Object({
+              match: Type.String({ description: "Items: names, #tags or @tools/@armor/@food/@blocks, comma-separated." }),
+              carry: Type.Optional(Type.Union([Type.Number(), Type.Literal("all")], { description: "How many to keep carried. Default all." })),
+              discard: Type.Optional(
+                Type.Union([Type.Literal("never"), Type.Literal("if_full"), Type.Literal("always")], {
+                  description: "What may happen to the rest: never thrown away (default), if_full, or always.",
+                }),
+              ),
+            }),
+            { description: "Rules to add (or replace, same match)." },
+          ),
+        ),
+        remove: Type.Optional(Type.Array(Type.String(), { description: "Matches of your rules to remove." })),
+        tidyAt: Type.Optional(Type.Number({ description: "Tidy on its own when this many slots or fewer are free. Default 2." })),
+        autoTidy: Type.Optional(Type.Boolean({ description: "Whether the body tidies on its own. Default true." })),
+        reset: Type.Optional(Type.Boolean({ description: "Drop all your rules (back to the built-in ones)." })),
+      }),
+      async execute(_toolCallId, params, signal) {
+        const changing = params.set !== undefined || params.remove !== undefined || params.tidyAt !== undefined || params.autoTidy !== undefined || params.reset;
+        const result = changing
+          ? await inventoryRules.change(backend, { set: params.set, remove: params.remove, tidyAt: params.tidyAt, autoTidy: params.autoTidy, reset: params.reset }, signal)
+          : await backend.act({ type: "inventory_policy" }, signal);
+        if (!result.ok) throw new Error(result.message ?? "the rules were not accepted");
+        return textResult(`${changing ? "Rules updated (remembered).\n" : ""}${describePolicy(result.data)}`, result);
+      },
+    }),
+    defineTool({
+      name: "minecraft_cancel",      label: "Minecraft Cancel",
       description: "Cancel whatever the NPC is doing: pathfinding, following, digging, collecting, crafting, and held movement keys.",
       parameters: Type.Object({}),
       async execute() {

@@ -26,7 +26,7 @@ const TRIAGE_TIMEOUT_MS = 20_000;
  * steered into the running turn). A short direct "stop" interrupts without waiting for the triage model.
  */
 /** Tools that take time in the world (an interrupt stops them); say, observe and the like are left to finish. */
-const MOVING_TOOLS = /^minecraft_(?!say|observe|status|inventory|count_item|find_block|find_container|remember|look_at|cancel)/;
+const MOVING_TOOLS = /^minecraft_(?!say|observe|status|inventory|count_item|find_block|find_container|remember|look_at|cancel|inventory_rules)/;
 const LATE_CANCEL_MS = 400;
 
 export class ChatRouter {

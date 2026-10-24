@@ -5,6 +5,7 @@ import type {
   ActionResult,
   GuardianReport,
   GuardianStatus,
+  InventoryStatus,
   JsonValue,
   MinecraftAction,
   MinecraftEvent,
@@ -25,6 +26,7 @@ const READ_ONLY_ACTIONS: ReadonlySet<MinecraftActionType> = new Set<MinecraftAct
   "look_at",
   "inventory",
   "count_item",
+  "inventory_policy",
 ]);
 
 const DEFAULT_ACTION_TIMEOUT_MS = 30_000;
@@ -45,6 +47,7 @@ const DEFAULT_TIMEOUTS: Partial<Record<MinecraftActionType, number>> = {
   fish: 120_000,
   smelt: 120_000,
   build: 120_000,
+  tidy_inventory: 60_000,
 };
 const MAX_ACTION_TIMEOUT_MS = 300_000;
 const ACTION_GRACE_MS = 10_000;
@@ -100,6 +103,7 @@ interface ModStatus {
   pathfinding?: string;
   navigation?: string;
   guardian?: GuardianStatus;
+  inventory?: InventoryStatus;
 }
 
 interface ModEvent {
@@ -204,6 +208,7 @@ export class FabricBackend implements MinecraftBackend {
     if (this.last?.position !== undefined) status.position = this.last.position;
     if (this.last?.heldItem !== undefined) status.heldItem = this.last.heldItem;
     if (this.last?.guardian !== undefined) status.guardian = this.last.guardian;
+    if (this.last?.inventory !== undefined) status.inventory = this.last.inventory;
     if (this.lastError !== undefined) status.lastError = this.lastError;
     return status;
   }
@@ -246,6 +251,11 @@ export class FabricBackend implements MinecraftBackend {
     const result = await this.sendAction(toModAction(action), action.type, actionTimeout(action), signal);
     // status() is a polled snapshot; refresh it so the caller sees where the action left the bot
     if (this.running && !READ_ONLY_ACTIONS.has(action.type)) await this.refreshStatus();
+    // nearly full pockets are worth knowing whatever the action was: say so, with what to do about it
+    const free = this.last?.inventory?.freeSlots;
+    if (free !== undefined && free <= 1 && !READ_ONLY_ACTIONS.has(action.type) && action.type !== "tidy_inventory") {
+      result.message = `${result.message ?? (result.ok ? "done" : "failed")} [inventory: ${free === 0 ? "full" : "1 free slot"}; the body throws away only what the inventory rules let go: put things in a chest with minecraft_tidy_inventory, or change the rules]`;
+    }
     // the mod answers find_block and find_container with {blocks: [...]}; Pi's tools get the list itself
     if ((action.type === "find_block" || action.type === "find_container") && result.ok && isRecord(result.data) && Array.isArray(result.data.blocks)) {
       result.data = result.data.blocks as JsonValue;
@@ -256,7 +266,11 @@ export class FabricBackend implements MinecraftBackend {
   private async inventoryAction(action: Extract<MinecraftAction, { type: "inventory" | "count_item" }>): Promise<ActionResult> {
     try {
       const { inventory } = await this.observe({ maxBlocks: 0, maxEntities: 0, maxPlayers: 0 });
-      if (action.type === "inventory") return { ok: true, action: action.type, data: inventory as unknown as JsonValue };
+      if (action.type === "inventory") {
+        const pockets = this.last?.inventory;
+        const message = pockets ? `carrying ${inventory.length} stacks; ${pockets.freeSlots} of ${pockets.slots} slots free` : undefined;
+        return { ok: true, action: action.type, ...(message ? { message } : {}), data: inventory as unknown as JsonValue };
+      }
       const wanted = action.item.trim().toLowerCase();
       const id = itemIdOf(wanted);
       const matching = inventory.filter((item) => item.name === id || item.displayName?.toLowerCase() === wanted);
@@ -717,6 +731,20 @@ function toModAction(action: MinecraftAction): Record<string, JsonValue> {
     }
     case "build":
       return { type: "build", blocks: action.blocks.map((entry) => ({ ...blockOf(entry), block: entry.block })), timeoutMs: actionTimeout(action) };
+    case "inventory_policy": {
+      const body: Record<string, JsonValue> = { type: "inventory_policy" };
+      if (action.rules) body.rules = action.rules.map((rule) => ({ ...rule }) as Record<string, JsonValue>);
+      if (action.tidyAt !== undefined) body.tidyAt = clamp(action.tidyAt, 0, 30) ?? 2;
+      if (action.autoTidy !== undefined) body.autoTidy = action.autoTidy;
+      if (action.reset) body.reset = true;
+      return body;
+    }
+    case "tidy_inventory": {
+      const body: Record<string, JsonValue> = { type: "tidy_inventory", timeoutMs: actionTimeout(action) };
+      if (action.chest) body.chest = blockOf(action.chest);
+      if (action.keep?.length) body.keep = [...action.keep];
+      return body;
+    }
     case "container_contents":
       return { type: action.type, position: { ...action.position }, timeoutMs: actionTimeout(action) };
     case "drop_item":

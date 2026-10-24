@@ -68,6 +68,8 @@ the last 500 events with increasing `seq` numbers and sets `dropped` when a call
 | `eat` | hold the best (or named) food with the use key down; harmful foods are skipped |
 | `attack_entity` | full-strength hits with the best weapon until the mob dies (`maxHits`, `chase`) |
 | `retreat` | sprint away from a point, with Baritone's run-away goal when installed (kept for agents; the guardian runs on its own) |
+| `tidy_inventory` | without `chest`: merge part stacks and throw away all surplus the rules let go (behind the player). With `chest`: walk there and put away everything beyond what the rules keep carried (anything unmatched goes in), then throw worthless (`always`) surplus away from the chest; `keep` names more to keep this time. Reports what was stored and thrown, and the free slots |
+| `inventory_policy` | immediate: set the agent's rules (`{match, carry, discard}`, checked before the built-in ones; matches are item ids, `#tags`, `@tools`/`@armor`/`@food`/`@blocks`), `tidyAt`, `autoTidy`, or `reset`; answers with the effective policy. `/status` has `inventory` (`freeSlots`, `autoTidy`, `tidyAt`, `full`) |
 | `connect`, `disconnect`, `cancel` | operator controls |
 
 ## Guardian (combat reflex)
@@ -106,6 +108,10 @@ player's hands do, and the agent plans around it (`Guardian.java`).
   `killed`, `health`, `food`, `seconds`) events, and `guardian` in `/status` (`state`: idle, fight, creeper, pillar, flee,
   loot, eat, escape; `doing`, `last`).
 - Gives up after 90 s of real time. `"guardian": false` in the config (or `-Dpiagent.guardian=false`) turns it off.
+## Inventory (housekeeping reflex)
+
+`Housekeeping` keeps the 36 slots usable, like a player clearing out their pockets. When 2 or fewer slots are free (`tidyAt`) and the player is idle or gathering (`collect_block`, `dig_block`, walking, fishing, attacking; never in a fight, at a container, crafting or building), it merges part stacks, then throws away surplus the rules let go: `always` (worthless) first, then `if_full` (spare scaffold and stone, extra saplings and seeds), whole stacks, until 5 slots are free. It does this through inventory clicks, without touching the held item, turned away from where it is heading. What the running action is collecting (and a crop's seed) is never thrown, and `TreeTask` leaves recently thrown items lying. `craft_item` and `withdraw_item` make room the same way when the result has nowhere to go. `collect_block` stops when there is no room and nothing may go (`inventory_full` event; `data.inventoryFull`). Events: `inventory_tidied` (`thrown`, `freeSlots`) and `inventory_full`.
+
 ## Config
 
 `config/pi-agent.json` also takes `"autoRespawn"` (press Respawn a second after dying) and `"autoReconnect"` (rejoin the
@@ -133,7 +139,7 @@ gradlew build              # jar in build/libs, unit tests and the in-game test
 ```
 
 The client GameTest (`src/clientGametest`) joins a dedicated server in survival with a fake second player and drives
-the HTTP API like the TypeScript backend does, in 58 scenarios: status and auth, observe, find_block, chat in and out,
+the HTTP API like the TypeScript backend does, in 62 scenarios: status and auth, observe, find_block, chat in and out,
 Baritone paths around a wall, digging behind a wall, digging and picking up the drop, collecting logs, felling an oak
 (whole tree, sapling replanted) and an 11-log birch (pillar up with dirt and back down, all dirt back), going to and following the other player,
 equipping and placing, crafting (2x2, then at a placed table), a chest, dropping and looking, eating (and the hunger
@@ -147,7 +153,7 @@ and list, shearing (the wool picked up), breeding and milking cows, a bucket fil
 and steel on netherrack, tilling, planting, bone meal and harvesting wheat, fishing twice at a pond, listing a villager's
 trades and buying bread (and a trade it cannot pay for), smelting raw iron (and dirt, which comes back), and building:
 a plank hut with a doorway (a dirt block in a wall's spot replaced), floating glass on a scaffold column that comes down
-again, and an 8-high tower placed from a pillar beside it; stairs, logs, a top slab, a door, a bed and a furnace each the wanted way round; a box whose last block shuts the player in (it gets out and closes it from outside); smelting with a carried furnace that is taken back; harvesting a half-ripe wheat field (ripe plants only, replanted; digging a young one refused); and defending another player from a zombie; felling an oak on a forest floor of leaf litter (the litter is left alone); a hut planned the way the model plans it (raised floor, doorway, door); running rather than pillaring when low on health under a skeleton's arrows; and killing a creeper with only a pickaxe.
+again, and an 8-high tower placed from a pillar beside it; stairs, logs, a top slab, a door, a bed and a furnace each the wanted way round; a box whose last block shuts the player in (it gets out and closes it from outside); smelting with a carried furnace that is taken back; harvesting a half-ripe wheat field (ripe plants only, replanted; digging a young one refused); and defending another player from a zombie; felling an oak on a forest floor of leaf litter (the litter is left alone); a hut planned the way the model plans it (raised floor, doorway, door); running rather than pillaring when low on health under a skeleton's arrows; and killing a creeper with only a pickaxe. Full pockets: tidying while felling a tree (litter and spare stone go; axe, food, planks and cobblestone stay), putting away at a double chest (keeping tools, food, dirt stock and the named planks; litter thrown, not stored), the agent's rule keeping andesite so collecting stops with `inventory is full` (and, after a reset, only a few stacks thrown), and crafting with no free slot.
 The last two run at normal speed: a sprinting client keeps loading terrain and cannot keep up with a 5x server, which
 would make the server's zombies faster than the player. Each scenario passes only if the server agrees (blocks
 placed or gone, items in inventories and chests, chat seen). Results are written to

@@ -97,6 +97,11 @@ final class CropTask implements Task {
 		return true;
 	}
 
+	/** What replants this crop. */
+	Item seed() {
+		return crop.seed();
+	}
+
 	static boolean isCrop(Block block) {
 		return CROPS.containsKey(block);
 	}

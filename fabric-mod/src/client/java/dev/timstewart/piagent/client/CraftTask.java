@@ -9,6 +9,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.recipebook.RecipeCollection;
 import net.minecraft.client.player.LocalPlayer;
@@ -112,6 +113,12 @@ final class CraftTask implements Task {
 	}
 
 	private ActionResult plan(Minecraft mc, LocalPlayer player) {
+		Housekeeping housekeeping = runner.housekeeping();
+		Optional<Item> output = Inventories.resolveItem(action.item());
+		if (housekeeping != null && output.isPresent() && !Housekeeping.roomFor(player, output.get())) {
+			// full pockets: merge stacks and let go of what the rules allow, so the result has somewhere to go
+			housekeeping.makeRoom(mc, player, Set.of(output.get()));
+		}
 		Optional<Item> resolved = Inventories.resolveItem(action.item());
 		if (resolved.isEmpty()) {
 			return ActionResult.fail(action.type(), "unknown item " + action.item());

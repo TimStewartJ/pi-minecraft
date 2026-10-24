@@ -203,4 +203,25 @@ class AgentActionTest {
 			((AgentAction.FindBlock)AgentAction.parse(json("{\"type\":\"find_block\",\"block\":\"coal_ore, #minecraft:iron_ores\"}"))).block());
 		assertThrows(IllegalArgumentException.class, () -> AgentAction.parse(json("{\"type\":\"find_block\",\"block\":\"##\"}")));
 	}
-}
+
+	@Test
+	void parsesInventoryPolicyAndTidy() {
+		AgentAction.InventoryPolicy policy = assertInstanceOf(AgentAction.InventoryPolicy.class, AgentAction.parse(json(
+			"{\"type\":\"inventory_policy\",\"rules\":[{\"match\":\"cobblestone\",\"carry\":\"all\"}],\"tidyAt\":4,\"autoTidy\":false}")));
+		assertEquals(1, policy.rules().size());
+		assertEquals(4, policy.tidyAt());
+		assertEquals(false, policy.autoTidy());
+		assertEquals(false, policy.reset());
+		AgentAction.InventoryPolicy view = assertInstanceOf(AgentAction.InventoryPolicy.class, AgentAction.parse(json("{\"type\":\"inventory_policy\"}")));
+		assertEquals(null, view.rules());
+		assertThrows(IllegalArgumentException.class, () -> AgentAction.parse(json("{\"type\":\"inventory_policy\",\"rules\":\"dirt\"}")));
+
+		AgentAction.TidyInventory tidy = assertInstanceOf(AgentAction.TidyInventory.class, AgentAction.parse(json(
+			"{\"type\":\"tidy_inventory\",\"chest\":{\"x\":1,\"y\":64,\"z\":2},\"keep\":[\"Oak Planks\",\"#logs\",\"@tools\"]}")));
+		assertEquals(new AgentAction.IntPos(1, 64, 2), tidy.chest());
+		assertEquals(java.util.List.of("oak_planks", "#logs", "@tools"), tidy.keep());
+		AgentAction.TidyInventory here = assertInstanceOf(AgentAction.TidyInventory.class, AgentAction.parse(json("{\"type\":\"tidy_inventory\",\"keep\":\"dirt, sand\"}")));
+		assertEquals(null, here.chest());
+		assertEquals(java.util.List.of("dirt", "sand"), here.keep());
+		assertThrows(IllegalArgumentException.class, () -> AgentAction.parse(json("{\"type\":\"tidy_inventory\",\"keep\":[\"bad item!\"]}")));
+	}}

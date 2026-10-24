@@ -252,6 +252,35 @@ public sealed interface AgentAction {
 	}
 
 	/** Place (and clear) many blocks in one go, ordered so each has support; see BuildTask. */
+	/**
+	 * What to carry and what may be thrown away: {@code rules} (each {match, carry, discard}) are checked before the
+	 * built-in ones and replace the agent's earlier rules; {@code tidyAt} is how few free slots start the tidying reflex.
+	 * Fields left out keep their value; {@code reset} goes back to the built-in rules. Answers with the effective policy.
+	 */
+	record InventoryPolicy(com.google.gson.JsonArray rules, Integer tidyAt, Boolean autoTidy, boolean reset) implements AgentAction {
+		@Override
+		public String type() {
+			return "inventory_policy";
+		}
+
+		@Override
+		public long timeoutMs() {
+			return 5_000;
+		}
+	}
+
+	/**
+	 * Tidy the inventory: merge stacks and throw away surplus the rules let go; with {@code chest}, walk there and put
+	 * away everything beyond what the rules keep carried. {@code keep} names more things (names, #tags, @classes) to
+	 * keep this time.
+	 */
+	record TidyInventory(IntPos chest, java.util.List<String> keep, long timeoutMs) implements AgentAction {
+		@Override
+		public String type() {
+			return "tidy_inventory";
+		}
+	}
+
 	record Build(java.util.List<BuildEntry> blocks, long timeoutMs) implements AgentAction {
 		@Override
 		public String type() {
@@ -424,6 +453,15 @@ public sealed interface AgentAction {
 			case "smelt" -> new Smelt(has(json, "position") ? IntPos.parse(json, "position") : null, itemName(json, "item"), intField(json, "count", 1, 1, 64),
 				optionalItem(json, "fuel"), intField(json, "radius", 32, 1, 64), !Boolean.FALSE.equals(optionalBoolean(json, "wait")), timeout(json, 120_000));
 			case "build" -> new Build(buildEntries(json), timeout(json, 120_000));
+			case "inventory_policy" -> {
+				JsonElement rules = json.get("rules");
+				if (rules != null && !rules.isJsonNull() && !rules.isJsonArray()) {
+					throw new IllegalArgumentException("rules must be an array of {match, carry, discard}");
+				}
+				yield new InventoryPolicy(rules == null || rules.isJsonNull() ? null : rules.getAsJsonArray(), optionalInt(json, "tidyAt", 0, 30),
+					optionalBoolean(json, "autoTidy"), Boolean.TRUE.equals(optionalBoolean(json, "reset")));
+			}
+			case "tidy_inventory" -> new TidyInventory(has(json, "chest") ? IntPos.parse(json, "chest") : null, matchList(json, "keep"), timeout(json, 60_000));
 			case "drop_item" -> new DropItem(itemName(json, "item"), optionalInt(json, "count", 1, 4096), timeout(json));
 			case "drop_inventory" -> new DropInventory(optionalItem(json, "item"), timeout(json));
 			case "find_container" -> new FindContainer(optionalItem(json, "container"), intField(json, "radius", 32, 1, 128), intField(json, "count", 8, 1, 64));
@@ -494,6 +532,39 @@ public sealed interface AgentAction {
 	}
 
 	java.util.Set<String> FACES = java.util.Set.of("up", "down", "north", "south", "east", "west");
+
+	/** Item names, #tags or @classes (tools, food, armor, blocks), as a list. */
+	static java.util.List<String> matchList(JsonObject json, String field) {
+		JsonElement element = json.get(field);
+		if (element == null || element.isJsonNull()) {
+			return java.util.List.of();
+		}
+		java.util.List<String> names = new java.util.ArrayList<>();
+		if (element.isJsonArray()) {
+			for (JsonElement item : element.getAsJsonArray()) {
+				if (!item.isJsonPrimitive()) {
+					throw new IllegalArgumentException(field + " must be a list of item names");
+				}
+				names.add(item.getAsString());
+			}
+		} else if (element.isJsonPrimitive()) {
+			names.addAll(java.util.List.of(element.getAsString().split(",")));
+		} else {
+			throw new IllegalArgumentException(field + " must be a list of item names");
+		}
+		java.util.List<String> result = new java.util.ArrayList<>();
+		for (String name : names) {
+			String clean = name.strip().toLowerCase(java.util.Locale.ROOT).replace(' ', '_');
+			if (clean.isEmpty()) {
+				continue;
+			}
+			if (!clean.matches("[#@]?([a-z0-9_.-]+:)?[a-z0-9_./-]+")) {
+				throw new IllegalArgumentException("not an item name, #tag or @class: " + name);
+			}
+			result.add(clean);
+		}
+		return java.util.List.copyOf(result);
+	}
 
 	private static String face(JsonObject json) {
 		if (!has(json, "face")) {

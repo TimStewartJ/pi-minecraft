@@ -22,6 +22,10 @@ final class StatusSnapshot {
 			json.addProperty("health", player.getHealth());
 			json.addProperty("food", player.getFoodData().getFoodLevel());
 			json.add("position", ActionRunner.vec(player.position()));
+			Housekeeping housekeeping = PiAgentClient.housekeeping();
+			if (housekeeping != null) {
+				json.add("inventory", housekeeping.status(player));
+			}
 			if (!player.getMainHandItem().isEmpty()) {
 				json.addProperty("heldItem", Inventories.id(player.getMainHandItem().getItem()));
 			}

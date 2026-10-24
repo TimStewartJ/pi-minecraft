@@ -119,6 +119,10 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 			new Scenario("build-not-shut-in", Building::buildNotShutIn),
 			new Scenario("smelt-places-furnace", Building::smeltPlacesFurnace),
 			new Scenario("harvest", Using::harvest),
+			new Scenario("pockets-tidy-while-collecting", Pockets::tidiesWhileCollecting),
+			new Scenario("pockets-put-away", Pockets::putAwayAtChest),
+			new Scenario("pockets-rules-full-stop", Pockets::rulesAndFullStop),
+			new Scenario("pockets-craft-makes-room", Pockets::craftMakesRoom),
 			new Scenario("activate-lever", Scenarios::activateLever),
 			new Scenario("respawn", Scenarios::respawn),
 			new Scenario("disconnect", Scenarios::disconnect));
@@ -768,6 +772,7 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 			try {
 				if (ctx.computeOnClient(mc -> mc.getConnection() != null)) {
 					api.act("{\"type\":\"cancel\"}");
+					api.act("{\"type\":\"inventory_policy\",\"reset\":true}");
 				}
 				server.runOnServer(srv -> FakePlayers.remove(srv, "Buddy"));
 				command("kill @e[type=!minecraft:player]");

@@ -58,6 +58,9 @@ docs/           # durable design docs
 - Containers: `minecraft_find_container`, `minecraft_container_contents`, `minecraft_deposit_item`,
   `minecraft_withdraw_item`
 - Combat: `minecraft_attack_entity`
+- Pockets: `minecraft_tidy_inventory` (make room now, or put things away at a chest keeping tools, food and a working
+  stock) and `minecraft_inventory_rules` (see or change what to carry and what may be thrown away; remembered). See
+  Inventory below.
 ## Play with it locally (one command)
 
 ```powershell
@@ -91,6 +94,34 @@ Alex runs with its own system prompt (`src/pi/npc-prompt.ts`): who it is, a **pe
   what it knows. `npc:local` keeps it with the world (`.headless\npc-local\memory\Alex.json`; `--fresh` starts a new
   one); elsewhere `PI_MINECRAFT_MEMORY_FILE` (`off` for none), default `.pi\agent\memory\<name>.json`. It is plain
   JSON you can read or edit while Alex is stopped.
+## Inventory
+
+Alex manages its 36 slots as a player would. Rules (in the mod, `Housekeeping.java`) say for the items they match
+(names, `#tags`, `@tools`/`@armor`/`@food`/`@blocks`) how many to carry and what may happen to the rest:
+
+- `never`: thrown away never; it is put away at a chest. Tools, armor, food, torches, beds, buckets, arrows, and
+  anything no rule matches.
+- `if_full`: thrown away when room is needed. Built-in: dirt above 32, cobblestone above 64, andesite, diorite, granite,
+  gravel, tuff and similar, saplings above 8, seeds above 16.
+- `always`: worthless. Built-in: leaf litter, rotten flesh, poisonous potatoes, grass, ferns, dead bushes.
+
+**The reflex:** when 2 or fewer slots are free, and Alex is idle or gathering (not fighting, crafting, building or at a
+container), it merges part stacks and throws worthless things away, then spare ones, until 5 slots are free. It throws
+behind itself, away from where it is going. It never throws what the current job is collecting. Felling trees leaves
+what it just threw away lying. Crafting and taking from a chest make room the same way first.
+
+**When nothing more can go**, collecting stops with "the inventory is full", and every tool result says so while 1 or
+fewer slots are free.
+
+**Rules for one NPC:** `minecraft_inventory_rules` puts Pi's rules (or a player's wishes, such as "never throw away
+cobblestone") ahead of the built-in ones. They are kept in
+`.headless\npc-local\memory\<name>.inventory.json` (or `PI_MINECRAFT_INVENTORY_FILE`) and sent to the mod again
+whenever the client rejoins. The file can be edited by hand while the NPC is stopped:
+
+```json
+{ "rules": [{ "match": "cobblestone", "carry": "all", "discard": "never" }, { "match": "granite", "carry": 0, "discard": "always" }], "tidyAt": 2, "autoTidy": true }
+```
+
 ## Local runner
 
 `npm run npc:local` above is the easy way. To run the pieces yourself, start the NPC client first (headless: see
@@ -194,7 +225,7 @@ If you want the stock Pi CLI and the NPC runner to share the same non-global pro
 | Command | What it runs | Time |
 | --- | --- | --- |
 | `npm run test:fast` | typecheck, vitest (backends, tools, config, against fake servers) and the mod's JUnit tests | ~5 s |
-| `npm run test:game` | the mod's Fabric client GameTest at 5x game speed (`-PtickRate=`; 20 is normal): a real 26.3 client and server in one Gradle run, 58 scenarios with a fake second player (chat, observe, Baritone paths, digging, collecting by name and tag, felling trees cleanly, harvesting and replanting crops, following, equipping, placing, crafting, chests, dropping, looking, eating, attacking, retreating, levers, shearing, breeding, milking, buckets, fire, farming, fishing, trading, smelting, building a hut, a floating block, a tower and oriented blocks (stairs, logs, slabs, door, bed, furnace), getting out of a box it shut itself in, smelting with a carried furnace, respawning, disconnecting; and the guardian against a zombie, a creeper, skeletons, zombie packs and on a ledge, defending another player, wearing armor, and getting out of lava and deep water), each checked on the server; the window never takes focus | about 7 min |
+| `npm run test:game` | the mod's Fabric client GameTest at 5x game speed (`-PtickRate=`; 20 is normal): a real 26.3 client and server in one Gradle run, 62 scenarios with a fake second player (chat, observe, Baritone paths, digging, collecting by name and tag, felling trees cleanly, harvesting and replanting crops, following, equipping, placing, crafting, chests, dropping, looking, eating, attacking, retreating, levers, shearing, breeding, milking, buckets, fire, farming, fishing, trading, smelting, building a hut, a floating block, a tower and oriented blocks (stairs, logs, slabs, door, bed, furnace), getting out of a box it shut itself in, smelting with a carried furnace, respawning, disconnecting; and the guardian against a zombie, a creeper, skeletons, zombie packs and on a ledge, defending another player, wearing armor, and getting out of lava and deep water), each checked on the server; the window never takes focus | about 7 min |
 | `npm run bench` / `npm run bench:field` | real-model scenarios (see Benchmark): the flat suite on purpose after prompt, tool or model changes; the field suite (natural terrain, a long day-in-the-life run) now and then | 8 min / 1 h |
 | `npm run test:live` | the whole NPC stack: builds and installs the mod and Baritone into the headless client, starts a fresh local vanilla 26.3 server, launches the headless client, then drives Pi's own tools and the survival reflexes through the Fabric backend at 5x game speed (`-- --tick-rate=`) (13 scenarios, including crafting a pickaxe at a placed table, a chest, hunting, eating, retreating, and rejoining after a kick) and checks results over RCON | ~75 s |
 | `npm run test:all` | all three | ~3 min |
@@ -236,6 +267,9 @@ npm run bench -- --keep                        # leave the stacks up; the next r
 | `wool` | "Shear the two sheep and bring me the wool" | both sheep sheared, the player has 2+ wool |
 | `build-hut` | "Build a small 5x5 oak-plank hut with a doorway and a flat roof" | 60+ planks with a full roof-like layer, no dirt scaffolding left |
 | `chest-store` | "Put your cobblestone in the chest, keep the dirt" | chest 20 cobblestone, NPC 0 cobblestone and 5 dirt |
+| `full-pockets` | "Bring me 8 logs" with all 36 slots full (andesite, leaf litter, dirt, planks) | Steve has 8 logs; the axe, bread and planks are still carried |
+| `put-away` | "Put your things away in the chest, keep your tools and food" with full pockets | all the andesite is in the chest, no leaf litter in it, axe and bread kept |
+| `keep-rule` | "Never throw away cobblestone; granite is rubbish" | its saved rules keep all cobblestone and let granite go |
 | `notes-chest` | "Put your cobblestone in our storage chest" (the notebook knows the chest, with bread in it) | chest 24 cobblestone and the chest's note mentions the cobblestone |
 | `bedtime` | "Good night, time for bed" at night, a bed next to it | it is asleep (the night only passes when every player sleeps) |
 | `night-zombie` | none: a zombie at night (the mod's combat reflex) | the zombie is dead and the NPC alive |

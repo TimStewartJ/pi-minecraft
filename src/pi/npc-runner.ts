@@ -9,6 +9,7 @@ import { loadControlServerOptionsFromEnv, loadPiRuntimeOptionsFromEnv } from "./
 import { createControlServer } from "./control-server.js";
 import { createNpcLogger, type NpcLogger } from "./logger.js";
 import { NpcMemory } from "./memory.js";
+import { InventoryPolicyStore } from "./inventory-policy.js";
 import { buildNpcSystemPrompt } from "./npc-prompt.js";
 import { personalityVoice, resolvePersonality } from "./personalities.js";
 import { SurvivalWatchdog } from "./survival-watchdog.js";
@@ -150,6 +151,14 @@ async function main(): Promise<void> {
   const memory = memoryOff
     ? undefined
     : new NpcMemory(process.env.PI_MINECRAFT_MEMORY_FILE?.trim() || path.join(piRuntime.agentDir, "memory", `${name}.json`));
+  // the NPC's own inventory rules: next to its notebook (or PI_MINECRAFT_INVENTORY_FILE), sent to the mod now and after it rejoins
+  const inventoryFile = process.env.PI_MINECRAFT_INVENTORY_FILE?.trim() || (memory ? memory.file.replace(/\.json$/i, "") + ".inventory.json" : undefined);
+  const inventory = new InventoryPolicyStore(inventoryFile);
+  const applyInventory = async () => {
+    const applied = await inventory.apply(backend).catch((error: unknown) => ({ ok: false, message: error instanceof Error ? error.message : String(error) }));
+    logger.info("inventory_rules_applied", { file: inventoryFile ?? null, rules: inventory.get().rules.length, ok: applied.ok, message: applied.ok ? null : (applied.message ?? null) });
+  };
+  await applyInventory();
   logger.info("npc_identity", { name, personality: personality.id, memoryFile: memory?.file ?? null, notes: memory?.list().length ?? 0 });
   // the NPC's own standing instructions, not a coding agent's, and none of the repository's developer files
   const resourceLoader = new DefaultResourceLoader({
@@ -164,7 +173,7 @@ async function main(): Promise<void> {
   const { session } = await createAgentSession({
     agentDir: piRuntime.agentDir,
     noTools: "builtin",
-    customTools: createMinecraftTools(backend, { memory }),
+    customTools: createMinecraftTools(backend, { memory, inventory }),
     resourceLoader,
     sessionManager: SessionManager.create(process.cwd(), piRuntime.sessionDir),
   });
@@ -242,6 +251,8 @@ async function main(): Promise<void> {
     logEvent(event);
     logger.info("minecraft_event", event);
     watchdog.handleEvent(event);
+    // a restarted client starts with the built-in rules: give it the NPC's own again
+    if (event.type === "spawned") void applyInventory();
     if (event.type !== "chat" || !backend.shouldForwardChat(event) || watchdog.isOwnDeathMessage(event)) continue;
     // not awaited: triage takes a moment, and events (and other chat) keep flowing meanwhile
     void chat.handle(event).catch((error: unknown) => logger.error("chat_route_failed", { message: error instanceof Error ? error.message : String(error) }));

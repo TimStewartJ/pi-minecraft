@@ -224,6 +224,8 @@ describe("FabricBackend", () => {
     await backend.act({ type: "smelt", item: "raw_iron", count: 20, position, wait: false });
     await backend.act({ type: "build", blocks: [{ x: 0.5, y: 64, z: 0, block: "cobblestone" }] });
     await backend.act({ type: "collect_block", block: "#logs" });
+    await backend.act({ type: "tidy_inventory", chest: { x: 3.7, y: 64, z: -1.2 }, keep: ["oak_planks"] });
+    await backend.act({ type: "inventory_policy", rules: [{ match: "dirt", carry: 16, discard: "if_full" }], tidyAt: 40 });
     expect(mod.acts).toEqual([
       { type: "activate_block", position: { x: 1, y: 64, z: 2 }, timeoutMs: 30_000, item: "bucket", face: "up" },
       { type: "use_item", timeoutMs: 20_000, item: "snowball", holdTicks: 200, block: { x: 1, y: 64, z: 2 } },
@@ -233,7 +235,23 @@ describe("FabricBackend", () => {
       { type: "smelt", item: "raw_iron", timeoutMs: 240_000, count: 20, position: { x: 1, y: 64, z: 2 }, wait: false },
       { type: "build", blocks: [{ x: 0, y: 64, z: 0, block: "cobblestone" }], timeoutMs: 120_000 },
       { type: "collect_block", block: "#logs", timeoutMs: 120_000 },
+      { type: "tidy_inventory", timeoutMs: 60_000, chest: { x: 3, y: 64, z: -2 }, keep: ["oak_planks"] },
+      { type: "inventory_policy", rules: [{ match: "dirt", carry: 16, discard: "if_full" }], tidyAt: 30 },
     ]);
+  });
+  it("tells the agent when its pockets are (nearly) full, whatever the action", async () => {
+    const mod = await fakeMod();
+    const backend = backendFor(mod);
+    await backend.connect();
+    (mod.status as Record<string, unknown>).inventory = { freeSlots: 0, slots: 36, autoTidy: true, tidyAt: 2, full: true };
+    const dug = await backend.act({ type: "dig_block", position: { x: 1, y: 64, z: 2 } });
+    expect(dug.message).toMatch(/^done \[inventory: full; .*minecraft_tidy_inventory/);
+    const looked = await backend.act({ type: "inventory_policy" });
+    expect(looked.message).toBe("done");
+    (mod.status as Record<string, unknown>).inventory = { freeSlots: 9, slots: 36, autoTidy: true, tidyAt: 2 };
+    expect((await backend.act({ type: "dig_block", position: { x: 1, y: 64, z: 2 } })).message).toBe("done");
+    expect(backend.status().inventory?.freeSlots).toBe(9);
+    await backend.shutdown();
   });
   it("answers inventory and count_item from an observation, and gives items by walking, facing and dropping", async () => {
     const mod = await fakeMod();

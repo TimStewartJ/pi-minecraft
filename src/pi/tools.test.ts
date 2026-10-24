@@ -43,6 +43,7 @@ describe("createMinecraftTools", () => {
         "minecraft_go_to_player",
         "minecraft_interact_entity",
         "minecraft_inventory",
+        "minecraft_inventory_rules",
         "minecraft_look_at",
         "minecraft_move_to",
         "minecraft_observe",
@@ -50,6 +51,7 @@ describe("createMinecraftTools", () => {
         "minecraft_say",
         "minecraft_smelt",
         "minecraft_status",
+        "minecraft_tidy_inventory",
         "minecraft_trade",
         "minecraft_use_item",
         "minecraft_wait",
@@ -68,7 +70,7 @@ describe("createMinecraftTools", () => {
       "chat", "wait", "inventory", "count_item", "drop_item", "drop_inventory", "give_player_item", "look_at", "move_to",
       "go_to_player", "follow_player", "find_block", "dig_block", "collect_block", "find_container", "container_contents",
       "deposit_item", "withdraw_item", "equip_item", "place_block", "activate_block", "craft_item", "eat", "attack_entity",
-      "cancel", "use_item", "interact_entity", "trade", "fish", "smelt", "build",
+      "cancel", "use_item", "interact_entity", "trade", "fish", "smelt", "build", "inventory_policy", "tidy_inventory",
     ];
     for (const tool of createMinecraftTools(fakeBackend())) {
       const action = toolActionType(tool.name);

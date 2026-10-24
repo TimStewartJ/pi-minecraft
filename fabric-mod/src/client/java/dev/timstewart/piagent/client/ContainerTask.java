@@ -7,6 +7,7 @@ import dev.timstewart.piagent.AgentAction;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
@@ -37,6 +38,7 @@ final class ContainerTask implements Task {
 	private Item item;
 	private int before;
 	private int requested;
+	private boolean madeRoom;
 
 	ContainerTask(ActionRunner runner, AgentAction.ContainerAction action) {
 		this.action = action;
@@ -108,6 +110,15 @@ final class ContainerTask implements Task {
 						: "no " + Inventories.id(item) + " in the container", contents(menu, player));
 				}
 				requested = action.count() == null ? available : Math.min(action.count(), available);
+				if (!depositing() && !madeRoom && !Housekeeping.roomFor(player, item) && PiAgentClient.housekeeping() != null) {
+					madeRoom = true;
+					// make room as a player would (from the inventory side; the chest stays open)
+					Inventories.closeContainer(player);
+					PiAgentClient.housekeeping().makeRoom(mc, player, Set.of(item));
+					BlockUse.use(mc, player, target, BlockUse.faceToward(player, target));
+					next(Phase.OPENING);
+					return null;
+				}
 				move(mc, player, menu, requested);
 				next(Phase.SETTLING);
 				return null;

@@ -6,6 +6,7 @@ import dev.timstewart.piagent.ActionResult;
 import dev.timstewart.piagent.AgentAction;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
@@ -44,6 +45,7 @@ public final class ActionRunner {
 	private double followingRange;
 	private ConnectionKeeper keeper;
 	private Guardian guardian;
+	private Housekeeping housekeeping;
 	/** A follow the guardian stopped, resumed when it gives the body back. */
 	private String resumeFollowing;
 	private double resumeFollowingRange;
@@ -108,6 +110,31 @@ public final class ActionRunner {
 		this.guardian = guardian;
 	}
 
+	void housekeeping(Housekeeping housekeeping) {
+		this.housekeeping = housekeeping;
+	}
+
+	Housekeeping housekeeping() {
+		return housekeeping;
+	}
+
+	/** What the running action is gathering (never thrown away to make room). Client thread. */
+	Set<Item> protectedItems() {
+		Set<Item> items = new java.util.HashSet<>();
+		Running run = current;
+		if (run == null) {
+			return items;
+		}
+		if (run.collectItem != null) {
+			items.add(BuiltInRegistries.ITEM.getValue(run.collectItem));
+		}
+		run.collectItems.forEach(id -> items.add(BuiltInRegistries.ITEM.getValue(id)));
+		if (run.task instanceof CropTask crop) {
+			items.add(crop.seed());
+		}
+		return items;
+	}
+
 	/**
 	 * The guardian takes the body: the running action ends as failed with {@code data.interruptedBy = "guardian"}, and
 	 * following stops (to resume afterwards). Returns the interrupted action's type, or null. Client thread.
@@ -145,7 +172,7 @@ public final class ActionRunner {
 	/** Actions that do not move the body or use the hands, allowed while the guardian fights. */
 	private static boolean allowedDuringFight(AgentAction action) {
 		return action instanceof AgentAction.Chat || action instanceof AgentAction.FindBlock || action instanceof AgentAction.FindContainer
-			|| action instanceof AgentAction.Disconnect || action instanceof AgentAction.Connect;
+			|| action instanceof AgentAction.InventoryPolicy || action instanceof AgentAction.Disconnect || action instanceof AgentAction.Connect;
 	}
 
 	/** The player being followed, or null. Client thread only. */
@@ -248,6 +275,7 @@ public final class ActionRunner {
 			case AgentAction.Fish fish -> startTask(action, result, player, new FishTask(fish));
 			case AgentAction.Smelt smelt -> startTask(action, result, player, new SmeltTask(this, smelt));
 			case AgentAction.Build build -> startTask(action, result, player, new BuildTask(this, build));
+			case AgentAction.TidyInventory tidy -> startTask(action, result, player, new TidyTask(this, housekeeping, tidy));
 			case AgentAction.DropItem drop -> {
 				Optional<Item> item = Inventories.resolveItem(drop.item());
 				if (item.isEmpty()) {
@@ -326,7 +354,7 @@ public final class ActionRunner {
 	}
 
 	private static boolean instant(AgentAction action) {
-		return action instanceof AgentAction.Chat || action instanceof AgentAction.FindBlock || action instanceof AgentAction.FindContainer;
+		return action instanceof AgentAction.Chat || action instanceof AgentAction.InventoryPolicy || action instanceof AgentAction.FindBlock || action instanceof AgentAction.FindContainer;
 	}
 
 	/** Chat and lookups: answered at once, alongside whatever action is running. */
@@ -360,6 +388,12 @@ public final class ActionRunner {
 				JsonObject data = new JsonObject();
 				data.add("blocks", Observer.toJson(level, player, found));
 				result.complete(ActionResult.ok(find.type(), "found " + found.size() + " containers within " + find.radius() + " blocks", data));
+			}
+			case AgentAction.InventoryPolicy policy -> {
+				String problem = housekeeping.apply(policy.rules(), policy.tidyAt(), policy.autoTidy(), policy.reset());
+				JsonObject data = housekeeping.policyJson();
+				data.add("inventory", housekeeping.status(player));
+				result.complete(problem == null ? ActionResult.ok(policy.type(), "inventory rules", data) : ActionResult.fail(policy.type(), problem, data));
 			}
 			default -> result.complete(ActionResult.fail(action.type(), "not an instant action"));
 		}
@@ -420,6 +454,13 @@ public final class ActionRunner {
 			}
 			end(mc, ActionResult.fail(run.action.type(), "timed out after " + run.action.timeoutMs() + " ms"));
 			return;
+		}
+		if (run.action instanceof AgentAction.CollectBlock && run.tick % 20 == 0 && housekeeping != null) {
+			ActionResult full = inventoryFull(player, run);
+			if (full != null) {
+				end(mc, full);
+				return;
+			}
 		}
 		if (run.task != null) {
 			ActionResult done = run.task.tick(mc, player);
@@ -564,6 +605,24 @@ public final class ActionRunner {
 	private static final int SWEEP_LIMIT_TICKS = 100;
 	private static final int SWEEP_SETTLE_TICKS = 10;
 	private static final int MAX_MINE_RESTARTS = 2;
+
+	/**
+	 * Gathering with nowhere to put it: no room for what is being collected and nothing the rules let go (the reflex
+	 * throws that away first). Ends the collection, saying so, instead of mining for nothing.
+	 */
+	private ActionResult inventoryFull(LocalPlayer player, Running run) {
+		Set<Item> wanted = protectedItems();
+		if (wanted.isEmpty() || wanted.stream().anyMatch(item -> Housekeeping.roomFor(player, item))
+			|| housekeeping.discardableSlots(player, wanted) > 0) {
+			return null;
+		}
+		int collected = collectCount(player, run) - run.collectBaseline;
+		JsonObject data = collected(run, collected);
+		data.addProperty("inventoryFull", true);
+		String message = "the inventory is full (" + Housekeeping.SLOTS + " slots, nothing the rules let go): stopped with " + collected + " "
+			+ run.collectItem + "; put things in a chest (minecraft_tidy_inventory with a chest) or let something go (minecraft_inventory_rules)";
+		return collected > 0 ? ActionResult.ok(run.action.type(), message, data) : ActionResult.fail(run.action.type(), message, data);
+	}
 
 	/** How many of the collected drops the player holds (any of them, for a tag or list). */
 	private static int collectCount(LocalPlayer player, Running run) {
