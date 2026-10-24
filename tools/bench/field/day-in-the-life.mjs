@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { countItems, horizontalDistance } from "../world.mjs";
+import { countItems, delivered, horizontalDistance } from "../world.mjs";
 
 /**
  * A long session of everyday requests, one after another, on natural terrain with day and night running and mobs
@@ -64,7 +64,7 @@ const steps = [
     say: () => "Could you get me 3 coal? I'll wait here.",
     limitSec: 540,
     check: async (ctx) => {
-      const coal = await countItems(ctx, `entity ${ctx.player.name}`, "coal");
+      const coal = await delivered(ctx, "coal");
       return { pass: coal >= 3, detail: `Steve has ${coal} coal` };
     },
   },

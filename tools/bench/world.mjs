@@ -77,3 +77,14 @@ export async function sayMidTask(ctx, elapsedSec, message, { afterSec = 6, fallb
     await ctx.player.say(message);
   }
 }
+
+/**
+ * How many of an item the player was handed: in their inventory, or lying on the ground within `radius` blocks of them
+ * (thrown to them; a real player would just pick it up, the scripted one does not move).
+ */
+export async function delivered(ctx, item, radius = 4) {
+  const id = item.startsWith("#") || item.includes(":") ? item : `minecraft:${item}`;
+  const held = await countItems(ctx, `entity ${ctx.player.name}`, item);
+  const out = await ctx.cmd(`execute at ${ctx.player.name} if items entity @e[type=minecraft:item,distance=..${radius}] contents ${id}`);
+  return held + Number(/count: (\d+)/i.exec(out)?.[1] ?? 0);
+}

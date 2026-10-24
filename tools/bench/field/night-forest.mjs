@@ -1,4 +1,4 @@
-import { countItems } from "../world.mjs";
+import { delivered } from "../world.mjs";
 
 export default {
   name: "night-forest",
@@ -15,7 +15,7 @@ export default {
     await ctx.player.say(`${ctx.npc.name}, it's getting dark but I need 8 logs for a door and a bed frame. Could you bring me some?`);
   },
   async check(ctx) {
-    const logs = await countItems(ctx, `entity ${ctx.player.name}`, "#minecraft:logs");
+    const logs = await delivered(ctx, "#minecraft:logs");
     const died = (await ctx.deaths()) > ctx.state.deaths;
     const fights = ctx.piEvents().filter((event) => event.event === "guardian_ended").map((event) => event.details?.outcome);
     return {

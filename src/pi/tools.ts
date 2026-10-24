@@ -150,7 +150,7 @@ export function createMinecraftTools(backend: MinecraftBackend, options: Minecra
       name: "minecraft_give_player_item",
       label: "Minecraft Give Player Item",
       description: "Move near a visible player, look at them, and toss an item to them using normal player behavior.",
-      promptSnippet: "minecraft_give_player_item: hand an item to a visible player by moving nearby and throwing it to them; fails if they did not pick it up.",
+      promptSnippet: "minecraft_give_player_item: hand an item to a visible player by moving nearby and throwing it to them; if it falls short it tries once more from right next to them, and fails (saying where the items are) if they still did not pick it up.",
       parameters: Type.Object({
         username: Type.String({ description: "Visible player username." }),
         item: Type.String({ description: "Minecraft item registry name or display name." }),

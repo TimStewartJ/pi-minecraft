@@ -31,10 +31,11 @@ export class Rcon {
 
   /**
    * Runs a server command and returns its output text. Commands go one at a time: vanilla's RCON reads one packet per
-   * socket read, so a second request sent before the first answer can be lost.
+   * socket read, so a second request sent before the first answer can be lost. Answers usually come at once; commands that
+   * load or generate chunks (forceload) can take longer: give them a longer 	imeoutMs.
    */
-  command(command) {
-    const result = this.#queue.then(() => this.#send(COMMAND, command, true));
+  command(command, timeoutMs = 15_000) {
+    const result = this.#queue.then(() => this.#send(COMMAND, command, true, timeoutMs));
     this.#queue = result.catch(() => {});
     return result;
   }
@@ -43,7 +44,7 @@ export class Rcon {
     this.#socket?.destroy();
   }
 
-  #send(type, body, wantBody = false) {
+  #send(type, body, wantBody = false, timeoutMs = 15_000) {
     const id = this.#nextId++;
     const payload = Buffer.from(body, "utf8");
     const packet = Buffer.alloc(14 + payload.length);
@@ -55,7 +56,7 @@ export class Rcon {
       const timer = setTimeout(() => {
         this.#pending.delete(id);
         reject(new Error(`RCON request timed out: ${body}`));
-      }, 15_000);
+      }, timeoutMs);
       this.#pending.set(id, { resolve, reject, timer, wantBody });
       this.#socket.write(packet);
     });

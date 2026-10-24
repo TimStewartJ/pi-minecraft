@@ -1,4 +1,4 @@
-import { countItems } from "../world.mjs";
+import { delivered } from "../world.mjs";
 
 export default {
   name: "coal-run",
@@ -15,7 +15,7 @@ export default {
     await ctx.player.say(`${ctx.npc.name}, could you get me 4 coal? I'll wait here.`);
   },
   async check(ctx) {
-    const coal = await countItems(ctx, `entity ${ctx.player.name}`, "coal");
+    const coal = await delivered(ctx, "coal");
     const died = (await ctx.deaths()) > ctx.state.deaths;
     return { pass: coal >= 4, done: died, detail: `Steve has ${coal} coal${died ? "; the NPC died" : ""}` };
   },

@@ -364,7 +364,7 @@ async function resetFieldArea(ctx, scenario, area, stackIndex) {
   const [px, , pz] = scenario.playerAt ?? [3, 0, 3];
   // players can only be put into loaded chunks: load the patch (generating it) until both are there
   const patch = `${bx - 24} ${bz - 24} ${bx + Math.max(24, px + 24)} ${bz + Math.max(24, pz + 24)}`;
-  await ctx.cmd(`forceload add ${patch}`);
+  await ctx.cmd(`forceload add ${patch}`, 120_000);
   await waitFor(`the ${biome} patch to load`, 120_000, async () =>
     /test passed/i.test(await ctx.cmd(`execute if loaded ${bx} 64 ${bz}`)) && /test passed/i.test(await ctx.cmd(`execute if loaded ${bx + px} 64 ${bz + pz}`)), 1_000);
   const spot = await solidGround(ctx, bx, bz);
@@ -433,7 +433,7 @@ async function runOnce(scenario, run, area, sessionDir, stack, model, prefix) {
     origin,
     state: {},
     log: (message) => log(`${prefix}  [${scenario.name}] ${message}`),
-    cmd: (command) => stack.rcon.command(command),
+    cmd: (command, timeoutMs) => stack.rcon.command(command, timeoutMs),
     sleep,
     npc: { name: NPC, status: () => status(stack.npc.configFile) },
     player: {

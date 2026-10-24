@@ -262,29 +262,49 @@ export class FabricBackend implements MinecraftBackend {
   }
 
   /**
-   * Walk to the player, face them, throw the items toward them and watch the thrown items until someone picks them up:
-   * a throw that falls short lies on the ground or is picked back up by the bot itself, and Pi has to know.
+   * Walk to the player, face them, throw the items toward them and watch the thrown items until someone picks them up.
+   * A throw that falls short (down a slope, or back to the bot) is tried once more: pick the items up again, get right
+   * next to the player, throw again. If that fails too, Pi is told where the items are.
    */
   private async givePlayerItem(action: Extract<MinecraftAction, { type: "give_player_item" }>, signal?: AbortSignal): Promise<ActionResult> {
+    const first = await this.throwToPlayer(action, action.range ?? 2, signal);
+    if (first.result.ok || first.missed === undefined || signal?.aborted) return first.result;
+    if (first.missed.spot) {
+      // walk over the items (they can be picked up 2 s after the throw, long gone by now)
+      await this.sendAction({ type: "move_to", position: blockOf(first.missed.spot), range: 0, timeoutMs: 15_000 }, "move_to", 15_000, signal);
+      await sleep(1_000, signal).catch(() => {});
+    }
+    const second = await this.throwToPlayer(action, 1, signal);
+    if (second.result.ok || !second.result.message) return second.result;
+    return { ...second.result, message: `${second.result.message} (tried twice)` };
+  }
+
+  /** One throw; missed says it fell short (and where the items lie, if on the ground) so it is worth another go. */
+  private async throwToPlayer(
+    action: Extract<MinecraftAction, { type: "give_player_item" }>,
+    range: number,
+    signal?: AbortSignal,
+  ): Promise<{ result: ActionResult; missed?: { spot?: Vec3Like | undefined } }> {
     const fail = (message: string, data?: JsonValue): ActionResult => ({ ok: false, action: action.type, message, ...(data === undefined ? {} : { data }) });
+    const done = (result: ActionResult) => ({ result });
     const timeoutMs = actionTimeout(action);
-    const went = await this.act({ type: "go_to_player", username: action.username, range: action.range ?? 2, timeoutMs }, signal);
-    if (!went.ok) return fail(`could not get to ${action.username}: ${went.message ?? "unknown error"}`);
+    const went = await this.act({ type: "go_to_player", username: action.username, range, timeoutMs }, signal);
+    if (!went.ok) return done(fail(`could not get to ${action.username}: ${went.message ?? "unknown error"}`));
     // aim at their feet: a level throw carries about 3 blocks and sails past a player standing 1-2 blocks away
     const feet = await this.playerFeet(action.username).catch(() => undefined);
     const aim: Record<string, JsonValue> = feet ? { type: "look_at", position: feet } : { type: "look_at", username: action.username };
     const looked = await this.sendAction(aim, "look_at", 5_000, signal);
-    if (!looked.ok) return fail(`could not face ${action.username}: ${looked.message ?? "unknown error"}`);
+    if (!looked.ok) return done(fail(`could not face ${action.username}: ${looked.message ?? "unknown error"}`));
     const itemId = itemIdOf(action.item);
     const before = await this.groundItems(itemId).catch(() => undefined);
     const dropped = await this.sendAction(withOptional({ type: "drop_item", item: action.item, timeoutMs }, "count", action.count), "drop_item", timeoutMs, signal);
     if (this.running) await this.refreshStatus();
-    if (!dropped.ok) return fail(dropped.message ?? "could not drop the items");
+    if (!dropped.ok) return done(fail(dropped.message ?? "could not drop the items"));
     const total = isRecord(dropped.data) && typeof dropped.data.dropped === "number" ? dropped.data.dropped : undefined;
     const thrownId = isRecord(dropped.data) && typeof dropped.data.item === "string" ? dropped.data.item : itemId;
     const data = { username: action.username, dropped: dropped.data ?? null };
     const what = `${total ?? "the"} ${action.item}`;
-    if (!before || total === undefined) return { ok: true, action: action.type, message: `threw ${what} to ${action.username}`, data };
+    if (!before || total === undefined) return done({ ok: true, action: action.type, message: `threw ${what} to ${action.username}`, data });
 
     // thrown items wait 2 s before anyone can pick them up; by then step back, so they go to the player, not back to the bot
     const me = this.status().position;
@@ -297,17 +317,17 @@ export class FabricBackend implements MinecraftBackend {
     }
 
     const landed = await this.watchThrow(thrownId, before, signal).catch(() => undefined);
-    if (!landed) return { ok: true, action: action.type, message: `threw ${what} to ${action.username}`, data };
+    if (!landed) return done({ ok: true, action: action.type, message: `threw ${what} to ${action.username}`, data });
     if (landed.onGround.length > 0) {
       const spot = landed.onGround[0]?.position;
       const where = spot ? ` at ${Math.round(spot.x)} ${Math.round(spot.y)} ${Math.round(spot.z)}` : "";
-      return fail(`threw ${what} toward ${action.username}, but nobody picked them up: they are on the ground${where}`, data);
+      return { result: fail(`threw ${what} toward ${action.username}, but nobody picked them up: they are on the ground${where}`, data), missed: { spot } };
     }
     const kept = landed.held - (before.held - total);
     if (kept > 0) {
-      return fail(`threw ${what} toward ${action.username}, but they fell short and I picked ${kept} back up; get closer and try again`, data);
+      return { result: fail(`threw ${what} toward ${action.username}, but they fell short and I picked ${kept} back up; get closer and try again`, data), missed: {} };
     }
-    return { ok: true, action: action.type, message: `gave ${what} to ${action.username} (picked up)`, data };
+    return done({ ok: true, action: action.type, message: `gave ${what} to ${action.username} (picked up)`, data });
   }
 
   /** Where a visible player stands (the bottom of their hitbox), or undefined. */
@@ -692,6 +712,10 @@ function toModAction(action: MinecraftAction): Record<string, JsonValue> {
 
 /** Search limits (radius, how many results) are capped to what the mod allows; a larger ask still gets an answer. */
 /** oak log, oak_log and minecraft:oak_log all mean minecraft:oak_log. */
+function blockOf(position: Vec3Like): { x: number; y: number; z: number } {
+  return { x: Math.floor(position.x), y: Math.floor(position.y), z: Math.floor(position.z) };
+}
+
 function itemIdOf(name: string): string {
   const id = name.trim().toLowerCase().replace(/ /g, "_");
   return id.includes(":") ? id : `minecraft:${id}`;

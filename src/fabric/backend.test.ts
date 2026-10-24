@@ -235,39 +235,59 @@ describe("FabricBackend", () => {
     expect(mod.acts.map((act) => act.type)).toEqual(["go_to_player"]);
   });
 
-  it("reports a throw nobody caught: items left on the ground, or picked back up by the bot", async () => {
+  it("tries a throw nobody caught once more from right next to the player, then reports where the items are", async () => {
     const mod = await fakeMod();
+    const steve = { username: "Steve", position: { x: 5.5, y: 64, z: 3.5 } };
     const log = (count: number) => [{ name: "minecraft:oak_log", displayName: "Oak Log", type: 1, count, slot: 0 }];
     const oldDrop = { id: 7, type: "item", item: { name: "minecraft:oak_log", count: 1 }, position: { x: 0, y: 64, z: 0 } };
-    const thrown = { id: 8, type: "item", item: { name: "minecraft:oak_log", count: 4 }, position: { x: 3.4, y: 64, z: 2.6 } };
-    mod.observation = { inventory: log(4), entities: [oldDrop], players: [{ username: "Steve", position: { x: 5.5, y: 64, z: 3.5 } }] };
-    mod.actHandler = (body) => {
-      if (body.type === "drop_item") mod.observation = { inventory: [], entities: [oldDrop, thrown] };
-      return { status: 200, body: { ok: true, action: body.type, data: body.type === "drop_item" ? { item: "minecraft:oak_log", dropped: 4 } : undefined } };
-    };
-    const backend = backendFor(mod);
-    // an older drop of the same item lying nearby is not mistaken for the thrown one
-    const lying = backend.act({ type: "give_player_item", username: "Steve", item: "oak_log", count: 4 });
-    expect(await lying).toMatchObject({ ok: false, message: "threw 4 oak_log toward Steve, but nobody picked them up: they are on the ground at 3 64 3" });
-    // the throw aims at their feet
-    expect(mod.acts.find((act) => act.type === "look_at")).toEqual({ type: "look_at", position: { x: 5.5, y: 64, z: 3.5 } });
-    // and the bot steps back out of pickup range before the items can be picked up
-    expect(mod.acts.map((act) => act.type)).toEqual(["go_to_player", "look_at", "drop_item", "move_to"]);
-
-    mod.observation = { inventory: log(4), entities: [] };
-    mod.actHandler = (body) => {
+    let nextId = 8;
+    let lying: Record<string, unknown> | undefined;
+    const throwLands = (onGround: boolean) => (body: Record<string, unknown>) => {
       if (body.type === "drop_item") {
-        mod.observation = { inventory: [], entities: [thrown] };
-        setTimeout(() => (mod.observation = { inventory: log(4), entities: [] }), 300);
+        lying = { id: nextId++, type: "item", item: { name: "minecraft:oak_log", count: 4 }, position: { x: 3.4, y: 61, z: 2.6 } };
+        mod.observation = { inventory: [], entities: [oldDrop, lying], players: [steve] };
+        // Steve catches it after a moment, unless it fell out of his reach
+        if (!onGround) setTimeout(() => (mod.observation = { inventory: [], entities: [oldDrop], players: [steve] }), 300);
+      }
+      if (body.type === "move_to" && (body.position as { y: number }).y === 61) {
+        // the bot walks over the items lying below and picks them up again
+        mod.observation = { inventory: log(4), entities: [oldDrop], players: [steve] };
+        mod.actHandler = throwLands(false);
       }
       return { status: 200, body: { ok: true, action: body.type, data: body.type === "drop_item" ? { item: "minecraft:oak_log", dropped: 4 } : undefined } };
     };
+    mod.observation = { inventory: log(4), entities: [oldDrop], players: [steve] };
+    mod.actHandler = throwLands(true);
+    const backend = backendFor(mod);
+    // an older drop of the same item lying nearby is not mistaken for the thrown one
+    expect(await backend.act({ type: "give_player_item", username: "Steve", item: "oak_log", count: 4 })).toMatchObject({
+      ok: true,
+      message: "gave 4 oak_log to Steve (picked up)",
+    });
+    const types = mod.acts.map((act) => act.type);
+    // aim at their feet, step back so the bot cannot catch its own throw; then fetch the items and throw from closer
+    expect(mod.acts.find((act) => act.type === "look_at")).toEqual({ type: "look_at", position: { x: 5.5, y: 64, z: 3.5 } });
+    expect(types).toEqual(["go_to_player", "look_at", "drop_item", "move_to", "move_to", "go_to_player", "look_at", "drop_item", "move_to"]);
+    expect(mod.acts[4]).toMatchObject({ type: "move_to", position: { x: 3, y: 61, z: 2 } });
+    expect(mod.acts[5]).toMatchObject({ type: "go_to_player", range: 1 });
+
+    // both throws fall short: Pi hears where the items are
+    mod.acts.length = 0;
+    const always = (body: Record<string, unknown>) => {
+      if (body.type === "drop_item") {
+        lying = { id: nextId++, type: "item", item: { name: "minecraft:oak_log", count: 4 }, position: { x: 3.4, y: 61, z: 2.6 } };
+        mod.observation = { inventory: [], entities: [lying], players: [steve] };
+      }
+      if (body.type === "move_to" && (body.position as { y: number }).y === 61) mod.observation = { inventory: log(4), entities: [], players: [steve] };
+      return { status: 200, body: { ok: true, action: body.type, data: body.type === "drop_item" ? { item: "minecraft:oak_log", dropped: 4 } : undefined } };
+    };
+    mod.observation = { inventory: log(4), entities: [], players: [steve] };
+    mod.actHandler = always;
     expect(await backend.act({ type: "give_player_item", username: "Steve", item: "oak_log", count: 4 })).toMatchObject({
       ok: false,
-      message: "threw 4 oak_log toward Steve, but they fell short and I picked 4 back up; get closer and try again",
+      message: "threw 4 oak_log toward Steve, but nobody picked them up: they are on the ground at 3 61 3 (tried twice)",
     });
-  }, 15_000);
-
+  }, 30_000);
   it("waits locally and cancels the mod's action when Pi aborts", async () => {
     const mod = await fakeMod();
     let release: (() => void) | undefined;

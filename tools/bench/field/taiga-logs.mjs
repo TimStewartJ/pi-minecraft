@@ -1,4 +1,4 @@
-import { countItems } from "../world.mjs";
+import { delivered } from "../world.mjs";
 
 export default {
   name: "taiga-logs",
@@ -14,7 +14,7 @@ export default {
     await ctx.player.say(`${ctx.npc.name}, could you bring me 10 logs?`);
   },
   async check(ctx) {
-    const logs = await countItems(ctx, `entity ${ctx.player.name}`, "#minecraft:logs");
+    const logs = await delivered(ctx, "#minecraft:logs");
     const died = (await ctx.deaths()) > ctx.state.deaths;
     return { pass: logs >= 10, done: died, detail: `Steve has ${logs} logs${died ? "; the NPC died" : ""}` };
   },
