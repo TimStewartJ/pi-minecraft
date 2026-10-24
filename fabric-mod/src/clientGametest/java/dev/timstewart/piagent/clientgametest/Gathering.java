@@ -1,5 +1,6 @@
 package dev.timstewart.piagent.clientgametest;
 
+import java.util.List;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.Item;
@@ -47,6 +48,99 @@ final class Gathering {
 		Check.that(distance <= 3.5, "ended %.1f blocks from where Buddy was last seen", distance);
 		Api.Response nobody = s.api.act("{\"type\":\"go_to_player\",\"username\":\"Nobody\"}");
 		Check.that(!nobody.ok() && nobody.message().contains("has not been seen"), "go to a player never seen: %s", nobody.json());
+	}
+
+	/** Boxed in by leaves (a tree canopy): walking out breaks leaves, as a player would, and nothing else. */
+	static void walkOutOfLeaves(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		java.util.List<BlockPos> leaves = new java.util.ArrayList<>();
+		for (int dx = -1; dx <= 1; dx++) {
+			for (int dz = -1; dz <= 1; dz++) {
+				for (int dy = 0; dy <= 2; dy++) {
+					if ((dx != 0 || dz != 0 || dy == 2)) {
+						leaves.add(s.area.offset(dx, dy, dz));
+					}
+				}
+			}
+		}
+		BlockState leaf = Blocks.OAK_LEAVES.defaultBlockState().setValue(LeavesBlock.PERSISTENT, true);
+		s.server.runOnServer(srv -> leaves.forEach(pos -> srv.overworld().setBlockAndUpdate(pos, leaf)));
+		leaves.forEach(pos -> s.waitForBlock(pos, Blocks.OAK_LEAVES));
+		List<BlockPos> wall = s.buildWall(5);
+		Api.Response walked = s.api.act("{\"type\":\"move_to\",\"position\":{\"x\":%d,\"y\":%d,\"z\":%d},\"range\":1,\"timeoutMs\":60000}",
+			s.area.getX() + 9, GROUND, s.area.getZ());
+		Check.that(walked.ok(), "walk out of the leaves: %s", walked.json());
+		s.checkWallIntact(wall);
+	}
+
+	/** A recipe the recipe book has not unlocked (a chest): crafted by hand, each plank clicked into the 3x3 grid. */
+	static void craftByHand(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.command("recipe take %s minecraft:chest", PiAgentClientGameTests.NPC);
+		s.giveOnly(new ItemStack(Items.OAK_PLANKS, 10));
+		s.ctx.waitTicks(10);
+		BlockPos tableAt = s.area.offset(3, 0, 1);
+		s.setBlocks(Blocks.CRAFTING_TABLE, tableAt);
+		Api.Response chest = s.api.act("{\"type\":\"craft_item\",\"item\":\"chest\"}");
+		Check.that(chest.ok() && chest.data().get("byHand").getAsBoolean() && chest.data().get("usedCraftingTable").getAsBoolean(), "craft a chest by hand: %s", chest.json());
+		Check.equal("chests on the server", s.serverCount(Items.CHEST), 1);
+		Check.equal("planks left", s.serverCount(Items.OAK_PLANKS), 2);
+		Api.Response another = s.api.act("{\"type\":\"craft_item\",\"item\":\"chest\"}");
+		Check.that(!another.ok() && another.message().contains("missing ingredients"), "a second chest from 2 planks: %s", another.json());
+	}
+
+	/** collect_block on ore counts what mining it yields (coal), not the ore block. */
+	static void collectOre(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.STONE_PICKAXE));
+		s.setBlocks(Blocks.COAL_ORE, s.area.offset(4, 0, 0), s.area.offset(4, 1, 0), s.area.offset(5, 0, 1));
+		Api.Response got = s.api.act("{\"type\":\"collect_block\",\"block\":\"minecraft:coal_ore\",\"count\":3,\"radius\":16,\"timeoutMs\":60000}");
+		Check.that(got.ok() && got.data().get("collected").getAsInt() == 3 && got.data().get("item").getAsString().equals("minecraft:coal"),
+			"collect coal ore: %s", got.json());
+		Check.equal("coal carried", s.serverCount(Items.COAL), 3);
+	}
+
+	/** Shut in by stone, it digs its way out; shut in by planks (someone's building), it breaks nothing and says so. */
+	static void digOutOnlyThroughTerrain(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.STONE_PICKAXE), new ItemStack(Items.DIRT, 8));
+		List<BlockPos> stone = box(s.area);
+		s.setBlocks(Blocks.STONE, stone.toArray(BlockPos[]::new));
+		Api.Response out = s.api.act("{\"type\":\"move_to\",\"position\":{\"x\":%d,\"y\":%d,\"z\":%d},\"range\":1,\"timeoutMs\":90000}",
+			s.area.getX() + 8, GROUND, s.area.getZ());
+		Check.that(out.ok(), "dig out of a stone box: %s", out.json());
+
+		s.goToArea();
+		// a building: walls, roof and a floor (under a dirt floor it would tunnel out, which is fine)
+		List<BlockPos> planks = new java.util.ArrayList<>(box(s.area));
+		for (int dx = -1; dx <= 1; dx++) {
+			for (int dz = -1; dz <= 1; dz++) {
+				planks.add(s.area.offset(dx, -1, dz));
+			}
+		}
+		s.server.runOnServer(srv -> stone.forEach(pos -> srv.overworld().setBlockAndUpdate(pos, Blocks.AIR.defaultBlockState())));
+		s.setBlocks(Blocks.OAK_PLANKS, planks.toArray(BlockPos[]::new));
+		Api.Response stuck = s.api.act("{\"type\":\"move_to\",\"position\":{\"x\":%d,\"y\":%d,\"z\":%d},\"range\":1,\"timeoutMs\":60000}",
+			s.area.getX() + 8, GROUND, s.area.getZ());
+		java.util.List<String> changed = s.server.computeOnServer(srv -> planks.stream().filter(pos -> !srv.overworld().getBlockState(pos).is(Blocks.OAK_PLANKS))
+			.map(pos -> pos.subtract(s.area).toShortString() + "=" + srv.overworld().getBlockState(pos).getBlock()).toList());
+		Check.that(changed.isEmpty(), "planks broken or replaced: %s (move: %s)", changed, stuck.json());
+		Check.that(!stuck.ok() && stuck.message().contains("no path found"), "a plank box is not dug through: %s", stuck.json());
+	}
+
+	/** Walls two high around a spot and a roof over it. */
+	private static List<BlockPos> box(BlockPos at) {
+		List<BlockPos> blocks = new java.util.ArrayList<>();
+		for (int dx = -1; dx <= 1; dx++) {
+			for (int dz = -1; dz <= 1; dz++) {
+				for (int dy = 0; dy <= 2; dy++) {
+					if (dx != 0 || dz != 0 || dy == 2) {
+						blocks.add(at.offset(dx, dy, dz));
+					}
+				}
+			}
+		}
+		return blocks;
 	}
 
 	/** dig_block picks up what the block dropped (unless told not to). */

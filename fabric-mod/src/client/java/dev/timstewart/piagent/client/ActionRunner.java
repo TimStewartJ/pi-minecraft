@@ -281,7 +281,8 @@ public final class ActionRunner {
 					return;
 				}
 				Running run = new Running(action, result, player.position());
-				run.collectItem = BuiltInRegistries.ITEM.getKey(block.get().asItem());
+				// what mining it yields: coal for coal ore, cobblestone for stone
+				run.collectItem = BuiltInRegistries.ITEM.getKey(Drops.of(block.get()));
 				run.collectBaseline = Observer.countItem(player, run.collectItem);
 				// Baritone picks a better hotbar tool itself; this only stops it starting with a sword in hand
 				Inventories.sparePoorTool(player, block.get().defaultBlockState());

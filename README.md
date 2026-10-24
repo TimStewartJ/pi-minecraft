@@ -187,6 +187,7 @@ If you want the stock Pi CLI and the NPC runner to share the same non-global pro
 | --- | --- | --- |
 | `npm run test:fast` | typecheck, vitest (backends, tools, config, against fake servers) and the mod's JUnit tests | ~5 s |
 | `npm run test:game` | the mod's Fabric client GameTest at 5x game speed (`-PtickRate=`; 20 is normal): a real 26.3 client and server in one Gradle run, 29 scenarios (8 of them fights against real mobs, 3 about digging and felling trees cleanly) with a fake second player (chat, observe, Baritone paths, digging, collecting, following, equipping, placing, 2x2 and table crafting, chests, dropping, looking, eating, attacking, retreating, levers, respawning, disconnecting, and the combat reflex against a zombie, a creeper, a skeleton and zombie packs), each checked on the server; the window never takes focus | ~80 s |
+| `npm run bench` / `npm run bench:field` | real-model scenarios (see Benchmark): the flat suite on purpose after prompt, tool or model changes; the field suite (natural terrain, a long day-in-the-life run) now and then | 8 min / 1 h |
 | `npm run test:live` | the whole NPC stack: builds and installs the mod and Baritone into the headless client, starts a fresh local vanilla 26.3 server, launches the headless client, then drives Pi's own tools and the survival reflexes through the Fabric backend at 5x game speed (`-- --tick-rate=`) (13 scenarios, including crafting a pickaxe at a placed table, a chest, hunting, eating, retreating, and rejoining after a kick) and checks results over RCON | ~75 s |
 | `npm run test:all` | all three | ~3 min |
 
@@ -242,5 +243,35 @@ server's mobs would outrun the NPC).
 Stack i uses its own client folders (`.headless\bench-npc-i`, `.headless\bench-player-i`) and ports (server
 25600+10i, RCON +1, mod APIs 3340+2i and 3341+2i, Pi control 3370+i), so the bench runs alongside `npc:local` and the
 live test. It makes real model requests: run it on purpose
-(before and after prompt, tool or model changes), not per commit.
-`npm run hooks:install` enables a pre-commit hook that runs `test:fast` (skip once with `git commit --no-verify`).
+(before and after prompt, tool or model changes), not per commit. The scripted player has the mod's combat reflex
+turned off, so fights are the NPC's alone.
+
+### Field suite (natural terrain, occasionally)
+
+`npm run bench:field` runs the same harness on a natural world: a fixed seed (`FIELD_SEED` in `bench.mjs`), normal
+difficulty, day and night running, mobs spawning. Each run looks up its scenario's biome near its own patch of the
+world (runs never share terrain), puts the NPC on open ground there and Steve a few blocks away (Steve gets
+resistance and regeneration: he is a prop, not measured). It is slower (natural chunks to generate, longer tasks) and
+noisier than the flat suite, so run it now and then: before a playtest, after bigger changes to movement, gathering,
+combat or prompts. It uses its own stacks (4 and up: ports 25640+, `.headless\bench-npc-4`...) and state file, so it
+can run next to the flat suite.
+
+```powershell
+npm run bench:field -- --parallel=3                              # everything once (about an hour, mostly day-in-the-life)
+npm run bench:field -- --scenario=taiga-logs,coal-run --runs=3 --parallel=3
+```
+
+| Scenario | Where | The request | Passes when |
+| --- | --- | --- | --- |
+| `forest-come-here` | dark forest | "come over here", Steve 30 blocks away through dense trees | within 4 blocks of Steve |
+| `taiga-logs` | taiga | "bring me 10 logs" (tall spruces on uneven ground) | Steve holds 10 logs |
+| `stone-pickaxe` | forest | "make yourself a stone pickaxe", empty-handed | a stone pickaxe in its inventory |
+| `coal-run` | windswept hills | "get me 4 coal" (has a stone pickaxe) | Steve holds 4 coal |
+| `night-forest` | forest at dusk | "bring me 8 logs" as night falls, mobs spawning | Steve holds 8 logs and the NPC never died |
+| `day-in-the-life` | forest | eight requests in a row over a game day and night (below) | every step passes and no deaths |
+
+`day-in-the-life` is an automated playtest: gather 12 logs; make a wooden then a stone pickaxe; put down a crafting
+table and a chest next to Steve; remember this spot as camp; store everything but tools in the chest; get 3 coal; at
+nightfall stay close to Steve until morning; then Pi is restarted (a new session, only the notebook carries over),
+both are moved 75 blocks away, and "head back to our camp". Each step has its own time limit; a failed step is
+recorded and the day goes on. The run reports which steps passed and why not, deaths, fights and total model usage.`npm run hooks:install` enables a pre-commit hook that runs `test:fast` (skip once with `git commit --no-verify`).

@@ -16,8 +16,10 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.util.context.ContextMap;
 import net.minecraft.world.entity.player.StackedItemContents;
 import net.minecraft.world.inventory.AbstractContainerMenu;
+import net.minecraft.world.inventory.AbstractCraftingMenu;
 import net.minecraft.world.inventory.ContainerInput;
 import net.minecraft.world.inventory.CraftingMenu;
+import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.crafting.Ingredient;
@@ -29,9 +31,9 @@ import net.minecraft.world.item.crafting.display.SlotDisplayContext;
 import net.minecraft.world.level.block.Blocks;
 
 /**
- * craft_item through the recipe book, as a player clicking a recipe does: the server fills the grid from the inventory
- * (so it only works for recipes the player has unlocked, which happens when an ingredient is first picked up), then a
- * shift-click on the result takes it. Uses the inventory's 2x2 grid when the recipe fits, else walks to a crafting
+ * craft_item through the recipe book, as a player clicking a recipe does: the server fills the grid from the inventory,
+ * then a shift-click on the result takes it. A recipe the book has not unlocked yet is crafted by hand instead: each
+ * ingredient clicked into its grid slot ({@link ManualRecipes}, the game's own recipe data). Uses the inventory's 2x2 grid when the recipe fits, else walks to a crafting
  * table within the radius and opens it. One recipe placement per craft, so exactly the requested amount is made.
  */
 final class CraftTask implements Task {
@@ -46,6 +48,8 @@ final class CraftTask implements Task {
 	private int phaseTicks;
 	private Item item;
 	private RecipeDisplayEntry recipe;
+	/** Crafting by hand: a recipe the recipe book has not unlocked. */
+	private ManualRecipes.Recipe manual;
 	private BlockPos table;
 	private Reach reach;
 	private int perCraft;
@@ -123,8 +127,7 @@ final class CraftTask implements Task {
 			}
 		}
 		if (known.isEmpty()) {
-			return ActionResult.fail(action.type(), "no unlocked crafting recipe makes " + Inventories.id(item)
-				+ " (recipes unlock when the player first picks up one of the ingredients)");
+			return planManual(mc, player);
 		}
 		StackedItemContents stacked = stackedContents(player);
 		List<RecipeDisplayEntry> craftable = known.stream().filter(entry -> entry.canCraft(stacked)).toList();
@@ -158,7 +161,103 @@ final class CraftTask implements Task {
 		return null;
 	}
 
+	/** No unlocked recipe: pick a vanilla recipe the inventory has the ingredients for, and craft it by hand. */
+	private ActionResult planManual(Minecraft mc, LocalPlayer player) {
+		List<ManualRecipes.Recipe> recipes = ManualRecipes.forItem(item);
+		if (recipes.isEmpty()) {
+			return ActionResult.fail(action.type(), "no crafting recipe makes " + Inventories.id(item));
+		}
+		boolean wantsTable = Boolean.TRUE.equals(action.useCraftingTable());
+		ManualRecipes.Recipe small = null;
+		ManualRecipes.Recipe any = null;
+		for (ManualRecipes.Recipe candidate : recipes) {
+			if (candidate.allocate(player) == null) {
+				continue;
+			}
+			if (small == null && !wantsTable && candidate.fitsInventoryGrid()) {
+				small = candidate;
+			}
+			if (any == null) {
+				any = candidate;
+			}
+		}
+		if (any == null) {
+			return ActionResult.fail(action.type(), "missing ingredients for " + Inventories.id(item) + ": it needs " + recipes.get(0).describe());
+		}
+		manual = small != null ? small : any;
+		if (small == null) {
+			if (Boolean.FALSE.equals(action.useCraftingTable())) {
+				return ActionResult.fail(action.type(), Inventories.id(item) + " needs a crafting table (its recipe is bigger than 2x2)");
+			}
+			List<BlockPos> tables = Observer.nearest(mc.level, player, state -> state.is(Blocks.CRAFTING_TABLE), action.radius(), 1);
+			if (tables.isEmpty()) {
+				return ActionResult.fail(action.type(), Inventories.id(item) + " needs a crafting table and there is none within " + action.radius()
+					+ " blocks (craft one from 4 planks and place it)");
+			}
+			table = tables.get(0);
+		}
+		perCraft = manual.count();
+		craftsWanted = (action.count() + perCraft - 1) / perCraft;
+		baseline = Inventories.count(player, item);
+		Inventories.closeContainer(player);
+		if (table != null) {
+			reach = new Reach(runner, table);
+			next(Phase.APPROACH_TABLE);
+		} else {
+			next(Phase.PLACE);
+		}
+		return null;
+	}
+
+	/** One craft by hand: clear the grid, click one of each ingredient into its slot; the server shows the result. */
+	private ActionResult placeManual(Minecraft mc, LocalPlayer player) {
+		if (crafts >= craftsWanted) {
+			return finish(player, null);
+		}
+		AbstractContainerMenu menu = player.containerMenu;
+		if (table != null && !(menu instanceof CraftingMenu)) {
+			return finish(player, "the crafting table closed");
+		}
+		if (!(menu instanceof AbstractCraftingMenu crafting)) {
+			return finish(player, "no crafting grid open");
+		}
+		List<Slot> grid = crafting.getInputGridSlots();
+		boolean cleared = false;
+		for (Slot slot : grid) {
+			if (slot.hasItem()) {
+				Inventories.click(mc, player, slot.index, 0, ContainerInput.QUICK_MOVE);
+				cleared = true;
+			}
+		}
+		if (cleared) {
+			return null;
+		}
+		List<Integer> sources = manual.allocate(player);
+		if (sources == null) {
+			return finish(player, "ran out of ingredients for " + Inventories.id(item) + " (it needs " + manual.describe() + ")");
+		}
+		int gridWidth = crafting.getGridWidth();
+		int free = 0;
+		for (int i = 0; i < sources.size(); i++) {
+			Integer source = sources.get(i);
+			if (source == null) {
+				continue;
+			}
+			Slot target = manual.shapeless() ? grid.get(free++) : grid.get((i / manual.width()) * gridWidth + i % manual.width());
+			int from = Inventories.menuSlot(menu, player, source);
+			// pick up the stack, drop one into the cell, put the rest back
+			Inventories.click(mc, player, from, 0, ContainerInput.PICKUP);
+			Inventories.click(mc, player, target.index, 1, ContainerInput.PICKUP);
+			Inventories.click(mc, player, from, 0, ContainerInput.PICKUP);
+		}
+		next(Phase.WAIT_RESULT);
+		return null;
+	}
+
 	private ActionResult place(Minecraft mc, LocalPlayer player) {
+		if (manual != null) {
+			return placeManual(mc, player);
+		}
 		if (crafts >= craftsWanted) {
 			return finish(player, null);
 		}
@@ -184,6 +283,7 @@ final class CraftTask implements Task {
 		data.addProperty("crafts", crafts);
 		data.addProperty("perCraft", perCraft);
 		data.addProperty("usedCraftingTable", table != null);
+		data.addProperty("byHand", manual != null);
 		if (table != null) {
 			JsonObject position = new JsonObject();
 			position.addProperty("x", table.getX());

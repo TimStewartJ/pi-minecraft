@@ -192,7 +192,7 @@ export function startServer(dir, logFile, heap = "2G") {
  * the main client's versions, libraries and assets through directory junctions, gets a copy of its mods, and its mod
  * API listens on `port` (same token as the main client). Call after {@link prepareClient}.
  */
-export function prepareExtraClient(name, port) {
+export function prepareExtraClient(name, port, { guardian = true } = {}) {
   const mcRoot = path.join(headless, name);
   const game = path.join(mcRoot, path.basename(gameDir));
   mkdirSync(path.join(game, "mods"), { recursive: true });
@@ -207,7 +207,7 @@ export function prepareExtraClient(name, port) {
   // the same token as the main client when it has one (any 16+ characters work)
   const token = existsSync(agentConfigFile) ? JSON.parse(readFileSync(agentConfigFile, "utf8")).token : randomBytes(32).toString("hex");
   const configFile = path.join(game, "config", "pi-agent.json");
-  writeFileSync(configFile, JSON.stringify({ port, token, autoRespawn: true, autoReconnect: true }, null, 2));
+  writeFileSync(configFile, JSON.stringify({ port, token, autoRespawn: true, autoReconnect: true, guardian }, null, 2));
   if (existsSync(path.join(gameDir, "options.txt"))) copyFileSync(path.join(gameDir, "options.txt"), path.join(game, "options.txt"));
   return { mcRoot, gameDir: game, configFile };
 }

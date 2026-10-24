@@ -17,6 +17,12 @@
 //   npm run bench -- --keep                        leave server and clients running; the next --keep run reuses them
 //   npm run bench -- --stop                        stop a kept stack
 //
+// Field suite (npm run bench:field, or --suite=field): the same harness on a natural world (fixed seed, normal
+// difficulty, day and night, mobs) with scenarios in tools/bench/field: felling real trees, crossing rough terrain,
+// mining, nights in the woods, and day-in-the-life, a long session of everyday requests including a restart of Pi.
+// Slower and more varied: run it now and then (before a playtest, after big changes), not after every change. It uses
+// its own stacks (ports 25640+, clients bench-npc-4+), so it can run next to the flat suite.
+//
 // Output: .headless\bench\<timestamp>\ (summary.md, summary.json, per run: result.json, pi.log, the Pi session) and
 // one line per run in .headless\bench\history.jsonl. Uses real model requests: run it on purpose, not per commit.
 import { spawn } from "node:child_process";
@@ -46,6 +52,8 @@ import {
   writeServerProperties,
 } from "../live/stack.mjs";
 
+const option = (name) => process.argv.find((arg) => arg.startsWith(`--${name}=`))?.slice(name.length + 3);
+const flag = (name) => process.argv.includes(`--${name}`);
 const NPC = process.argv.find((arg) => arg.startsWith("--name="))?.slice(7) || DEFAULT_NPC_NAME;
 const PLAYER = "Steve";
 if (!/^[A-Za-z0-9_]{3,16}$/.test(NPC) || NPC.toLowerCase() === PLAYER.toLowerCase()) throw new Error(`invalid NPC name for the bench: ${NPC}`);
@@ -59,14 +67,22 @@ const GROUND = -60;
 const AREA_SPACING = 3_000;
 const CHECK_INTERVAL_MS = 3_000;
 const DEFAULT_IDLE_FAIL_SEC = 60;
-const SCENARIO_ORDER = ["chat-hello", "come-here", "follow-me", "fetch-logs", "craft-pickaxe", "chest-store", "night-zombie", "zombie-mid-task", "hurt-eats", "remembers-home", "dock",
+const SUITE = option("suite") ?? "flat";
+if (!["flat", "field"].includes(SUITE)) throw new Error(`unknown --suite=${SUITE} (flat or field)`);
+const FIELD = SUITE === "field";
+/** The field suite's world: a fixed seed, so runs are comparable (and every biome the scenarios ask for is nearby). */
+const FIELD_SEED = "7413902651";
+/** Field runs search for their biome this far apart, so each run gets untouched terrain. */
+const FIELD_SPACING = 2_500;
+/** The field suite's stacks are numbered from here: their own ports and client folders. */
+const STACK_BASE = FIELD ? 4 : 0;
+const FIELD_ORDER = ["forest-come-here", "taiga-logs", "stone-pickaxe", "coal-run", "night-forest", "day-in-the-life"];
+const SCENARIO_ORDER = FIELD ? FIELD_ORDER : ["chat-hello", "come-here", "follow-me", "fetch-logs", "craft-pickaxe", "chest-store", "night-zombie", "zombie-mid-task", "hurt-eats", "remembers-home", "dock",
   "interrupt-stop", "interrupt-redirect", "side-question", "ignore-chatter"];
 
 const benchDir = path.join(headless, "bench");
-const stateFile = path.join(benchDir, "state.json");
-const scenarioDir = path.join(path.dirname(fileURLToPath(import.meta.url)), "scenarios");
-const option = (name) => process.argv.find((arg) => arg.startsWith(`--${name}=`))?.slice(name.length + 3);
-const flag = (name) => process.argv.includes(`--${name}`);
+const stateFile = path.join(benchDir, FIELD ? "state-field.json" : "state.json");
+const scenarioDir = path.join(path.dirname(fileURLToPath(import.meta.url)), FIELD ? "field" : "scenarios");
 const log = createLog("bench");
 
 async function loadScenarios() {
@@ -148,7 +164,7 @@ async function startStacks(count, tickRate) {
   if (reused) return reused;
   const previous = readState();
   if (previous) await stopStacks(previous);
-  for (let i = 0; i < count; i++) {
+  for (let i = STACK_BASE; i < STACK_BASE + count; i++) {
     for (const [what, port] of Object.entries(stackPorts(i))) {
       if (await portInUse(port)) throw new Error(`port ${port} (stack ${i} ${what}) is in use; stop whatever uses it first`);
     }
@@ -157,11 +173,12 @@ async function startStacks(count, tickRate) {
   await prepareClient(log);
   const state = { stacks: [] };
   const stacks = [];
-  for (let i = 0; i < count; i++) {
+  for (let i = STACK_BASE; i < STACK_BASE + count; i++) {
     const ports = stackPorts(i);
     const entry = { index: i, rconPassword: randomBytes(12).toString("hex"), nextArea: 0 };
     const npc = prepareExtraClient(`bench-npc-${i}`, ports.npcApi);
-    const player = prepareExtraClient(`bench-player-${i}`, ports.playerApi);
+    // the scripted player has no combat reflex of its own: fights are the NPC's to win
+    const player = prepareExtraClient(`bench-player-${i}`, ports.playerApi, { guardian: false });
     const dir = stackDir(i);
     mkdirSync(dir, { recursive: true });
     const serverDir = installServer(`bench-${i}`, log);
@@ -171,8 +188,9 @@ async function startStacks(count, tickRate) {
       "server-ip": "127.0.0.1",
       "server-port": ports.server,
       gamemode: "survival",
-      difficulty: "easy",
-      "level-type": "minecraft:flat",
+      difficulty: FIELD ? "normal" : "easy",
+      "level-type": FIELD ? "minecraft:normal" : "minecraft:flat",
+      ...(FIELD ? { "level-seed": FIELD_SEED } : {}),
       "generate-structures": false,
       "spawn-protection": 0,
       "white-list": false,
@@ -187,7 +205,7 @@ async function startStacks(count, tickRate) {
       "broadcast-rcon-to-ops": false,
       motd: `pi-minecraft bench ${i}`,
     });
-    log(`stack ${i}: starting its server (fresh superflat world, port ${ports.server})`);
+    log(`stack ${i}: starting its server (fresh ${FIELD ? `natural world, seed ${FIELD_SEED}` : "superflat world"}, port ${ports.server})`);
     entry.serverPid = startServer(serverDir, path.join(dir, "server.log")).pid;
     state.stacks.push(entry);
     stacks.push({ index: i, ports, entry, npc, player, dir });
@@ -201,10 +219,15 @@ async function startStacks(count, tickRate) {
     }, 1_000);
     // a still, quiet world: no day/night or weather changes, no natural mobs, no advancement chat waking Pi, no random
     // ticks (leaves would decay)
-    for (const rule of ["advance_time false", "advance_weather false", "spawn_mobs false", "spawn_patrols false", "spawn_phantoms false",
-      "spawn_wandering_traders false", "show_advancement_messages false", "random_tick_speed 0"]) {
+    // the field world is alive (day and night, mobs, growth); only weather, raids and the like are off
+    const rules = FIELD
+      ? ["advance_weather false", "spawn_patrols false", "spawn_phantoms false", "spawn_wandering_traders false", "show_advancement_messages false"]
+      : ["advance_time false", "advance_weather false", "spawn_mobs false", "spawn_patrols false", "spawn_phantoms false",
+          "spawn_wandering_traders false", "show_advancement_messages false", "random_tick_speed 0"];
+    for (const rule of rules) {
       await stack.rcon.command(`gamerule ${rule}`);
     }
+    await stack.rcon.command("scoreboard objectives add deaths deathCount");
     await stack.rcon.command(`tick rate ${tickRate}`);
   }
 
@@ -324,10 +347,82 @@ async function resetArea(ctx, scenario) {
   await ctx.cmd(`kill @e[type=!minecraft:player,x=${x},y=${y},z=${z},distance=..96]`);
 }
 
+const HOSTILES = ["zombie", "husk", "drowned", "zombie_villager", "skeleton", "stray", "bogged", "creeper", "spider", "cave_spider", "enderman", "witch", "slime", "phantom"];
+
+/**
+ * Field runs: find the scenario's biome near this run's own patch of the world, put the NPC on solid ground there (not
+ * on a trunk or in water) and the player a few blocks away, and make the player sturdy (the scripted player is a test
+ * prop, not part of what is measured). ctx.origin becomes the NPC's spot.
+ */
+async function resetFieldArea(ctx, scenario, area, stackIndex) {
+  const from = { x: FIELD_SPACING * (area + 1), z: FIELD_SPACING * (stackIndex - STACK_BASE) - 2 * FIELD_SPACING };
+  const biome = scenario.biome ?? "minecraft:forest";
+  const located = await ctx.cmd(`execute positioned ${from.x} 64 ${from.z} run locate biome ${biome}`);
+  const match = /\[(-?\d+), [^,]+, (-?\d+)\]/.exec(located);
+  if (!match) throw new Error(`no ${biome} near ${from.x} ${from.z}: ${located}`);
+  const [bx, bz] = [Number(match[1]), Number(match[2])];
+  const [px, , pz] = scenario.playerAt ?? [3, 0, 3];
+  // players can only be put into loaded chunks: load the patch (generating it) until both are there
+  const patch = `${bx - 24} ${bz - 24} ${bx + Math.max(24, px + 24)} ${bz + Math.max(24, pz + 24)}`;
+  await ctx.cmd(`forceload add ${patch}`);
+  await waitFor(`the ${biome} patch to load`, 120_000, async () =>
+    /test passed/i.test(await ctx.cmd(`execute if loaded ${bx} 64 ${bz}`)) && /test passed/i.test(await ctx.cmd(`execute if loaded ${bx + px} 64 ${bz + pz}`)), 1_000);
+  const spot = await solidGround(ctx, bx, bz);
+  const playerSpot = await solidGround(ctx, spot.x + px, spot.z + pz);
+  for (const name of [NPC, PLAYER]) {
+    await ctx.cmd(`clear ${name}`);
+    await ctx.cmd(`effect clear ${name}`);
+    await ctx.cmd(`effect give ${name} minecraft:instant_health 1 10 true`);
+    await ctx.cmd(`effect give ${name} minecraft:saturation 1 20 true`);
+  }
+  for (const effect of ["resistance", "regeneration", "fire_resistance", "saturation"]) {
+    await ctx.cmd(`effect give ${PLAYER} minecraft:${effect} infinite 255 true`);
+  }
+  const tpNpc = await ctx.cmd(`execute positioned ${spot.x}.5 0 ${spot.z}.5 positioned over motion_blocking_no_leaves run tp ${NPC} ~ ~ ~ -90 0`);
+  const tpPlayer = await ctx.cmd(`execute positioned ${playerSpot.x}.5 0 ${playerSpot.z}.5 positioned over motion_blocking_no_leaves run tp ${PLAYER} ~ ~ ~`);
+  ctx.log(`located: ${located.trim()}; tp: ${tpNpc.trim()} / ${tpPlayer.trim()}`);
+  await ctx.cmd(`time set ${scenario.time ?? 1000}`);
+  await ctx.cmd("weather clear");
+  let last;
+  await waitFor("both players at the field spot", 90_000, async () => {
+    const [npc, player] = await Promise.all([ctx.npc.status(), ctx.player.status()]);
+    last = `NPC at ${fmtPos(npc.position)}, player at ${fmtPos(player.position)}; wanted ${spot.x} ${spot.z} and ${playerSpot.x} ${playerSpot.z}`;
+    return Math.hypot(npc.position.x - (spot.x + 0.5), npc.position.z - (spot.z + 0.5)) < 1.5
+      && Math.hypot(player.position.x - (playerSpot.x + 0.5), player.position.z - (playerSpot.z + 0.5)) < 1.5;
+  }, 500).catch((error) => {
+    throw new Error(`${error.message} (${last})`);
+  }).finally(() => ctx.cmd(`forceload remove ${patch}`));
+  await sleep(4_000);
+  const npc = await ctx.npc.status();
+  Object.assign(ctx.origin, { x: spot.x, y: Math.round(npc.position.y), z: spot.z });
+  for (const type of HOSTILES) await ctx.cmd(`kill @e[type=minecraft:${type},x=${spot.x},y=${ctx.origin.y},z=${spot.z},distance=..64]`);
+  ctx.log(`${biome} at ${spot.x} ${ctx.origin.y} ${spot.z}`);
+}
+
+const fmtPos = (p) => (p ? `${p.x.toFixed(1)} ${p.y.toFixed(1)} ${p.z.toFixed(1)}` : "?");
+
+/** The nearest column (spiralling out from x, z) whose top block is solid ground: not a log, leaves or water. */
+async function solidGround(ctx, x, z) {
+  for (let ring = 0; ring <= 6; ring++) {
+    for (let dx = -ring; dx <= ring; dx++) {
+      for (let dz = -ring; dz <= ring; dz++) {
+        if (Math.max(Math.abs(dx), Math.abs(dz)) !== ring) continue;
+        const at = `execute positioned ${x + dx * 2} 0 ${z + dz * 2} positioned over motion_blocking_no_leaves`;
+        // not on a trunk, in water or ice, and not inside a canopy (leaves where the head would be)
+        const tests = ["#minecraft:logs", "minecraft:water", "minecraft:lava", "#minecraft:leaves", "minecraft:ice"].map((block) => `~ ~-1 ~ ${block}`)
+          .concat(["~ ~ ~ #minecraft:leaves", "~ ~1 ~ #minecraft:leaves", "~ ~2 ~ #minecraft:leaves"]);
+        const bad = await Promise.all(tests.map((test) => ctx.cmd(`${at} if block ${test}`)));
+        if (!bad.some((out) => /test passed/i.test(out))) return { x: x + dx * 2, z: z + dz * 2 };
+      }
+    }
+  }
+  throw new Error(`no solid ground near ${x} ${z}`);
+}
+
 async function runOnce(scenario, run, area, sessionDir, stack, model, prefix) {
   const runDir = path.join(sessionDir, `${scenario.name}-${run}`);
   mkdirSync(runDir, { recursive: true });
-  const origin = { x: AREA_SPACING * (area + 1), y: GROUND, z: 0 };
+  const origin = FIELD ? { x: 0, y: 0, z: 0 } : { x: AREA_SPACING * (area + 1), y: GROUND, z: 0 };
   const status = async (configFile) => {
     const status = await agentStatus(configFile);
     if (!status) throw new Error("the mod API did not answer");
@@ -353,14 +448,50 @@ async function runOnce(scenario, run, area, sessionDir, stack, model, prefix) {
     piEvents: () => piRef?.events ?? [],
     /** The NPC's notebook for this run (write it in setup to give the NPC memories from an earlier session). */
     memoryFile: path.join(runDir, "memory.json"),
+    /** How many times a player has died on this server (the deaths scoreboard). */
+    deaths: async (name = NPC) => Number(/has (\d+)/.exec(await stack.rcon.command(`scoreboard players get ${name} deaths`))?.[1] ?? 0),
+    /** Whether Pi is working on something, and for how long it has been quiet. */
+    piState: () => ({ busy: piRef?.busy ?? false, idleSec: piRef ? (Date.now() - piRef.lastActivity) / 1000 : 0 }),
+    /** Teleports a player onto solid ground near x, z (field suite). */
+    placeOnGround: async (name, x, z) => {
+      const spot = await solidGround(ctx, Math.round(x), Math.round(z));
+      await stack.rcon.command(`execute positioned ${spot.x}.5 0 ${spot.z}.5 positioned over motion_blocking_no_leaves run tp ${name} ~ ~ ~`);
+      return spot;
+    },
+    /** Stops Pi and starts a fresh session, as a restart of the runner would (the notebook stays). */
+    restartPi: async () => {
+      ctx.log("restarting Pi (a new session; only the notebook carries over)");
+      const old = pi;
+      killTree(old.runner.pid);
+      await waitFor("the old Pi to exit", 30_000, () => old.exited, 250).catch(() => {});
+      finished.push(old);
+      pi = startPi(runDir, model, stack);
+      piRef = pi;
+      await waitFor("Pi to restart", 90_000, () => {
+        if (pi.exited) throw new Error(`Pi exited while restarting; see ${path.join(runDir, "pi.log")}`);
+        return pi.ready;
+      }, 250);
+      pi.lastActivity = Date.now();
+    },
   };
   let piRef;
+  let pi;
+  /** Pi sessions a restart ended; their activity and usage count towards the run. */
+  const finished = [];
 
   log(`${prefix}${scenario.name} #${run}: area at x=${origin.x}`);
-  await resetArea(ctx, scenario);
-  await scenario.setup?.(ctx);
+  try {
+    if (FIELD) await resetFieldArea(ctx, scenario, area, stack.index);
+    else await resetArea(ctx, scenario);
+    await scenario.setup?.(ctx);
+  } catch (error) {
+    const failed = { scenario: scenario.name, run, pass: false, reason: `setup failed: ${error.message}`, detail: "", seconds: 0, origin, stack: stack.index };
+    writeFileSync(path.join(runDir, "result.json"), JSON.stringify(failed, null, 2));
+    log(`${prefix}${scenario.name} #${run}: FAIL (${failed.reason})`);
+    return failed;
+  }
   await sleep(1_000);
-  const pi = startPi(runDir, model, stack);
+  pi = startPi(runDir, model, stack);
   piRef = pi;
   const result = { scenario: scenario.name, run, pass: false, reason: "", detail: "", seconds: 0, origin, stack: stack.index };
   try {
@@ -415,7 +546,7 @@ async function runOnce(scenario, run, area, sessionDir, stack, model, prefix) {
       // let Pi finish its turn (it usually reports in chat), so the run's token and cost totals are complete
       await waitFor("Pi to finish its turn", 30_000, () => !pi.busy || pi.exited, 250).catch(() => {});
     }
-    Object.assign(result, metrics(pi, started, started + result.seconds * 1000), { npcChat: ctx.npcChat() });
+    Object.assign(result, metrics([...finished, pi], started, started + result.seconds * 1000), { npcChat: ctx.npcChat() });
   } catch (error) {
     result.reason = `error: ${error.message}`;
   } finally {
@@ -430,8 +561,8 @@ async function runOnce(scenario, run, area, sessionDir, stack, model, prefix) {
 }
 
 /** Tool use, timing gaps and model usage from the runner's log, between the request and the end of the run. */
-function metrics(pi, from, to) {
-  const events = pi.events.filter((event) => event.at >= from && event.at <= to + 1_000);
+function metrics(pis, from, to) {
+  const events = pis.flatMap((pi) => pi.events).filter((event) => event.at >= from && event.at <= to + 1_000);
   const tools = {};
   let toolCalls = 0;
   let failedToolCalls = 0;
@@ -463,7 +594,8 @@ function metrics(pi, from, to) {
   const survival = events.filter((event) => event.event === "guardian_started").length;
   const triage = events.filter((event) => event.event === "chat_triage").map((event) => `${event.details?.decision}:${event.details?.ms}ms`);
   const interrupts = events.filter((event) => event.event === "chat_interrupt" || event.event === "chat_stop_command").length;
-  const stats = pi.stats ?? {};
+  const tokens = pis.reduce((sum, pi) => sum + (pi.stats?.tokens?.total ?? 0), 0);
+  const cost = pis.reduce((sum, pi) => sum + (pi.stats?.cost ?? 0), 0);
   return {
     toolCalls,
     failedToolCalls,
@@ -474,8 +606,8 @@ function metrics(pi, from, to) {
     survivalInterventions: survival,
     chatTriage: triage,
     interrupts,
-    tokens: stats.tokens?.total ?? null,
-    cost: stats.cost ?? null,
+    tokens: tokens || null,
+    cost: cost || null,
   };
 }
 

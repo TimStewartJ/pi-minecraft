@@ -71,15 +71,19 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 			new Scenario("chat-out", Scenarios::chatOut),
 			new Scenario("chat-mid-action", Gathering::chatMidAction),
 			new Scenario("path-around-wall", Scenarios::pathAroundWall),
+			new Scenario("walk-out-of-leaves", Gathering::walkOutOfLeaves),
+			new Scenario("dig-out-only-through-terrain", Gathering::digOutOnlyThroughTerrain),
 			new Scenario("dig-behind-wall", Scenarios::digBehindWall),
 			new Scenario("dig-picks-up", Gathering::digPicksUp),
 			new Scenario("collect-logs", Scenarios::collectLogs),
+			new Scenario("collect-ore", Gathering::collectOre),
 			new Scenario("fell-oak", Gathering::fellOak),
 			new Scenario("fell-tall-birch", Gathering::fellTallBirch),
 			new Scenario("go-to-and-follow-player", Scenarios::goToAndFollowPlayer),
 			new Scenario("go-to-last-seen", Gathering::goToLastSeen),
 			new Scenario("equip-and-place", Scenarios::equipAndPlace),
 			new Scenario("craft", Scenarios::craft),
+			new Scenario("craft-by-hand", Gathering::craftByHand),
 			new Scenario("chest", Scenarios::chest),
 			new Scenario("drop-and-look", Scenarios::dropAndLook),
 			new Scenario("eat", Scenarios::eat),
@@ -459,7 +463,8 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 			Api.Response missing = s.api.act("{\"type\":\"craft_item\",\"item\":\"wooden_pickaxe\"}");
 			Check.that(!missing.ok() && missing.message().contains("missing ingredients"), "craft without ingredients: %s", missing.json());
 			Api.Response locked = s.api.act("{\"type\":\"craft_item\",\"item\":\"diamond_pickaxe\"}");
-			Check.that(!locked.ok() && locked.message().contains("no unlocked crafting recipe"), "craft a locked recipe: %s", locked.json());
+			// a locked recipe is crafted by hand; without diamonds it says what it needs
+			Check.that(!locked.ok() && locked.message().contains("missing ingredients") && locked.message().contains("diamond"), "craft a locked recipe: %s", locked.json());
 		}
 
 		static void chest(Scenarios s) {

@@ -273,7 +273,7 @@ export function createMinecraftTools(backend: MinecraftBackend, options: Minecra
     defineTool({
       name: "minecraft_dig_block",
       label: "Minecraft Dig Block",
-      description: "Dig a loaded block at the given coordinates, moving nearby first if needed, then pick up what it dropped.",
+      description: "Dig a loaded block at the given coordinates, walking into reach first if needed, then pick up what it dropped. Walking does not dig, so a block buried in the ground (ore in rock) needs minecraft_collect_block instead.",
       parameters: Type.Object({
         x: Type.Number(),
         y: Type.Number(),
@@ -293,7 +293,7 @@ export function createMinecraftTools(backend: MinecraftBackend, options: Minecra
     defineTool({
       name: "minecraft_collect_block",
       label: "Minecraft Collect Block",
-      description: "Find and dig nearby blocks by registry name, picking up the drops. Logs are taken a whole tree at a time (climbing tall ones with dirt or cobblestone carried, and replanting a sapling), so the result can be more than count.",
+      description: "Find and dig nearby blocks by registry name, picking up the drops; it digs its way to blocks inside the ground, so it is the way to mine ore. Logs are taken a whole tree at a time (climbing tall ones with dirt or cobblestone carried, and replanting a sapling), so the result can be more than count.",
       parameters: Type.Object({
         block: Type.String({ description: "Minecraft block registry name, for example oak_log." }),
         count: Type.Optional(Type.Number({ description: "Number of blocks to dig. Default 1." })),

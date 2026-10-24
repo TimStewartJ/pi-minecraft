@@ -31,7 +31,8 @@
     "test:live": "npm run build && node tools/live/live-test.mjs",
     "test:all": "npm run test:fast && npm run test:game && npm run test:live",
     "bench": "npm run build && node tools/bench/bench.mjs",
-    "hooks:install": "git config core.hooksPath .githooks"
+    "hooks:install": "git config core.hooksPath .githooks",
+    "bench:field": "npm run build && node tools/bench/bench.mjs --suite=field"
   },
   "keywords": [
     "minecraft",
