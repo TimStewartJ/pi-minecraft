@@ -9,6 +9,7 @@
 //   npm run bench                                  every scenario once
 //   npm run bench -- --scenario=dock --runs=5      the acceptance smoke test, 5 times
 //   npm run bench -- --model=claude-sonnet-5       another model from the Pi profile (provider/model also works)
+//   npm run bench -- --personality=house-elf       the NPC's personality (default companion)
 //   npm run bench -- --name=Alex                   the NPC's offline name (default Alex, or PI_NPC_NAME)
 //   npm run bench -- --runs=3 --parallel=3         3 stacks (server + NPC + player each) running at once, ~3x faster
 //   npm run bench -- --tick-rate=40                a faster world (default 20: the model's thinking does not speed up)
@@ -58,7 +59,7 @@ const GROUND = -60;
 const AREA_SPACING = 3_000;
 const CHECK_INTERVAL_MS = 3_000;
 const DEFAULT_IDLE_FAIL_SEC = 60;
-const SCENARIO_ORDER = ["chat-hello", "come-here", "follow-me", "fetch-logs", "craft-pickaxe", "chest-store", "night-zombie", "zombie-mid-task", "hurt-eats", "dock",
+const SCENARIO_ORDER = ["chat-hello", "come-here", "follow-me", "fetch-logs", "craft-pickaxe", "chest-store", "night-zombie", "zombie-mid-task", "hurt-eats", "remembers-home", "dock",
   "interrupt-stop", "interrupt-redirect", "side-question", "ignore-chatter"];
 
 const benchDir = path.join(headless, "bench");
@@ -240,6 +241,9 @@ function startPi(runDir, model, stack) {
       PI_AGENT_CONFIG: stack.npc.configFile,
       PI_AGENT_CONNECT_TIMEOUT_MS: "60000",
       PI_MINECRAFT_SESSION_DIR: path.join(runDir, "session"),
+      // a fresh notebook per run (a scenario may write one first: ctx.memoryFile)
+      PI_MINECRAFT_MEMORY_FILE: path.join(runDir, "memory.json"),
+      ...(option("personality") ? { PI_MINECRAFT_PERSONALITY: option("personality") } : {}),
       PI_MINECRAFT_CONTROL_PORT: String(stack.ports.control),
       ...(model ? { PI_MINECRAFT_MODEL: model } : {}),
     },
@@ -347,6 +351,8 @@ async function runOnce(scenario, run, area, sessionDir, stack, model, prefix) {
     /** Chat lines the NPC said at or after a time (Date.now() value). */
     npcChatSince: (ms) => npcChatLinesSince(stack, chatOffset).filter((line) => line.at >= ms - 1_000).map((line) => line.text),
     piEvents: () => piRef?.events ?? [],
+    /** The NPC's notebook for this run (write it in setup to give the NPC memories from an earlier session). */
+    memoryFile: path.join(runDir, "memory.json"),
   };
   let piRef;
 

@@ -26,6 +26,7 @@ public final class PiAgentClient implements ClientModInitializer {
 			if (guardian != null) {
 				guardian.tick(mc);
 			}
+			Sightings.tick(mc);
 			RUNNER.tick(mc);
 			GAME_EVENTS.tick(mc);
 			if (keeper != null) {

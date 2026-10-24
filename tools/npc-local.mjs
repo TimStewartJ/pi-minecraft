@@ -4,7 +4,8 @@
 // Pi that exits is restarted; Ctrl+C stops all three cleanly (the world is saved).
 //
 //   npm run npc:local                          start (or continue) the world "npc-local" on localhost:25565
-//   npm run npc:local -- --fresh               throw the old world away first
+//   npm run npc:local -- --fresh               throw the old world (and the NPC's notebook) away first
+//   npm run npc:local -- --personality=house-elf  companion (default), house-elf, dwarf, butler, explorer, or free text
 //   npm run npc:local -- --flat --seed=123     world options (only used when a world is created)
 //   npm run npc:local -- --op=YourName         make your player an operator (creative, commands)
 //   npm run npc:local -- --difficulty=normal --port=25570 --name=Helper
@@ -14,6 +15,7 @@
 // In this console: a line starting with / is a server command (/time set day, /give ...); any other line is a
 // prompt to Pi (as the control API's /prompt). The server listens on 127.0.0.1 only and runs in offline mode, so
 // only this PC can join and any name works. Logs: .headless\npc-local\ (server.log, client.log); Pi's in .pi\agent\logs.
+// The NPC's notebook (minecraft_remember, kept across restarts) belongs to the world: .headless\npc-local\memory\<name>.json.
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -53,6 +55,8 @@ const port = Number(option("port", "25565"));
 const rconPort = port + 1;
 const npcName = option("name", DEFAULT_NPC_NAME);
 const difficulty = option("difficulty", "easy");
+const personality = option("personality", process.env.PI_MINECRAFT_PERSONALITY ?? "");
+const memoryFile = path.join(work, "memory", `${npcName}.json`);
 const controlPort = Number(process.env.PI_MINECRAFT_CONTROL_PORT ?? 3334);
 const log = createLog("npc");
 
@@ -141,6 +145,7 @@ async function startWorld() {
   if (flag("fresh")) {
     log("removing the old world (--fresh)");
     rmSync(path.join(dir, "world"), { recursive: true, force: true });
+    rmSync(memoryFile, { force: true });
   }
   const isNew = !existsSync(path.join(dir, "world", "level.dat"));
   state.rconPassword = randomBytes(12).toString("hex");
@@ -192,13 +197,15 @@ async function launchClient() {
 }
 
 function launchRunner() {
-  log("starting Pi");
+  log(`starting Pi${personality ? ` (personality: ${personality})` : ""}`);
   runner = spawn(process.execPath, [path.join(root, "dist", "pi", "npc-runner.js")], {
     cwd: root,
     env: {
       ...process.env,
       PI_AGENT_CONFIG: agentConfigFile,
       PI_AGENT_CONNECT_TIMEOUT_MS: "300000",
+      PI_MINECRAFT_MEMORY_FILE: memoryFile,
+      ...(personality ? { PI_MINECRAFT_PERSONALITY: personality } : {}),
     },
     stdio: ["ignore", "pipe", "pipe"],
     detached: true,

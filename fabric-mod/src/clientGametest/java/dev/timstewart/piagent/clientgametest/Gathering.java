@@ -30,6 +30,25 @@ final class Gathering {
 		Check.that(walked.ok(), "the walk did not carry on: %s", walked.json());
 	}
 
+	/** go_to_player for a player out of sight: walks to where they were last seen and says so. */
+	static void goToLastSeen(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		double bx = s.area.getX() + 12.5;
+		double bz = s.area.getZ() + 0.5;
+		s.server.runOnServer(srv -> FakePlayers.spawn(srv, "Buddy", bx, GROUND, bz));
+		s.ctx.waitFor(mc -> mc.level.players().stream().anyMatch(p -> p.getGameProfile().name().equals("Buddy")), 200);
+		s.ctx.waitTicks(5);
+		// far beyond what the client loads
+		s.server.runOnServer(srv -> srv.getPlayerList().getPlayerByName("Buddy").teleportTo(srv.overworld(), bx + 400, GROUND, bz, java.util.Set.of(), 0, 0, true));
+		s.ctx.waitFor(mc -> mc.level.players().stream().noneMatch(p -> p.getGameProfile().name().equals("Buddy")), 200);
+		Api.Response went = s.api.act("{\"type\":\"go_to_player\",\"username\":\"Buddy\",\"timeoutMs\":30000}");
+		Check.that(!went.ok() && went.message().contains("went to where they were last seen"), "go to a player out of sight: %s", went.json());
+		double distance = s.ctx.computeOnClient(mc -> Math.hypot(mc.player.getX() - bx, mc.player.getZ() - bz));
+		Check.that(distance <= 3.5, "ended %.1f blocks from where Buddy was last seen", distance);
+		Api.Response nobody = s.api.act("{\"type\":\"go_to_player\",\"username\":\"Nobody\"}");
+		Check.that(!nobody.ok() && nobody.message().contains("has not been seen"), "go to a player never seen: %s", nobody.json());
+	}
+
 	/** dig_block picks up what the block dropped (unless told not to). */
 	static void digPicksUp(PiAgentClientGameTests.Scenarios s) {
 		s.goToArea();

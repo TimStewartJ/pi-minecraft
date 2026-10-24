@@ -49,7 +49,7 @@ the last 500 events with increasing `seq` numbers and sets `dropped` when a call
 
 | Action | How it is done |
 | --- | --- |
-| `move_to`, `go_to_player`, `follow_player` | Baritone paths (walking only) |
+| `move_to`, `go_to_player`, `follow_player` | Baritone paths (walking only). `go_to_player` for a player out of sight (further than the client loads) heads for where the client last saw them (`Sightings`, up to 15 min old) and says so |
 | `dig_block` | walk into reach, pick the best carried tool, break it like holding the attack key, then walk over and pick up the drop (`pickup: false` leaves it) |
 | `collect_block` | Baritone's mine process, then picks up drops left nearby and mines again while blocks remain. Logs go a whole natural tree at a time (`TreeTask`): every connected log, so no top is left floating; lowest first, then from the trunk's spot; logs still out of reach by pillaring up that spot with dirt or cobblestone carried and taking the pillar down again; then the drops are picked up and a carried sapling is planted where the tree stood. It finishes every tree it starts, so it may bring more than `count`. Logs with no natural leaves around them (a log house) are never treated as a tree. |
 | `place_block` | hold the block, walk into reach, sneak and right-click a solid neighbour; done once the block stays |

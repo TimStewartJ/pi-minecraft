@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-import { createAgentSession, SessionManager } from "@earendil-works/pi-coding-agent";
+import path from "node:path";
+import { createAgentSession, DefaultResourceLoader, SessionManager } from "@earendil-works/pi-coding-agent";
 import { createBackendFromEnv } from "../backend/create.js";
 import type { JsonValue, MinecraftEvent } from "../protocol/types.js";
 import { ChatRouter, type Triage } from "./chat-router.js";
@@ -7,6 +8,9 @@ import { buildTriagePrompt, parseTriageDecision, TRIAGE_SYSTEM_PROMPT } from "./
 import { loadControlServerOptionsFromEnv, loadPiRuntimeOptionsFromEnv } from "./config.js";
 import { createControlServer } from "./control-server.js";
 import { createNpcLogger, type NpcLogger } from "./logger.js";
+import { NpcMemory } from "./memory.js";
+import { buildNpcSystemPrompt } from "./npc-prompt.js";
+import { personalityVoice, resolvePersonality } from "./personalities.js";
 import { SurvivalWatchdog } from "./survival-watchdog.js";
 import { createMinecraftTools } from "./tools.js";
 
@@ -108,13 +112,14 @@ async function findModel(session: PiSession, wanted: string, variable: string): 
  * Background triage of chat that arrives while the agent is busy: one short model call with no tools
  * (`PI_MINECRAFT_TRIAGE_MODEL`, default the agent's own model, minimal reasoning).
  */
-function createTriage(session: PiSession, triageModel: PiModel | undefined): Triage {
+function createTriage(session: PiSession, triageModel: PiModel | undefined, voice: string): Triage {
+  const systemPrompt = `${TRIAGE_SYSTEM_PROMPT}\n\nThe NPC's voice for replies: ${voice}.`;
   return async (context, event) => {
     const model = triageModel ?? session.model;
     if (!model) throw new Error("no model selected");
     const answer = await session.modelRuntime.completeSimple(
       model,
-      { systemPrompt: TRIAGE_SYSTEM_PROMPT, messages: [{ role: "user", content: buildTriagePrompt(context, event), timestamp: Date.now() }] },
+      { systemPrompt, messages: [{ role: "user", content: buildTriagePrompt(context, event), timestamp: Date.now() }] },
       { reasoning: "minimal" },
     );
     if (answer.stopReason === "error" || answer.stopReason === "aborted") throw new Error(answer.errorMessage ?? answer.stopReason);
@@ -134,10 +139,33 @@ async function main(): Promise<void> {
   const piRuntime = loadPiRuntimeOptionsFromEnv();
   const logger = createNpcLogger(piRuntime.agentDir);
   const backend = createBackendFromEnv(process.env);
+  // connect first: the system prompt names the NPC
+  logger.info("minecraft_connecting");
+  await backend.connect();
+  const name = backend.status().username ?? "npc";
+  logger.info("minecraft_connected", { username: name });
+
+  const personality = resolvePersonality(process.env.PI_MINECRAFT_PERSONALITY);
+  const memoryOff = ["off", "none", "0", "false"].includes(process.env.PI_MINECRAFT_MEMORY_FILE?.trim().toLowerCase() ?? "");
+  const memory = memoryOff
+    ? undefined
+    : new NpcMemory(process.env.PI_MINECRAFT_MEMORY_FILE?.trim() || path.join(piRuntime.agentDir, "memory", `${name}.json`));
+  logger.info("npc_identity", { name, personality: personality.id, memoryFile: memory?.file ?? null, notes: memory?.list().length ?? 0 });
+  // the NPC's own standing instructions, not a coding agent's, and none of the repository's developer files
+  const resourceLoader = new DefaultResourceLoader({
+    cwd: process.cwd(),
+    agentDir: piRuntime.agentDir,
+    systemPrompt: buildNpcSystemPrompt({ name, personality, memory }),
+    noContextFiles: true,
+    noSkills: true,
+    noPromptTemplates: true,
+  });
+  await resourceLoader.reload();
   const { session } = await createAgentSession({
     agentDir: piRuntime.agentDir,
     noTools: "builtin",
-    customTools: createMinecraftTools(backend),
+    customTools: createMinecraftTools(backend, { memory }),
+    resourceLoader,
     sessionManager: SessionManager.create(process.cwd(), piRuntime.sessionDir),
   });
 
@@ -186,17 +214,13 @@ async function main(): Promise<void> {
   });
 
   logger.info("runner_start", { agentDir: piRuntime.agentDir, sessionDir: piRuntime.sessionDir });
-  logger.info("minecraft_connecting");
-  await backend.connect();
-  logger.info("minecraft_connected", { username: backend.status().username ?? "npc" });
-
   const queue = new ChatPromptQueue(session, logger, (prompt) => router?.promptStarted(prompt));
   router = new ChatRouter({
     backend,
     session,
     queue,
     logger,
-    triage: createTriage(session, triageModel),
+    triage: createTriage(session, triageModel, personalityVoice(personality, name)),
     npcName: () => backend.status().username ?? "npc",
   });
   const chat = router;

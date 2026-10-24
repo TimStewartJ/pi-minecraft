@@ -1,0 +1,78 @@
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import { MAX_NOTES, NpcMemory } from "./memory.js";
+import { buildNpcSystemPrompt } from "./npc-prompt.js";
+import { PERSONALITIES, resolvePersonality } from "./personalities.js";
+import { createMinecraftTools } from "./tools.js";
+import type { MinecraftBackend } from "../backend/types.js";
+
+const fixedNow = () => new Date("2026-10-24T05:00:00Z");
+const tempFile = () => path.join(mkdtempSync(path.join(tmpdir(), "npc-memory-")), "nested", "Alex.json");
+
+describe("NpcMemory", () => {
+  it("keeps notes across instances (restarts), replaces by key and deletes with an empty note", () => {
+    const file = tempFile();
+    const memory = new NpcMemory(file, fixedNow);
+    expect(memory.render()).toBe("(no notes yet)");
+    expect(memory.set("Home", "house at -42 70 81, bed inside")).toBe("saved");
+    expect(memory.set("chest kitchen", "18 cobblestone, 14 planks")).toBe("saved");
+    expect(memory.set("home", "house at -42 70 81, bed inside")).toBe("unchanged");
+
+    const reloaded = new NpcMemory(file, fixedNow);
+    expect(reloaded.list().map((note) => note.key)).toEqual(["chest_kitchen", "home"]);
+    expect(reloaded.render()).toBe(
+      "- chest_kitchen (2026-10-24 05:00): 18 cobblestone, 14 planks\n- home (2026-10-24 05:00): house at -42 70 81, bed inside",
+    );
+    expect(reloaded.set("chest_kitchen", "  ")).toBe("deleted");
+    expect(new NpcMemory(file).list().map((note) => note.key)).toEqual(["home"]);
+  });
+
+  it("refuses bad keys, long notes and a full notebook with a reason", () => {
+    const memory = new NpcMemory(tempFile(), fixedNow);
+    expect(() => memory.set("!!", "x")).toThrow(/key/);
+    expect(() => memory.set("job", "x".repeat(501))).toThrow(/at most 500/);
+    for (let i = 0; i < MAX_NOTES; i++) memory.set(`n${i}`, "fact");
+    expect(() => memory.set("one_more", "fact")).toThrow(/full/);
+    expect(memory.set("n0", "changed")).toBe("saved");
+  });
+
+  it("starts afresh from an unreadable file", () => {
+    const file = tempFile();
+    new NpcMemory(file).set("a", "b");
+    writeFileSync(file, "not json");
+    expect(new NpcMemory(file).list()).toEqual([]);
+  });
+});
+
+describe("personalities and the system prompt", () => {
+  it("resolves presets, falls back to the default, and takes free text", () => {
+    expect(resolvePersonality(undefined).id).toBe("companion");
+    expect(resolvePersonality("House Elf").id).toBe("house-elf");
+    expect(resolvePersonality("a pirate who says arr").prompt).toBe("a pirate who says arr");
+    for (const personality of Object.values(PERSONALITIES)) expect(personality.prompt).toContain("{name}");
+  });
+
+  it("names the NPC, carries the personality and the notes, and says personality does not change caution", () => {
+    const memory = new NpcMemory(tempFile(), fixedNow);
+    memory.set("home", "house at -42 70 81");
+    const prompt = buildNpcSystemPrompt({ name: "Alex", personality: resolvePersonality("house-elf"), memory });
+    expect(prompt).toContain("You are Alex");
+    expect(prompt).toContain("Alex will fetch the logs at once!");
+    expect(prompt).not.toContain("{name}");
+    expect(prompt).toContain("- home (2026-10-24 05:00): house at -42 70 81");
+    expect(prompt).toContain("does not change what you agree to do");
+    expect(buildNpcSystemPrompt({ name: "Alex", personality: resolvePersonality(undefined) })).not.toContain("<notes>");
+  });
+
+  it("offers minecraft_remember only with a notebook, and it writes the file", async () => {
+    const backend = {} as MinecraftBackend;
+    expect(createMinecraftTools(backend).some((tool) => tool.name === "minecraft_remember")).toBe(false);
+    const file = tempFile();
+    const remember = createMinecraftTools(backend, { memory: new NpcMemory(file, fixedNow) }).find((tool) => tool.name === "minecraft_remember");
+    const result = await remember?.execute("call", { key: "home", note: "bed at 1 64 2" }, undefined, undefined, undefined as never);
+    expect(result?.content[0]).toMatchObject({ type: "text", text: "Note home saved. Notebook:\n- home (2026-10-24 05:00): bed at 1 64 2" });
+    expect(JSON.parse(readFileSync(file, "utf8")).notes.home.text).toBe("bed at 1 64 2");
+  });
+});

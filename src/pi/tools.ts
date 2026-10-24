@@ -3,6 +3,7 @@ import { defineTool } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import type { MinecraftActionType, MinecraftBackend } from "../backend/types.js";
 import type { ActionResult, MinecraftAction } from "../protocol/types.js";
+import type { NpcMemory } from "./memory.js";
 
 function textResult(text: string, details: unknown = {}) {
   return {
@@ -22,15 +23,20 @@ function actionResult(result: ActionResult, fallback: string) {
   return textResult(text.join("\n"), result);
 }
 
-/** The action a tool performs, or null for the read-only status and observe tools. */
+/** The action a tool performs, or null for tools that do not act in the game (status, observe, remember). */
 export function toolActionType(toolName: string): MinecraftActionType | null {
   const name = toolName.replace(/^minecraft_/, "");
-  if (name === "status" || name === "observe") return null;
+  if (name === "status" || name === "observe" || name === "remember") return null;
   if (name === "say") return "chat";
   return name as MinecraftActionType;
 }
 
-export function createMinecraftTools(backend: MinecraftBackend): ToolDefinition[] {
+export interface MinecraftToolOptions {
+  /** The NPC's notebook; adds minecraft_remember. */
+  memory?: NpcMemory | undefined;
+}
+
+export function createMinecraftTools(backend: MinecraftBackend, options: MinecraftToolOptions = {}): ToolDefinition[] {
   const tools: ToolDefinition[] = [
     defineTool({
       name: "minecraft_status",
@@ -530,5 +536,25 @@ export function createMinecraftTools(backend: MinecraftBackend): ToolDefinition[
       },
     }),
   ];
+  const memory = options.memory;
+  if (memory) {
+    tools.push(
+      defineTool({
+        name: "minecraft_remember",
+        label: "Minecraft Remember",
+        description:
+          "Write a note in your notebook, which survives restarts (you see it at the start of every session): home and bed coordinates, what each chest holds, jobs in progress or promised, players' wishes, landmarks. Same key replaces the note; an empty note deletes it. Returns the whole notebook.",
+        promptSnippet: "minecraft_remember: keep a short note (home, chests, jobs, promises) that survives restarts.",
+        parameters: Type.Object({
+          key: Type.String({ description: "Short name, for example home, chest_kitchen, job_wall, steve_likes." }),
+          note: Type.String({ description: "The fact to keep, with coordinates where useful. Empty to delete the note." }),
+        }),
+        async execute(_toolCallId, params) {
+          const outcome = memory.set(params.key, params.note);
+          return textResult(`Note ${params.key} ${outcome}. Notebook:\n${memory.render()}`, { outcome, notes: memory.list() });
+        },
+      }),
+    );
+  }
   return tools;
 }

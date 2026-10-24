@@ -55,6 +55,7 @@ docs/           # durable design docs
 ```powershell
 npm run npc:local                      # server + NPC + Pi; Ctrl+C stops all three (the world is saved)
 npm run npc:local -- --op=YourName     # also make your own player an operator
+npm run npc:local -- --personality=house-elf   # companion (default), house-elf, dwarf, butler, explorer, or your own text
 ```
 
 This starts a vanilla 26.3 server on `localhost:25565` with a persistent world (`npc-local`; `--fresh` starts a new
@@ -67,6 +68,21 @@ restarted; Alex respawns after dying and rejoins after a kick. `npm run npc:loca
 console (or cleans up after a crash); `--no-pi` runs only the server and NPC. First start takes about 35 s (world
 generation), later starts about 25 s. Logs: `.headless\npc-local\server.log` and `client.log`, Pi's in `.pi\agent\logs`.
 
+### Personality and memory
+
+Alex runs with its own system prompt (`src/pi/npc-prompt.ts`): who it is, a **personality**, and its **notebook**.
+
+- **Personalities** (`src/pi/personalities.ts`; `--personality=` or `PI_MINECRAFT_PERSONALITY`): `companion` (a
+  friendly teammate, default), `house-elf` (a devoted little house-elf: speaks of itself in the third person, calls you
+  master, proud of tidy chests), `dwarf` (gruff, loves stone, grumbles but delivers), `butler` (formal, dry wit),
+  `explorer` (curious naturalist, good with directions). Anything else is used as a description of its own (or a path
+  to a `.md`/`.txt` file with one). A personality changes how Alex talks, also in quick triage replies, not what it
+  agrees to do or how careful it is.
+- **Notebook** (`src/pi/memory.ts`): Alex keeps short notes with `minecraft_remember` (home, which chest holds what,
+  jobs in progress, what players asked for) and sees them at the start of every session, so a restart does not wipe
+  what it knows. `npc:local` keeps it with the world (`.headless\npc-local\memory\Alex.json`; `--fresh` starts a new
+  one); elsewhere `PI_MINECRAFT_MEMORY_FILE` (`off` for none), default `.pi\agent\memory\<name>.json`. It is plain
+  JSON you can read or edit while Alex is stopped.
 ## Local runner
 
 `npm run npc:local` above is the easy way. To run the pieces yourself, start the NPC client first (headless: see
@@ -208,6 +224,7 @@ npm run bench -- --keep                        # leave the stacks up; the next r
 | `chest-store` | "Put your cobblestone in the chest, keep the dirt" | chest 20 cobblestone, NPC 0 cobblestone and 5 dirt |
 | `night-zombie` | none: a zombie at night (the mod's combat reflex) | the zombie is dead and the NPC alive |
 | `zombie-mid-task` | 8 logs; a zombie turns up at night while the NPC works | the zombie is dead and Steve has 8 logs (Pi carried on after the fight) |
+| `remembers-home` | "go home and bring 3 bread from our chest", the house 160 blocks away (out of sight), only last session's notebook says where | Steve has 3 bread |
 | `hurt-eats` | "are you ready to go?" while hurt (8/20), food under 18, carrying bread | it eats (health only regenerates at food 18+) |
 | `dock` | "Build a small wooden dock into the pond" (empty inventory) | 4 planks over the water, connected to the shore |
 

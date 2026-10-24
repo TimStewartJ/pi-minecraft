@@ -77,6 +77,7 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 			new Scenario("fell-oak", Gathering::fellOak),
 			new Scenario("fell-tall-birch", Gathering::fellTallBirch),
 			new Scenario("go-to-and-follow-player", Scenarios::goToAndFollowPlayer),
+			new Scenario("go-to-last-seen", Gathering::goToLastSeen),
 			new Scenario("equip-and-place", Scenarios::equipAndPlace),
 			new Scenario("craft", Scenarios::craft),
 			new Scenario("chest", Scenarios::chest),

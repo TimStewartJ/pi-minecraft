@@ -66,6 +66,8 @@ public final class ActionRunner {
 		int sweepTicks;
 		int restarts;
 		BlockPos goalTarget;
+		/** Where go_to_player is heading while the player is out of sight. */
+		BlockPos lastSeenGoal;
 		/** Item entities already lying near the dug block when digging started (not its drops). */
 		java.util.Set<Integer> knownDrops;
 		/** Set once the block is broken and its drops are being picked up. */
@@ -426,8 +428,38 @@ public final class ActionRunner {
 	private void tickGoToPlayer(Minecraft mc, LocalPlayer player, Running run, AgentAction.GoToPlayer go) {
 		AbstractClientPlayer target = Observer.findPlayer(mc.level, go.username());
 		if (target == null) {
-			end(mc, ActionResult.fail(go.type(), go.username() + " is not visible"));
+			// out of sight (further than the client loads): head for where they were last seen, then look again
+			Sightings.Sighting seen = Sightings.last(mc, go.username());
+			if (seen == null) {
+				end(mc, ActionResult.fail(go.type(), go.username() + " is not visible and has not been seen recently"));
+				return;
+			}
+			BlockPos spot = BlockPos.containing(seen.position());
+			Navigator nav = navigator();
+			if (run.lastSeenGoal == null || !run.lastSeenGoal.equals(spot)) {
+				run.lastSeenGoal = spot;
+				run.navStarted = false;
+				if (nav != null) {
+					nav.goTo(spot, 2);
+					run.navStarted = true;
+				}
+			}
+			boolean there = player.position().distanceTo(seen.position()) <= 3;
+			if (nav == null) {
+				there |= walkToward(mc, player, seen.position(), 2);
+			} else if (!there && nav.poll().phase() == Navigator.Phase.FAILED) {
+				end(mc, ActionResult.fail(go.type(), go.username() + " is not visible; could not get to where they were last seen (" + seen.describe() + ")"));
+				return;
+			}
+			if (there) {
+				end(mc, ActionResult.fail(go.type(), go.username() + " is not here any more: went to where they were last seen (" + seen.describe() + ")"));
+			}
 			return;
+		}
+		if (run.lastSeenGoal != null) {
+			// in sight again: plan to the player themselves
+			run.lastSeenGoal = null;
+			run.navStarted = false;
 		}
 		if (player.position().distanceTo(target.position()) <= go.range() + 0.5) {
 			JsonObject data = arrival(player, run);
