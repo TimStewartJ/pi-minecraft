@@ -468,12 +468,29 @@ public sealed interface AgentAction {
 			JsonObject wrapper = new JsonObject();
 			wrapper.add("position", entry);
 			IntPos pos = IntPos.parse(wrapper, "position");
-			String block = normalizeItemName(stringField(entry, "block"));
+			String block = blockStateName(stringField(entry, "block"));
 			// a later entry for the same spot wins
 			entries.remove(pos);
 			entries.put(pos, new BuildEntry(pos, block));
 		}
 		return java.util.List.copyOf(entries.values());
+	}
+
+	/**
+	 * A block id with optional state properties in Minecraft's own syntax, normalized: {@code oak_stairs[facing=north, half=top]}
+	 * becomes {@code minecraft:oak_stairs[facing=north,half=top]}.
+	 */
+	static String blockStateName(String raw) {
+		String spec = raw.strip();
+		int open = spec.indexOf('[');
+		if (open < 0) {
+			return normalizeItemName(spec);
+		}
+		String properties = spec.substring(open).replaceAll("\\s+", "").toLowerCase(java.util.Locale.ROOT);
+		if (!properties.matches("\\[([a-z0-9_]+=[a-z0-9_]+(,[a-z0-9_]+=[a-z0-9_]+)*)?]")) {
+			throw new IllegalArgumentException("block state must look like oak_stairs[facing=north,half=bottom]");
+		}
+		return normalizeItemName(spec.substring(0, open)) + properties;
 	}
 
 	java.util.Set<String> FACES = java.util.Set.of("up", "down", "north", "south", "east", "west");

@@ -17,6 +17,7 @@ Your notebook, kept across restarts (you may have been away since; things in the
 ${memory.render()}
 
 Keep it up to date with minecraft_remember: where home and beds are, which chest holds what, jobs you are in the middle of or promised, what players asked you to do regularly or like, landmarks and their coordinates. Update a note when it changes and delete stale ones. Notes are short facts, not a diary.
+Write the note in the same turn as the change, before you report back in chat: right after you put things into a chest or take them out (the chest's note then says what it holds now), finish building something (what and where), place a bed or a furnace, plant a farm, or take on or finish a job someone asked for.
 </notes>`);
   }
   return sections.join("\n\n");

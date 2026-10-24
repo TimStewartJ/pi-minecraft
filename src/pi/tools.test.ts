@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { MinecraftActionType, MinecraftBackend } from "../backend/types.js";
-import { createMinecraftTools, toolActionType } from "./tools.js";
+import { createMinecraftTools, serpentine, toolActionType } from "./tools.js";
 
 function fakeBackend(overrides: Partial<MinecraftBackend> = {}): MinecraftBackend {
   return {
@@ -118,5 +118,31 @@ describe("createMinecraftTools", () => {
     expect(action.blocks).toHaveLength(16);
     expect(action.blocks.at(-1)).toEqual({ x: 1, y: 0, z: 0, block: "air" });
     await expect(build?.execute("call", {}, undefined, undefined, undefined as never)).rejects.toThrow(/Nothing to build/);
+  });
+  it("activates a whole box of blocks in one call, walking row by row and stopping when the item runs out", async () => {
+    expect(serpentine({ x: 0, y: 0, z: 0 }, { x: 1, y: 0, z: 2 })).toEqual([
+      { x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 1 }, { x: 0, y: 0, z: 2 },
+      { x: 1, y: 0, z: 2 }, { x: 1, y: 0, z: 1 }, { x: 1, y: 0, z: 0 },
+    ]);
+    const sent: { x: number; z: number }[] = [];
+    const tools = createMinecraftTools(
+      fakeBackend({
+        act: async (action) => {
+          const position = (action as { position: { x: number; z: number } }).position;
+          sent.push(position);
+          if (sent.length >= 5) return { ok: false, action: action.type, message: "no minecraft:wheat_seeds in the inventory" };
+          if (position.z === 1) return { ok: false, action: action.type, message: "used minecraft:wheat_seeds on minecraft:water: nothing happened (pass)" };
+          return { ok: true, action: action.type, message: "planted" };
+        },
+      }),
+    );
+    const activate = tools.find((tool) => tool.name === "minecraft_activate_block");
+    const result = await activate?.execute("call", { x: 0, y: 0, z: 0, to: { x: 1, y: 0, z: 2 }, item: "wheat_seeds" }, undefined, undefined, undefined as never);
+    expect(sent).toHaveLength(5);
+    expect(result?.content[0]).toMatchObject({ type: "text" });
+    expect((result?.content[0] as { text: string }).text).toMatch(/on 3 of 6 blocks; stopped: no minecraft:wheat_seeds/);
+    await expect(
+      activate?.execute("call", { x: 0, y: 0, z: 0, to: { x: 10, y: 0, z: 10 } }, undefined, undefined, undefined as never),
+    ).rejects.toThrow(/at most 64/);
   });
 });

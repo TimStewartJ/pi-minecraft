@@ -189,4 +189,30 @@ final class Combat {
 			return holes;
 		});
 	}
-}
+
+	/** A zombie goes for another player (Buddy) 6 blocks away: the NPC steps in and kills it. */
+	static void defendPlayer(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.STONE_SWORD));
+		double bx = s.area.getX() + 6.5;
+		double bz = s.area.getZ() + 0.5;
+		s.server.runOnServer(srv -> FakePlayers.spawn(srv, "Buddy", bx, GROUND, bz));
+		s.ctx.waitFor(mc -> mc.level.players().stream().anyMatch(p -> p.getGameProfile().name().equals("Buddy")), 200);
+		s.combatNight();
+		s.command("effect give Buddy minecraft:resistance 120 4 true");
+		int deaths = s.deaths();
+		long after = s.lastEventSeq();
+		UUID zombie = s.server.computeOnServer(srv -> {
+			var level = srv.overworld();
+			var mob = EntityTypes.ZOMBIE.create(level, net.minecraft.world.entity.EntitySpawnReason.COMMAND);
+			mob.snapTo(bx + 3, GROUND, bz + 2, 0, 0);
+			mob.setPersistenceRequired();
+			level.addFreshEntity(mob);
+			mob.setTarget(srv.getPlayerList().getPlayerByName("Buddy"));
+			return mob.getUUID();
+		});
+		JsonObject ended = s.waitForGuardianEnd(after, 1200);
+		Check.that(!s.alive(zombie), "the zombie going for Buddy is still alive: %s", ended);
+		Check.that(ended.get("reason").getAsString().contains("going for Buddy"), "not engaged as defending Buddy: %s", ended);
+		Check.equal("deaths", s.deaths(), deaths);
+	}}

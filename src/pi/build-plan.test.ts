@@ -18,6 +18,7 @@ describe("planBuild", () => {
       { x: 1, y: 0, z: 0, block: "air" },
     ]);
     expect(materials(plan)).toEqual({ stone: 2 });
+    expect(materials([{ x: 0, y: 0, z: 0, block: "minecraft:oak_stairs[facing=north]" }, { x: 1, y: 0, z: 0, block: "oak_stairs" }])).toEqual({ oak_stairs: 2 });
   });
 
   it("refuses builds over the limit", () => {

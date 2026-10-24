@@ -32,6 +32,67 @@ export function toolActionType(toolName: string): MinecraftActionType | null {
   return name as MinecraftActionType;
 }
 
+/** A count of 0 or less (models write -1 for "all") means all of them. */
+function allIfNotPositive(count: number | undefined): number | undefined {
+  return count === undefined || count <= 0 ? undefined : count;
+}
+
+/** Most blocks one area activation covers. */
+export const MAX_AREA_BLOCKS = 64;
+
+type Point = { x: number; y: number; z: number };
+
+/** Every block of a box, row by row with alternating direction, so the walk from one to the next is short. */
+export function serpentine(from: Point, to: Point): Point[] {
+  const [x0, x1] = [Math.floor(Math.min(from.x, to.x)), Math.floor(Math.max(from.x, to.x))];
+  const [y0, y1] = [Math.floor(Math.min(from.y, to.y)), Math.floor(Math.max(from.y, to.y))];
+  const [z0, z1] = [Math.floor(Math.min(from.z, to.z)), Math.floor(Math.max(from.z, to.z))];
+  const points: Point[] = [];
+  for (let y = y0; y <= y1; y++) {
+    for (let x = x0; x <= x1; x++) {
+      const row = (x - x0) % 2 === 0;
+      for (let i = 0; i <= z1 - z0; i++) points.push({ x, y, z: row ? z0 + i : z1 - i });
+    }
+  }
+  return points;
+}
+
+/** activate_block on every block of a box: one tool call for a whole field, counted rather than failed per block. */
+async function activateArea(
+  backend: MinecraftBackend,
+  params: { x: number; y: number; z: number; item?: string | undefined; face?: "up" | "down" | "north" | "south" | "east" | "west" | undefined; timeoutMs?: number | undefined },
+  to: Point,
+  signal: AbortSignal | undefined,
+) {
+  const points = serpentine(params, to);
+  if (points.length > MAX_AREA_BLOCKS) throw new Error(`The box has ${points.length} blocks; at most ${MAX_AREA_BLOCKS} at a time.`);
+  let done = 0;
+  const skipped: string[] = [];
+  let stopped: string | undefined;
+  for (const position of points) {
+    if (signal?.aborted) {
+      stopped = "cancelled";
+      break;
+    }
+    const result = await backend.act({ type: "activate_block", position, item: params.item, face: params.face, timeoutMs: params.timeoutMs }, signal);
+    if (result.ok) {
+      done++;
+      continue;
+    }
+    const why = result.message ?? "failed";
+    // out of the item, or the NPC was stopped: no point trying the rest
+    if (/^no .* in the inventory|interrupt|cancel|busy/i.test(why)) {
+      stopped = why;
+      break;
+    }
+    if (skipped.length < 8) skipped.push(`${position.x} ${position.y} ${position.z}: ${why.split("\n")[0]}`);
+  }
+  const summary = `used ${params.item ?? "the held item"} on ${done} of ${points.length} blocks`;
+  const details = { done, blocks: points.length, skipped: skipped.length, firstSkipped: skipped, stopped: stopped ?? null };
+  if (done === 0) throw new Error(`Nothing happened on any of the ${points.length} blocks${stopped ? ` (${stopped})` : ""}. ${skipped.slice(0, 3).join("; ")}`);
+  return textResult(`${summary}${stopped ? `; stopped: ${stopped}` : ""}\n${JSON.stringify(details)}`, details);
+}
+
 export interface MinecraftToolOptions {
   /** The NPC's notebook; adds minecraft_remember. */
   memory?: NpcMemory | undefined;
@@ -128,7 +189,7 @@ export function createMinecraftTools(backend: MinecraftBackend, options: Minecra
       }),
       executionMode: "sequential",
       async execute(_toolCallId, params, signal) {
-        const result = await backend.act({ type: "drop_item", item: params.item, count: params.count, timeoutMs: params.timeoutMs }, signal);
+        const result = await backend.act({ type: "drop_item", item: params.item, count: allIfNotPositive(params.count), timeoutMs: params.timeoutMs }, signal);
         return actionResult(result, "Done");
       },
     }),
@@ -166,7 +227,7 @@ export function createMinecraftTools(backend: MinecraftBackend, options: Minecra
             type: "give_player_item",
             username: params.username,
             item: params.item,
-            count: params.count,
+            count: allIfNotPositive(params.count),
             range: params.range,
             timeoutMs: params.timeoutMs,
           },
@@ -275,7 +336,7 @@ export function createMinecraftTools(backend: MinecraftBackend, options: Minecra
     defineTool({
       name: "minecraft_dig_block",
       label: "Minecraft Dig Block",
-      description: "Dig a loaded block at the given coordinates, walking into reach first if needed, then pick up what it dropped. Walking does not dig, so a block buried in the ground (ore in rock) needs minecraft_collect_block instead.",
+      description: "Dig a loaded block at the given coordinates, walking into reach first if needed, then pick up what it dropped. Walking does not dig, so a block buried in the ground (ore in rock) needs minecraft_collect_block instead. A crop that is still growing is refused (harvest ripe ones with minecraft_collect_block).",
       parameters: Type.Object({
         x: Type.Number(),
         y: Type.Number(),
@@ -296,7 +357,7 @@ export function createMinecraftTools(backend: MinecraftBackend, options: Minecra
       name: "minecraft_collect_block",
       label: "Minecraft Collect Block",
       description:
-        "Find and dig nearby blocks by registry name, picking up the drops; it digs its way to blocks inside the ground, so it is the way to mine ore. A tag (#logs: any tree; #ores; #iron_ores) or comma list takes the nearest matching kind. Logs are taken a whole tree at a time (climbing tall ones with dirt or cobblestone carried, and replanting a sapling), so the result can be more than count.",
+        "Find and dig nearby blocks by registry name, picking up the drops; it digs its way to blocks inside the ground, so it is the way to mine ore. A tag (#logs: any tree; #ores; #iron_ores) or comma list takes every matching kind. Crops (wheat, carrots, potatoes, beetroots, nether_wart) are harvested like a farmer: only ripe plants, drops picked up, each spot replanted from them. Logs are taken a whole tree at a time (climbing tall ones with dirt or cobblestone carried, and replanting a sapling), so the result can be more than count.",
       parameters: Type.Object({
         block: Type.String({ description: "Block name, #tag or comma list, for example oak_log, #logs or #iron_ores." }),
         count: Type.Optional(Type.Number({ description: "Number of blocks to dig. Default 1." })),
@@ -309,7 +370,7 @@ export function createMinecraftTools(backend: MinecraftBackend, options: Minecra
           {
             type: "collect_block",
             block: params.block,
-            count: params.count,
+            count: allIfNotPositive(params.count),
             radius: params.radius,
             timeoutMs: params.timeoutMs,
           },
@@ -373,7 +434,7 @@ export function createMinecraftTools(backend: MinecraftBackend, options: Minecra
             type: "deposit_item",
             position: { x: params.x, y: params.y, z: params.z },
             item: params.item,
-            count: params.count,
+            count: allIfNotPositive(params.count),
             timeoutMs: params.timeoutMs,
           },
           signal,
@@ -401,7 +462,7 @@ export function createMinecraftTools(backend: MinecraftBackend, options: Minecra
             type: "withdraw_item",
             position: { x: params.x, y: params.y, z: params.z },
             item: params.item,
-            count: params.count,
+            count: allIfNotPositive(params.count),
             timeoutMs: params.timeoutMs,
           },
           signal,
@@ -453,7 +514,7 @@ export function createMinecraftTools(backend: MinecraftBackend, options: Minecra
       name: "minecraft_activate_block",
       label: "Minecraft Activate Block",
       description:
-        "Right-click/use a loaded block at coordinates, such as a button, lever, door, bed, or crafting table; with item, hold that item while doing it: a bucket on water or lava (fill) or on a block (empty it there), flint_and_steel on a block (fire, nether portal), bone_meal on a crop or sapling, a hoe on dirt or grass (farmland), seeds/wheat_seeds/carrot/potato on farmland (plant).",
+        "Right-click/use a loaded block at coordinates, such as a button, lever, door, bed, or crafting table; with item, hold that item while doing it: a bucket on water or lava (fill) or on a block (empty it there), flint_and_steel on a block (fire, nether portal), bone_meal on a crop or sapling, a hoe on dirt or grass (farmland), seeds/wheat_seeds/carrot/potato on farmland (plant). With to, it does the same to every block of the box from x/y/z to to (up to 64; a field: till it, then plant it), skipping blocks where nothing happens.",
       promptSnippet: "minecraft_activate_block: right-click a block, optionally holding an item (bucket, hoe, seeds, bone meal, flint and steel).",
       parameters: Type.Object({
         x: Type.Number(),
@@ -465,10 +526,12 @@ export function createMinecraftTools(backend: MinecraftBackend, options: Minecra
             description: "Side of the block to click. Default: the side facing the NPC (up for farmland and crops).",
           }),
         ),
+        to: Type.Optional(Type.Object({ x: Type.Number(), y: Type.Number(), z: Type.Number() }, { description: "Other corner of a box of blocks to do the same to." })),
         timeoutMs: Type.Optional(Type.Number({ description: "Timeout in milliseconds. Default 30000." })),
       }),
       executionMode: "sequential",
       async execute(_toolCallId, params, signal) {
+        if (params.to) return activateArea(backend, params, params.to, signal);
         const result = await backend.act(
           { type: "activate_block", position: { x: params.x, y: params.y, z: params.z }, item: params.item, face: params.face, timeoutMs: params.timeoutMs },
           signal,
@@ -557,7 +620,7 @@ export function createMinecraftTools(backend: MinecraftBackend, options: Minecra
       name: "minecraft_smelt",
       label: "Minecraft Smelt",
       description:
-        "Smelt or cook items in a furnace (raw_iron, raw_gold, cobblestone, sand, beef, logs to charcoal): uses the nearest furnace, smoker (food, twice as fast) or blast furnace (ores, twice as fast), or the one at x/y/z (with none near, craft a furnace from 8 cobblestone and place it first), adds fuel (coal, charcoal, planks, logs; or the named fuel), waits about 10 s an item and takes the output. wait false loads it and returns at once (collect later with minecraft_withdraw_item from the furnace).",
+        "Smelt or cook items in a furnace (raw_iron, raw_gold, cobblestone, sand, beef, logs to charcoal): uses the nearest furnace, smoker (food, twice as fast) or blast furnace (ores, twice as fast), or the one at x/y/z (with none near, one carried is put down next to the NPC and taken back afterwards; craft one from 8 cobblestone at a crafting table), adds fuel (coal, charcoal, planks, logs; or the named fuel), waits about 10 s an item and takes the output. wait false loads it and returns at once (collect later with minecraft_withdraw_item from the furnace).",
       promptSnippet: "minecraft_smelt: smelt or cook items in a furnace, fuelling it and taking the output.",
       parameters: Type.Object({
         item: Type.String({ description: "Item to smelt, for example raw_iron, beef, sand." }),
@@ -583,7 +646,7 @@ export function createMinecraftTools(backend: MinecraftBackend, options: Minecra
       name: "minecraft_build",
       label: "Minecraft Build",
       description:
-        "Build a structure in one action: up to 512 blocks given as boxes (two corners; fill solid, hollow or walls) and single blocks, later entries winning (a single air block cuts a door or window). Checks the materials first, clears what is in the way, places bottom-up from the inventory, scaffolds and pillars for high or floating blocks and takes the scaffolding down again. Example hut: walls box 5x4x5 of oak_planks, a roof box, then air at the door.",
+        "Build a structure in one action: up to 512 blocks given as boxes (two corners; fill solid, hollow or walls) and single blocks, later entries winning (a single air block cuts a door or window). Checks the materials first, clears what is in the way, places bottom-up from the inventory, scaffolds and pillars for high or floating blocks and takes the scaffolding down again; it works from outside the structure and never leaves itself shut in. A block can carry its state in Minecraft syntax, placed the right way round: oak_stairs[facing=north,half=bottom], oak_log[axis=x], oak_slab[type=top], oak_door[facing=south] (one entry for a door, at its lower half), red_bed[facing=east] (at its foot), furnace[facing=west], glass_pane, torch. Example hut: floor box, walls box (fill walls), roof box, air for the doorway, then a door.",
       promptSnippet: "minecraft_build: build walls, floors, roofs or a whole hut from boxes and blocks.",
       parameters: Type.Object({
         boxes: Type.Optional(
@@ -631,7 +694,7 @@ export function createMinecraftTools(backend: MinecraftBackend, options: Minecra
           {
             type: "craft_item",
             item: params.item,
-            count: params.count,
+            count: allIfNotPositive(params.count),
             useCraftingTable: params.useCraftingTable,
             radius: params.radius,
             timeoutMs: params.timeoutMs,

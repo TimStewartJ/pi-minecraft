@@ -34,11 +34,19 @@ final class PlaceTask implements Task {
 	private Item item;
 	private BlockPos reference;
 	private Direction face;
+	/** The state wanted (for build: stairs facing, log axis, slab half...), or null for whatever placing gives. */
+	private final Placement.Wanted wanted;
+	private Placement placement;
 	private int phaseTicks;
 	private int stayedTicks;
 
 	PlaceTask(ActionRunner runner, AgentAction.PlaceBlock action) {
+		this(runner, action, null);
+	}
+
+	PlaceTask(ActionRunner runner, AgentAction.PlaceBlock action, Placement.Wanted wanted) {
 		this.action = action;
+		this.wanted = wanted;
 		this.target = new BlockPos(action.position().x(), action.position().y(), action.position().z());
 		this.reach = new Reach(runner, target);
 	}
@@ -87,6 +95,9 @@ final class PlaceTask implements Task {
 		if (reference == null) {
 			return ActionResult.fail(action.type(), "nothing solid next to " + target.toShortString() + " to place against");
 		}
+		if (wanted != null && Placement.plan(mc.level, player, target, (BlockItem)item, wanted) == null) {
+			return ActionResult.fail(action.type(), Inventories.id(item) + " cannot be placed at " + target.toShortString() + " (no room for it, or nothing it can stand on)");
+		}
 		next(Phase.APPROACH);
 		return null;
 	}
@@ -113,7 +124,17 @@ final class PlaceTask implements Task {
 		if (!player.getMainHandItem().is(item) && !Inventories.holdInMainHand(mc, player, item)) {
 			return ActionResult.fail(action.type(), "no " + Inventories.id(item) + " left to place");
 		}
-		InteractionResult result = BlockUse.use(mc, player, reference, face);
+		InteractionResult result;
+		if (wanted != null) {
+			// planned from where the player stands now: some blocks (doors, beds) look at their surroundings
+			placement = Placement.plan(mc.level, player, target, (BlockItem)item, wanted);
+			if (placement == null) {
+				return ActionResult.fail(action.type(), Inventories.id(item) + " cannot be placed at " + target.toShortString());
+			}
+			result = BlockUse.use(mc, player, placement);
+		} else {
+			result = BlockUse.use(mc, player, reference, face);
+		}
 		if (result instanceof InteractionResult.Fail) {
 			return ActionResult.fail(action.type(), "placing was refused (the spot may be obstructed or protected)");
 		}
@@ -137,6 +158,9 @@ final class PlaceTask implements Task {
 		data.add("placed", Observer.block(mc.level, target));
 		data.addProperty("item", Inventories.id(item));
 		data.addProperty("remaining", Inventories.count(player, item));
+		if (wanted != null && wanted.oriented()) {
+			data.addProperty("asWanted", wanted.matches(state));
+		}
 		return ActionResult.ok(action.type(), "placed " + name(state) + " at " + target.toShortString(), data);
 	}
 

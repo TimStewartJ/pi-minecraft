@@ -189,6 +189,10 @@ class AgentActionTest {
 		assertEquals(2, build.blocks().size());
 		assertEquals("minecraft:air", build.blocks().get(0).block());
 		assertEquals("minecraft:oak_planks", build.blocks().get(1).block());
+		AgentAction.Build stairs = assertInstanceOf(AgentAction.Build.class, AgentAction.parse(json(
+			"{\"type\":\"build\",\"blocks\":[{\"x\":0,\"y\":64,\"z\":0,\"block\":\"Oak Stairs[facing=north, half=top]\"}]}")));
+		assertEquals("minecraft:oak_stairs[facing=north,half=top]", stairs.blocks().get(0).block());
+		assertThrows(IllegalArgumentException.class, () -> AgentAction.parse(json("{\"type\":\"build\",\"blocks\":[{\"x\":0,\"y\":0,\"z\":0,\"block\":\"stairs[facing]\"}]}")));
 		assertThrows(IllegalArgumentException.class, () -> AgentAction.parse(json("{\"type\":\"build\",\"blocks\":[]}")));
 	}
 

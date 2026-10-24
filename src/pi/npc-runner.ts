@@ -173,6 +173,10 @@ async function main(): Promise<void> {
   session.agent.steeringMode = "one-at-a-time";
   const wantedModel = process.env.PI_MINECRAFT_MODEL?.trim();
   if (wantedModel) await session.setModel(await findModel(session, wantedModel, "PI_MINECRAFT_MODEL"));
+  // reasoning effort of the agent's turns (off, minimal, low, medium, high, xhigh; clamped to what the model offers)
+  const wantedThinking = process.env.PI_MINECRAFT_THINKING?.trim().toLowerCase();
+  if (wantedThinking) session.setThinkingLevel(wantedThinking as Parameters<PiSession["setThinkingLevel"]>[0]);
+  logger.info("npc_model", { model: session.model?.id ?? null, thinking: session.thinkingLevel, available: session.getAvailableThinkingLevels() });
   const triageSpec = process.env.PI_MINECRAFT_TRIAGE_MODEL?.trim();
   const triageModel = triageSpec ? await findModel(session, triageSpec, "PI_MINECRAFT_TRIAGE_MODEL") : undefined;
   let router: ChatRouter | undefined;
@@ -206,6 +210,7 @@ async function main(): Promise<void> {
       const stats = session.getSessionStats();
       logger.info("session_stats", {
         model: session.model?.id ?? null,
+        thinking: session.thinkingLevel,
         toolCalls: stats.toolCalls,
         tokens: { ...stats.tokens },
         cost: stats.cost,

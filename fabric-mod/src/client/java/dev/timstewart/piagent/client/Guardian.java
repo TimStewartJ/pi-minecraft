@@ -30,6 +30,7 @@ import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.item.component.ItemAttributeModifiers;
 import net.minecraft.world.entity.Mob;
+import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.monster.Creeper;
 import net.minecraft.world.entity.monster.Enderman;
@@ -299,11 +300,23 @@ final class Guardian {
 
 	// ---- sensing ----------------------------------------------------------------------------------------------------
 
-	private record Threat(Mob mob, double distance, boolean creeper, boolean ranged, boolean hurtUs, boolean unreachable) {
+	/** {@code defending}: the player the mob is going for, when that is a friend rather than this player. */
+	private record Threat(Mob mob, double distance, boolean creeper, boolean ranged, boolean hurtUs, boolean unreachable, String defending) {
 	}
+
+	/** Other players this close to the player are friends it stands up for. */
+	private static final double FRIEND_RADIUS = 16;
+	/** A hostile mob this close to a friend (and after someone) is going for them. */
+	private static final double DEFEND_RADIUS = 4;
 
 	private List<Threat> scan(ClientLevel level, LocalPlayer player) {
 		Entity attacker = attacker(player);
+		List<Player> friends = new ArrayList<>();
+		for (Player other : level.players()) {
+			if (other != player && other.isAlive() && !other.isSpectator() && !other.isCreative() && other.distanceTo(player) <= FRIEND_RADIUS) {
+				friends.add(other);
+			}
+		}
 		List<Threat> threats = new ArrayList<>();
 		for (Mob mob : level.getEntitiesOfClass(Mob.class, player.getBoundingBox().inflate(SCAN_RADIUS), m -> m.isAlive() && m instanceof Enemy)) {
 			double distance = mob.distanceTo(player);
@@ -318,7 +331,16 @@ final class Guardian {
 			boolean ranged = isRanged(mob);
 			// a melee mob's attack reaches sideways only: from below it cannot hit a player standing on a pillar
 			boolean unreachable = !ranged && !creeper && mob.getBoundingBox().maxY <= player.getBoundingBox().minY + 0.05;
-			threats.add(new Threat(mob, distance, creeper, ranged, hurtUs, unreachable));
+			String defending = null;
+			if (!hurtUs && !ranged) {
+				for (Player friend : friends) {
+					if (mob.distanceTo(friend) <= DEFEND_RADIUS && mob.distanceTo(friend) < distance && (creeper || mob.isAggressive())) {
+						defending = friend.getGameProfile().name();
+						break;
+					}
+				}
+			}
+			threats.add(new Threat(mob, distance, creeper, ranged, hurtUs, unreachable, defending));
 		}
 		threats.sort((a, b) -> Double.compare(a.distance(), b.distance()));
 		return threats;
@@ -356,7 +378,10 @@ final class Guardian {
 				continue;
 			}
 			boolean engages;
-			if (threat.creeper()) {
+			if (threat.defending() != null) {
+				// standing up for a friend: a mob on them is this player's fight too (if it can be got at)
+				engages = threat.creeper() || !threat.unreachable();
+			} else if (threat.creeper()) {
 				engages = threat.distance() <= CREEPER_RADIUS;
 			} else if (threat.ranged()) {
 				engages = threat.hurtUs() || (threat.mob().isAggressive() && player.hasLineOfSight(threat.mob()));
@@ -1176,6 +1201,9 @@ final class Guardian {
 		String name = name(threat.mob()).replace("minecraft:", "");
 		if (threat.hurtUs()) {
 			return "hurt by a " + name;
+		}
+		if (threat.defending() != null) {
+			return String.format(Locale.ROOT, "%s going for %s", name, threat.defending());
 		}
 		if (threat.creeper()) {
 			return String.format(Locale.ROOT, "creeper %.0f blocks away", threat.distance());

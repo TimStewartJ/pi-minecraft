@@ -18,6 +18,11 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.AbstractFurnaceBlock;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.commands.arguments.EntityAnchorArgument;
+import net.minecraft.core.Direction;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.level.block.state.BlockState;
 
 /**
@@ -41,7 +46,10 @@ final class SmeltTask implements Task {
 	/** Fuels to pick, best first, when none is named (wood is handled by its tags below). */
 	private static final List<Item> PREFERRED = List.of(Items.COAL, Items.CHARCOAL, Items.COAL_BLOCK, Items.BLAZE_ROD, Items.DRIED_KELP_BLOCK);
 
-	private enum Phase { PREPARE, APPROACH, OPENING, LOAD, WAIT }
+	private enum Phase { PREPARE, PLACE, APPROACH, OPENING, LOAD, WAIT, RETRIEVE, COLLECT }
+
+	private static final List<Item> FURNACE_ITEMS = List.of(Items.FURNACE, Items.SMOKER, Items.BLAST_FURNACE);
+	private static final int RETRIEVE_LIMIT_TICKS = 200;
 
 	private final AgentAction.Smelt action;
 	private final ActionRunner runner;
@@ -58,6 +66,11 @@ final class SmeltTask implements Task {
 	private float lastBurn;
 	private boolean fast;
 	private InventorySnapshot before;
+	private PlaceTask placeTask;
+	/** A furnace this task placed from the inventory: taken back afterwards (with a pickaxe), since it brought it. */
+	private BlockPos placedFurnace;
+	private ActionResult outcome;
+	private boolean digStarted;
 
 	SmeltTask(ActionRunner runner, AgentAction.Smelt action) {
 		this.runner = runner;
@@ -92,15 +105,38 @@ final class SmeltTask implements Task {
 				} else {
 					List<BlockPos> found = Observer.nearest(mc.level, player, state -> state.getBlock() instanceof AbstractFurnaceBlock, action.radius(), 1);
 					if (found.isEmpty()) {
-						return ActionResult.fail(action.type(), "no furnace within " + action.radius() + " blocks (craft one from 8 cobblestone and place it)");
+						Item carried = FURNACE_ITEMS.stream().filter(kind -> Inventories.count(player, kind) > 0).findFirst().orElse(null);
+						BlockPos spot = carried == null ? null : furnaceSpot(mc, player);
+						if (spot == null) {
+							return ActionResult.fail(action.type(), "no furnace within " + action.radius() + " blocks"
+								+ (carried == null ? " and none carried (craft one from 8 cobblestone at a crafting table)" : " and no room to place the one carried"));
+						}
+						furnace = spot;
+						placedFurnace = spot;
+						placeTask = new PlaceTask(runner, new AgentAction.PlaceBlock(new AgentAction.IntPos(spot.getX(), spot.getY(), spot.getZ()), Inventories.id(carried), 20_000));
+						next(Phase.PLACE);
+						return null;
 					}
 					furnace = found.get(0);
 				}
-				BlockState state = mc.level.getBlockState(furnace);
-				fast = state.is(Blocks.SMOKER) || state.is(Blocks.BLAST_FURNACE);
-				before = InventorySnapshot.of(player);
-				reach = new Reach(runner, furnace);
-				next(Phase.APPROACH);
+				startApproach(mc, player);
+			}
+			case PLACE -> {
+				ActionResult placed = placeTask.tick(mc, player);
+				if (placed == null) {
+					return null;
+				}
+				placeTask.stop(mc);
+				if (!placed.ok()) {
+					return ActionResult.fail(action.type(), "no furnace nearby, and placing the one carried failed: " + placed.message());
+				}
+				startApproach(mc, player);
+			}
+			case RETRIEVE -> {
+				return tickRetrieve(mc, player);
+			}
+			case COLLECT -> {
+				return tickCollect(mc, player);
 			}
 			case APPROACH -> {
 				switch (reach.tick(mc, player)) {
@@ -189,6 +225,95 @@ final class SmeltTask implements Task {
 				}
 			}
 		}
+		return null;
+	}
+
+	private void startApproach(Minecraft mc, LocalPlayer player) {
+		BlockState state = mc.level.getBlockState(furnace);
+		fast = state.is(Blocks.SMOKER) || state.is(Blocks.BLAST_FURNACE);
+		if (before == null) {
+			before = InventorySnapshot.of(player);
+		}
+		reach = new Reach(runner, furnace);
+		next(Phase.APPROACH);
+	}
+
+	/** A free spot with solid ground next to the player (not where it stands), to put a furnace down; null if none. */
+	private static BlockPos furnaceSpot(Minecraft mc, LocalPlayer player) {
+		BlockPos feet = player.blockPosition();
+		for (int radius = 1; radius <= 2; radius++) {
+			for (int dx = -radius; dx <= radius; dx++) {
+				for (int dz = -radius; dz <= radius; dz++) {
+					for (int dy = 0; dy >= -1; dy--) {
+						BlockPos pos = feet.offset(dx, dy, dz);
+						if ((dx == 0 && dz == 0) || player.getBoundingBox().intersects(new net.minecraft.world.phys.AABB(pos))) {
+							continue;
+						}
+						if (mc.level.getBlockState(pos).canBeReplaced() && mc.level.getBlockState(pos).getFluidState().isEmpty()
+							&& !mc.level.getBlockState(pos.below()).canBeReplaced()) {
+							return pos;
+						}
+					}
+				}
+			}
+		}
+		return null;
+	}
+
+	/** After smelting with a furnace it put down itself: break it (with a pickaxe, or it drops nothing) and pick it up. */
+	private ActionResult afterwards(Minecraft mc, LocalPlayer player, ActionResult result) {
+		if (placedFurnace == null || !action.waitForResult() || !(mc.level.getBlockState(placedFurnace).getBlock() instanceof AbstractFurnaceBlock)) {
+			return result;
+		}
+		BlockState state = mc.level.getBlockState(placedFurnace);
+		if (Inventories.bestTool(player, state) < 0 || !player.getInventory().getItem(Inventories.bestTool(player, state)).isCorrectToolForDrops(state)) {
+			return result;
+		}
+		outcome = result;
+		Inventories.closeContainer(player);
+		next(Phase.RETRIEVE);
+		return null;
+	}
+
+	private ActionResult tickRetrieve(Minecraft mc, LocalPlayer player) {
+		BlockState state = mc.level.getBlockState(placedFurnace);
+		if (state.isAir() || phaseTicks > RETRIEVE_LIMIT_TICKS) {
+			if (digStarted) {
+				mc.gameMode.stopDestroyBlock();
+			}
+			next(Phase.COLLECT);
+			return null;
+		}
+		Vec3 center = Vec3.atCenterOf(placedFurnace);
+		player.lookAt(EntityAnchorArgument.Anchor.EYES, center);
+		Direction face = ActionRunner.facing(player.getEyePosition().subtract(center));
+		if (!digStarted) {
+			Inventories.holdInMainHand(mc, player, Inventories.bestTool(player, state));
+			mc.gameMode.startDestroyBlock(placedFurnace, face);
+			digStarted = true;
+		} else {
+			mc.gameMode.continueDestroyBlock(placedFurnace, face);
+		}
+		player.swing(InteractionHand.MAIN_HAND, player.getMainHandItem().getAttackAnimation(), false);
+		return null;
+	}
+
+	private ActionResult tickCollect(Minecraft mc, LocalPlayer player) {
+		ItemEntity drop = null;
+		for (ItemEntity item : mc.level.getEntitiesOfClass(ItemEntity.class, new net.minecraft.world.phys.AABB(placedFurnace).inflate(6), ItemEntity::isAlive)) {
+			if (FURNACE_ITEMS.contains(item.getItem().getItem()) && (drop == null || item.distanceToSqr(player) < drop.distanceToSqr(player))) {
+				drop = item;
+			}
+		}
+		if (drop == null || phaseTicks > 100) {
+			ActionRunner.releaseMovement(mc);
+			if (outcome.data() != null) {
+				JsonObject data = outcome.data();
+				data.addProperty("furnacePlacedAndTakenBack", drop == null);
+			}
+			return outcome;
+		}
+		ActionRunner.walkToward(mc, player, drop.position(), 0.2);
 		return null;
 	}
 
@@ -297,11 +422,14 @@ final class SmeltTask implements Task {
 		JsonObject data = data(player);
 		Inventories.closeContainer(player);
 		String what = resultItem == null ? Inventories.id(input) : Inventories.id(resultItem);
+		if (placedFurnace != null) {
+			data.addProperty("placedFurnace", placedFurnace.toShortString());
+		}
 		if (taken == 0) {
-			return ActionResult.fail(action.type(), failure == null ? "nothing was smelted" : failure, data);
+			return afterwards(Minecraft.getInstance(), player, ActionResult.fail(action.type(), failure == null ? "nothing was smelted" : failure, data));
 		}
 		String message = "smelted " + taken + " " + what + (taken < action.count() ? " (of " + action.count() + ")" : "");
-		return ActionResult.ok(action.type(), failure == null ? message : message + "; then stopped: " + failure, data);
+		return afterwards(Minecraft.getInstance(), player, ActionResult.ok(action.type(), failure == null ? message : message + "; then stopped: " + failure, data));
 	}
 
 	private JsonObject data(LocalPlayer player) {
@@ -323,6 +451,12 @@ final class SmeltTask implements Task {
 
 	@Override
 	public void stop(Minecraft mc) {
+		if (placeTask != null) {
+			placeTask.stop(mc);
+		}
+		if (digStarted && mc.gameMode != null) {
+			mc.gameMode.stopDestroyBlock();
+		}
 		if (reach != null) {
 			reach.stop(mc);
 		}

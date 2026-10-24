@@ -6,6 +6,7 @@ import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.commands.arguments.EntityAnchorArgument;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.network.protocol.game.ServerboundMovePlayerPacket;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.level.ClipContext;
@@ -58,6 +59,26 @@ final class BlockUse {
 		Vec3 hit = faceCenter(pos, face);
 		player.lookAt(EntityAnchorArgument.Anchor.EYES, hit);
 		InteractionResult result = mc.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, new BlockHitResult(hit, face, pos, false));
+		if (result instanceof InteractionResult.Success success && success.swingSource() == InteractionResult.SwingSource.PREDICTED) {
+			player.swing(InteractionHand.MAIN_HAND, player.getMainHandItem().getInteractAnimation(), false);
+		}
+		return result;
+	}
+
+	/**
+	 * Places by a {@link Placement}: look at the hit point, then (when the facing matters) turn to the planned direction and
+	 * tell the server before clicking, since the server decides stairs, doors and logs by the player's rotation.
+	 */
+	static InteractionResult use(Minecraft mc, LocalPlayer player, Placement placement) {
+		player.lookAt(EntityAnchorArgument.Anchor.EYES, placement.hit());
+		if (placement.turn()) {
+			player.setYRot(placement.yaw());
+			player.setYHeadRot(placement.yaw());
+			player.setXRot(placement.pitch());
+			mc.getConnection().send(new ServerboundMovePlayerPacket.Rot(placement.yaw(), placement.pitch(), player.onGround(), player.horizontalCollision));
+		}
+		InteractionResult result = mc.gameMode.useItemOn(player, InteractionHand.MAIN_HAND,
+			new BlockHitResult(placement.hit(), placement.face(), placement.reference(), false));
 		if (result instanceof InteractionResult.Success success && success.swingSource() == InteractionResult.SwingSource.PREDICTED) {
 			player.swing(InteractionHand.MAIN_HAND, player.getMainHandItem().getInteractAnimation(), false);
 		}

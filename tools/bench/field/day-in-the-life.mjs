@@ -88,7 +88,13 @@ const steps = [
     before: async (ctx) => {
       await ctx.restartPi();
       await ctx.cmd("time set 1000");
-      const away = await ctx.placeOnGround(ctx.player.name, ctx.state.camp.x + 70, ctx.state.camp.z + 30);
+      // somewhere 70-odd blocks off, on dry land (a lake or river there: try another direction)
+      let away;
+      for (const [dx, dz] of [[70, 30], [-70, 30], [30, -70], [-30, 70], [70, -30]]) {
+        away = await ctx.placeOnGround(ctx.player.name, ctx.state.camp.x + dx, ctx.state.camp.z + dz).catch(() => undefined);
+        if (away) break;
+      }
+      if (!away) throw new Error("no dry land found 70 blocks from camp");
       await ctx.placeOnGround(ctx.npc.name, away.x + 3, away.z);
       await ctx.sleep(5_000);
     },
@@ -155,7 +161,16 @@ export default {
       s.index++;
       const next = steps[s.index];
       if (!next) return;
-      await next.before?.(ctx);
+      try {
+        await next.before?.(ctx);
+      } catch (error) {
+        // a setup problem is the bench's, but it must show: record the step as failed with why
+        s.results.push({ id: next.id, pass: false, seconds: 0, detail: `setup failed: ${error.message}`, died: false });
+        ctx.log(`step ${next.id}: setup failed - ${error.message}`);
+        s.nextAt = elapsed + PAUSE_SEC;
+        if (s.index === steps.length - 1) s.index = steps.length;
+        return;
+      }
       s.stepDeaths = await ctx.deaths();
       s.stepStarted = elapsed;
       s.stepBusy = false;

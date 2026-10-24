@@ -156,6 +156,110 @@ final class Building {
 		Check.equal("coal from both ores", s.serverCount(Items.COAL), 2);
 	}
 
+	/** Blocks placed the right way round: stairs, a log on its side, a top slab, a door, a bed (two entries, one bed), a furnace. */
+	static void buildOriented(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.OAK_STAIRS, 2), new ItemStack(Items.OAK_LOG, 2), new ItemStack(Items.OAK_SLAB, 1), new ItemStack(Items.OAK_DOOR, 1),
+			new ItemStack(Items.BED.pick(net.minecraft.world.item.DyeColor.RED), 1), new ItemStack(Items.FURNACE, 1), new ItemStack(Items.DIRT, 8));
+		BlockPos base = s.area.offset(3, 0, -3);
+		// something to put the slab against, at the side
+		s.setBlocks(Blocks.STONE, base.offset(6, 1, 0));
+		record Entry(BlockPos pos, String block) {
+		}
+		List<Entry> entries = List.of(
+			new Entry(base, "oak_stairs[facing=north]"),
+			new Entry(base.offset(1, 0, 0), "oak_stairs[facing=east,half=top]"),
+			new Entry(base.offset(2, 0, 0), "oak_log[axis=x]"),
+			new Entry(base.offset(3, 0, 0), "oak_log[axis=z]"),
+			new Entry(base.offset(5, 1, 0), "oak_slab[type=top]"),
+			new Entry(base.offset(0, 0, 3), "oak_door[facing=south]"),
+			new Entry(base.offset(2, 0, 3), "red_bed"),
+			new Entry(base.offset(3, 0, 3), "red_bed"),
+			new Entry(base.offset(5, 0, 3), "furnace[facing=west]"));
+		StringBuilder json = new StringBuilder("{\"type\":\"build\",\"timeoutMs\":120000,\"blocks\":[");
+		for (Entry entry : entries) {
+			json.append("{\"x\":%d,\"y\":%d,\"z\":%d,\"block\":\"%s\"},".formatted(entry.pos().getX(), entry.pos().getY(), entry.pos().getZ(), entry.block()));
+		}
+		json.setLength(json.length() - 1);
+		json.append("]}");
+		Api.Response built = s.api.act(json.toString().replace("%", "%%"));
+		Check.that(built.ok() && built.data().get("skipped").getAsInt() == 0, "build oriented blocks: %s", built.json());
+		List<String> wrong = s.server.computeOnServer(srv -> {
+			var level = srv.overworld();
+			List<String> found = new ArrayList<>();
+			for (Entry entry : entries) {
+				String state = net.minecraft.commands.arguments.blocks.BlockStateParser.serialize(level.getBlockState(entry.pos()));
+				String block = entry.block().replaceAll("\\[.*", "");
+				String[] properties = entry.block().contains("[") ? entry.block().replaceAll(".*\\[|]", "").split(",") : new String[0];
+				boolean ok = state.startsWith("minecraft:" + block);
+				for (String property : properties) {
+					ok &= state.contains(property);
+				}
+				if (!ok) {
+					found.add(entry.block() + " -> " + state);
+				}
+			}
+			return found;
+		});
+		Check.equal("blocks not as wanted", wrong, List.of());
+		Check.that(s.server.computeOnServer(srv -> srv.overworld().getBlockState(base.offset(0, 1, 3)).is(Blocks.OAK_DOOR)), "no upper half of the door");
+		var bed = s.server.computeOnServer(srv -> srv.overworld().getBlockState(base.offset(3, 0, 3)));
+		Check.that(bed.is(Blocks.BED.pick(net.minecraft.world.item.DyeColor.RED)) && bed.getValue(net.minecraft.world.level.block.BedBlock.PART) == net.minecraft.world.level.block.state.properties.BedPart.HEAD,
+			"the bed's head is not on the second spot: %s", bed);
+		Check.equal("beds used", 1 - s.serverCount(Items.BED.pick(net.minecraft.world.item.DyeColor.RED)), 1);
+		Check.equal("dirt back after the temporary supports", s.serverCount(Items.DIRT), 8);
+	}
+
+	/** The last block of a box seals the player in: it opens a way out, steps out, and closes the box again from outside. */
+	static void buildNotShutIn(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.COBBLESTONE, 8), new ItemStack(Items.STONE_PICKAXE));
+		List<BlockPos> box = new ArrayList<>();
+		for (int dx = -2; dx <= 2; dx++) {
+			for (int dz = -2; dz <= 2; dz++) {
+				for (int dy = 0; dy <= 3; dy++) {
+					boolean wall = Math.abs(dx) == 2 || Math.abs(dz) == 2;
+					if (wall || dy == 3) {
+						box.add(s.area.offset(dx, dy, dz));
+					}
+				}
+			}
+		}
+		BlockPos gap = s.area.offset(2, 1, 0);
+		s.setBlocks(Blocks.COBBLESTONE, box.stream().filter(pos -> !pos.equals(gap)).toArray(BlockPos[]::new));
+		StringBuilder json = new StringBuilder("{\"type\":\"build\",\"timeoutMs\":120000,\"blocks\":[");
+		for (BlockPos pos : box) {
+			json.append("{\"x\":%d,\"y\":%d,\"z\":%d,\"block\":\"cobblestone\"},".formatted(pos.getX(), pos.getY(), pos.getZ()));
+		}
+		json.setLength(json.length() - 1);
+		json.append("]}");
+		Api.Response built = s.api.act(json.toString().replace("%", "%%"));
+		Check.that(built.ok(), "close the box: %s", built.json());
+		Check.equal("box blocks missing", missing(s, box, Blocks.COBBLESTONE), List.of());
+		BlockPos at = s.server.computeOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).blockPosition());
+		boolean inside = Math.abs(at.getX() - s.area.getX()) < 2 && Math.abs(at.getZ() - s.area.getZ()) < 2;
+		Check.that(!inside, "shut inside the box at %s: %s", at.toShortString(), built.json());
+	}
+
+	/** No furnace around, one carried: put it down, smelt, and take it back. */
+	static void smeltPlacesFurnace(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.RAW_IRON, 1), new ItemStack(Items.COAL, 1), new ItemStack(Items.FURNACE), new ItemStack(Items.STONE_PICKAXE));
+		Api.Response smelted = s.api.act("{\"type\":\"smelt\",\"item\":\"raw_iron\",\"count\":1,\"timeoutMs\":60000}");
+		Check.that(smelted.ok() && smelted.data().has("placedFurnace"), "smelt with a carried furnace: %s", smelted.json());
+		Check.equal("iron ingots", s.serverCount(Items.IRON_INGOT), 1);
+		Check.equal("furnace back in the inventory", s.serverCount(Items.FURNACE), 1);
+		int furnaces = s.server.computeOnServer(srv -> {
+			int found = 0;
+			for (BlockPos pos : BlockPos.betweenClosed(s.area.offset(-4, -1, -4), s.area.offset(4, 2, 4))) {
+				if (srv.overworld().getBlockState(pos).is(Blocks.FURNACE)) {
+					found++;
+				}
+			}
+			return found;
+		});
+		Check.equal("furnaces left standing", furnaces, 0);
+	}
 	/** The positions that do not hold {@code block} on the server, relative to nothing (absolute). */
 	static List<String> missing(PiAgentClientGameTests.Scenarios s, List<BlockPos> positions, Block block) {
 		return s.server.computeOnServer(srv -> positions.stream().filter(pos -> !srv.overworld().getBlockState(pos).is(block))

@@ -100,6 +100,7 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 			new Scenario("escape-lava", Hazards::escapeLava),
 			new Scenario("escape-drowning", Hazards::escapeDrowning),
 			new Scenario("fight-on-ledge", Hazards::fightOnLedge),
+			new Scenario("defend-player", Combat::defendPlayer),
 			new Scenario("find-by-tag", Building::findByTag),
 			new Scenario("animals", Using::animals),
 			new Scenario("bucket-and-fire", Using::bucketAndFire),
@@ -110,6 +111,10 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 			new Scenario("build-hut", Building::buildHut),
 			new Scenario("build-floating", Building::buildFloating),
 			new Scenario("build-tower", Building::buildTower),
+			new Scenario("build-oriented", Building::buildOriented),
+			new Scenario("build-not-shut-in", Building::buildNotShutIn),
+			new Scenario("smelt-places-furnace", Building::smeltPlacesFurnace),
+			new Scenario("harvest", Using::harvest),
 			new Scenario("activate-lever", Scenarios::activateLever),
 			new Scenario("respawn", Scenarios::respawn),
 			new Scenario("disconnect", Scenarios::disconnect));

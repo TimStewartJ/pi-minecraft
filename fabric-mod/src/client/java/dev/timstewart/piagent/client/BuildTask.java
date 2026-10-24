@@ -27,6 +27,9 @@ import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.BlockStateProperties;
+import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
+import com.mojang.brigadier.exceptions.CommandSyntaxException;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
@@ -61,13 +64,28 @@ final class BuildTask implements Task {
 		"short_grass", "tall_grass", "fern", "large_fern", "dead_bush", "dandelion", "poppy", "cornflower", "azure_bluet", "oxeye_daisy",
 		"allium", "blue_orchid", "lily_of_the_valley", "sweet_berry_bush", "vine", "moss_block", "moss_carpet", "cobweb", "sugar_cane", "cactus");
 
-	private record Target(BlockPos pos, Block block, Item item) {
+	private record Target(BlockPos pos, Block block, Item item, Placement.Wanted wanted) {
+		Target(BlockPos pos, Block block, Item item) {
+			this(pos, block, item, null);
+		}
+
 		boolean clear() {
 			return block == Blocks.AIR;
 		}
+
+		/** The spot holds this block (in the named state; once placed, a state placing could not give is accepted). */
+		boolean done(BlockState state, boolean tried) {
+			if (!state.is(block)) {
+				return false;
+			}
+			return wanted == null || tried || wanted.matches(state);
+		}
 	}
 
-	private enum Step { NEXT, PLACE, DIG, STEP_AWAY, GO_CLIMB, CLIMB, DESCEND, SWEEP }
+	private enum Step { NEXT, PLACE, DIG, STEP_AWAY, GO_CLIMB, CLIMB, DESCEND, EXIT, SWEEP }
+
+	private static final int EXIT_LIMIT_TICKS = 400;
+	private static final int MAX_EXITS = 2;
 
 	private static final int GO_CLIMB_LIMIT_TICKS = 400;
 
@@ -83,6 +101,8 @@ final class BuildTask implements Task {
 	/** The pillar the player stands on, bottom first. */
 	private final List<BlockPos> pillar = new ArrayList<>();
 	private final Set<BlockPos> targetSpots = new HashSet<>();
+	/** Second spots of two-block items (a door's upper half, a bed's head): filled when the item is placed. */
+	private final Set<BlockPos> companions = new HashSet<>();
 	private AABB area;
 	private Step step = Step.NEXT;
 	private int stepTicks;
@@ -92,6 +112,15 @@ final class BuildTask implements Task {
 	private BlockPos digging;
 	private boolean digStarted;
 	private Vec3 stepAwayTo;
+	private int exits;
+	private boolean exiting;
+	private boolean exitNav;
+	private BlockPos exitSpot;
+	private final List<BlockPos> exitGap = new ArrayList<>();
+	/** Blocks of the build taken out to get out, to put back. */
+	private final List<BlockPos> dug = new ArrayList<>();
+	/** Every target of the plan by spot. */
+	private final Map<BlockPos, Target> planned = new HashMap<>();
 	/** Where to stand to place the current block (then climb, with {@link #climbAfter}, when it is too high from there). */
 	private BlockPos climbSpot;
 	private boolean climbNav;
@@ -135,6 +164,7 @@ final class BuildTask implements Task {
 			case GO_CLIMB -> tickGoClimb(mc, player);
 			case CLIMB -> tickClimb(mc, player);
 			case DESCEND -> tickDescend(mc, player);
+			case EXIT -> tickExit(mc, player);
 			case SWEEP -> tickSweep(mc, player);
 		};
 	}
@@ -143,22 +173,30 @@ final class BuildTask implements Task {
 
 	private ActionResult prepare(Minecraft mc, LocalPlayer player) {
 		Map<Item, Integer> needed = new LinkedHashMap<>();
-		double minX = Double.MAX_VALUE, minY = Double.MAX_VALUE, minZ = Double.MAX_VALUE;
-		double maxX = -Double.MAX_VALUE, maxY = -Double.MAX_VALUE, maxZ = -Double.MAX_VALUE;
+		Map<BlockPos, Target> plan = new LinkedHashMap<>();
 		for (AgentAction.BuildEntry entry : action.blocks()) {
 			BlockPos pos = new BlockPos(entry.position().x(), entry.position().y(), entry.position().z());
-			Identifier id = Identifier.tryParse(entry.block());
-			Block block = id == null ? null : BuiltInRegistries.BLOCK.getOptional(id).orElse(null);
-			if (block == null) {
-				return ActionResult.fail(action.type(), "unknown block " + entry.block());
+			Placement.Wanted wanted;
+			try {
+				wanted = Placement.Wanted.parse(entry.block());
+			} catch (CommandSyntaxException e) {
+				return ActionResult.fail(action.type(), "bad block " + entry.block() + ": " + e.getMessage());
 			}
+			Block block = wanted.state().getBlock();
 			boolean clear = block == Blocks.AIR || block == Blocks.CAVE_AIR;
 			Item item = clear ? Items.AIR : block.asItem();
 			if (!clear && item == Items.AIR) {
 				return ActionResult.fail(action.type(), entry.block() + " has no item to place it with");
 			}
-			Target target = new Target(pos, clear ? Blocks.AIR : block, item);
+			plan.put(pos, new Target(pos, clear ? Blocks.AIR : block, item, clear || !wanted.oriented() ? null : wanted));
+		}
+		pairTwoBlockItems(plan);
+		double minX = Double.MAX_VALUE, minY = Double.MAX_VALUE, minZ = Double.MAX_VALUE;
+		double maxX = -Double.MAX_VALUE, maxY = -Double.MAX_VALUE, maxZ = -Double.MAX_VALUE;
+		for (Target target : plan.values()) {
+			BlockPos pos = target.pos();
 			pending.add(target);
+			planned.put(pos, target);
 			targetSpots.add(pos);
 			minX = Math.min(minX, pos.getX());
 			minY = Math.min(minY, pos.getY());
@@ -166,10 +204,11 @@ final class BuildTask implements Task {
 			maxX = Math.max(maxX, pos.getX() + 1);
 			maxY = Math.max(maxY, pos.getY() + 1);
 			maxZ = Math.max(maxZ, pos.getZ() + 1);
-			if (!clear && !mc.level.getBlockState(pos).is(block)) {
-				needed.merge(item, 1, Integer::sum);
+			if (!target.clear() && !target.done(mc.level.getBlockState(pos), false)) {
+				needed.merge(target.item(), 1, Integer::sum);
 			}
 		}
+		targetSpots.addAll(companions);
 		area = new AABB(minX, minY, minZ, maxX, maxY, maxZ);
 		JsonObject missing = new JsonObject();
 		List<String> short_ = new ArrayList<>();
@@ -191,6 +230,56 @@ final class BuildTask implements Task {
 		return null;
 	}
 
+	/**
+	 * Doors, tall flowers and beds take two spots but are placed once. An upper half (named, or the same door right above
+	 * a door) is dropped from the plan and its spot kept free for it; of two halves of a bed side by side the first is the
+	 * foot, and the bed is placed facing the other.
+	 */
+	private void pairTwoBlockItems(Map<BlockPos, Target> plan) {
+		for (Target target : List.copyOf(plan.values())) {
+			if (target.clear() || !plan.containsKey(target.pos())) {
+				continue;
+			}
+			BlockState state = target.block().defaultBlockState();
+			if (state.hasProperty(BlockStateProperties.DOUBLE_BLOCK_HALF)) {
+				Target above = plan.get(target.pos().above());
+				boolean upperNamed = target.wanted() != null && target.wanted().properties().get(BlockStateProperties.DOUBLE_BLOCK_HALF) == DoubleBlockHalf.UPPER;
+				if (upperNamed) {
+					plan.remove(target.pos());
+					companions.add(target.pos());
+				} else if (above != null && above.block() == target.block()) {
+					plan.remove(above.pos());
+					companions.add(above.pos());
+				} else {
+					companions.add(target.pos().above());
+				}
+			} else if (state.hasProperty(BlockStateProperties.BED_PART)) {
+				Direction facing = target.wanted() != null && target.wanted().properties().containsKey(BlockStateProperties.HORIZONTAL_FACING)
+					? (Direction)target.wanted().properties().get(BlockStateProperties.HORIZONTAL_FACING) : null;
+				Direction toHead = null;
+				for (Direction direction : Direction.Plane.HORIZONTAL) {
+					Target other = plan.get(target.pos().relative(direction));
+					if (other != null && other.block() == target.block() && (facing == null || facing == direction)) {
+						toHead = direction;
+						break;
+					}
+				}
+				if (toHead != null) {
+					plan.remove(target.pos().relative(toHead));
+					companions.add(target.pos().relative(toHead));
+					if (facing == null) {
+						Map<net.minecraft.world.level.block.state.properties.Property<?>, Comparable<?>> properties = new HashMap<>();
+						if (target.wanted() != null) {
+							properties.putAll(target.wanted().properties());
+						}
+						properties.put(BlockStateProperties.HORIZONTAL_FACING, toHead);
+						plan.put(target.pos(), new Target(target.pos(), target.block(), target.item(),
+							new Placement.Wanted(state.setValue(BlockStateProperties.HORIZONTAL_FACING, toHead), Map.copyOf(properties))));
+					}
+				}
+			}
+		}
+	}
 	private ActionResult next(Minecraft mc, LocalPlayer player) {
 		ClientLevel level = mc.level;
 		if (System.nanoTime() - windDownAt > 0 && !finishing) {
@@ -202,7 +291,7 @@ final class BuildTask implements Task {
 		// drop what is already right
 		pending.removeIf(target -> {
 			BlockState state = level.getBlockState(target.pos());
-			boolean done = target.clear() ? state.canBeReplaced() && state.getFluidState().isEmpty() || state.isAir() : state.is(target.block());
+			boolean done = target.clear() ? state.canBeReplaced() && state.getFluidState().isEmpty() || state.isAir() : target.done(state, attempts.containsKey(target.pos()));
 			if (done && !attempts.containsKey(target.pos())) {
 				alreadyThere++;
 			}
@@ -220,6 +309,9 @@ final class BuildTask implements Task {
 				}
 				scaffold.remove(top);
 				return null;
+			}
+			if (insideFootprint(player.blockPosition()) && exits < MAX_EXITS) {
+				return startExit(mc, player);
 			}
 			return go(Step.SWEEP);
 		}
@@ -280,6 +372,21 @@ final class BuildTask implements Task {
 			return null;
 		}
 		BlockState state = mc.level.getBlockState(target.pos());
+		if (!target.clear() && state.is(target.block()) && !target.done(state, false)) {
+			// the right block the wrong way round (a stair facing elsewhere): take it out and place it again
+			if (attempts.get(target.pos()) <= 1) {
+				startDig(target.pos());
+				return null;
+			}
+		}
+		if (!target.clear() && target.block().defaultBlockState().hasProperty(BlockStateProperties.DOUBLE_BLOCK_HALF)) {
+			BlockState above = mc.level.getBlockState(target.pos().above());
+			if (!above.canBeReplaced() && clearable(above)) {
+				// the upper half needs the spot above
+				startDig(target.pos().above());
+				return null;
+			}
+		}
 		if (target.clear() || (!state.canBeReplaced() && !state.is(target.block()))) {
 			if (!target.clear() && !clearable(state)) {
 				skip(target, "occupied by " + BuiltInRegistries.BLOCK.getKey(state.getBlock()));
@@ -296,6 +403,13 @@ final class BuildTask implements Task {
 		}
 		if (player.getBoundingBox().intersects(new AABB(target.pos()))) {
 			return stepAway(mc, player, target.pos());
+		}
+		BlockPos support = supportFor(mc.level, player, target);
+		if (support != null) {
+			// the wanted way round needs something to click on that side: a temporary block, taken away afterwards
+			current = new Target(support, null, scaffoldItem(player));
+			placeTask = place(support, current.item());
+			return go(Step.PLACE);
 		}
 		if (pillar.isEmpty() && !Reach.inReach(player, target.pos())) {
 			// walk to a spot on the ground within reach of it; failing that (too high), stand beside it and pillar up.
@@ -318,14 +432,18 @@ final class BuildTask implements Task {
 				return go(Step.GO_CLIMB);
 			}
 		}
-		placeTask = place(target.pos(), target.item());
+		placeTask = place(target.pos(), target.item(), target.wanted());
 		return go(Step.PLACE);
 	}
 
 	// ---- placing ----------------------------------------------------------------------------------------------------
 
 	private PlaceTask place(BlockPos pos, Item item) {
-		return new PlaceTask(runner, new AgentAction.PlaceBlock(new AgentAction.IntPos(pos.getX(), pos.getY(), pos.getZ()), Inventories.id(item), 30_000));
+		return place(pos, item, null);
+	}
+
+	private PlaceTask place(BlockPos pos, Item item, Placement.Wanted wanted) {
+		return new PlaceTask(runner, new AgentAction.PlaceBlock(new AgentAction.IntPos(pos.getX(), pos.getY(), pos.getZ()), Inventories.id(item), 30_000), wanted);
 	}
 
 	private ActionResult tickPlace(Minecraft mc, LocalPlayer player) {
@@ -412,7 +530,7 @@ final class BuildTask implements Task {
 				cleared++;
 				pending.remove(current);
 			}
-			return go(Step.NEXT);
+			return go(step == Step.DIG && exiting ? Step.EXIT : Step.NEXT);
 		}
 		if (stepTicks > DIG_LIMIT_TICKS) {
 			stopDigging(mc);
@@ -423,7 +541,7 @@ final class BuildTask implements Task {
 				scaffold.remove(digging);
 				pillar.remove(digging);
 			}
-			return go(Step.NEXT);
+			return go(step == Step.DIG && exiting ? Step.EXIT : Step.NEXT);
 		}
 		if (!digStarted || !Reach.inReach(player, digging)) {
 			switch (digReach.tick(mc, player)) {
@@ -438,7 +556,7 @@ final class BuildTask implements Task {
 					} else {
 						scaffold.remove(digging);
 					}
-					return go(Step.NEXT);
+					return go(step == Step.DIG && exiting ? Step.EXIT : Step.NEXT);
 				}
 				case IN_REACH -> {
 				}
@@ -490,7 +608,7 @@ final class BuildTask implements Task {
 			if (climbAfter && !Reach.inReach(player, current.pos())) {
 				return startClimb(player);
 			}
-			placeTask = place(current.pos(), current.item());
+			placeTask = place(current.pos(), current.item(), current.wanted());
 			return go(Step.PLACE);
 		}
 		Navigator nav = runner.navigator();
@@ -500,7 +618,7 @@ final class BuildTask implements Task {
 			if (nav != null) {
 				nav.cancel();
 			}
-			placeTask = place(current.pos(), current.item());
+			placeTask = place(current.pos(), current.item(), current.wanted());
 			return go(Step.PLACE);
 		}
 		if (nav != null && !climbNav) {
@@ -528,7 +646,7 @@ final class BuildTask implements Task {
 					if (!targetSpots.contains(stand) && !targetSpots.contains(stand.above()) && !stand.equals(pos) && !stand.above().equals(pos)
 						&& new Vec3(stand.getX() + 0.5, stand.getY() + player.getEyeHeight(), stand.getZ() + 0.5).distanceTo(center) <= reach
 						&& level.getBlockState(stand.below()).getFluidState().isEmpty()
-						&& (best == null || stand.distSqr(player.blockPosition()) < best.distSqr(player.blockPosition()))) {
+						&& (best == null || standScore(stand, player) < standScore(best, player))) {
 						best = stand;
 					}
 					break;
@@ -536,6 +654,45 @@ final class BuildTask implements Task {
 			}
 		}
 		return best;
+	}
+
+	/**
+	 * For a block wanted in a state (a log on its side, a stair facing a way) that the blocks around it cannot give: a
+	 * free spot next to it where a temporary block would let it be placed exactly as wanted; null if none is needed or
+	 * none would help (then it is placed as near as it gets).
+	 */
+	private BlockPos supportFor(ClientLevel level, LocalPlayer player, Target target) {
+		if (target.wanted() == null || !(target.item() instanceof net.minecraft.world.item.BlockItem item) || scaffoldItem(player) == null) {
+			return null;
+		}
+		Placement now = Placement.plan(level, player, target.pos(), item, target.wanted());
+		int wanted = target.wanted().properties().size();
+		if (now != null && now.matched() >= wanted) {
+			return null;
+		}
+		for (Direction direction : Direction.values()) {
+			BlockPos spot = target.pos().relative(direction);
+			if (targetSpots.contains(spot) || !level.getBlockState(spot).canBeReplaced() || !level.getBlockState(spot).getFluidState().isEmpty()
+				|| player.getBoundingBox().intersects(new AABB(spot)) || !supported(level, spot)) {
+				continue;
+			}
+			Placement with = Placement.plan(level, player, target.pos(), item, target.wanted(), spot);
+			if (with != null && with.matched() >= wanted) {
+				return spot;
+			}
+		}
+		return null;
+	}
+
+	/** Nearer is better, and a spot outside the build's footprint far better: building from inside can shut the player in. */
+	private double standScore(BlockPos stand, LocalPlayer player) {
+		return stand.distSqr(player.blockPosition()) + (insideFootprint(stand) ? 1000 : 0);
+	}
+
+	/** Strictly inside the build's outline seen from above, within its height. */
+	private boolean insideFootprint(BlockPos pos) {
+		return pos.getX() > area.minX && pos.getX() + 1 < area.maxX && pos.getZ() > area.minZ && pos.getZ() + 1 < area.maxZ
+			&& pos.getY() >= area.minY - 1 && pos.getY() < area.maxY;
 	}
 
 	/** A spot on the ground beside a high block's column, clear of the build, to pillar up from; the nearest, or null. */
@@ -571,7 +728,7 @@ final class BuildTask implements Task {
 		ClientLevel level = mc.level;
 		if (Reach.inReach(player, current.pos()) && player.onGround()) {
 			mc.options.keyJump.setDown(false);
-			placeTask = place(current.pos(), current.item());
+			placeTask = place(current.pos(), current.item(), current.wanted());
 			return go(Step.PLACE);
 		}
 		BlockPos feet = player.blockPosition();
@@ -645,6 +802,92 @@ final class BuildTask implements Task {
 
 	private static Block scaffoldBlockAt(ClientLevel level, BlockPos pos) {
 		return level.getBlockState(pos).getBlock();
+	}
+
+	// ---- getting out ------------------------------------------------------------------------------------------------
+
+	/**
+	 * Ending inside the build: walk out (through the doorway, if the plan has one). With no way out, open a gap in the
+	 * wall at feet and head height toward the nearest outside spot, step through, and put the gap's blocks back from
+	 * outside, as a player who walled themselves in would.
+	 */
+	private ActionResult startExit(Minecraft mc, LocalPlayer player) {
+		exits++;
+		exitGap.clear();
+		exitNav = false;
+		ClientLevel level = mc.level;
+		BlockPos feet = player.blockPosition();
+		BlockPos bestSpot = null;
+		List<BlockPos> bestGap = null;
+		for (Direction direction : Direction.Plane.HORIZONTAL) {
+			List<BlockPos> gap = new ArrayList<>();
+			BlockPos at = feet;
+			boolean ok = true;
+			for (int step = 0; step < 24 && insideFootprint(at); step++) {
+				at = at.relative(direction);
+				for (BlockPos pos : List.of(at, at.above())) {
+					if (!free(level, pos)) {
+						ok &= targetSpots.contains(pos) || clearable(level.getBlockState(pos));
+						gap.add(pos);
+					}
+				}
+			}
+			BlockPos spot = at.relative(direction);
+			if (ok && free(level, spot) && free(level, spot.above()) && !free(level, spot.below()) && (bestGap == null || gap.size() < bestGap.size())) {
+				bestGap = gap;
+				bestSpot = spot;
+			}
+		}
+		if (bestSpot == null) {
+			return go(Step.SWEEP);
+		}
+		exitSpot = bestSpot;
+		exitGap.addAll(bestGap);
+		exiting = true;
+		return go(Step.EXIT);
+	}
+
+	private ActionResult tickExit(Minecraft mc, LocalPlayer player) {
+		if (!insideFootprint(player.blockPosition()) && player.onGround()) {
+			ActionRunner.releaseMovement(mc);
+			if (runner.navigator() != null) {
+				runner.navigator().cancel();
+			}
+			// put back what was opened, from outside
+			for (BlockPos pos : dug) {
+				Target target = planned.get(pos);
+				if (target != null && !target.clear() && !mc.level.getBlockState(pos).is(target.block())) {
+					pending.add(target);
+				}
+			}
+			dug.clear();
+			exiting = false;
+			return go(Step.NEXT);
+		}
+		if (stepTicks > EXIT_LIMIT_TICKS) {
+			ActionRunner.releaseMovement(mc);
+			exiting = false;
+			return go(Step.SWEEP);
+		}
+		Navigator nav = runner.navigator();
+		if (nav != null && !exitNav) {
+			exitNav = true;
+			nav.goTo(exitSpot, 0);
+			return null;
+		}
+		Navigator.Phase phase = nav == null ? Navigator.Phase.FAILED : nav.poll().phase();
+		if (phase == Navigator.Phase.RUNNING) {
+			return null;
+		}
+		// no way out on foot: open the gap, nearest block first, then walk straight out
+		BlockPos next = exitGap.stream().filter(pos -> !free(mc.level, pos)).findFirst().orElse(null);
+		if (next != null) {
+			dug.add(next);
+			startDig(next);
+			return null;
+		}
+		ActionRunner.walkToward(mc, player, Vec3.atBottomCenterOf(exitSpot), 0.3);
+		return null;
 	}
 
 	// ---- afterwards -------------------------------------------------------------------------------------------------

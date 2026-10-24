@@ -162,6 +162,52 @@ final class Using {
 		Check.equal("emeralds after the refused trade", s.serverCount(Items.EMERALD), 1);
 	}
 
+	/** A wheat field, half ripe: harvests only the ripe plants and replants them; digging a young one is refused. */
+	static void harvest(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.STONE_SHOVEL));
+		s.command("gamerule random_tick_speed 0");
+		try {
+			List<BlockPos> ripe = List.of(s.area.offset(3, 0, -1), s.area.offset(3, 0, 1));
+			List<BlockPos> young = List.of(s.area.offset(4, 0, -1), s.area.offset(4, 0, 1));
+			s.server.runOnServer(srv -> {
+				var level = srv.overworld();
+				for (BlockPos pos : List.of(ripe.get(0), ripe.get(1), young.get(0), young.get(1))) {
+					level.setBlockAndUpdate(pos.below(), Blocks.FARMLAND.defaultBlockState());
+				}
+				level.setBlockAndUpdate(s.area.offset(5, -1, 0), Blocks.WATER.defaultBlockState());
+				ripe.forEach(pos -> level.setBlockAndUpdate(pos, Blocks.WHEAT.defaultBlockState().setValue(CropBlock.AGE, 7)));
+				young.forEach(pos -> level.setBlockAndUpdate(pos, Blocks.WHEAT.defaultBlockState().setValue(CropBlock.AGE, 2)));
+			});
+			young.forEach(pos -> s.waitForBlock(pos, Blocks.WHEAT));
+			BlockPos one = young.get(0);
+			Api.Response refused = s.api.act("{\"type\":\"dig_block\",\"position\":{\"x\":%d,\"y\":%d,\"z\":%d}}", one.getX(), one.getY(), one.getZ());
+			Check.that(!refused.ok() && refused.message().contains("still growing"), "digging young wheat: %s", refused.json());
+
+			Api.Response harvested = s.api.act("{\"type\":\"collect_block\",\"block\":\"wheat\",\"count\":10,\"radius\":12,\"timeoutMs\":60000}");
+			Check.that(harvested.ok() && harvested.data().get("harvested").getAsInt() == 2 && harvested.data().get("replanted").getAsInt() == 2,
+				"harvest the ripe wheat: %s", harvested.json());
+			Check.that(s.serverCount(Items.WHEAT) >= 2, "no wheat after harvesting: %s", harvested.json());
+			for (BlockPos pos : ripe) {
+				int age = s.server.computeOnServer(srv -> srv.overworld().getBlockState(pos).is(Blocks.WHEAT) ? srv.overworld().getBlockState(pos).getValue(CropBlock.AGE) : -1);
+				Check.equal("replanted wheat age at " + pos.toShortString(), age, 0);
+			}
+			for (BlockPos pos : young) {
+				int age = s.server.computeOnServer(srv -> srv.overworld().getBlockState(pos).is(Blocks.WHEAT) ? srv.overworld().getBlockState(pos).getValue(CropBlock.AGE) : -1);
+				Check.equal("young wheat left alone at " + pos.toShortString(), age, 2);
+			}
+			// dug by hand when ripe: replanted too
+			BlockPos byHand = young.get(1);
+			s.server.runOnServer(srv -> srv.overworld().setBlockAndUpdate(byHand, Blocks.WHEAT.defaultBlockState().setValue(CropBlock.AGE, 7)));
+			s.ctx.waitFor(mc -> mc.level.getBlockState(byHand).is(Blocks.WHEAT) && mc.level.getBlockState(byHand).getValue(CropBlock.AGE) == 7, 100);
+			Api.Response dug = s.api.act("{\"type\":\"dig_block\",\"position\":{\"x\":%d,\"y\":%d,\"z\":%d}}", byHand.getX(), byHand.getY(), byHand.getZ());
+			Check.that(dug.ok() && dug.data().get("replanted").getAsBoolean(), "dig ripe wheat and replant: %s", dug.json());
+			s.ctx.waitTicks(5);
+			Check.that(s.server.computeOnServer(srv -> srv.overworld().getBlockState(byHand).is(Blocks.WHEAT)), "not replanted after dig_block");
+		} finally {
+			s.command("gamerule random_tick_speed 3");
+		}
+	}
 	/** Ids of client-side entities of a type, nearest first, once there are at least {@code count}. */
 	static List<Integer> waitForClientEntities(PiAgentClientGameTests.Scenarios s, EntityType<?> type, int count) {
 		s.ctx.waitFor(mc -> mc.level.getEntities((net.minecraft.world.entity.Entity)null, mc.player.getBoundingBox().inflate(32), e -> e.getType() == type).size() >= count, 200);

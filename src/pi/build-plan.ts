@@ -54,7 +54,7 @@ function span(a: number, b: number): [number, number] {
 export function materials(plan: readonly BuildBlock[]): Record<string, number> {
   const counts: Record<string, number> = {};
   for (const entry of plan) {
-    const id = entry.block.trim().toLowerCase().replace(/^minecraft:/, "").replace(/ /g, "_");
+    const id = entry.block.trim().toLowerCase().replace(/\[.*$/, "").replace(/^minecraft:/, "").trim().replace(/ /g, "_");
     if (id === "air") continue;
     counts[id] = (counts[id] ?? 0) + 1;
   }

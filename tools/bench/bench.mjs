@@ -9,6 +9,7 @@
 //   npm run bench                                  every scenario once
 //   npm run bench -- --scenario=dock --runs=5      the acceptance smoke test, 5 times
 //   npm run bench -- --model=claude-sonnet-5       another model from the Pi profile (provider/model also works)
+//   npm run bench -- --thinking=low                 the model's reasoning effort (off, minimal, low, medium, high, xhigh)
 //   npm run bench -- --personality=house-elf       the NPC's personality (default companion)
 //   npm run bench -- --name=Alex                   the NPC's offline name (default Alex, or PI_NPC_NAME)
 //   npm run bench -- --runs=3 --parallel=3         3 stacks (server + NPC + player each) running at once, ~3x faster
@@ -76,8 +77,8 @@ const FIELD_SEED = "7413902651";
 const FIELD_SPACING = 2_500;
 /** The field suite's stacks are numbered from here: their own ports and client folders. */
 const STACK_BASE = FIELD ? 4 : 0;
-const FIELD_ORDER = ["forest-come-here", "taiga-logs", "stone-pickaxe", "coal-run", "night-forest", "day-in-the-life"];
-const SCENARIO_ORDER = FIELD ? FIELD_ORDER : ["chat-hello", "come-here", "follow-me", "fetch-logs", "craft-pickaxe", "iron-pickaxe", "wheat-farm", "wool", "build-hut", "chest-store", "night-zombie", "zombie-mid-task", "hurt-eats", "remembers-home", "dock",
+const FIELD_ORDER = ["forest-come-here", "taiga-logs", "stone-pickaxe", "coal-run", "night-forest", "iron-tools", "shelter-at-dusk", "day-in-the-life"];
+const SCENARIO_ORDER = FIELD ? FIELD_ORDER : ["chat-hello", "come-here", "follow-me", "fetch-logs", "craft-pickaxe", "iron-pickaxe", "wheat-farm", "wool", "build-hut", "chest-store", "notes-chest", "bedtime", "night-zombie", "zombie-mid-task", "hurt-eats", "remembers-home", "dock",
   "interrupt-stop", "interrupt-redirect", "side-question", "ignore-chatter"];
 
 const benchDir = path.join(headless, "bench");
@@ -269,6 +270,7 @@ function startPi(runDir, model, stack) {
       ...(option("personality") ? { PI_MINECRAFT_PERSONALITY: option("personality") } : {}),
       PI_MINECRAFT_CONTROL_PORT: String(stack.ports.control),
       ...(model ? { PI_MINECRAFT_MODEL: model } : {}),
+      ...(option("thinking") ? { PI_MINECRAFT_THINKING: option("thinking") } : {}),
     },
     stdio: ["ignore", "pipe", "pipe"],
     detached: true,
@@ -294,6 +296,7 @@ function startPi(runDir, model, stack) {
     if (event === "control_server_listening") pi.ready = true;
     if (event === "chat_prompt_sent" || event === "tool_start" || event === "guardian_started") pi.busy = true;
     if (event === "agent_end") pi.busy = false;
+    if (event === "npc_model") pi.thinking = details?.thinking;
     if (event === "session_stats") {
       pi.stats = details;
       pi.model = details?.model ?? pi.model;
@@ -454,7 +457,15 @@ async function runOnce(scenario, run, area, sessionDir, stack, model, prefix) {
     piState: () => ({ busy: piRef?.busy ?? false, idleSec: piRef ? (Date.now() - piRef.lastActivity) / 1000 : 0 }),
     /** Teleports a player onto solid ground near x, z (field suite). */
     placeOnGround: async (name, x, z) => {
-      const spot = await solidGround(ctx, Math.round(x), Math.round(z));
+      // the spot may be beyond what anyone has loaded: load it while looking for ground
+      const [cx, cz] = [Math.round(x), Math.round(z)];
+      await stack.rcon.command(`forceload add ${cx - 16} ${cz - 16} ${cx + 16} ${cz + 16}`, 120_000);
+      let spot;
+      try {
+        spot = await solidGround(ctx, cx, cz);
+      } finally {
+        await stack.rcon.command(`forceload remove ${cx - 16} ${cz - 16} ${cx + 16} ${cz + 16}`).catch(() => {});
+      }
       await stack.rcon.command(`execute positioned ${spot.x}.5 0 ${spot.z}.5 positioned over motion_blocking_no_leaves run tp ${name} ~ ~ ~`);
       return spot;
     },
@@ -544,7 +555,7 @@ async function runOnce(scenario, run, area, sessionDir, stack, model, prefix) {
     }
     if (result.pass) {
       // let Pi finish its turn (it usually reports in chat), so the run's token and cost totals are complete
-      await waitFor("Pi to finish its turn", 30_000, () => !pi.busy || pi.exited, 250).catch(() => {});
+      await waitFor("Pi to finish its turn", 120_000, () => !pi.busy || pi.exited, 250).catch(() => {});
     }
     Object.assign(result, metrics([...finished, pi], started, started + result.seconds * 1000), { npcChat: ctx.npcChat() });
   } catch (error) {
@@ -555,6 +566,7 @@ async function runOnce(scenario, run, area, sessionDir, stack, model, prefix) {
     await ctx.state.walk?.catch(() => {});
   }
   result.model = pi.model ?? model ?? "profile default";
+  result.thinking = pi.thinking ?? null;
   writeFileSync(path.join(runDir, "result.json"), JSON.stringify(result, null, 2));
   log(`${prefix}${scenario.name} #${run}: ${result.pass ? "PASS" : "FAIL"} in ${result.seconds.toFixed(0)} s (${result.reason}) - ${result.detail}`);
   return result;
@@ -645,7 +657,7 @@ function summarize(results, sessionDir, model) {
   const lines = [
     `# Bench ${path.basename(sessionDir)}`,
     "",
-    `Model: ${results.find((r) => r.model)?.model ?? model ?? "profile default"}`,
+    `Model: ${results.find((r) => r.model)?.model ?? model ?? "profile default"}, thinking ${results.find((r) => r.thinking)?.thinking ?? "default"}`,
     "",
     "| Scenario | Passed | Median s (passes) | Tool calls (avg) | Failed calls (avg) | Longest tool s | Tokens | Cost |",
     "| --- | --- | --- | --- | --- | --- | --- | --- |",
@@ -699,7 +711,7 @@ async function main() {
   const stamp = new Date().toISOString().replace(/[-:]/g, "").replace("T", "-").slice(0, 15);
   const sessionDir = path.join(benchDir, stamp);
   mkdirSync(sessionDir, { recursive: true });
-  log(`${selected.length} scenario(s) x ${runs} run(s) on ${parallel} stack(s), tick rate ${tickRate}, model ${model ?? "from the Pi profile"}; output ${sessionDir}`);
+  log(`${selected.length} scenario(s) x ${runs} run(s) on ${parallel} stack(s), tick rate ${tickRate}, model ${model ?? "from the Pi profile"}, thinking ${option("thinking") ?? "default"}; output ${sessionDir}`);
 
   const { state, stacks } = await startStacks(parallel, tickRate);
   const jobs = selected.flatMap((scenario) => Array.from({ length: runs }, (_, i) => ({ scenario, run: i + 1 })));

@@ -277,6 +277,16 @@ public final class ActionRunner {
 					result.complete(ActionResult.fail(collect.type(), "no " + collect.block() + " within " + collect.radius() + " blocks"));
 					return;
 				}
+				if (CropTask.isCrop(block.get())) {
+					// ripe plants only, replanted: the field stays a field
+					Running run = new Running(action, result, player.position());
+					CropTask crops = new CropTask(this, collect, block.get());
+					run.task = crops;
+					run.collectItem = BuiltInRegistries.ITEM.getKey(CropTask.produce(block.get()));
+					run.collectBaseline = Observer.countItem(player, run.collectItem);
+					current = run;
+					return;
+				}
 				if (TreeTask.isLog(block.get()) && TreeTask.treeNearby(level, player, block.get(), collect.radius())) {
 					// whole trees, the way a player fells them
 					Running run = new Running(action, result, player.position());
@@ -603,6 +613,11 @@ public final class ActionRunner {
 			}
 		}
 		BlockState state = mc.level.getBlockState(pos);
+		if (run.brokenBlock == null && CropTask.isCrop(state.getBlock()) && !CropTask.ripe(state)) {
+			end(mc, ActionResult.fail(dig.type(), BuiltInRegistries.BLOCK.getKey(state.getBlock()) + " at " + pos.toShortString() + " is still growing ("
+				+ CropTask.growth(state) + "): breaking it now wastes it. Bone meal it or wait; collect_block harvests only the ripe ones and replants"));
+			return;
+		}
 		if (state.isAir()) {
 			if (run.brokenBlock == null) {
 				end(mc, ActionResult.fail(dig.type(), "there is no block at " + pos.toShortString()));
@@ -705,6 +720,12 @@ public final class ActionRunner {
 			boolean left = nearest != null;
 			run.pickupData.addProperty("pickedUp", !left);
 			String message = "broke " + run.brokenBlock + (left ? "; its drop is still at " + nearest.blockPosition().toShortString() : "");
+			Block dug = resolveBlock(run.brokenBlock).orElse(null);
+			if (dug != null && CropTask.isCrop(dug)) {
+				boolean replanted = CropTask.replant(mc, player, pos, dug);
+				run.pickupData.addProperty("replanted", replanted);
+				message += replanted ? "; replanted it" : "; not replanted (no seed, or out of reach)";
+			}
 			end(mc, ActionResult.ok(dig.type(), message, run.pickupData));
 			return;
 		}
@@ -737,8 +758,12 @@ public final class ActionRunner {
 		return data;
 	}
 
+	/** Crops named by what they grow (a player says "the carrots" or "carrot"; the block is minecraft:carrots). */
+	private static final java.util.Map<String, String> CROP_NAMES = java.util.Map.of("minecraft:carrot", "minecraft:carrots", "minecraft:potato", "minecraft:potatoes",
+		"minecraft:beetroot", "minecraft:beetroots");
+
 	static Optional<Block> resolveBlock(String id) {
-		Identifier key = Identifier.tryParse(id);
+		Identifier key = Identifier.tryParse(CROP_NAMES.getOrDefault(id, id));
 		return key == null ? Optional.empty() : BuiltInRegistries.BLOCK.getOptional(key);
 	}
 
