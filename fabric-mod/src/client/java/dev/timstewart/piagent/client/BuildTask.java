@@ -1,0 +1,787 @@
+package dev.timstewart.piagent.client;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+import dev.timstewart.piagent.ActionResult;
+import dev.timstewart.piagent.AgentAction;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.commands.arguments.EntityAnchorArgument;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.Identifier;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.Vec3;
+
+/**
+ * build: place (and clear) many blocks in one action, the way a player builds, so the agent can plan a structure and
+ * hand it over at once instead of one block per call.
+ * <ul>
+ * <li>Spots marked {@code air} are cleared first, top down (natural terrain, plants and the like; never containers).</li>
+ * <li>Blocks are placed bottom up, nearest first, each once it has something to be placed against. A block with
+ * nothing under or beside it gets a temporary column of scaffold blocks (dirt or cobblestone carried) from the ground.
+ * A block too high to reach from the ground is placed from a pillar the player builds under itself.</li>
+ * <li>Natural terrain or plants in the way of a block are dug out; anything else in the way is reported.</li>
+ * <li>Afterwards scaffolding and pillars are taken down again and the drops around the build are picked up.</li>
+ * </ul>
+ * Fails up front, building nothing, when the inventory lacks the materials (spots already right need none). Block
+ * orientation (stairs, logs) follows how the player happens to face; place those singly if it matters.
+ */
+final class BuildTask implements Task {
+	private static final int MAX_ATTEMPTS = 2;
+	private static final int MAX_SCAFFOLD_DEPTH = 6;
+	private static final int MAX_PILLAR = 12;
+	private static final int DIG_LIMIT_TICKS = 200;
+	private static final int CLIMB_STALL_TICKS = 40;
+	private static final int SWEEP_LIMIT_TICKS = 200;
+	/** Stop starting new blocks this long before the timeout, so scaffolding is always taken down. */
+	private static final long WIND_DOWN_NANOS = 15_000_000_000L;
+	/** Blocks that may be dug out of the way of a block being placed. */
+	private static final Set<String> CLEARABLE_SUFFIXES = Set.of("_leaves", "_sapling", "_flower", "_tulip", "_ore", "_mushroom");
+	private static final Set<String> CLEARABLE = Set.of("dirt", "grass_block", "coarse_dirt", "podzol", "mycelium", "rooted_dirt", "mud", "sand",
+		"red_sand", "gravel", "clay", "stone", "deepslate", "andesite", "diorite", "granite", "tuff", "calcite", "netherrack", "snow", "snow_block",
+		"short_grass", "tall_grass", "fern", "large_fern", "dead_bush", "dandelion", "poppy", "cornflower", "azure_bluet", "oxeye_daisy",
+		"allium", "blue_orchid", "lily_of_the_valley", "sweet_berry_bush", "vine", "moss_block", "moss_carpet", "cobweb", "sugar_cane", "cactus");
+
+	private record Target(BlockPos pos, Block block, Item item) {
+		boolean clear() {
+			return block == Blocks.AIR;
+		}
+	}
+
+	private enum Step { NEXT, PLACE, DIG, STEP_AWAY, GO_CLIMB, CLIMB, DESCEND, SWEEP }
+
+	private static final int GO_CLIMB_LIMIT_TICKS = 400;
+
+	private final ActionRunner runner;
+	private final AgentAction.Build action;
+	private final long windDownAt;
+	private final List<Target> pending = new ArrayList<>();
+	private final Map<BlockPos, Integer> attempts = new HashMap<>();
+	private final Map<String, Integer> skipped = new LinkedHashMap<>();
+	private final JsonArray skippedList = new JsonArray();
+	/** Scaffold blocks placed under unsupported blocks, to take down at the end. */
+	private final List<BlockPos> scaffold = new ArrayList<>();
+	/** The pillar the player stands on, bottom first. */
+	private final List<BlockPos> pillar = new ArrayList<>();
+	private final Set<BlockPos> targetSpots = new HashSet<>();
+	private AABB area;
+	private Step step = Step.NEXT;
+	private int stepTicks;
+	private Target current;
+	private PlaceTask placeTask;
+	private Reach digReach;
+	private BlockPos digging;
+	private boolean digStarted;
+	private Vec3 stepAwayTo;
+	/** Where to stand to place the current block (then climb, with {@link #climbAfter}, when it is too high from there). */
+	private BlockPos climbSpot;
+	private boolean climbNav;
+	private boolean climbAfter;
+	private int placed;
+	private int cleared;
+	private int alreadyThere;
+	private int climbStall;
+	/** Where the player stood when the climb started: the pillar's first block goes there. */
+	private BlockPos climbBase;
+	private boolean prepared;
+	private boolean finishing;
+	private int ticks;
+
+	BuildTask(ActionRunner runner, AgentAction.Build action) {
+		this.runner = runner;
+		this.action = action;
+		long timeout = Math.max(1, action.timeoutMs()) * 1_000_000L;
+		this.windDownAt = System.nanoTime() + Math.max(timeout / 2, timeout - WIND_DOWN_NANOS);
+	}
+
+	@Override
+	public ActionResult tick(Minecraft mc, LocalPlayer player) {
+		ticks++;
+		stepTicks++;
+		if (!prepared) {
+			if (runner.navigator() != null) {
+				runner.navigator().allowDigOut(false);
+			}
+			ActionResult failure = prepare(mc, player);
+			if (failure != null) {
+				return failure;
+			}
+			prepared = true;
+		}
+		return switch (step) {
+			case NEXT -> next(mc, player);
+			case PLACE -> tickPlace(mc, player);
+			case DIG -> tickDig(mc, player);
+			case STEP_AWAY -> tickStepAway(mc, player);
+			case GO_CLIMB -> tickGoClimb(mc, player);
+			case CLIMB -> tickClimb(mc, player);
+			case DESCEND -> tickDescend(mc, player);
+			case SWEEP -> tickSweep(mc, player);
+		};
+	}
+
+	// ---- planning ---------------------------------------------------------------------------------------------------
+
+	private ActionResult prepare(Minecraft mc, LocalPlayer player) {
+		Map<Item, Integer> needed = new LinkedHashMap<>();
+		double minX = Double.MAX_VALUE, minY = Double.MAX_VALUE, minZ = Double.MAX_VALUE;
+		double maxX = -Double.MAX_VALUE, maxY = -Double.MAX_VALUE, maxZ = -Double.MAX_VALUE;
+		for (AgentAction.BuildEntry entry : action.blocks()) {
+			BlockPos pos = new BlockPos(entry.position().x(), entry.position().y(), entry.position().z());
+			Identifier id = Identifier.tryParse(entry.block());
+			Block block = id == null ? null : BuiltInRegistries.BLOCK.getOptional(id).orElse(null);
+			if (block == null) {
+				return ActionResult.fail(action.type(), "unknown block " + entry.block());
+			}
+			boolean clear = block == Blocks.AIR || block == Blocks.CAVE_AIR;
+			Item item = clear ? Items.AIR : block.asItem();
+			if (!clear && item == Items.AIR) {
+				return ActionResult.fail(action.type(), entry.block() + " has no item to place it with");
+			}
+			Target target = new Target(pos, clear ? Blocks.AIR : block, item);
+			pending.add(target);
+			targetSpots.add(pos);
+			minX = Math.min(minX, pos.getX());
+			minY = Math.min(minY, pos.getY());
+			minZ = Math.min(minZ, pos.getZ());
+			maxX = Math.max(maxX, pos.getX() + 1);
+			maxY = Math.max(maxY, pos.getY() + 1);
+			maxZ = Math.max(maxZ, pos.getZ() + 1);
+			if (!clear && !mc.level.getBlockState(pos).is(block)) {
+				needed.merge(item, 1, Integer::sum);
+			}
+		}
+		area = new AABB(minX, minY, minZ, maxX, maxY, maxZ);
+		JsonObject missing = new JsonObject();
+		List<String> short_ = new ArrayList<>();
+		needed.forEach((item, count) -> {
+			int have = Inventories.count(player, item);
+			if (have < count) {
+				missing.addProperty(Inventories.id(item), count - have);
+				short_.add((count - have) + " " + Inventories.id(item).replace("minecraft:", ""));
+			}
+		});
+		if (!short_.isEmpty()) {
+			JsonObject data = new JsonObject();
+			data.add("missing", missing);
+			JsonObject need = new JsonObject();
+			needed.forEach((item, count) -> need.addProperty(Inventories.id(item), count));
+			data.add("needed", need);
+			return ActionResult.fail(action.type(), "not enough materials: missing " + String.join(", ", short_) + " (nothing was built)", data);
+		}
+		return null;
+	}
+
+	private ActionResult next(Minecraft mc, LocalPlayer player) {
+		ClientLevel level = mc.level;
+		if (System.nanoTime() - windDownAt > 0 && !finishing) {
+			for (Target target : pending) {
+				skip(target, "out of time");
+			}
+			pending.clear();
+		}
+		// drop what is already right
+		pending.removeIf(target -> {
+			BlockState state = level.getBlockState(target.pos());
+			boolean done = target.clear() ? state.canBeReplaced() && state.getFluidState().isEmpty() || state.isAir() : state.is(target.block());
+			if (done && !attempts.containsKey(target.pos())) {
+				alreadyThere++;
+			}
+			return done;
+		});
+		if (pending.isEmpty()) {
+			if (!pillar.isEmpty()) {
+				return go(Step.DESCEND);
+			}
+			if (!scaffold.isEmpty()) {
+				BlockPos top = scaffold.stream().max(Comparator.comparingInt(BlockPos::getY)).orElseThrow();
+				if (!level.getBlockState(top).isAir()) {
+					startDig(top);
+					return null;
+				}
+				scaffold.remove(top);
+				return null;
+			}
+			return go(Step.SWEEP);
+		}
+		// clear first (top down), then build (bottom up), nearest first; on a pillar only what is in reach from it
+		Vec3 eye = player.getEyePosition();
+		Comparator<Target> order = Comparator.<Target, Boolean>comparing(target -> !target.clear())
+			.thenComparingInt(target -> target.clear() ? -target.pos().getY() : target.pos().getY())
+			.thenComparingDouble(target -> Vec3.atCenterOf(target.pos()).distanceToSqr(eye));
+		List<Target> candidates = new ArrayList<>(pending);
+		candidates.sort(order);
+		if (!pillar.isEmpty()) {
+			Target reachable = candidates.stream().filter(target -> Reach.inReach(player, target.pos()) && (target.clear() || supported(level, target.pos())))
+				.findFirst().orElse(null);
+			if (reachable == null) {
+				// the next block is just above: climb on rather than coming down and going up again
+				Target above = candidates.stream().filter(target -> !target.clear() && supported(level, target.pos()) && target.pos().getY() > player.getY()
+					&& Math.hypot(target.pos().getX() + 0.5 - player.getX(), target.pos().getZ() + 0.5 - player.getZ()) <= 2.5).findFirst().orElse(null);
+				if (above != null && pillar.size() < MAX_PILLAR && scaffoldItem(player) != null) {
+					current = above;
+					return startClimb(player);
+				}
+				return go(Step.DESCEND);
+			}
+			return begin(mc, player, reachable);
+		}
+		Target first = candidates.get(0);
+		if (!first.clear()) {
+			Target supportedTarget = candidates.stream().filter(target -> !target.clear() && supported(level, target.pos())).findFirst().orElse(null);
+			if (supportedTarget == null) {
+				// nothing has support yet: build a scaffold column under the lowest one
+				Target lowest = candidates.get(0);
+				BlockPos ground = groundBelow(level, lowest.pos());
+				if (ground == null) {
+					skip(lowest, "nothing within " + MAX_SCAFFOLD_DEPTH + " blocks below to build it on");
+					pending.remove(lowest);
+					return null;
+				}
+				BlockPos column = ground.above();
+				if (scaffoldItem(player) == null) {
+					skip(lowest, "it needs scaffolding (nothing to place it against) and there is no dirt or cobblestone to spare");
+					pending.remove(lowest);
+					return null;
+				}
+				current = new Target(column, null, scaffoldItem(player));
+				placeTask = place(column, current.item());
+				return go(Step.PLACE);
+			}
+			first = supportedTarget;
+		}
+		return begin(mc, player, first);
+	}
+
+	private ActionResult begin(Minecraft mc, LocalPlayer player, Target target) {
+		current = target;
+		if (attempts.merge(target.pos(), 1, Integer::sum) > MAX_ATTEMPTS + 3) {
+			skip(target, "kept failing");
+			pending.remove(target);
+			return null;
+		}
+		BlockState state = mc.level.getBlockState(target.pos());
+		if (target.clear() || (!state.canBeReplaced() && !state.is(target.block()))) {
+			if (!target.clear() && !clearable(state)) {
+				skip(target, "occupied by " + BuiltInRegistries.BLOCK.getKey(state.getBlock()));
+				pending.remove(target);
+				return null;
+			}
+			if (target.clear() && !clearable(state) && mc.level.getBlockEntity(target.pos()) != null) {
+				skip(target, "will not break " + BuiltInRegistries.BLOCK.getKey(state.getBlock()) + " (it holds things)");
+				pending.remove(target);
+				return null;
+			}
+			startDig(target.pos());
+			return null;
+		}
+		if (player.getBoundingBox().intersects(new AABB(target.pos()))) {
+			return stepAway(mc, player, target.pos());
+		}
+		if (pillar.isEmpty() && !Reach.inReach(player, target.pos())) {
+			// walk to a spot on the ground within reach of it; failing that (too high), stand beside it and pillar up.
+			// Pathfinding's own "next to the block" goal cannot be met for a block up in the air, and it would build
+			// its own pillar there and leave it standing.
+			BlockPos spot = standSpot(mc.level, player, target.pos());
+			boolean climb = spot == null;
+			if (climb && scaffoldItem(player) != null) {
+				spot = climbSpot(mc.level, player, target.pos());
+				if (spot != null && target.pos().getY() <= spot.getY() + 1) {
+					// not above it: climbing would not help
+					spot = null;
+				}
+			}
+			if (spot != null) {
+				climbSpot = spot;
+				climbAfter = climb;
+				climbNav = false;
+				climbStall = 0;
+				return go(Step.GO_CLIMB);
+			}
+		}
+		placeTask = place(target.pos(), target.item());
+		return go(Step.PLACE);
+	}
+
+	// ---- placing ----------------------------------------------------------------------------------------------------
+
+	private PlaceTask place(BlockPos pos, Item item) {
+		return new PlaceTask(runner, new AgentAction.PlaceBlock(new AgentAction.IntPos(pos.getX(), pos.getY(), pos.getZ()), Inventories.id(item), 30_000));
+	}
+
+	private ActionResult tickPlace(Minecraft mc, LocalPlayer player) {
+		ActionResult result = placeTask.tick(mc, player);
+		if (result == null) {
+			return null;
+		}
+		placeTask.stop(mc);
+		placeTask = null;
+		boolean scaffolding = current.block() == null;
+		if (result.ok()) {
+			if (scaffolding) {
+				scaffold.add(current.pos());
+			} else {
+				placed++;
+				pending.remove(current);
+			}
+			return go(Step.NEXT);
+		}
+		String why = result.message() == null ? "failed" : result.message();
+		if (why.contains("standing where the block would go")) {
+			return stepAway(mc, player, current.pos());
+		}
+		if ((why.contains("could not reach") || why.contains("out of vertical reach")) && pillar.size() < MAX_PILLAR && scaffoldItem(player) != null
+			&& current.pos().getY() > player.getY() + 1) {
+			// too high to reach from the ground: pillar up underneath the player
+			return startClimb(player);
+		}
+		if (scaffolding) {
+			// the scaffold itself would not go: give up on what needed it
+			Target lowest = pending.stream().filter(target -> !target.clear()).min(Comparator.comparingInt(target -> target.pos().getY())).orElse(null);
+			if (lowest != null) {
+				skip(lowest, "could not build scaffolding to it: " + why);
+				pending.remove(lowest);
+			}
+			return go(Step.NEXT);
+		}
+		if (attempts.getOrDefault(current.pos(), 0) >= MAX_ATTEMPTS) {
+			skip(current, why);
+			pending.remove(current);
+		}
+		return go(Step.NEXT);
+	}
+
+	private ActionResult stepAway(Minecraft mc, LocalPlayer player, BlockPos spot) {
+		ClientLevel level = mc.level;
+		BlockPos feet = player.blockPosition();
+		for (Direction direction : Direction.Plane.HORIZONTAL) {
+			BlockPos to = feet.relative(direction);
+			if (!targetSpots.contains(to) && free(level, to) && free(level, to.above()) && !free(level, to.below())) {
+				stepAwayTo = Vec3.atBottomCenterOf(to);
+				return go(Step.STEP_AWAY);
+			}
+		}
+		if (current.block() != null) {
+			skip(current, "the player is standing in the way and has nowhere to step");
+			pending.remove(current);
+		}
+		return go(Step.NEXT);
+	}
+
+	private ActionResult tickStepAway(Minecraft mc, LocalPlayer player) {
+		if (ActionRunner.walkToward(mc, player, stepAwayTo, 0.25) || stepTicks > 40) {
+			ActionRunner.releaseMovement(mc);
+			return go(Step.NEXT);
+		}
+		return null;
+	}
+
+	// ---- digging ----------------------------------------------------------------------------------------------------
+
+	private void startDig(BlockPos pos) {
+		digging = pos;
+		digStarted = false;
+		digReach = new Reach(runner, pos);
+		go(Step.DIG);
+	}
+
+	private ActionResult tickDig(Minecraft mc, LocalPlayer player) {
+		BlockState state = mc.level.getBlockState(digging);
+		if (state.isAir() || (state.canBeReplaced() && !state.getFluidState().isEmpty())) {
+			stopDigging(mc);
+			if (current != null && current.clear() && current.pos().equals(digging)) {
+				cleared++;
+				pending.remove(current);
+			}
+			return go(Step.NEXT);
+		}
+		if (stepTicks > DIG_LIMIT_TICKS) {
+			stopDigging(mc);
+			if (current != null && current.pos().equals(digging)) {
+				skip(current, "could not break " + BuiltInRegistries.BLOCK.getKey(state.getBlock()));
+				pending.remove(current);
+			} else {
+				scaffold.remove(digging);
+				pillar.remove(digging);
+			}
+			return go(Step.NEXT);
+		}
+		if (!digStarted || !Reach.inReach(player, digging)) {
+			switch (digReach.tick(mc, player)) {
+				case RUNNING -> {
+					return null;
+				}
+				case FAILED -> {
+					stopDigging(mc);
+					if (current != null && current.pos().equals(digging)) {
+						skip(current, digReach.failure());
+						pending.remove(current);
+					} else {
+						scaffold.remove(digging);
+					}
+					return go(Step.NEXT);
+				}
+				case IN_REACH -> {
+				}
+			}
+		}
+		dig(mc, player, digging, !digStarted);
+		digStarted = true;
+		return null;
+	}
+
+	private static void dig(Minecraft mc, LocalPlayer player, BlockPos pos, boolean start) {
+		BlockState state = mc.level.getBlockState(pos);
+		Vec3 center = Vec3.atCenterOf(pos);
+		player.lookAt(EntityAnchorArgument.Anchor.EYES, center);
+		Direction face = ActionRunner.facing(player.getEyePosition().subtract(center));
+		if (start) {
+			int tool = Inventories.bestTool(player, state);
+			if (tool >= 0) {
+				Inventories.holdInMainHand(mc, player, tool);
+			} else {
+				Inventories.sparePoorTool(player, state);
+			}
+			mc.gameMode.startDestroyBlock(pos, face);
+		} else {
+			mc.gameMode.continueDestroyBlock(pos, face);
+		}
+		player.swing(InteractionHand.MAIN_HAND, player.getMainHandItem().getAttackAnimation(), false);
+	}
+
+	private void stopDigging(Minecraft mc) {
+		if (digStarted && mc.gameMode != null) {
+			mc.gameMode.stopDestroyBlock();
+		}
+		digStarted = false;
+		if (digReach != null) {
+			digReach.stop(mc);
+		}
+	}
+
+	// ---- pillar -----------------------------------------------------------------------------------------------------
+
+	/** Walk to the spot chosen for the current block, then place it (or climb first); if the walk fails, place the ordinary way. */
+	private ActionResult tickGoClimb(Minecraft mc, LocalPlayer player) {
+		if ((player.blockPosition().equals(climbSpot) && player.onGround()) || (!climbAfter && Reach.inReach(player, current.pos()))) {
+			ActionRunner.releaseMovement(mc);
+			if (runner.navigator() != null) {
+				runner.navigator().cancel();
+			}
+			if (climbAfter && !Reach.inReach(player, current.pos())) {
+				return startClimb(player);
+			}
+			placeTask = place(current.pos(), current.item());
+			return go(Step.PLACE);
+		}
+		Navigator nav = runner.navigator();
+		Navigator.Phase phase = nav == null || !climbNav ? null : nav.poll().phase();
+		if (stepTicks > GO_CLIMB_LIMIT_TICKS || phase == Navigator.Phase.FAILED) {
+			ActionRunner.releaseMovement(mc);
+			if (nav != null) {
+				nav.cancel();
+			}
+			placeTask = place(current.pos(), current.item());
+			return go(Step.PLACE);
+		}
+		if (nav != null && !climbNav) {
+			climbNav = true;
+			nav.goTo(climbSpot, 0);
+		} else if (nav == null || phase == Navigator.Phase.DONE) {
+			ActionRunner.walkToward(mc, player, Vec3.atBottomCenterOf(climbSpot), 0.2);
+		}
+		return null;
+	}
+
+	/** The ground spot nearest the player, clear of the build, from which a block is in reach; null if none within 4 blocks. */
+	private BlockPos standSpot(ClientLevel level, LocalPlayer player, BlockPos pos) {
+		Vec3 center = Vec3.atCenterOf(pos);
+		double reach = Reach.reach(player) - 0.3;
+		BlockPos best = null;
+		for (int dx = -4; dx <= 4; dx++) {
+			for (int dz = -4; dz <= 4; dz++) {
+				for (int dy = 1; dy >= -16; dy--) {
+					BlockPos stand = pos.offset(dx, dy, dz);
+					if (!free(level, stand) || !free(level, stand.above()) || free(level, stand.below()) || targetSpots.contains(stand.below())) {
+						// not standable, or on top of the build itself (getting up there means climbing): look lower
+						continue;
+					}
+					if (!targetSpots.contains(stand) && !targetSpots.contains(stand.above()) && !stand.equals(pos) && !stand.above().equals(pos)
+						&& new Vec3(stand.getX() + 0.5, stand.getY() + player.getEyeHeight(), stand.getZ() + 0.5).distanceTo(center) <= reach
+						&& level.getBlockState(stand.below()).getFluidState().isEmpty()
+						&& (best == null || stand.distSqr(player.blockPosition()) < best.distSqr(player.blockPosition()))) {
+						best = stand;
+					}
+					break;
+				}
+			}
+		}
+		return best;
+	}
+
+	/** A spot on the ground beside a high block's column, clear of the build, to pillar up from; the nearest, or null. */
+	private BlockPos climbSpot(ClientLevel level, LocalPlayer player, BlockPos pos) {
+		BlockPos best = null;
+		for (Direction direction : Direction.Plane.HORIZONTAL) {
+			BlockPos column = pos.relative(direction);
+			for (int dy = 0; dy <= 16; dy++) {
+				BlockPos stand = column.below(dy);
+				if (free(level, stand) && free(level, stand.above()) && !free(level, stand.below())) {
+					boolean clear = true;
+					for (BlockPos up = stand; up.getY() <= pos.getY(); up = up.above()) {
+						clear &= !targetSpots.contains(up) && free(level, up);
+					}
+					if (clear && (best == null || stand.distSqr(player.blockPosition()) < best.distSqr(player.blockPosition()))) {
+						best = stand;
+					}
+					break;
+				}
+			}
+		}
+		return best;
+	}
+
+	private ActionResult startClimb(LocalPlayer player) {
+		climbStall = 0;
+		climbBase = player.blockPosition();
+		return go(Step.CLIMB);
+	}
+
+	/** Jump and place a scaffold block underfoot until the current target is in reach. */
+	private ActionResult tickClimb(Minecraft mc, LocalPlayer player) {
+		ClientLevel level = mc.level;
+		if (Reach.inReach(player, current.pos()) && player.onGround()) {
+			mc.options.keyJump.setDown(false);
+			placeTask = place(current.pos(), current.item());
+			return go(Step.PLACE);
+		}
+		BlockPos feet = player.blockPosition();
+		if (!free(level, feet.above(2)) || pillar.size() >= MAX_PILLAR || ++climbStall > CLIMB_STALL_TICKS) {
+			mc.options.keyJump.setDown(false);
+			skip(current, "too high to reach, and no room to climb");
+			pending.remove(current);
+			return go(Step.NEXT);
+		}
+		Item item = scaffoldItem(player);
+		if (item == null) {
+			mc.options.keyJump.setDown(false);
+			skip(current, "too high to reach, and no dirt or cobblestone to climb on");
+			pending.remove(current);
+			return go(Step.NEXT);
+		}
+		if (!player.getMainHandItem().is(item)) {
+			Inventories.holdInMainHand(mc, player, item);
+		}
+		ActionRunner.releaseMovement(mc);
+		player.setXRot(90.0F);
+		mc.options.keyJump.setDown(true);
+		BlockPos under = pillar.isEmpty() ? climbBase : pillar.get(pillar.size() - 1).above();
+		if (player.getY() >= under.getY() + 1.05 && level.getBlockState(under).canBeReplaced()) {
+			BlockPos below = under.below();
+			Vec3 hit = new Vec3(below.getX() + 0.5, below.getY() + 1.0, below.getZ() + 0.5);
+			mc.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, new BlockHitResult(hit, Direction.UP, below, false));
+			player.swing(InteractionHand.MAIN_HAND, player.getMainHandItem().getInteractAnimation(), false);
+		}
+		if (!free(level, under)) {
+			pillar.add(under);
+			climbStall = 0;
+			mc.options.keyJump.setDown(false);
+		}
+		return null;
+	}
+
+	/** Break the pillar under the feet, top down (a pillar block that is itself part of the build stays). */
+	private ActionResult tickDescend(Minecraft mc, LocalPlayer player) {
+		ClientLevel level = mc.level;
+		mc.options.keyJump.setDown(false);
+		while (!pillar.isEmpty()) {
+			BlockPos top = pillar.get(pillar.size() - 1);
+			Target wanted = pending.stream().filter(target -> target.pos().equals(top)).findFirst().orElse(null);
+			boolean keep = targetSpots.contains(top) && level.getBlockState(top).is(scaffoldBlockAt(level, top)) && wanted == null;
+			if (level.getBlockState(top).isAir() || keep) {
+				pillar.remove(pillar.size() - 1);
+				stopDigging(mc);
+				stepTicks = 0;
+				continue;
+			}
+			break;
+		}
+		if (pillar.isEmpty()) {
+			return player.onGround() ? go(Step.NEXT) : null;
+		}
+		if (stepTicks > DIG_LIMIT_TICKS) {
+			scaffold.addAll(pillar);
+			pillar.clear();
+			return go(Step.NEXT);
+		}
+		if (!player.onGround()) {
+			return null;
+		}
+		BlockPos top = pillar.get(pillar.size() - 1);
+		dig(mc, player, top, !digStarted || !top.equals(digging));
+		digging = top;
+		digStarted = true;
+		return null;
+	}
+
+	private static Block scaffoldBlockAt(ClientLevel level, BlockPos pos) {
+		return level.getBlockState(pos).getBlock();
+	}
+
+	// ---- afterwards -------------------------------------------------------------------------------------------------
+
+	/** Pick up drops lying in and around the build (from digging and scaffolding). */
+	private ActionResult tickSweep(Minecraft mc, LocalPlayer player) {
+		if (stepTicks > SWEEP_LIMIT_TICKS) {
+			return finish(mc, player);
+		}
+		ItemEntity nearest = null;
+		for (ItemEntity item : mc.level.getEntitiesOfClass(ItemEntity.class, area.inflate(4), ItemEntity::isAlive)) {
+			if (nearest == null || item.distanceToSqr(player) < nearest.distanceToSqr(player)) {
+				nearest = item;
+			}
+		}
+		if (nearest == null) {
+			return finish(mc, player);
+		}
+		Vec3 to = nearest.position();
+		if (Math.abs(to.y - player.getY()) < 1.2 && Guardian.safeToward(mc.level, player, to.subtract(player.position()))) {
+			ActionRunner.walkToward(mc, player, to, 0.2);
+			return null;
+		}
+		Navigator nav = runner.navigator();
+		if (nav != null && (stepTicks == 1 || nav.poll().phase() != Navigator.Phase.RUNNING)) {
+			nav.goTo(nearest.blockPosition(), 0);
+		}
+		return null;
+	}
+
+	private ActionResult finish(Minecraft mc, LocalPlayer player) {
+		ActionRunner.releaseMovement(mc);
+		if (runner.navigator() != null) {
+			runner.navigator().cancel();
+			runner.navigator().allowDigOut(true);
+		}
+		JsonObject data = new JsonObject();
+		data.addProperty("placed", placed);
+		data.addProperty("cleared", cleared);
+		data.addProperty("alreadyThere", alreadyThere);
+		data.addProperty("skipped", skippedList.size());
+		if (!skippedList.isEmpty()) {
+			JsonArray first = new JsonArray();
+			for (int i = 0; i < Math.min(20, skippedList.size()); i++) {
+				first.add(skippedList.get(i));
+			}
+			data.add("skippedBlocks", first);
+			JsonObject reasons = new JsonObject();
+			skipped.forEach(reasons::addProperty);
+			data.add("skipReasons", reasons);
+		}
+		String message = "built: placed " + placed + ", cleared " + cleared + ", already there " + alreadyThere
+			+ (skippedList.isEmpty() ? "" : ", skipped " + skippedList.size() + " (" + String.join("; ", skipped.keySet()) + ")");
+		if (placed + cleared + alreadyThere == 0) {
+			return ActionResult.fail(action.type(), message, data);
+		}
+		return ActionResult.ok(action.type(), message, data);
+	}
+
+	// ---- helpers ----------------------------------------------------------------------------------------------------
+
+	private void skip(Target target, String reason) {
+		JsonObject json = new JsonObject();
+		json.addProperty("x", target.pos().getX());
+		json.addProperty("y", target.pos().getY());
+		json.addProperty("z", target.pos().getZ());
+		json.addProperty("block", target.block() == null ? "scaffolding" : target.clear() ? "minecraft:air" : BuiltInRegistries.BLOCK.getKey(target.block()).toString());
+		json.addProperty("reason", reason);
+		skippedList.add(json);
+		String key = reason.length() > 80 ? reason.substring(0, 80) : reason;
+		skipped.merge(key, 1, Integer::sum);
+	}
+
+	private ActionResult go(Step next) {
+		step = next;
+		stepTicks = 0;
+		return null;
+	}
+
+	private static boolean free(ClientLevel level, BlockPos pos) {
+		return level.getBlockState(pos).getCollisionShape(level, pos).isEmpty();
+	}
+
+	/** Something solid beside, below or above to place against. */
+	private static boolean supported(ClientLevel level, BlockPos pos) {
+		for (Direction direction : Direction.values()) {
+			if (!level.getBlockState(pos.relative(direction)).canBeReplaced()) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/** The first solid block below, within {@link #MAX_SCAFFOLD_DEPTH}; null if none. */
+	private static BlockPos groundBelow(ClientLevel level, BlockPos pos) {
+		for (int dy = 1; dy <= MAX_SCAFFOLD_DEPTH; dy++) {
+			BlockPos below = pos.below(dy);
+			if (!level.getBlockState(below).canBeReplaced()) {
+				return below;
+			}
+		}
+		return null;
+	}
+
+	private static boolean clearable(BlockState state) {
+		String path = BuiltInRegistries.BLOCK.getKey(state.getBlock()).getPath();
+		return CLEARABLE.contains(path) || CLEARABLE_SUFFIXES.stream().anyMatch(path::endsWith) || state.canBeReplaced();
+	}
+
+	/** A scaffold block that is not needed for the build itself (dirt, cobblestone...), or null. */
+	private Item scaffoldItem(LocalPlayer player) {
+		int index = Inventories.scaffoldBlock(player, 1, true, item -> Inventories.count(player, item) > reserved(item));
+		return index < 0 ? null : player.getInventory().getItem(index).getItem();
+	}
+
+	/** How many of an item the blocks still to place need. */
+	private int reserved(Item item) {
+		int reserved = 0;
+		for (Target target : pending) {
+			if (target.item() == item) {
+				reserved++;
+			}
+		}
+		return reserved;
+	}
+
+	@Override
+	public void stop(Minecraft mc) {
+		if (placeTask != null) {
+			placeTask.stop(mc);
+		}
+		stopDigging(mc);
+		mc.options.keyJump.setDown(false);
+		mc.options.keyShift.setDown(false);
+		ActionRunner.releaseMovement(mc);
+		if (runner.navigator() != null) {
+			runner.navigator().allowDigOut(true);
+		}
+	}
+}

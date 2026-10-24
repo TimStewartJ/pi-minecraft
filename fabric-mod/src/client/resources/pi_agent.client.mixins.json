@@ -3,6 +3,7 @@
 	"package": "dev.timstewart.piagent.client.mixin",
 	"compatibilityLevel": "JAVA_21",
 	"client": [
+		"FishingHookAccessor",
 		"MinecraftTickRateMixin"
 	],
 	"injectors": {

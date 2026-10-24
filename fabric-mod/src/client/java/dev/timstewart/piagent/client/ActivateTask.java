@@ -7,11 +7,17 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
+import java.util.Optional;
+import net.minecraft.core.Direction;
+import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
+import net.minecraft.world.item.Item;
 
 /**
- * activate_block: walk into reach and right-click the block (doors, levers, buttons, beds...). If that opens a
- * container screen it is closed again: moving items is what the container actions are for.
+ * activate_block: walk into reach and right-click the block (doors, levers, buttons, beds...), holding a named item
+ * first if given: a hoe tills, seeds plant, bone meal grows, flint and steel lights. When the click does nothing with
+ * the block (a bucket on water), the item is used as the use key would (buckets aim at what the player looks at). If a
+ * container screen opens it is closed again: moving items is what the container actions are for.
  */
 final class ActivateTask implements Task {
 	private static final int SETTLE_TICKS = 4;
@@ -21,6 +27,10 @@ final class ActivateTask implements Task {
 	private final Reach reach;
 	private InteractionResult result;
 	private String before;
+	private Item item;
+	private int heldBefore;
+	private String usedItem;
+	private boolean usedInAir;
 	private int settleTicks;
 
 	ActivateTask(ActionRunner runner, AgentAction.ActivateBlock action) {
@@ -35,6 +45,16 @@ final class ActivateTask implements Task {
 			if (mc.level.getBlockState(target).isAir()) {
 				return ActionResult.fail(action.type(), "there is no block at " + target.toShortString());
 			}
+			if (action.item() != null && item == null) {
+				Optional<Item> resolved = Inventories.resolveItem(action.item());
+				if (resolved.isEmpty()) {
+					return ActionResult.fail(action.type(), "unknown item " + action.item());
+				}
+				item = resolved.get();
+				if (!Inventories.holdInMainHand(mc, player, item)) {
+					return ActionResult.fail(action.type(), "no " + Inventories.id(item) + " in the inventory");
+				}
+			}
 			switch (reach.tick(mc, player)) {
 				case RUNNING -> {
 					return null;
@@ -45,8 +65,19 @@ final class ActivateTask implements Task {
 				case IN_REACH -> {
 					mc.options.keyShift.setDown(false);
 					Inventories.closeContainer(player);
+					if (item != null && !player.getMainHandItem().is(item) && !Inventories.holdInMainHand(mc, player, item)) {
+						return ActionResult.fail(action.type(), "no " + Inventories.id(item) + " in the inventory");
+					}
 					before = mc.level.getBlockState(target).toString();
-					result = BlockUse.use(mc, player, target, BlockUse.faceToward(player, target));
+					usedItem = player.getMainHandItem().isEmpty() ? null : Inventories.id(player.getMainHandItem().getItem());
+					heldBefore = item == null ? 0 : Inventories.count(player, item);
+					Direction face = action.face() == null ? BlockUse.visibleFace(mc.level, player, target) : Direction.byName(action.face());
+					result = BlockUse.use(mc, player, target, face);
+					if (result instanceof InteractionResult.Pass && usedItem != null) {
+						// nothing happened with the block: use the item where the player looks (a bucket on water)
+						result = mc.gameMode.useItem(player, InteractionHand.MAIN_HAND);
+						usedInAir = true;
+					}
 					return null;
 				}
 			}
@@ -58,7 +89,20 @@ final class ActivateTask implements Task {
 		data.add("activated", Observer.block(mc.level, target));
 		data.addProperty("result", BlockUse.describe(result));
 		data.addProperty("stateChanged", !before.equals(mc.level.getBlockState(target).toString()));
-		String message = "used " + BuiltInRegistries.BLOCK.getKey(mc.level.getBlockState(target).getBlock());
+		if (usedItem != null) {
+			data.addProperty("usedItem", usedItem);
+			data.addProperty("usedAsUseKey", usedInAir);
+			data.addProperty("nowHolding", player.getMainHandItem().isEmpty() ? "nothing" : Inventories.id(player.getMainHandItem().getItem()));
+			if (item != null) {
+				data.addProperty("itemsUsed", heldBefore - Inventories.count(player, item));
+			}
+		}
+		String message = (usedItem == null ? "used " : "used " + usedItem + " on ") + BuiltInRegistries.BLOCK.getKey(mc.level.getBlockState(target).getBlock());
+		if (result instanceof InteractionResult.Fail || (result instanceof InteractionResult.Pass && !data.get("stateChanged").getAsBoolean())) {
+			net.minecraft.world.level.block.state.BlockState now = mc.level.getBlockState(target);
+			String hint = now.getBlock() instanceof net.minecraft.world.level.block.CropBlock crop && crop.isMaxAge(now) ? "; it is fully grown: dig it to harvest" : "";
+			return ActionResult.fail(action.type(), message + ": nothing happened (" + BlockUse.describe(result) + ")" + hint, data);
+		}
 		if (player.containerMenu != player.inventoryMenu) {
 			data.addProperty("openedMenu", String.valueOf(BuiltInRegistries.MENU.getKey(player.containerMenu.getType())));
 			player.closeContainer();

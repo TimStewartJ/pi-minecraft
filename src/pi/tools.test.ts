@@ -23,6 +23,7 @@ describe("createMinecraftTools", () => {
       [
         "minecraft_activate_block",
         "minecraft_attack_entity",
+        "minecraft_build",
         "minecraft_cancel",
         "minecraft_collect_block",
         "minecraft_container_contents",
@@ -36,16 +37,21 @@ describe("createMinecraftTools", () => {
         "minecraft_equip_item",
         "minecraft_find_block",
         "minecraft_find_container",
+        "minecraft_fish",
         "minecraft_follow_player",
         "minecraft_give_player_item",
         "minecraft_go_to_player",
+        "minecraft_interact_entity",
         "minecraft_inventory",
         "minecraft_look_at",
         "minecraft_move_to",
         "minecraft_observe",
         "minecraft_place_block",
         "minecraft_say",
+        "minecraft_smelt",
         "minecraft_status",
+        "minecraft_trade",
+        "minecraft_use_item",
         "minecraft_wait",
         "minecraft_withdraw_item",
       ].sort(),
@@ -62,7 +68,7 @@ describe("createMinecraftTools", () => {
       "chat", "wait", "inventory", "count_item", "drop_item", "drop_inventory", "give_player_item", "look_at", "move_to",
       "go_to_player", "follow_player", "find_block", "dig_block", "collect_block", "find_container", "container_contents",
       "deposit_item", "withdraw_item", "equip_item", "place_block", "activate_block", "craft_item", "eat", "attack_entity",
-      "cancel",
+      "cancel", "use_item", "interact_entity", "trade", "fish", "smelt", "build",
     ];
     for (const tool of createMinecraftTools(fakeBackend())) {
       const action = toolActionType(tool.name);
@@ -86,5 +92,31 @@ describe("createMinecraftTools", () => {
 
     answer = { ok: false, action: "craft_item", message: "missing ingredients for minecraft:stick: it needs 2 minecraft:oak_planks" };
     await expect(craft?.execute("call", { item: "stick" }, undefined, undefined, undefined as never)).rejects.toThrow(/missing ingredients/);
+  });
+
+  it("expands build boxes into one block list for the mod", async () => {
+    const sent: unknown[] = [];
+    const tools = createMinecraftTools(
+      fakeBackend({
+        act: async (action) => {
+          sent.push(action);
+          return { ok: true, action: action.type, message: "built" };
+        },
+      }),
+    );
+    const build = tools.find((tool) => tool.name === "minecraft_build");
+    await build?.execute(
+      "call",
+      { boxes: [{ from: { x: 0, y: 0, z: 0 }, to: { x: 2, y: 1, z: 2 }, block: "oak_planks", fill: "walls" }], blocks: [{ x: 1, y: 0, z: 0, block: "air" }] },
+      undefined,
+      undefined,
+      undefined as never,
+    );
+    expect(sent).toHaveLength(1);
+    const action = sent[0] as { type: string; blocks: { x: number; y: number; z: number; block: string }[] };
+    expect(action.type).toBe("build");
+    expect(action.blocks).toHaveLength(16);
+    expect(action.blocks.at(-1)).toEqual({ x: 1, y: 0, z: 0, block: "air" });
+    await expect(build?.execute("call", {}, undefined, undefined, undefined as never)).rejects.toThrow(/Nothing to build/);
   });
 });

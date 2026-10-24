@@ -77,7 +77,7 @@ const FIELD_SPACING = 2_500;
 /** The field suite's stacks are numbered from here: their own ports and client folders. */
 const STACK_BASE = FIELD ? 4 : 0;
 const FIELD_ORDER = ["forest-come-here", "taiga-logs", "stone-pickaxe", "coal-run", "night-forest", "day-in-the-life"];
-const SCENARIO_ORDER = FIELD ? FIELD_ORDER : ["chat-hello", "come-here", "follow-me", "fetch-logs", "craft-pickaxe", "chest-store", "night-zombie", "zombie-mid-task", "hurt-eats", "remembers-home", "dock",
+const SCENARIO_ORDER = FIELD ? FIELD_ORDER : ["chat-hello", "come-here", "follow-me", "fetch-logs", "craft-pickaxe", "iron-pickaxe", "wheat-farm", "wool", "build-hut", "chest-store", "night-zombie", "zombie-mid-task", "hurt-eats", "remembers-home", "dock",
   "interrupt-stop", "interrupt-redirect", "side-question", "ignore-chatter"];
 
 const benchDir = path.join(headless, "bench");

@@ -102,6 +102,11 @@ final class BaritoneNavigator implements Navigator {
 	}
 
 	@Override
+	public void allowDigOut(boolean allowed) {
+		digOutAllowed = allowed;
+	}
+
+	@Override
 	public void goToReach(BlockPos block) {
 		startGoal(new GoalGetToBlock(block));
 	}
@@ -110,6 +115,8 @@ final class BaritoneNavigator implements Navigator {
 	public void runAway(BlockPos from, int distance) {
 		startGoal(new GoalRunAway(distance, from));
 	}
+
+	private boolean digOutAllowed = true;
 
 	private void startGoal(Goal newGoal) {
 		cancel();
@@ -133,13 +140,13 @@ final class BaritoneNavigator implements Navigator {
 	}
 
 	@Override
-	public void mine(Block block, int totalWanted) {
+	public void mine(java.util.List<Block> blocks, int totalWanted) {
 		cancel();
 		setBreaking(true);
 		mode = Mode.MINE;
 		ticksSinceStart = 0;
 		lastEvent = null;
-		baritone.getMineProcess().mine(totalWanted, block);
+		baritone.getMineProcess().mine(totalWanted, blocks.toArray(Block[]::new));
 	}
 
 	@Override
@@ -167,7 +174,7 @@ final class BaritoneNavigator implements Navigator {
 			return State.running();
 		}
 		boolean noPath = lastEvent == PathEvent.CALC_FAILED || lastEvent == PathEvent.NEXT_CALC_FAILED || lastEvent == PathEvent.CANCELED;
-		if (noPath && !digOut) {
+		if (noPath && !digOut && digOutAllowed) {
 			// no way on foot: try once more allowed to dig through natural terrain and to climb on throwaway blocks
 			PiAgentClient.LOG.info("pi-agent: no walkable path to {}; digging a way", goal);
 			digOut = true;

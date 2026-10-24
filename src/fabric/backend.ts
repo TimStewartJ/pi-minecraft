@@ -39,6 +39,12 @@ const DEFAULT_TIMEOUTS: Partial<Record<MinecraftActionType, number>> = {
   give_player_item: 60_000,
   eat: 10_000,
   equip_item: 10_000,
+  use_item: 20_000,
+  interact_entity: 30_000,
+  trade: 60_000,
+  fish: 120_000,
+  smelt: 120_000,
+  build: 120_000,
 };
 const MAX_ACTION_TIMEOUT_MS = 300_000;
 const ACTION_GRACE_MS = 10_000;
@@ -561,7 +567,7 @@ export class FabricBackend implements MinecraftBackend {
     if ((event.type === "player_joined" || event.type === "player_left") && typeof event.username === "string") {
       return { type: event.type, timestamp, username: event.username };
     }
-    const kind = event.kind === "eat" ? "eat" : "fight";
+    const kind = event.kind === "eat" || event.kind === "escape" ? event.kind : "fight";
     if (event.type === "guardian_started") {
       return { type: event.type, timestamp, kind, reason: event.reason ?? "", health: event.health, interrupted: event.interrupted };
     }
@@ -680,6 +686,37 @@ function toModAction(action: MinecraftAction): Record<string, JsonValue> {
     case "place_block":
       return withOptional({ type: "place_block", position: { ...action.position }, timeoutMs: actionTimeout(action) }, "item", action.item);
     case "activate_block":
+      return withOptional(withOptional({ type: "activate_block", position: { ...action.position }, timeoutMs: actionTimeout(action) }, "item", action.item), "face", action.face);
+    case "use_item": {
+      const body = withOptional(withOptional({ type: "use_item", timeoutMs: actionTimeout(action) }, "item", action.item), "holdTicks", clamp(action.holdTicks, 0, 200));
+      if (action.lookAt) body.lookAt = { ...action.lookAt };
+      else if (action.block) body.block = blockOf(action.block);
+      else if (action.entityId !== undefined) body.entityId = action.entityId;
+      return body;
+    }
+    case "interact_entity":
+      return withOptional({ type: "interact_entity", entityId: action.entityId, timeoutMs: actionTimeout(action) }, "item", action.item);
+    case "trade":
+      return withOptional(
+        withOptional(withOptional({ type: "trade", entityId: action.entityId, timeoutMs: actionTimeout(action) }, "offer", action.offer), "want", action.want),
+        "times",
+        clamp(action.times, 1, 64),
+      );
+    case "fish":
+      return withOptional({ type: "fish", timeoutMs: actionTimeout(action) }, "count", clamp(action.count, 1, 64));
+    case "smelt": {
+      const body = withOptional(
+        withOptional({ type: "smelt", item: action.item, timeoutMs: actionTimeout(action) }, "count", clamp(action.count, 1, 64)),
+        "fuel",
+        action.fuel,
+      );
+      if (action.position) body.position = blockOf(action.position);
+      if (action.radius !== undefined) body.radius = clamp(action.radius, 1, 64) ?? 32;
+      if (action.wait !== undefined) body.wait = action.wait;
+      return body;
+    }
+    case "build":
+      return { type: "build", blocks: action.blocks.map((entry) => ({ ...blockOf(entry), block: entry.block })), timeoutMs: actionTimeout(action) };
     case "container_contents":
       return { type: action.type, position: { ...action.position }, timeoutMs: actionTimeout(action) };
     case "drop_item":
@@ -728,6 +765,8 @@ function clamp(value: number | undefined, min: number, max: number): number | un
 /** Collecting takes time per block: a timeout shorter than this per block (or no timeout) is raised to it. */
 const COLLECT_MS_PER_BLOCK = 6_000;
 const LOG_COLLECT_MIN_MS = 120_000;
+const SMELT_MS_PER_ITEM = 10_500;
+const BUILD_MS_PER_BLOCK = 2_000;
 
 function actionTimeout(action: MinecraftAction): number {
   const fallback = DEFAULT_TIMEOUTS[action.type] ?? DEFAULT_ACTION_TIMEOUT_MS;
@@ -735,7 +774,14 @@ function actionTimeout(action: MinecraftAction): number {
   if (action.type === "collect_block") {
     requested = Math.max(requested, (action.count ?? 1) * COLLECT_MS_PER_BLOCK);
     // logs come a whole tree at a time, maybe climbing up a tall one and taking the pillar down again
-    if (/_(log|stem)$/.test(action.block)) requested = Math.max(requested, LOG_COLLECT_MIN_MS);
+    if (/_(log|stem)$|#(minecraft:)?(\w+_)?(logs|stems)/.test(action.block)) requested = Math.max(requested, LOG_COLLECT_MIN_MS);
+  } else if (action.type === "smelt") {
+    // a furnace takes 10 s an item, plus the walk there and back
+    requested = Math.max(requested, (action.count ?? 1) * SMELT_MS_PER_ITEM + 30_000);
+  } else if (action.type === "build") {
+    requested = Math.max(requested, action.blocks.length * BUILD_MS_PER_BLOCK + 30_000);
+  } else if (action.type === "fish") {
+    requested = Math.max(requested, (action.count ?? 1) * 45_000);
   }
   return Math.max(1, Math.min(MAX_ACTION_TIMEOUT_MS, Math.round(requested)));
 }

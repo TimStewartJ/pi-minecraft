@@ -51,9 +51,15 @@ the last 500 events with increasing `seq` numbers and sets `dropped` when a call
 | --- | --- |
 | `move_to`, `go_to_player`, `follow_player` | Baritone paths (walking only). `go_to_player` for a player out of sight (further than the client loads) heads for where the client last saw them (`Sightings`, up to 15 min old) and says so |
 | `dig_block` | walk into reach, pick the best carried tool, break it like holding the attack key, then walk over and pick up the drop (`pickup: false` leaves it) |
-| `collect_block` | Baritone's mine process, then picks up drops left nearby and mines again while blocks remain. Logs go a whole natural tree at a time (`TreeTask`): every connected log, so no top is left floating; lowest first, then from the trunk's spot; logs still out of reach by pillaring up that spot with dirt or cobblestone carried and taking the pillar down again; then the drops are picked up and a carried sapling is planted where the tree stood. It finishes every tree it starts, so it may bring more than `count`. Logs with no natural leaves around them (a log house) are never treated as a tree. |
+| `collect_block` | `block` is a name, a `#tag` (`#logs`, `#iron_ores`; `#ores` is every `*_ore`) or a comma list (`find_block` too); a tag or list mines every kind it names and counts all their drops. Baritone's mine process, then picks up drops left nearby and mines again while blocks remain. Logs go a whole natural tree at a time (`TreeTask`): every connected log, so no top is left floating; lowest first, then from the trunk's spot; logs still out of reach by pillaring up that spot with dirt or cobblestone carried and taking the pillar down again; then the drops are picked up and a carried sapling is planted where the tree stood. It finishes every tree it starts, so it may bring more than `count`. Logs with no natural leaves around them (a log house) are never treated as a tree. |
 | `place_block` | hold the block, walk into reach, sneak and right-click a solid neighbour; done once the block stays |
-| `activate_block` | walk into reach and right-click (a container screen it opens is closed again) |
+| `activate_block` | walk into reach and right-click the face the eyes can see (or `face`), holding `item` first if given: a hoe tills, seeds plant, bone meal grows, flint and steel lights. When the click does nothing with the block, the item is used as the use key would be (a bucket fills from water or empties onto the block). A container screen it opens is closed again |
+| `use_item` | the use key with the held or named item, aimed at `lookAt`, a `block` (walking into reach) or an `entityId`, held `holdTicks` (bows, shields); reports what the inventory gained and used |
+| `interact_entity` | walk to a mob and right-click it, holding `item` first (shears, wheat, bucket, name tag, lead); picks up what it drops (wool); fails when nothing visibly changed (inventory, sheared, riding, sitting, name, a screen). Never players |
+| `trade` | walk to a villager or wandering trader, open its trades; list them, or make one (`offer` index or the one selling `want`) `times` times while the payment lasts, one trade at a time through the trade screen |
+| `fish` | hold a fishing rod, pick a cast that lands in open water by simulating the bobber's flight (vanilla speed, gravity, drag), wait for the bite (synced to the client), reel in; `count` catches |
+| `smelt` | walk to the nearest furnace, smoker or blast furnace (or `position`), take out finished items, put `count` in, add fuel (named, else the best carried: coal, then wood, then anything that burns) and top it up, wait for the output and take it (`wait: false` loads it and leaves). Something that does not smelt is taken back out |
+| `build` | up to 512 `{x, y, z, block}` (`air` clears a spot; the last entry for a spot wins). Fails up front, building nothing, without the materials. Clears top down, then places bottom up from the nearest; walks to a ground spot in reach of each block; a block with nothing to place against gets a scaffold column of dirt or cobblestone carried (not needed by the build); a block out of reach from the ground is placed from a pillar beside it; Baritone's own dig-and-climb fallback is off meanwhile. Scaffolding and pillars come down again and the drops around the build are picked up. Natural terrain and plants in the way are dug out; anything else is reported and skipped |
 | `container_contents`, `deposit_item`, `withdraw_item`, `find_container` | open with a right-click, shift-click whole stacks, right-click single items, close; counts what the server synced |
 | `craft_item` | recipe book placement, then shift-click the result, once per craft (2x2 inventory grid, or a crafting table within `radius`, opened); only unlocked recipes |
 | `equip_item` | hotbar select or number-key swap for the hand, F-key swap for the off-hand, pick up and click for armor |
@@ -79,16 +85,23 @@ player's hands do, and the agent plans around it (`Guardian.java`).
 - **Escape** when outmatched (health 6 or less, three or more melee mobs without a good weapon and health, two
   unarmed): pillar 3 blocks up with dirt, cobblestone, planks or similar carried (jump and place underfoot, like a
   player), else sprint away and keep going until every chaser is 20 blocks behind.
+- **Ledges:** while fighting next to a drop of 4 blocks or more, it sneaks (no step takes it over the edge) and backs away
+  from the edge rather than from the mob.
 - **Afterwards:** after a won fight, pick up what the mobs dropped (within 10 blocks); eat if hurt or hungry; resume a
   `follow_player` it stopped. Also eats on its own at food 6.
+- **Hazards** (`kind` escape), before anything else, a fight included: in lava, or under water with less than 40% air,
+  it swims (jump held) to the nearest dry spot to stand on within 10 blocks and ends once it stands there safe (outcome
+  `safe`).
+- **Armor:** while no action runs and no screen is open, it puts on the best armor carried for each slot (by armor points
+  and toughness), one piece every 2 seconds.
 - **The agent's actions:** the running action ends as failed with `data.interruptedBy: "guardian"`; while the
   guardian is busy, new actions (except `chat`, `find_*`, `connect`, `disconnect`) answer `ok: false` with
   `data.busy: "guardian"`. The TypeScript backend waits these out, so Pi's tool returns once the fight is over, with how
   it went.
-- **Reports:** `guardian_started` (`kind` fight or eat, `reason`, `interrupted`) and `guardian_ended` (`outcome`: won,
-  clear, escaped, sheltered, ate, died, gave_up; `summary` such as "killed 1 zombie; health 16/20, food 20/20";
+- **Reports:** `guardian_started` (`kind` fight, eat or escape, `reason`, `interrupted`) and `guardian_ended` (`outcome`: won,
+  clear, escaped, sheltered, ate, safe, died, gave_up; `summary` such as "killed 1 zombie; health 16/20, food 20/20";
   `killed`, `health`, `food`, `seconds`) events, and `guardian` in `/status` (`state`: idle, fight, creeper, pillar, flee,
-  loot, eat; `doing`, `last`).
+  loot, eat, escape; `doing`, `last`).
 - Gives up after 90 s of real time. `"guardian": false` in the config (or `-Dpiagent.guardian=false`) turns it off.
 ## Config
 
@@ -117,14 +130,21 @@ gradlew build              # jar in build/libs, unit tests and the in-game test
 ```
 
 The client GameTest (`src/clientGametest`) joins a dedicated server in survival with a fake second player and drives
-the HTTP API like the TypeScript backend does, in 29 scenarios: status and auth, observe, find_block, chat in and out,
+the HTTP API like the TypeScript backend does, in 49 scenarios: status and auth, observe, find_block, chat in and out,
 Baritone paths around a wall, digging behind a wall, digging and picking up the drop, collecting logs, felling an oak
 (whole tree, sapling replanted) and an 11-log birch (pillar up with dirt and back down, all dirt back), going to and following the other player,
 equipping and placing, crafting (2x2, then at a placed table), a chest, dropping and looking, eating (and the hunger
 reflex), attacking and retreating, a lever, respawning after death, and disconnecting. More scenarios pit the guardian against
 real mobs at night on normal difficulty with nobody driving: a zombie (wooden sword), a creeper (no explosion), a
 skeleton with a bow (with and without a shield), a zombie whose drop is picked up afterwards, three zombies with only dirt (pillars up and stays up a game minute), three zombies with nothing (runs
-and stays alive), and a walk the guardian interrupts (chat still works, movement is refused until the fight is over).
+and stays alive), a zombie on a narrow platform 6 up (won without falling), and a walk the guardian interrupts (chat still
+works, movement is refused until the fight is over). The guardian also has to put on the best of the armor carried, get
+out of a lava pool and up out of a pond with little air left. Item and world use: find_block and collect_block by tag
+and list, shearing (the wool picked up), breeding and milking cows, a bucket filled from and emptied into water, flint
+and steel on netherrack, tilling, planting, bone meal and harvesting wheat, fishing twice at a pond, listing a villager's
+trades and buying bread (and a trade it cannot pay for), smelting raw iron (and dirt, which comes back), and building:
+a plank hut with a doorway (a dirt block in a wall's spot replaced), floating glass on a scaffold column that comes down
+again, and an 8-high tower placed from a pillar beside it.
 The last two run at normal speed: a sprinting client keeps loading terrain and cannot keep up with a 5x server, which
 would make the server's zombies faster than the player. Each scenario passes only if the server agrees (blocks
 placed or gone, items in inventories and chests, chat seen). Results are written to

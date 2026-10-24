@@ -156,4 +156,47 @@ class AgentActionTest {
 		assertThrows(IllegalArgumentException.class, () -> AgentAction.parse(json("{\"type\":\"dig_block\",\"position\":{\"x\":0,\"y\":0,\"z\":0},\"timeoutMs\":0}")));
 		assertThrows(IllegalArgumentException.class, () -> AgentAction.parse(json("{\"type\":\"move_to\",\"position\":{\"x\":0,\"y\":0,\"z\":0},\"range\":100}")));
 	}
+
+	@Test
+	void parsesItemUseTradeFishSmeltAndBuild() {
+		AgentAction.ActivateBlock till = assertInstanceOf(AgentAction.ActivateBlock.class,
+			AgentAction.parse(json("{\"type\":\"activate_block\",\"position\":{\"x\":1,\"y\":2,\"z\":3},\"item\":\"wooden_hoe\",\"face\":\"UP\"}")));
+		assertEquals("minecraft:wooden_hoe", till.item());
+		assertEquals("up", till.face());
+		assertThrows(IllegalArgumentException.class, () -> AgentAction.parse(json("{\"type\":\"activate_block\",\"position\":{\"x\":1,\"y\":2,\"z\":3},\"face\":\"left\"}")));
+
+		AgentAction.UseItem use = assertInstanceOf(AgentAction.UseItem.class,
+			AgentAction.parse(json("{\"type\":\"use_item\",\"item\":\"bow\",\"entityId\":7,\"holdTicks\":25}")));
+		assertEquals(7, use.entityId());
+		assertEquals(25, use.holdTicks());
+		assertThrows(IllegalArgumentException.class, () -> AgentAction.parse(json("{\"type\":\"use_item\",\"entityId\":7,\"block\":{\"x\":0,\"y\":0,\"z\":0}}")));
+
+		AgentAction.InteractEntity shear = assertInstanceOf(AgentAction.InteractEntity.class,
+			AgentAction.parse(json("{\"type\":\"interact_entity\",\"entityId\":4,\"item\":\"shears\"}")));
+		assertEquals("minecraft:shears", shear.item());
+		AgentAction.Trade list = assertInstanceOf(AgentAction.Trade.class, AgentAction.parse(json("{\"type\":\"trade\",\"entityId\":4}")));
+		assertEquals(null, list.offer());
+		assertEquals(1, list.times());
+		assertEquals(3, assertInstanceOf(AgentAction.Fish.class, AgentAction.parse(json("{\"type\":\"fish\",\"count\":3}"))).count());
+
+		AgentAction.Smelt smelt = assertInstanceOf(AgentAction.Smelt.class,
+			AgentAction.parse(json("{\"type\":\"smelt\",\"item\":\"raw_iron\",\"count\":3,\"wait\":false}")));
+		assertEquals(null, smelt.position());
+		assertEquals(false, smelt.waitForResult());
+
+		AgentAction.Build build = assertInstanceOf(AgentAction.Build.class, AgentAction.parse(json(
+			"{\"type\":\"build\",\"blocks\":[{\"x\":0,\"y\":64,\"z\":0,\"block\":\"cobblestone\"},{\"x\":1,\"y\":64,\"z\":0,\"block\":\"air\"},{\"x\":0,\"y\":64,\"z\":0,\"block\":\"oak_planks\"}]}")));
+		assertEquals(2, build.blocks().size());
+		assertEquals("minecraft:air", build.blocks().get(0).block());
+		assertEquals("minecraft:oak_planks", build.blocks().get(1).block());
+		assertThrows(IllegalArgumentException.class, () -> AgentAction.parse(json("{\"type\":\"build\",\"blocks\":[]}")));
+	}
+
+	@Test
+	void parsesBlockTagsAndLists() {
+		assertEquals("#minecraft:logs", ((AgentAction.FindBlock)AgentAction.parse(json("{\"type\":\"find_block\",\"block\":\"#logs\"}"))).block());
+		assertEquals("minecraft:coal_ore,#minecraft:iron_ores",
+			((AgentAction.FindBlock)AgentAction.parse(json("{\"type\":\"find_block\",\"block\":\"coal_ore, #minecraft:iron_ores\"}"))).block());
+		assertThrows(IllegalArgumentException.class, () -> AgentAction.parse(json("{\"type\":\"find_block\",\"block\":\"##\"}")));
+	}
 }

@@ -122,6 +122,16 @@ final class Inventories {
 		inventory.setSelectedSlot(hotbar);
 	}
 
+	/** Selects an empty hotbar slot (an empty hand), if there is one. */
+	static void selectEmptyHotbarSlot(LocalPlayer player) {
+		for (int slot = 0; slot < 9; slot++) {
+			if (player.getInventory().getItem(slot).isEmpty()) {
+				player.getInventory().setSelectedSlot(slot);
+				return;
+			}
+		}
+	}
+
 	/** Holds the first matching stack; false if none is carried. */
 	static boolean holdInMainHand(Minecraft mc, LocalPlayer player, Item item) {
 		if (player.getMainHandItem().is(item)) {
@@ -217,10 +227,15 @@ final class Inventories {
 	 * {@code removable}, only blocks the player can break and get back quickly (by hand, or with a fitting tool carried).
 	 */
 	static int scaffoldBlock(LocalPlayer player, int minCount, boolean removable) {
+		return scaffoldBlock(player, minCount, removable, item -> true);
+	}
+
+	/** Like {@link #scaffoldBlock(LocalPlayer, int, boolean)}, among items {@code allowed} accepts. */
+	static int scaffoldBlock(LocalPlayer player, int minCount, boolean removable, java.util.function.Predicate<net.minecraft.world.item.Item> allowed) {
 		for (String wanted : SCAFFOLD_BLOCKS) {
 			for (int i = 0; i < MAIN_SIZE; i++) {
 				ItemStack stack = player.getInventory().getItem(i);
-				if (stack.getCount() < minCount || !(stack.getItem() instanceof net.minecraft.world.item.BlockItem blockItem)
+				if (stack.getCount() < minCount || !allowed.test(stack.getItem()) || !(stack.getItem() instanceof net.minecraft.world.item.BlockItem blockItem)
 					|| !isScaffold(blockItem.getBlock(), wanted)) {
 					continue;
 				}

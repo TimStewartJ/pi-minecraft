@@ -18,6 +18,7 @@ import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.commands.arguments.EntityAnchorArgument;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.tags.FluidTags;
 import net.minecraft.util.Mth;
@@ -26,6 +27,8 @@ import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.ai.attributes.Attributes;
+import net.minecraft.world.item.component.ItemAttributeModifiers;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.monster.Creeper;
@@ -37,6 +40,7 @@ import net.minecraft.world.entity.monster.zombie.ZombifiedPiglin;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.GameType;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
@@ -59,7 +63,7 @@ import net.minecraft.world.phys.Vec3;
  * Never attacks players or passive mobs, never uses commands; every move is a key press, a look or a click.
  */
 final class Guardian {
-	enum Mode { IDLE, FIGHT, CREEPER, PILLAR, FLEE, LOOT, EAT }
+	enum Mode { IDLE, FIGHT, CREEPER, PILLAR, FLEE, LOOT, EAT, ESCAPE }
 
 	private static final double SCAN_RADIUS = 24;
 	/** A melee mob that is chasing the player engages within this distance; any hostile right next to it does. */
@@ -85,6 +89,12 @@ final class Guardian {
 	private static final int CREEPER_RUN_TICKS = 14;
 	/** Eat on its own at this food level: below 7 a player can no longer sprint away. */
 	private static final int HUNGRY = 6;
+	private static final int ARMOR_CHECK_TICKS = 40;
+	/** Running out of air below this share of the air bar is a hazard. */
+	private static final double AIR_HAZARD = 0.4;
+	private static final int SAFE_SPOT_RADIUS = 10;
+	/** A drop at least this deep next to the player during a fight counts as a ledge to keep away from. */
+	private static final int LEDGE_DROP = 4;
 	/** Mob drops are picked up within this distance after a won fight, for at most this many ticks. */
 	private static final double LOOT_RADIUS = 10;
 	private static final int LOOT_TICKS = 200;
@@ -124,6 +134,9 @@ final class Guardian {
 	private EatTask eat;
 	private String ate;
 	private JsonObject lastEnded;
+	private String escapeReason;
+	private int escapeSafeTicks;
+	private BlockPos escapeTarget;
 	private boolean shieldUp;
 	private final java.util.Set<Integer> itemsBefore = new java.util.HashSet<>();
 	private boolean looted;
@@ -151,6 +164,7 @@ final class Guardian {
 			case PILLAR -> "pillaring up to escape";
 			case FLEE -> "running away";
 			case LOOT -> "picking up the drops";
+			case ESCAPE -> "getting to safety (" + escapeReason + ")";
 			case EAT -> "eating";
 		};
 		return target != null && mode != Mode.EAT && mode != Mode.IDLE ? what + " (" + name(target) + ")" : what;
@@ -197,8 +211,31 @@ final class Guardian {
 			return;
 		}
 		trackKills();
+		String hazard = hazard(player);
+		if (hazard != null && mode != Mode.ESCAPE) {
+			// lava or running out of air comes before anything else, a fight included
+			if (mode == Mode.IDLE) {
+				begin(mc, player, "escape", hazard, List.of());
+			} else {
+				stopNav();
+				release(mc);
+				lowerShield(mc, player);
+				if (eat != null) {
+					eat.stop(mc);
+					eat = null;
+				}
+			}
+			mode = Mode.ESCAPE;
+			escapeReason = hazard;
+			escapeSafeTicks = 0;
+			escapeTarget = null;
+			return;
+		}
 		List<Threat> threats = scan(mc.level, player);
 		if (mode == Mode.IDLE) {
+			if (clock % ARMOR_CHECK_TICKS == 0) {
+				wearBestArmor(mc, player);
+			}
 			List<Threat> engaging = engaging(threats, player);
 			if (!engaging.isEmpty()) {
 				begin(mc, player, "fight", describeThreat(engaging.get(0)), engaging);
@@ -215,6 +252,10 @@ final class Guardian {
 		}
 		if (mode != Mode.FIGHT) {
 			lowerShield(mc, player);
+		}
+		if (mode == Mode.ESCAPE) {
+			tickEscape(mc, player);
+			return;
 		}
 		if (mode == Mode.LOOT) {
 			tickLoot(mc, player, threats);
@@ -339,7 +380,7 @@ final class Guardian {
 	private void begin(Minecraft mc, LocalPlayer player, String kind, String reason, List<Threat> engaging) {
 		this.kind = kind;
 		this.reason = reason;
-		mode = kind.equals("eat") ? Mode.EAT : Mode.FIGHT;
+		mode = kind.equals("eat") ? Mode.EAT : kind.equals("escape") ? Mode.ESCAPE : Mode.FIGHT;
 		startedNanos = System.nanoTime();
 		startHealth = player.getHealth();
 		ticks = 0;
@@ -366,7 +407,7 @@ final class Guardian {
 		bestApproach = Double.MAX_VALUE;
 		approachTicks = 0;
 		Inventories.closeContainer(player);
-		String interrupted = runner.interruptForGuardian(mc, kind.equals("eat") ? "stopped to eat: " + reason : "had to defend itself: " + reason);
+		String interrupted = runner.interruptForGuardian(mc, kind.equals("eat") ? "stopped to eat: " + reason : kind.equals("escape") ? "had to get to safety: " + reason : "had to defend itself: " + reason);
 		JsonObject event = new JsonObject();
 		event.addProperty("kind", kind);
 		event.addProperty("reason", reason);
@@ -475,6 +516,9 @@ final class Guardian {
 			}
 		}
 		release(mc);
+		Vec3 ledge = player.onGround() ? ledgeNear(mc.level, player) : null;
+		// near a drop: sneak, so no step (back, sideways) takes the player over the edge
+		mc.options.keyShift.setDown(ledge != null);
 		double reach = player.entityInteractionRange() - 0.25;
 		double distance = Math.sqrt(mob.getBoundingBox().distanceToSqr(player.getEyePosition()));
 		boolean ready = player.getAttackStrengthScale(0.5f) >= 0.95f;
@@ -494,7 +538,9 @@ final class Guardian {
 			}
 			// while the swing recharges: shield up, and out of its reach (a zombie's arm is shorter than a sword)
 			raiseShield(mc, player);
-			if (flat < 2.6 && safeToward(mc.level, player, toMob.scale(-1))) {
+			if (ledge != null) {
+				moveAwayFrom(mc, player, ledge);
+			} else if (flat < 2.6 && safeToward(mc.level, player, toMob.scale(-1))) {
 				mc.options.keyDown.setDown(true);
 			}
 			return;
@@ -853,7 +899,163 @@ final class Guardian {
 		lootNav = false;
 	}
 
+	// ---- hazards and armor ------------------------------------------------------------------------------------------
+
+	/** "in lava" or "running out of air", or null. */
+	private static String hazard(LocalPlayer player) {
+		if (player.isInLava()) {
+			return "in lava";
+		}
+		if (player.isUnderWater() && player.getAirSupply() < player.getMaxAirSupply() * AIR_HAZARD) {
+			return "running out of air";
+		}
+		return null;
+	}
+
+	/** Get out of lava or water: head for the nearest dry spot to stand on, swimming (jump held) all the way. */
+	private void tickEscape(Minecraft mc, LocalPlayer player) {
+		boolean lava = player.isInLava();
+		boolean wet = player.isInWater();
+		boolean safe = !lava && (!wet || (!player.isUnderWater() && player.getAirSupply() >= player.getMaxAirSupply()));
+		if (safe && (player.onGround() || !wet)) {
+			if (++escapeSafeTicks >= 10) {
+				release(mc);
+				if (kind.equals("escape")) {
+					finish(mc, player, null);
+				} else {
+					mode = Mode.FIGHT;
+				}
+			}
+			return;
+		}
+		escapeSafeTicks = 0;
+		if (escapeTarget == null || ticks % 10 == 0) {
+			escapeTarget = drySpot(mc.level, player);
+		}
+		mc.options.keyJump.setDown(true);
+		if (escapeTarget != null) {
+			Vec3 to = Vec3.atBottomCenterOf(escapeTarget);
+			float yaw = (float)(Mth.atan2(to.z - player.getZ(), to.x - player.getX()) * Mth.RAD_TO_DEG) - 90.0F;
+			player.setYRot(yaw);
+			player.setYHeadRot(yaw);
+			player.setXRot(lava ? 0 : -20);
+			mc.options.keyUp.setDown(true);
+			mc.options.keySprint.setDown(!lava);
+		}
+	}
+
+	/** The nearest spot within reach of a swim with solid ground under it and dry air for feet and head; null if none. */
+	private static BlockPos drySpot(ClientLevel level, LocalPlayer player) {
+		BlockPos feet = player.blockPosition();
+		BlockPos best = null;
+		double bestDistance = Double.MAX_VALUE;
+		for (int dx = -SAFE_SPOT_RADIUS; dx <= SAFE_SPOT_RADIUS; dx++) {
+			for (int dz = -SAFE_SPOT_RADIUS; dz <= SAFE_SPOT_RADIUS; dz++) {
+				for (int dy = -2; dy <= 4; dy++) {
+					BlockPos pos = feet.offset(dx, dy, dz);
+					double distance = pos.distSqr(feet);
+					if (distance >= bestDistance || !dry(level, pos) || !dry(level, pos.above())) {
+						continue;
+					}
+					BlockState below = level.getBlockState(pos.below());
+					if (below.getCollisionShape(level, pos.below()).isEmpty() || !below.getFluidState().isEmpty() || below.is(Blocks.MAGMA_BLOCK)) {
+						continue;
+					}
+					best = pos;
+					bestDistance = distance;
+				}
+			}
+		}
+		return best;
+	}
+
+	private static boolean dry(ClientLevel level, BlockPos pos) {
+		BlockState state = level.getBlockState(pos);
+		return state.getCollisionShape(level, pos).isEmpty() && state.getFluidState().isEmpty() && !hazard(level, pos);
+	}
+
+	/** Wears the best armor carried in each slot (by armor points), as a player would between jobs. */
+	private void wearBestArmor(Minecraft mc, LocalPlayer player) {
+		if (runner.currentType() != null || player.containerMenu != player.inventoryMenu) {
+			return;
+		}
+		for (EquipmentSlot slot : new EquipmentSlot[] {EquipmentSlot.HEAD, EquipmentSlot.CHEST, EquipmentSlot.LEGS, EquipmentSlot.FEET}) {
+			double worn = armorValue(player.getItemBySlot(slot), slot);
+			int best = -1;
+			double bestValue = worn;
+			for (int i = 0; i < Inventories.MAIN_SIZE; i++) {
+				ItemStack stack = player.getInventory().getItem(i);
+				if (!stack.isEmpty() && Inventories.fits(stack, slot)) {
+					double value = armorValue(stack, slot);
+					if (value > bestValue) {
+						best = i;
+						bestValue = value;
+					}
+				}
+			}
+			if (best >= 0) {
+				PiAgentClient.LOG.info("pi-agent guardian: wearing {} ({})", Inventories.id(player.getInventory().getItem(best).getItem()), slot.getName());
+				Inventories.equipInto(mc, player, best, slot);
+				// one piece per check: the server confirms each click before the next
+				return;
+			}
+		}
+	}
+
+	/** Armor points (plus half the toughness) an item gives in a slot. */
+	static double armorValue(ItemStack stack, EquipmentSlot slot) {
+		if (stack.isEmpty()) {
+			return 0;
+		}
+		double value = 0;
+		for (ItemAttributeModifiers.Entry entry : stack.getOrDefault(DataComponents.ATTRIBUTE_MODIFIERS, ItemAttributeModifiers.EMPTY).modifiers()) {
+			if (!entry.slot().test(slot)) {
+				continue;
+			}
+			if (entry.attribute().value() == Attributes.ARMOR.value()) {
+				value += entry.modifier().amount();
+			} else if (entry.attribute().value() == Attributes.ARMOR_TOUGHNESS.value()) {
+				value += entry.modifier().amount() / 2;
+			}
+		}
+		return value;
+	}
+
+	/** Direction (flat) to a drop of {@link #LEDGE_DROP}+ blocks within a block of the player, or null. */
+	private static Vec3 ledgeNear(ClientLevel level, LocalPlayer player) {
+		for (int i = 0; i < 8; i++) {
+			double angle = i * Math.PI / 4;
+			Vec3 direction = new Vec3(Math.cos(angle), 0, Math.sin(angle));
+			Vec3 at = player.position().add(direction.scale(1.0));
+			BlockPos feet = BlockPos.containing(at.x, player.getY() - 0.5, at.z);
+			boolean drop = true;
+			for (int dy = 0; dy < LEDGE_DROP && drop; dy++) {
+				BlockPos pos = feet.below(dy);
+				drop = level.getBlockState(pos).getCollisionShape(level, pos).isEmpty() && level.getBlockState(pos).getFluidState().isEmpty();
+			}
+			if (drop) {
+				return direction;
+			}
+		}
+		return null;
+	}
+
+	/** Steps (keys relative to where the player faces) away from a ledge direction. */
+	private static void moveAwayFrom(Minecraft mc, LocalPlayer player, Vec3 ledge) {
+		Vec3 away = ledge.scale(-1);
+		Vec3 forward = Vec3.directionFromRotation(0, player.getYRot());
+		Vec3 right = new Vec3(-forward.z, 0, forward.x);
+		double ahead = away.dot(forward);
+		double side = away.dot(right);
+		if (Math.abs(ahead) >= Math.abs(side)) {
+			(ahead > 0 ? mc.options.keyUp : mc.options.keyDown).setDown(true);
+		} else {
+			(side > 0 ? mc.options.keyRight : mc.options.keyLeft).setDown(true);
+		}
+	}
+
 	// ---- ending -----------------------------------------------------------------------------------------------------
+
 	private void finish(Minecraft mc, LocalPlayer player, String forced) {
 		release(mc);
 		if (player != null) {
@@ -881,6 +1083,8 @@ final class Guardian {
 			outcome = forced.equals("died") ? "died" : forced.equals("gave up") ? "gave_up" : "stopped";
 		} else if (kind.equals("eat")) {
 			outcome = "ate";
+		} else if (kind.equals("escape") && killed.isEmpty()) {
+			outcome = "safe";
 		} else if (elevated) {
 			outcome = "sheltered";
 		} else if (fled) {
@@ -912,7 +1116,7 @@ final class Guardian {
 		mode = Mode.IDLE;
 		target = null;
 		hit.clear();
-		runner.guardianFinished(mc, outcome.equals("won") || outcome.equals("clear") || outcome.equals("ate"));
+		runner.guardianFinished(mc, outcome.equals("won") || outcome.equals("clear") || outcome.equals("ate") || outcome.equals("safe"));
 	}
 
 	private String summary(String outcome, LocalPlayer player, List<Threat> remaining, boolean elevated) {
@@ -921,6 +1125,7 @@ final class Guardian {
 			case "died" -> parts.add("died fighting");
 			case "gave_up" -> parts.add("stopped defending after 90 s without an end to the fight");
 			case "ate" -> parts.add("ate because it was hungry");
+			case "safe" -> parts.add(reason.contains("lava") ? "got out of the lava" : "got out of the water for air");
 			case "sheltered" -> parts.add("pillared " + PILLAR_HEIGHT + " blocks up out of reach at "
 				+ pillarBase.getX() + " " + (pillarBase.getY() + PILLAR_HEIGHT) + " " + pillarBase.getZ());
 			case "escaped" -> parts.add("ran away");
@@ -993,6 +1198,7 @@ final class Guardian {
 
 	/** Releases every key the guardian may press. */
 	private static void release(Minecraft mc) {
+		mc.options.keyShift.setDown(false);
 		mc.options.keyUp.setDown(false);
 		mc.options.keyDown.setDown(false);
 		mc.options.keyLeft.setDown(false);

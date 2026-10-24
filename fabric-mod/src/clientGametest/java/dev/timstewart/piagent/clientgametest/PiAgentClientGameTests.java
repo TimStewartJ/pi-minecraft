@@ -96,6 +96,20 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 			new Scenario("zombies-pillar-up", Combat::zombiesPillarUp),
 			new Scenario("zombies-run-away", Combat::zombiesRunAway),
 			new Scenario("fight-interrupts-actions", Combat::fightInterruptsActions),
+			new Scenario("wear-armor", Hazards::wearArmor),
+			new Scenario("escape-lava", Hazards::escapeLava),
+			new Scenario("escape-drowning", Hazards::escapeDrowning),
+			new Scenario("fight-on-ledge", Hazards::fightOnLedge),
+			new Scenario("find-by-tag", Building::findByTag),
+			new Scenario("animals", Using::animals),
+			new Scenario("bucket-and-fire", Using::bucketAndFire),
+			new Scenario("farm", Using::farm),
+			new Scenario("fish", Using::fish),
+			new Scenario("trade", Using::trade),
+			new Scenario("smelt", Building::smelt),
+			new Scenario("build-hut", Building::buildHut),
+			new Scenario("build-floating", Building::buildFloating),
+			new Scenario("build-tower", Building::buildTower),
 			new Scenario("activate-lever", Scenarios::activateLever),
 			new Scenario("respawn", Scenarios::respawn),
 			new Scenario("disconnect", Scenarios::disconnect));
@@ -680,7 +694,11 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 					npc.getInventory().add(stack.copy());
 				}
 			});
-			ctx.waitFor(mc -> java.util.Arrays.stream(stacks).allMatch(stack -> mc.player.getInventory().countItem(stack.getItem()) == stack.getCount()), 100);
+			java.util.Map<net.minecraft.world.item.Item, Integer> counts = new java.util.HashMap<>();
+			for (ItemStack stack : stacks) {
+				counts.merge(stack.getItem(), stack.getCount(), Integer::sum);
+			}
+			ctx.waitFor(mc -> counts.entrySet().stream().allMatch(entry -> mc.player.getInventory().countItem(entry.getKey()) == entry.getValue()), 100);
 		}
 
 		int serverCount(net.minecraft.world.item.Item item) {

@@ -287,8 +287,9 @@ async function main() {
         const pickaxe = await tool("minecraft_craft_item", { item: "wooden_pickaxe" });
         assert(pickaxe.ok, `craft a pickaxe at the table: ${JSON.stringify(pickaxe)}`);
         assert((await countItems(`entity ${me}`, "wooden_pickaxe")) === 1, "the server has no wooden pickaxe in the inventory");
+        // a recipe the book has not unlocked is crafted by hand: here it lacks the diamonds
         const locked = await tool("minecraft_craft_item", { item: "diamond_pickaxe" });
-        assert(!locked.ok && /no unlocked crafting recipe/.test(locked.message), `locked recipe: ${JSON.stringify(locked)}`);
+        assert(!locked.ok && /missing ingredients/.test(locked.message), `pickaxe without diamonds: ${JSON.stringify(locked)}`);
       }],
       ["chest", async () => {
         const p = await clearArena();

@@ -181,11 +181,81 @@ public sealed interface AgentAction {
 		}
 	}
 
-	/** Right-click a block (door, lever, button, bed...), walking into reach first. */
-	record ActivateBlock(IntPos position, long timeoutMs) implements AgentAction {
+	/**
+	 * Right-click a block (door, lever, button, bed...), walking into reach first. With {@code item}, that item is held
+	 * first, so this is also using an item on a block: a hoe tills, seeds plant, bone meal grows, a bucket fills or
+	 * empties, flint and steel lights. {@code face} (up, down, north, south, east, west) picks the face clicked.
+	 */
+	record ActivateBlock(IntPos position, String item, String face, long timeoutMs) implements AgentAction {
 		@Override
 		public String type() {
 			return "activate_block";
+		}
+	}
+
+	/**
+	 * Use the item in hand (or the named item) like the use key in the air: throw, drink, cast, blow a horn, fill a
+	 * bucket from water in front. Looks first at exact coordinates, a block (walking into reach) or a visible entity.
+	 * {@code holdTicks} keeps the key down that long (drawing a bow), else a single click.
+	 */
+	record UseItem(String item, Pos lookAt, IntPos block, Integer entityId, int holdTicks, long timeoutMs) implements AgentAction {
+		@Override
+		public String type() {
+			return "use_item";
+		}
+	}
+
+	/**
+	 * Right-click a visible entity (walking up to it), holding the named item first if given: shears on a sheep, wheat
+	 * on a cow to breed it, a bucket on a cow for milk, a name tag, a lead, or a villager to see its trades.
+	 */
+	record InteractEntity(int entityId, String item, long timeoutMs) implements AgentAction {
+		@Override
+		public String type() {
+			return "interact_entity";
+		}
+	}
+
+	/**
+	 * Trade with a villager or wandering trader: without {@code offer} or {@code want}, lists its offers; otherwise makes
+	 * the trade (by offer index, or the offer that sells {@code want}) up to {@code times} times.
+	 */
+	record Trade(int entityId, Integer offer, String want, int times, long timeoutMs) implements AgentAction {
+		@Override
+		public String type() {
+			return "trade";
+		}
+	}
+
+	/** Fish with a fishing rod at the nearest water in view: cast, wait for a bite, reel in; {@code count} catches. */
+	record Fish(int count, long timeoutMs) implements AgentAction {
+		@Override
+		public String type() {
+			return "fish";
+		}
+	}
+
+	/**
+	 * Smelt or cook {@code count} of an item in a furnace, smoker or blast furnace (at {@code position}, or the nearest
+	 * within {@code radius}): fuel it (the named fuel or the best carried), and with {@code wait} stay until done and
+	 * take the results; without, just load it.
+	 */
+	record Smelt(IntPos position, String item, int count, String fuel, int radius, boolean waitForResult, long timeoutMs) implements AgentAction {
+		@Override
+		public String type() {
+			return "smelt";
+		}
+	}
+
+	/** One block of a build: {@code block} {@code minecraft:air} means clear the spot. */
+	record BuildEntry(IntPos position, String block) {
+	}
+
+	/** Place (and clear) many blocks in one go, ordered so each has support; see BuildTask. */
+	record Build(java.util.List<BuildEntry> blocks, long timeoutMs) implements AgentAction {
+		@Override
+		public String type() {
+			return "build";
 		}
 	}
 
@@ -327,7 +397,33 @@ public sealed interface AgentAction {
 			case "look_at" -> lookAt(json);
 			case "equip_item" -> new EquipItem(itemName(json, "item"), destination(json));
 			case "place_block" -> new PlaceBlock(IntPos.parse(json, "position"), optionalItem(json, "item"), timeout(json, 45_000));
-			case "activate_block" -> new ActivateBlock(IntPos.parse(json, "position"), timeout(json));
+			case "activate_block" -> new ActivateBlock(IntPos.parse(json, "position"), optionalItem(json, "item"), face(json), timeout(json));
+			case "use_item" -> {
+				Pos lookAt = has(json, "lookAt") ? Pos.parse(json, "lookAt") : null;
+				IntPos block = has(json, "block") ? IntPos.parse(json, "block") : null;
+				Integer entityId = has(json, "entityId") ? intField(json, "entityId", 0, 0, Integer.MAX_VALUE) : null;
+				if ((lookAt == null ? 0 : 1) + (block == null ? 0 : 1) + (entityId == null ? 0 : 1) > 1) {
+					throw new IllegalArgumentException("use_item looks at one of lookAt, block or entityId (or straight ahead)");
+				}
+				yield new UseItem(optionalItem(json, "item"), lookAt, block, entityId, intField(json, "holdTicks", 0, 0, 200), timeout(json, 20_000));
+			}
+			case "interact_entity" -> {
+				if (!has(json, "entityId")) {
+					throw new IllegalArgumentException("entityId must be a number");
+				}
+				yield new InteractEntity(intField(json, "entityId", 0, 0, Integer.MAX_VALUE), optionalItem(json, "item"), timeout(json));
+			}
+			case "trade" -> {
+				if (!has(json, "entityId")) {
+					throw new IllegalArgumentException("entityId must be a number");
+				}
+				yield new Trade(intField(json, "entityId", 0, 0, Integer.MAX_VALUE), optionalInt(json, "offer", 0, 63), optionalItem(json, "want"),
+					intField(json, "times", 1, 1, 64), timeout(json, 60_000));
+			}
+			case "fish" -> new Fish(intField(json, "count", 1, 1, 64), timeout(json, 120_000));
+			case "smelt" -> new Smelt(has(json, "position") ? IntPos.parse(json, "position") : null, itemName(json, "item"), intField(json, "count", 1, 1, 64),
+				optionalItem(json, "fuel"), intField(json, "radius", 32, 1, 64), !Boolean.FALSE.equals(optionalBoolean(json, "wait")), timeout(json, 120_000));
+			case "build" -> new Build(buildEntries(json), timeout(json, 120_000));
 			case "drop_item" -> new DropItem(itemName(json, "item"), optionalInt(json, "count", 1, 4096), timeout(json));
 			case "drop_inventory" -> new DropInventory(optionalItem(json, "item"), timeout(json));
 			case "find_container" -> new FindContainer(optionalItem(json, "container"), intField(json, "radius", 32, 1, 128), intField(json, "count", 8, 1, 64));
@@ -350,6 +446,47 @@ public sealed interface AgentAction {
 			case "cancel" -> new Cancel();
 			default -> throw new UnsupportedActionException(type);
 		};
+	}
+
+	/** Most blocks one build action takes. */
+	int MAX_BUILD_BLOCKS = 512;
+
+	private static java.util.List<BuildEntry> buildEntries(JsonObject json) {
+		JsonElement element = json.get("blocks");
+		if (element == null || !element.isJsonArray() || element.getAsJsonArray().isEmpty()) {
+			throw new IllegalArgumentException("blocks must be a non-empty array of {x, y, z, block}");
+		}
+		if (element.getAsJsonArray().size() > MAX_BUILD_BLOCKS) {
+			throw new IllegalArgumentException("at most " + MAX_BUILD_BLOCKS + " blocks per build");
+		}
+		java.util.Map<IntPos, BuildEntry> entries = new java.util.LinkedHashMap<>();
+		for (JsonElement item : element.getAsJsonArray()) {
+			if (!item.isJsonObject()) {
+				throw new IllegalArgumentException("each block must be an object {x, y, z, block}");
+			}
+			JsonObject entry = item.getAsJsonObject();
+			JsonObject wrapper = new JsonObject();
+			wrapper.add("position", entry);
+			IntPos pos = IntPos.parse(wrapper, "position");
+			String block = normalizeItemName(stringField(entry, "block"));
+			// a later entry for the same spot wins
+			entries.remove(pos);
+			entries.put(pos, new BuildEntry(pos, block));
+		}
+		return java.util.List.copyOf(entries.values());
+	}
+
+	java.util.Set<String> FACES = java.util.Set.of("up", "down", "north", "south", "east", "west");
+
+	private static String face(JsonObject json) {
+		if (!has(json, "face")) {
+			return null;
+		}
+		String face = stringField(json, "face").strip().toLowerCase(java.util.Locale.ROOT);
+		if (!FACES.contains(face)) {
+			throw new IllegalArgumentException("face must be one of up, down, north, south, east, west");
+		}
+		return face;
 	}
 
 	/** Where {@code equip_item} can put an item. */
@@ -462,12 +599,26 @@ public sealed interface AgentAction {
 		return name;
 	}
 
+	/**
+	 * A block id ({@code oak_log}), a block tag ({@code #logs}, {@code #minecraft:logs}; {@code #ores} for every ore), or
+	 * several of these separated by commas. Ids get the {@code minecraft:} namespace when they have none.
+	 */
 	private static String blockName(JsonObject json) {
-		String name = stringField(json, "block").strip().toLowerCase(java.util.Locale.ROOT);
-		if (!name.matches("([a-z0-9_.-]+:)?[a-z0-9_./-]+")) {
-			throw new IllegalArgumentException("block must be a block id such as oak_log or minecraft:oak_log");
+		String raw = stringField(json, "block").strip().toLowerCase(java.util.Locale.ROOT);
+		java.util.List<String> parts = new java.util.ArrayList<>();
+		for (String part : raw.split(",")) {
+			String name = part.strip().replace(' ', '_');
+			boolean tag = name.startsWith("#");
+			String id = tag ? name.substring(1) : name;
+			if (!id.matches("([a-z0-9_.-]+:)?[a-z0-9_./-]+")) {
+				throw new IllegalArgumentException("block must be a block id such as oak_log, a tag such as #logs, or a comma-separated list of them");
+			}
+			parts.add((tag ? "#" : "") + (id.contains(":") ? id : "minecraft:" + id));
 		}
-		return name.contains(":") ? name : "minecraft:" + name;
+		if (parts.size() > 16) {
+			throw new IllegalArgumentException("at most 16 blocks or tags at once");
+		}
+		return String.join(",", parts);
 	}
 
 	private static String stringField(JsonObject json, String field) {

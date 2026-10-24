@@ -1,0 +1,133 @@
+package dev.timstewart.piagent.clientgametest;
+
+import com.google.gson.JsonObject;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+import net.minecraft.core.BlockPos;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.entity.EntitySpawnReason;
+import net.minecraft.world.entity.EntityTypes;
+import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.monster.zombie.Zombie;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.level.block.Blocks;
+
+/** The guardian's other reflexes: wearing the best armor, getting out of lava and water, keeping away from ledges. */
+final class Hazards {
+	private static final int GROUND = PiAgentClientGameTests.GROUND;
+
+	private Hazards() {
+	}
+
+	/** Armor in the inventory goes on while idle, the better piece winning per slot. */
+	static void wearArmor(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.LEATHER_HELMET), new ItemStack(Items.IRON_CHESTPLATE), new ItemStack(Items.GOLDEN_BOOTS), new ItemStack(Items.DIAMOND_BOOTS));
+		s.server.waitFor(srv -> {
+			ServerPlayer npc = PiAgentClientGameTests.Scenarios.npc(srv);
+			return npc.getItemBySlot(EquipmentSlot.HEAD).is(Items.LEATHER_HELMET) && npc.getItemBySlot(EquipmentSlot.CHEST).is(Items.IRON_CHESTPLATE)
+				&& npc.getItemBySlot(EquipmentSlot.FEET).is(Items.DIAMOND_BOOTS);
+		}, 400);
+		Check.equal("golden boots still in the inventory", s.serverCount(Items.GOLDEN_BOOTS), 1);
+	}
+
+	/** Dropped in a lava pool: out onto dry ground at once, alive. */
+	static void escapeLava(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly();
+		List<BlockPos> pool = new ArrayList<>();
+		for (int dx = 2; dx <= 6; dx++) {
+			for (int dz = -2; dz <= 2; dz++) {
+				pool.add(s.area.offset(dx, -1, dz));
+			}
+		}
+		s.setBlocks(Blocks.LAVA, pool.toArray(BlockPos[]::new));
+		int deaths = s.deaths();
+		s.command("effect give %s minecraft:resistance 60 1 true", PiAgentClientGameTests.NPC);
+		s.atNormalSpeed(() -> {
+			long after = s.lastEventSeq();
+			double x = s.area.getX() + 4.5;
+			double z = s.area.getZ() + 0.5;
+			s.server.runOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).teleportTo(srv.overworld(), x, GROUND - 1, z, Set.of(), 0, 0, true));
+			JsonObject ended = s.waitForGuardianEnd(after, 400);
+			Check.equal("outcome", ended.get("outcome").getAsString(), "safe");
+			Check.that(s.server.computeOnServer(srv -> !PiAgentClientGameTests.Scenarios.npc(srv).isInLava()), "still in the lava: %s", ended);
+		});
+		s.command("effect clear %s", PiAgentClientGameTests.NPC);
+		s.server.runOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).clearFire());
+		Check.equal("deaths", s.deaths(), deaths);
+		s.setBlocks(Blocks.GRASS_BLOCK, pool.toArray(BlockPos[]::new));
+	}
+
+	/** At the bottom of a pond, nearly out of air: up and out before drowning. */
+	static void escapeDrowning(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly();
+		List<BlockPos> pond = new ArrayList<>();
+		for (int dx = 2; dx <= 4; dx++) {
+			for (int dz = -1; dz <= 1; dz++) {
+				for (int dy = -3; dy <= -1; dy++) {
+					pond.add(s.area.offset(dx, dy, dz));
+				}
+			}
+		}
+		s.setBlocks(Blocks.WATER, pond.toArray(BlockPos[]::new));
+		int deaths = s.deaths();
+		s.atNormalSpeed(() -> {
+			long after = s.lastEventSeq();
+			s.server.runOnServer(srv -> {
+				ServerPlayer npc = PiAgentClientGameTests.Scenarios.npc(srv);
+				npc.teleportTo(srv.overworld(), s.area.getX() + 3.5, GROUND - 3, s.area.getZ() + 0.5, Set.of(), 0, 0, true);
+				npc.setAirSupply(90);
+			});
+			JsonObject ended = s.waitForGuardianEnd(after, 600);
+			Check.equal("outcome", ended.get("outcome").getAsString(), "safe");
+			Check.that(s.server.computeOnServer(srv -> !PiAgentClientGameTests.Scenarios.npc(srv).isUnderWater()), "still under water: %s", ended);
+		});
+		Check.equal("deaths", s.deaths(), deaths);
+	}
+
+	/** A zombie on a narrow platform 6 up: the fight is won without falling off the edge. */
+	static void fightOnLedge(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.STONE_SWORD));
+		int top = GROUND + 5;
+		List<BlockPos> platform = new ArrayList<>();
+		for (int dx = -1; dx <= 5; dx++) {
+			for (int dz = -1; dz <= 1; dz++) {
+				platform.add(s.area.offset(dx, 5, dz));
+			}
+		}
+		s.setBlocks(Blocks.STONE, platform.toArray(BlockPos[]::new));
+		s.combatNight();
+		int deaths = s.deaths();
+		s.server.runOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).teleportTo(srv.overworld(), s.area.getX() + 0.5, top + 1, s.area.getZ() + 0.5, Set.of(), 0, 0, true));
+		s.ctx.waitFor(mc -> mc.player.onGround() && mc.player.getY() > top, 200);
+		long after = s.lastEventSeq();
+		double[] lowest = {Double.MAX_VALUE};
+		UUID zombie = s.server.computeOnServer(srv -> {
+			Zombie mob = EntityTypes.ZOMBIE.create(srv.overworld(), EntitySpawnReason.COMMAND);
+			mob.snapTo(s.area.getX() + 4.5, top + 1, s.area.getZ() + 0.5, 90, 0);
+			mob.setPersistenceRequired();
+			srv.overworld().addFreshEntity(mob);
+			return mob.getUUID();
+		});
+		JsonObject ended = null;
+		for (int waited = 0; waited <= 1600 && ended == null; waited += 5) {
+			lowest[0] = Math.min(lowest[0], s.server.computeOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).getY()));
+			for (var e : s.api.get("/events?after=" + after + "&waitMs=0").json().getAsJsonArray("events")) {
+				if (e.getAsJsonObject().get("type").getAsString().equals("guardian_ended")) {
+					ended = e.getAsJsonObject();
+				}
+			}
+			s.ctx.waitTicks(5);
+		}
+		Check.notNull(ended, "the guardian did not finish the fight");
+		Check.equal("deaths", s.deaths(), deaths);
+		Check.that(lowest[0] > top + 0.5, "fell off the platform (lowest y %.1f, platform top %d): %s", lowest[0], top + 1, ended);
+		Check.that(!s.alive(zombie) || s.server.computeOnServer(srv -> srv.overworld().getEntity(zombie).getY() < top), "the zombie is still up there: %s", ended);
+	}
+}

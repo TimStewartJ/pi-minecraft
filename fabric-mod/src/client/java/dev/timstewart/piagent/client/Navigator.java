@@ -27,14 +27,21 @@ interface Navigator {
 	/** Walk to a spot from which {@code block} can be reached. */
 	void goToReach(BlockPos block);
 
+	/**
+	 * Whether a goal with no walkable path may be retried digging through terrain and climbing on throwaway blocks
+	 * (default true). Building turns it off: it places and removes its own scaffolding, and would leave pathfinding's.
+	 */
+	default void allowDigOut(boolean allowed) {
+	}
+
 	/** Get at least {@code distance} blocks away from {@code from}, by whatever walkable way there is. */
 	void runAway(BlockPos from, int distance);
 
 	/** Keep following the named player at about {@code range} blocks until cancelled. */
 	void follow(String username, double range);
 
-	/** Mine until the inventory holds {@code totalWanted} items of the block's drop (breaking only what mining needs). */
-	void mine(Block block, int totalWanted);
+	/** Mine any of the blocks until the inventory holds {@code totalWanted} of their drops (breaking only what mining needs). */
+	void mine(java.util.List<Block> blocks, int totalWanted);
 
 	/** Progress of the latest goTo, goToReach or mine; follow stays RUNNING. Client thread, once per tick. */
 	State poll();

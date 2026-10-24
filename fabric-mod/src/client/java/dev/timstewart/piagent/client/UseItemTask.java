@@ -1,0 +1,150 @@
+package dev.timstewart.piagent.client;
+
+import com.google.gson.JsonObject;
+import dev.timstewart.piagent.ActionResult;
+import dev.timstewart.piagent.AgentAction;
+import java.util.Optional;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.commands.arguments.EntityAnchorArgument;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.InteractionResult;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.phys.Vec3;
+
+/**
+ * use_item: the use key with the item in hand (or the named item), aimed first at exact coordinates, a block (walking
+ * into reach) or a visible entity: throwing, drinking, filling a bucket from water in front, emptying it onto the
+ * block looked at, blowing a horn. {@code holdTicks} keeps the key down (drawing a bow) and then lets go.
+ */
+final class UseItemTask implements Task {
+	private static final int SETTLE_TICKS = 6;
+
+	private enum Phase { PREPARE, APPROACH, USE, HOLD, SETTLE }
+
+	private final AgentAction.UseItem action;
+	private final Reach reach;
+	private final BlockPos block;
+	private Phase phase = Phase.PREPARE;
+	private int phaseTicks;
+	private InventorySnapshot before;
+	private InteractionResult result;
+	private String used;
+
+	UseItemTask(ActionRunner runner, AgentAction.UseItem action) {
+		this.action = action;
+		this.block = action.block() == null ? null : new BlockPos(action.block().x(), action.block().y(), action.block().z());
+		this.reach = block == null ? null : new Reach(runner, block);
+	}
+
+	@Override
+	public ActionResult tick(Minecraft mc, LocalPlayer player) {
+		phaseTicks++;
+		switch (phase) {
+			case PREPARE -> {
+				if (action.item() != null) {
+					Optional<Item> item = Inventories.resolveItem(action.item());
+					if (item.isEmpty()) {
+						return ActionResult.fail(action.type(), "unknown item " + action.item());
+					}
+					if (!Inventories.holdInMainHand(mc, player, item.get())) {
+						return ActionResult.fail(action.type(), "no " + Inventories.id(item.get()) + " in the inventory");
+					}
+				}
+				if (player.getMainHandItem().isEmpty()) {
+					return ActionResult.fail(action.type(), "nothing in hand to use; name the item");
+				}
+				used = Inventories.id(player.getMainHandItem().getItem());
+				next(reach == null ? Phase.USE : Phase.APPROACH);
+			}
+			case APPROACH -> {
+				switch (reach.tick(mc, player)) {
+					case RUNNING -> {
+						return null;
+					}
+					case FAILED -> {
+						return ActionResult.fail(action.type(), reach.failure());
+					}
+					case IN_REACH -> next(Phase.USE);
+				}
+			}
+			case USE -> {
+				Vec3 target = target(mc);
+				if (target == null && action.entityId() != null) {
+					return ActionResult.fail(action.type(), "no entity with id " + action.entityId() + " is visible");
+				}
+				if (target != null) {
+					player.lookAt(EntityAnchorArgument.Anchor.EYES, target);
+				}
+				before = InventorySnapshot.of(player);
+				result = mc.gameMode.useItem(player, InteractionHand.MAIN_HAND);
+				if (action.holdTicks() > 0 && player.isUsingItem()) {
+					mc.options.keyUse.setDown(true);
+					next(Phase.HOLD);
+				} else {
+					next(Phase.SETTLE);
+				}
+			}
+			case HOLD -> {
+				Vec3 target = target(mc);
+				if (target != null) {
+					player.lookAt(EntityAnchorArgument.Anchor.EYES, target);
+				}
+				if (phaseTicks >= action.holdTicks() || !player.isUsingItem()) {
+					mc.options.keyUse.setDown(false);
+					if (player.isUsingItem()) {
+						mc.gameMode.releaseUsingItem(player);
+					}
+					next(Phase.SETTLE);
+				}
+			}
+			case SETTLE -> {
+				if (phaseTicks < SETTLE_TICKS) {
+					return null;
+				}
+				JsonObject data = before.diff(InventorySnapshot.of(player));
+				data.addProperty("item", used);
+				data.addProperty("result", BlockUse.describe(result));
+				data.addProperty("nowHolding", player.getMainHandItem().isEmpty() ? "nothing" : Inventories.id(player.getMainHandItem().getItem()));
+				String message = "used " + used + ": " + InventorySnapshot.describe(data);
+				if (result instanceof InteractionResult.Fail || result instanceof InteractionResult.Pass) {
+					return ActionResult.fail(action.type(), "using " + used + " did nothing here (" + BlockUse.describe(result) + ")", data);
+				}
+				return ActionResult.ok(action.type(), message, data);
+			}
+		}
+		return null;
+	}
+
+	private Vec3 target(Minecraft mc) {
+		if (action.lookAt() != null) {
+			return new Vec3(action.lookAt().x(), action.lookAt().y(), action.lookAt().z());
+		}
+		if (block != null) {
+			return BlockUse.faceCenter(block, BlockUse.visibleFace(mc.level, mc.player, block));
+		}
+		if (action.entityId() != null) {
+			Entity entity = mc.level.getEntity(action.entityId());
+			return entity == null ? null : entity.getBoundingBox().getCenter();
+		}
+		return null;
+	}
+
+	private void next(Phase next) {
+		phase = next;
+		phaseTicks = 0;
+	}
+
+	@Override
+	public void stop(Minecraft mc) {
+		mc.options.keyUse.setDown(false);
+		if (mc.player != null && mc.player.isUsingItem() && mc.gameMode != null) {
+			mc.gameMode.releaseUsingItem(mc.player);
+		}
+		if (reach != null) {
+			reach.stop(mc);
+		}
+	}
+}

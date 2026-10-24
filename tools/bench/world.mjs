@@ -88,3 +88,16 @@ export async function delivered(ctx, item, radius = 4) {
   const out = await ctx.cmd(`execute at ${ctx.player.name} if items entity @e[type=minecraft:item,distance=..${radius}] contents ${id}`);
   return held + Number(/count: (\d+)/i.exec(out)?.[1] ?? 0);
 }
+/**
+ * How many blocks of a kind are in a box (offsets), without touching it: the box is cloned into the sky above (offset
+ * `scratchDy`), counted there by swapping the blocks for air (fill reports only blocks it changes), and cleared.
+ */
+export async function countBlocks(ctx, [x1, y1, z1], [x2, y2, z2], block, scratchDy = 120) {
+  const id = block.includes(":") ? block : `minecraft:${block}`;
+  const [lo, hi] = [[Math.min(x1, x2), Math.min(y1, y2), Math.min(z1, z2)], [Math.max(x1, x2), Math.max(y1, y2), Math.max(z1, z2)]];
+  const scratch = [[lo[0], lo[1] + scratchDy, lo[2]], [hi[0], hi[1] + scratchDy, hi[2]]];
+  await ctx.cmd(`clone ${at(ctx, ...lo)} ${at(ctx, ...hi)} ${at(ctx, ...scratch[0])}`);
+  const out = await ctx.cmd(`fill ${at(ctx, ...scratch[0])} ${at(ctx, ...scratch[1])} minecraft:air replace ${id}`);
+  await ctx.cmd(`fill ${at(ctx, ...scratch[0])} ${at(ctx, ...scratch[1])} minecraft:air`);
+  return Number(/filled (\d+)/i.exec(out)?.[1] ?? 0);
+}

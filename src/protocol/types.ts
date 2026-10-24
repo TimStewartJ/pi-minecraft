@@ -72,7 +72,7 @@ export interface NpcStatus {
  */
 export type GuardianStatus = {
   enabled: boolean;
-  state: "idle" | "fight" | "creeper" | "pillar" | "flee" | "loot" | "eat";
+  state: "idle" | "fight" | "creeper" | "pillar" | "flee" | "loot" | "eat" | "escape";
   doing?: string | undefined;
   reason?: string | undefined;
   /** How the latest engagement ended. */
@@ -80,9 +80,9 @@ export type GuardianStatus = {
 };
 
 export type GuardianReport = {
-  kind: "fight" | "eat";
+  kind: "fight" | "eat" | "escape";
   reason?: string | undefined;
-  /** won, clear (the threat left), escaped, sheltered (pillared up), ate, died, gave_up or stopped. */
+  /** won, clear (the threat left), escaped, sheltered (pillared up), ate, safe (out of lava or water), died, gave_up or stopped. */
   outcome: string;
   summary: string;
   killed?: Record<string, number> | undefined;
@@ -95,7 +95,7 @@ export type GuardianEvent =
   | {
       type: "guardian_started";
       timestamp: number;
-      kind: "fight" | "eat";
+      kind: "fight" | "eat" | "escape";
       reason: string;
       health?: number | undefined;
       /** The action it interrupted, if any. */
@@ -196,7 +196,37 @@ export type MinecraftAction =
   | { type: "withdraw_item"; position: Vec3Like; item: string; count?: number | undefined; timeoutMs?: number | undefined }
   | { type: "equip_item"; item: string; destination?: string | undefined; timeoutMs?: number | undefined }
   | { type: "place_block"; position: Vec3Like; item?: string | undefined; timeoutMs?: number | undefined }
-  | { type: "activate_block"; position: Vec3Like; timeoutMs?: number | undefined }
+  /** Right-click a block, optionally holding an item (bucket, flint and steel, bone meal, seeds, hoe) against one face. */
+  | { type: "activate_block"; position: Vec3Like; item?: string | undefined; face?: BlockFace | undefined; timeoutMs?: number | undefined }
+  /** Use (right-click) the item in hand, or the named one: aimed at lookAt, a block, an entity, or straight ahead; held for holdTicks (bows, shields). */
+  | {
+      type: "use_item";
+      item?: string | undefined;
+      lookAt?: Vec3Like | undefined;
+      block?: Vec3Like | undefined;
+      entityId?: number | undefined;
+      holdTicks?: number | undefined;
+      timeoutMs?: number | undefined;
+    }
+  /** Walk to a mob and right-click it, optionally holding an item (shears, wheat, bucket, name tag, lead). */
+  | { type: "interact_entity"; entityId: number; item?: string | undefined; timeoutMs?: number | undefined }
+  /** Trade with a villager or wandering trader: by offer index or the item wanted (no offer or want lists the offers). */
+  | { type: "trade"; entityId: number; offer?: number | undefined; want?: string | undefined; times?: number | undefined; timeoutMs?: number | undefined }
+  /** Cast a fishing rod into water ahead and reel in count catches. */
+  | { type: "fish"; count?: number | undefined; timeoutMs?: number | undefined }
+  /** Smelt count items in a furnace (nearest, or at position; placed from inventory if none), adding fuel, waiting and taking the output. */
+  | {
+      type: "smelt";
+      item: string;
+      count?: number | undefined;
+      fuel?: string | undefined;
+      position?: Vec3Like | undefined;
+      radius?: number | undefined;
+      wait?: boolean | undefined;
+      timeoutMs?: number | undefined;
+    }
+  /** Place (or with block "air", clear) up to 512 blocks; scaffolding is used and removed. */
+  | { type: "build"; blocks: BuildBlock[]; timeoutMs?: number | undefined }
   | {
       type: "craft_item";
       item: string;
@@ -214,6 +244,10 @@ export type MinecraftAction =
   | { type: "connect"; server: string }
   /** Leave the server cleanly. Operator-only: no Pi tool sends it. */
   | { type: "disconnect" };
+
+export type BlockFace = "up" | "down" | "north" | "south" | "east" | "west";
+
+export type BuildBlock = { x: number; y: number; z: number; block: string };
 
 export interface ActionResult {
   ok: boolean;

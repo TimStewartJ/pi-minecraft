@@ -212,6 +212,29 @@ describe("FabricBackend", () => {
     ]);
   });
 
+  it("sends item use, trading, fishing, smelting and building in the mod's shape, with time for the work", async () => {
+    const mod = await fakeMod();
+    const backend = backendFor(mod);
+    const position = { x: 1.6, y: 64, z: 2.2 };
+    await backend.act({ type: "activate_block", position: { x: 1, y: 64, z: 2 }, item: "bucket", face: "up" });
+    await backend.act({ type: "use_item", item: "snowball", block: position, holdTicks: 500 });
+    await backend.act({ type: "interact_entity", entityId: 7, item: "shears" });
+    await backend.act({ type: "trade", entityId: 8, want: "bread", times: 3 });
+    await backend.act({ type: "fish", count: 4 });
+    await backend.act({ type: "smelt", item: "raw_iron", count: 20, position, wait: false });
+    await backend.act({ type: "build", blocks: [{ x: 0.5, y: 64, z: 0, block: "cobblestone" }] });
+    await backend.act({ type: "collect_block", block: "#logs" });
+    expect(mod.acts).toEqual([
+      { type: "activate_block", position: { x: 1, y: 64, z: 2 }, timeoutMs: 30_000, item: "bucket", face: "up" },
+      { type: "use_item", timeoutMs: 20_000, item: "snowball", holdTicks: 200, block: { x: 1, y: 64, z: 2 } },
+      { type: "interact_entity", entityId: 7, timeoutMs: 30_000, item: "shears" },
+      { type: "trade", entityId: 8, timeoutMs: 60_000, want: "bread", times: 3 },
+      { type: "fish", timeoutMs: 180_000, count: 4 },
+      { type: "smelt", item: "raw_iron", timeoutMs: 240_000, count: 20, position: { x: 1, y: 64, z: 2 }, wait: false },
+      { type: "build", blocks: [{ x: 0, y: 64, z: 0, block: "cobblestone" }], timeoutMs: 120_000 },
+      { type: "collect_block", block: "#logs", timeoutMs: 120_000 },
+    ]);
+  });
   it("answers inventory and count_item from an observation, and gives items by walking, facing and dropping", async () => {
     const mod = await fakeMod();
     mod.observation = { inventory: [{ name: "minecraft:oak_log", displayName: "Oak Log", type: 1, count: 3, slot: 0 }, { name: "minecraft:oak_log", displayName: "Oak Log", type: 1, count: 2, slot: 5 }] };

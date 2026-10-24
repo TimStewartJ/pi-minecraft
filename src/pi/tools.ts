@@ -3,6 +3,7 @@ import { defineTool } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import type { MinecraftActionType, MinecraftBackend } from "../backend/types.js";
 import type { ActionResult, MinecraftAction } from "../protocol/types.js";
+import { materials, planBuild } from "./build-plan.js";
 import type { NpcMemory } from "./memory.js";
 
 function textResult(text: string, details: unknown = {}) {
@@ -259,9 +260,10 @@ export function createMinecraftTools(backend: MinecraftBackend, options: Minecra
     defineTool({
       name: "minecraft_find_block",
       label: "Minecraft Find Block",
-      description: "Find nearby loaded blocks by Minecraft registry name, such as oak_log or crafting_table.",
+      description:
+        "Find nearby loaded blocks by Minecraft registry name (oak_log, crafting_table), block tag (#logs, #ores, #beds, #flowers, #saplings) or a comma list (iron_ore, deepslate_iron_ore).",
       parameters: Type.Object({
-        block: Type.String({ description: "Minecraft block registry name, for example oak_log." }),
+        block: Type.String({ description: "Block name, #tag or comma list, for example oak_log, #logs or coal_ore, deepslate_coal_ore." }),
         radius: Type.Optional(Type.Number({ description: "Search radius. Default 32." })),
         count: Type.Optional(Type.Number({ description: "Maximum blocks to return. Default 1." })),
       }),
@@ -293,9 +295,10 @@ export function createMinecraftTools(backend: MinecraftBackend, options: Minecra
     defineTool({
       name: "minecraft_collect_block",
       label: "Minecraft Collect Block",
-      description: "Find and dig nearby blocks by registry name, picking up the drops; it digs its way to blocks inside the ground, so it is the way to mine ore. Logs are taken a whole tree at a time (climbing tall ones with dirt or cobblestone carried, and replanting a sapling), so the result can be more than count.",
+      description:
+        "Find and dig nearby blocks by registry name, picking up the drops; it digs its way to blocks inside the ground, so it is the way to mine ore. A tag (#logs: any tree; #ores; #iron_ores) or comma list takes the nearest matching kind. Logs are taken a whole tree at a time (climbing tall ones with dirt or cobblestone carried, and replanting a sapling), so the result can be more than count.",
       parameters: Type.Object({
-        block: Type.String({ description: "Minecraft block registry name, for example oak_log." }),
+        block: Type.String({ description: "Block name, #tag or comma list, for example oak_log, #logs or #iron_ores." }),
         count: Type.Optional(Type.Number({ description: "Number of blocks to dig. Default 1." })),
         radius: Type.Optional(Type.Number({ description: "Search radius. Default 32." })),
         timeoutMs: Type.Optional(Type.Number({ description: "Timeout for the whole collection in milliseconds. Default 120000, and at least 6000 per block requested (up to 300000)." })),
@@ -449,24 +452,168 @@ export function createMinecraftTools(backend: MinecraftBackend, options: Minecra
     defineTool({
       name: "minecraft_activate_block",
       label: "Minecraft Activate Block",
-      description: "Right-click/use a loaded block at coordinates, such as a button, lever, door, bed, or crafting table.",
-      promptSnippet: "minecraft_activate_block: use a block at coordinates with normal right-click behavior.",
+      description:
+        "Right-click/use a loaded block at coordinates, such as a button, lever, door, bed, or crafting table; with item, hold that item while doing it: a bucket on water or lava (fill) or on a block (empty it there), flint_and_steel on a block (fire, nether portal), bone_meal on a crop or sapling, a hoe on dirt or grass (farmland), seeds/wheat_seeds/carrot/potato on farmland (plant).",
+      promptSnippet: "minecraft_activate_block: right-click a block, optionally holding an item (bucket, hoe, seeds, bone meal, flint and steel).",
       parameters: Type.Object({
         x: Type.Number(),
         y: Type.Number(),
         z: Type.Number(),
+        item: Type.Optional(Type.String({ description: "Item to hold while right-clicking, for example bucket, water_bucket, wooden_hoe, wheat_seeds, bone_meal." })),
+        face: Type.Optional(
+          Type.Union([Type.Literal("up"), Type.Literal("down"), Type.Literal("north"), Type.Literal("south"), Type.Literal("east"), Type.Literal("west")], {
+            description: "Side of the block to click. Default: the side facing the NPC (up for farmland and crops).",
+          }),
+        ),
         timeoutMs: Type.Optional(Type.Number({ description: "Timeout in milliseconds. Default 30000." })),
       }),
       executionMode: "sequential",
       async execute(_toolCallId, params, signal) {
         const result = await backend.act(
-          { type: "activate_block", position: { x: params.x, y: params.y, z: params.z }, timeoutMs: params.timeoutMs },
+          { type: "activate_block", position: { x: params.x, y: params.y, z: params.z }, item: params.item, face: params.face, timeoutMs: params.timeoutMs },
           signal,
         );
         return actionResult(result, "Done");
       },
     }),
     defineTool({
+      name: "minecraft_use_item",
+      label: "Minecraft Use Item",
+      description:
+        "Use (right-click) the held item or a named one, as a player would in the air: throw an egg, snowball or ender pearl, drink a potion or milk, eat, blow a horn, place a boat. Aim at coordinates (lookAt), a block, an entity, or straight ahead; holdTicks keeps it held (draw a bow, raise a shield). For an item used on a block use minecraft_activate_block; on a mob, minecraft_interact_entity.",
+      promptSnippet: "minecraft_use_item: right-click with an item in the air (throw, drink, bow).",
+      parameters: Type.Object({
+        item: Type.Optional(Type.String({ description: "Item to use. Default: the held item." })),
+        lookAt: Type.Optional(Type.Object({ x: Type.Number(), y: Type.Number(), z: Type.Number() }, { description: "Point to aim at." })),
+        entityId: Type.Optional(Type.Number({ description: "Entity to aim at (id from minecraft_observe)." })),
+        holdTicks: Type.Optional(Type.Number({ description: "Keep the use key held this many ticks (20 = 1 s; a full bow draw is 20). Default: one click." })),
+        timeoutMs: Type.Optional(Type.Number({ description: "Timeout in milliseconds. Default 20000." })),
+      }),
+      executionMode: "sequential",
+      async execute(_toolCallId, params, signal) {
+        const result = await backend.act(
+          { type: "use_item", item: params.item, lookAt: params.lookAt, entityId: params.entityId, holdTicks: params.holdTicks, timeoutMs: params.timeoutMs },
+          signal,
+        );
+        return actionResult(result, "Done");
+      },
+    }),
+    defineTool({
+      name: "minecraft_interact_entity",
+      label: "Minecraft Interact Entity",
+      description:
+        "Walk to a mob (entity id from minecraft_observe) and right-click it, optionally holding an item: shears on a sheep (wool), wheat on two cows or sheep, seeds on chickens, carrots on pigs (breeding: feed both), a bucket on a cow (milk), a name tag, a lead. Without item it uses the held item or empty hand (mount a horse or boat, open a villager). Reports what was gained and used.",
+      promptSnippet: "minecraft_interact_entity: right-click a mob with an item (shear, breed, milk, name, leash).",
+      parameters: Type.Object({
+        entityId: Type.Number({ description: "Entity id from minecraft_observe." }),
+        item: Type.Optional(Type.String({ description: "Item to hold, for example shears, wheat, bucket." })),
+        timeoutMs: Type.Optional(Type.Number({ description: "Timeout in milliseconds. Default 30000." })),
+      }),
+      executionMode: "sequential",
+      async execute(_toolCallId, params, signal) {
+        const result = await backend.act({ type: "interact_entity", entityId: params.entityId, item: params.item, timeoutMs: params.timeoutMs }, signal);
+        return actionResult(result, "Done");
+      },
+    }),
+    defineTool({
+      name: "minecraft_trade",
+      label: "Minecraft Trade",
+      description:
+        "Trade with a villager or wandering trader (entity id from minecraft_observe): walks over, opens its trades and makes one by offer index or by the item wanted, times times while the payment lasts. With neither offer nor want it only lists the offers (what each costs and gives).",
+      promptSnippet: "minecraft_trade: list a villager's offers or trade with it.",
+      parameters: Type.Object({
+        entityId: Type.Number({ description: "Villager or wandering trader entity id." }),
+        offer: Type.Optional(Type.Number({ description: "Offer index from the list (0 = first)." })),
+        want: Type.Optional(Type.String({ description: "Item wanted, for example bread or emerald; picks the first offer that gives it." })),
+        times: Type.Optional(Type.Number({ description: "How many times to make the trade. Default 1." })),
+        timeoutMs: Type.Optional(Type.Number({ description: "Timeout in milliseconds. Default 60000." })),
+      }),
+      executionMode: "sequential",
+      async execute(_toolCallId, params, signal) {
+        const result = await backend.act(
+          { type: "trade", entityId: params.entityId, offer: params.offer, want: params.want, times: params.times, timeoutMs: params.timeoutMs },
+          signal,
+        );
+        return actionResult(result, "Done");
+      },
+    }),
+    defineTool({
+      name: "minecraft_fish",
+      label: "Minecraft Fish",
+      description:
+        "Fish with a fishing rod (carried) in water in front of the NPC: casts, waits for a bite and reels in, count times. Stand at the water's edge facing the water first (minecraft_move_to, then minecraft_look_at the water).",
+      promptSnippet: "minecraft_fish: fish at the water in front of the NPC.",
+      parameters: Type.Object({
+        count: Type.Optional(Type.Number({ description: "Catches to make. Default 1." })),
+        timeoutMs: Type.Optional(Type.Number({ description: "Timeout in milliseconds. Default 120000 (and at least 45000 per catch)." })),
+      }),
+      executionMode: "sequential",
+      async execute(_toolCallId, params, signal) {
+        const result = await backend.act({ type: "fish", count: params.count, timeoutMs: params.timeoutMs }, signal);
+        return actionResult(result, "Done");
+      },
+    }),
+    defineTool({
+      name: "minecraft_smelt",
+      label: "Minecraft Smelt",
+      description:
+        "Smelt or cook items in a furnace (raw_iron, raw_gold, cobblestone, sand, beef, logs to charcoal): uses the nearest furnace, smoker (food, twice as fast) or blast furnace (ores, twice as fast), or the one at x/y/z (with none near, craft a furnace from 8 cobblestone and place it first), adds fuel (coal, charcoal, planks, logs; or the named fuel), waits about 10 s an item and takes the output. wait false loads it and returns at once (collect later with minecraft_withdraw_item from the furnace).",
+      promptSnippet: "minecraft_smelt: smelt or cook items in a furnace, fuelling it and taking the output.",
+      parameters: Type.Object({
+        item: Type.String({ description: "Item to smelt, for example raw_iron, beef, sand." }),
+        count: Type.Optional(Type.Number({ description: "How many to smelt. Default 1." })),
+        fuel: Type.Optional(Type.String({ description: "Fuel to use. Default: the best carried (coal, charcoal, planks, logs...)." })),
+        x: Type.Optional(Type.Number({ description: "Furnace x (with y and z). Default: the nearest furnace." })),
+        y: Type.Optional(Type.Number()),
+        z: Type.Optional(Type.Number()),
+        wait: Type.Optional(Type.Boolean({ description: "Wait for the output and take it. Default true." })),
+        timeoutMs: Type.Optional(Type.Number({ description: "Timeout in milliseconds. Default: 10.5 s an item plus 30 s (up to 300000)." })),
+      }),
+      executionMode: "sequential",
+      async execute(_toolCallId, params, signal) {
+        const position = params.x !== undefined && params.y !== undefined && params.z !== undefined ? { x: params.x, y: params.y, z: params.z } : undefined;
+        const result = await backend.act(
+          { type: "smelt", item: params.item, count: params.count, fuel: params.fuel, position, wait: params.wait, timeoutMs: params.timeoutMs },
+          signal,
+        );
+        return actionResult(result, "Done");
+      },
+    }),
+    defineTool({
+      name: "minecraft_build",
+      label: "Minecraft Build",
+      description:
+        "Build a structure in one action: up to 512 blocks given as boxes (two corners; fill solid, hollow or walls) and single blocks, later entries winning (a single air block cuts a door or window). Checks the materials first, clears what is in the way, places bottom-up from the inventory, scaffolds and pillars for high or floating blocks and takes the scaffolding down again. Example hut: walls box 5x4x5 of oak_planks, a roof box, then air at the door.",
+      promptSnippet: "minecraft_build: build walls, floors, roofs or a whole hut from boxes and blocks.",
+      parameters: Type.Object({
+        boxes: Type.Optional(
+          Type.Array(
+            Type.Object({
+              from: Type.Object({ x: Type.Number(), y: Type.Number(), z: Type.Number() }),
+              to: Type.Object({ x: Type.Number(), y: Type.Number(), z: Type.Number() }),
+              block: Type.String({ description: "Block to place, or air to clear the box." }),
+              fill: Type.Optional(
+                Type.Union([Type.Literal("solid"), Type.Literal("hollow"), Type.Literal("walls")], {
+                  description: "solid (default), hollow (outer shell with floor and roof) or walls (sides only).",
+                }),
+              ),
+            }),
+          ),
+        ),
+        blocks: Type.Optional(
+          Type.Array(Type.Object({ x: Type.Number(), y: Type.Number(), z: Type.Number(), block: Type.String({ description: "Block, or air to clear the spot." }) })),
+        ),
+        timeoutMs: Type.Optional(Type.Number({ description: "Timeout in milliseconds. Default: 2 s a block plus 30 s (up to 300000)." })),
+      }),
+      executionMode: "sequential",
+      async execute(_toolCallId, params, signal) {
+        const plan = planBuild(params.boxes ?? [], params.blocks ?? []);
+        if (plan.length === 0) throw new Error("Nothing to build: give boxes or blocks.");
+        const result = await backend.act({ type: "build", blocks: plan, timeoutMs: params.timeoutMs }, signal);
+        if (!result.ok && result.message) result.message = `${result.message} (plan: ${plan.length} blocks, needs ${JSON.stringify(materials(plan))})`;
+        return actionResult(result, "Built");
+      },
+    }),    defineTool({
       name: "minecraft_craft_item",
       label: "Minecraft Craft Item",
       description: "Craft an item by registry/display name using available inventory and, if useful, a nearby crafting table.",

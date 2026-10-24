@@ -62,10 +62,15 @@ public final class ActionRunner {
 		int airTicks;
 		String brokenBlock;
 		Identifier collectItem;
+		/** Every drop that counts (a tag or list can yield several), and the kinds of block to mine. */
+		java.util.Set<Identifier> collectItems = java.util.Set.of();
+		List<Block> collectBlocks = List.of();
 		int collectBaseline;
 		int sweepTicks;
 		int restarts;
 		BlockPos goalTarget;
+		/** The block collect_block mines (the nearest kind, when asked for a tag). */
+		Block collectBlock;
 		/** Where go_to_player is heading while the player is out of sight. */
 		BlockPos lastSeenGoal;
 		/** Item entities already lying near the dug block when digging started (not its drops). */
@@ -237,6 +242,12 @@ public final class ActionRunner {
 			case AgentAction.Eat eat -> startTask(action, result, player, new EatTask(eat));
 			case AgentAction.AttackEntity attack -> startTask(action, result, player, new AttackTask(this, attack));
 			case AgentAction.Retreat retreat -> startTask(action, result, player, new RetreatTask(this, retreat));
+			case AgentAction.UseItem use -> startTask(action, result, player, new UseItemTask(this, use));
+			case AgentAction.InteractEntity interact -> startTask(action, result, player, new InteractTask(this, interact));
+			case AgentAction.Trade trade -> startTask(action, result, player, new InteractTask(this, trade));
+			case AgentAction.Fish fish -> startTask(action, result, player, new FishTask(fish));
+			case AgentAction.Smelt smelt -> startTask(action, result, player, new SmeltTask(this, smelt));
+			case AgentAction.Build build -> startTask(action, result, player, new BuildTask(this, build));
 			case AgentAction.DropItem drop -> {
 				Optional<Item> item = Inventories.resolveItem(drop.item());
 				if (item.isEmpty()) {
@@ -254,9 +265,16 @@ public final class ActionRunner {
 				startTask(action, result, player, new DropTask(drop.type(), item.orElse(null), null));
 			}
 			case AgentAction.CollectBlock collect -> {
-				Optional<Block> block = resolveBlock(collect.block());
+				Optional<BlockMatcher> matcher = BlockMatcher.parse(collect.block());
+				if (matcher.isEmpty()) {
+					result.complete(ActionResult.fail(collect.type(), "unknown block or tag " + collect.block()));
+					return;
+				}
+				// a tag or list: collect the kind of block nearest to the player
+				Optional<Block> block = Optional.ofNullable(matcher.get().single()).or(() -> Observer.nearest(level, player, matcher.get().predicate(), collect.radius(), 1)
+					.stream().findFirst().map(pos -> level.getBlockState(pos).getBlock()));
 				if (block.isEmpty()) {
-					result.complete(ActionResult.fail(collect.type(), "unknown block " + collect.block()));
+					result.complete(ActionResult.fail(collect.type(), "no " + collect.block() + " within " + collect.radius() + " blocks"));
 					return;
 				}
 				if (TreeTask.isLog(block.get()) && TreeTask.treeNearby(level, player, block.get(), collect.radius())) {
@@ -277,13 +295,18 @@ public final class ActionRunner {
 					return;
 				}
 				if (Observer.findBlocks(level, player, block.get(), collect.radius(), 1).isEmpty()) {
-					result.complete(ActionResult.fail(collect.type(), "no " + collect.block() + " within " + collect.radius() + " blocks"));
+					result.complete(ActionResult.fail(collect.type(), "no " + BuiltInRegistries.BLOCK.getKey(block.get()) + " within " + collect.radius() + " blocks"));
 					return;
 				}
 				Running run = new Running(action, result, player.position());
+				run.collectBlock = block.get();
+				// a tag or list mines every kind it names; a single block just that one
+				run.collectBlocks = matcher.get().single() != null ? List.of(block.get()) : BuiltInRegistries.BLOCK.stream()
+					.filter(candidate -> matcher.get().test(candidate.defaultBlockState()) && Drops.of(candidate) != Items.AIR).toList();
 				// what mining it yields: coal for coal ore, cobblestone for stone
 				run.collectItem = BuiltInRegistries.ITEM.getKey(Drops.of(block.get()));
-				run.collectBaseline = Observer.countItem(player, run.collectItem);
+				run.collectItems = run.collectBlocks.stream().map(candidate -> BuiltInRegistries.ITEM.getKey(Drops.of(candidate))).collect(java.util.stream.Collectors.toSet());
+				run.collectBaseline = collectCount(player, run);
 				// Baritone picks a better hotbar tool itself; this only stops it starting with a sword in hand
 				Inventories.sparePoorTool(player, block.get().defaultBlockState());
 				current = run;
@@ -310,12 +333,12 @@ public final class ActionRunner {
 				result.complete(ActionResult.ok(chat.type(), "said: " + chat.message(), null));
 			}
 			case AgentAction.FindBlock find -> {
-				Optional<Block> block = resolveBlock(find.block());
-				if (block.isEmpty()) {
-					result.complete(ActionResult.fail(find.type(), "unknown block " + find.block()));
+				Optional<BlockMatcher> matcher = BlockMatcher.parse(find.block());
+				if (matcher.isEmpty()) {
+					result.complete(ActionResult.fail(find.type(), "unknown block or tag " + find.block()));
 					return;
 				}
-				JsonArray blocks = Observer.findBlocks(level, player, block.get(), find.radius(), find.count());
+				JsonArray blocks = Observer.toJson(level, player, Observer.nearest(level, player, matcher.get().predicate(), find.radius(), find.count()));
 				JsonObject data = new JsonObject();
 				data.add("blocks", blocks);
 				result.complete(ActionResult.ok(find.type(), "found " + blocks.size() + " " + find.block() + " within " + find.radius() + " blocks", data));
@@ -380,7 +403,7 @@ public final class ActionRunner {
 		run.tick++;
 		if (System.nanoTime() - run.deadlineNanos > 0) {
 			if (run.action instanceof AgentAction.CollectBlock collect) {
-				int collected = Observer.countItem(player, run.collectItem) - run.collectBaseline;
+				int collected = collectCount(player, run) - run.collectBaseline;
 				end(mc, ActionResult.fail(collect.type(), "timed out after " + collect.timeoutMs() + " ms with " + collected + " of "
 					+ collect.count() + " " + run.collectItem + " collected", collected(run, collected)));
 				return;
@@ -488,10 +511,10 @@ public final class ActionRunner {
 
 	private void tickCollect(Minecraft mc, LocalPlayer player, Running run, AgentAction.CollectBlock collect) {
 		Navigator nav = navigator();
-		int collected = Observer.countItem(player, run.collectItem) - run.collectBaseline;
+		int collected = collectCount(player, run) - run.collectBaseline;
 		if (!run.navStarted) {
 			run.navStarted = true;
-			nav.mine(BuiltInRegistries.BLOCK.getValue(Identifier.parse(collect.block())), run.collectBaseline + collect.count());
+			nav.mine(run.collectBlocks, run.collectBaseline + collect.count());
 			return;
 		}
 		if (collected >= collect.count()) {
@@ -504,7 +527,7 @@ public final class ActionRunner {
 		}
 		// mining stopped short: pick up drops still lying nearby, then mine again while matching blocks remain
 		run.sweepTicks++;
-		ItemEntity drop = nearestDrop(mc.level, player, run.collectItem);
+		ItemEntity drop = nearestDrop(mc.level, player, run.collectItems);
 		if (drop != null && run.sweepTicks <= SWEEP_LIMIT_TICKS) {
 			walkToward(mc, player, drop.position(), 0.3);
 			return;
@@ -513,11 +536,11 @@ public final class ActionRunner {
 		if (run.sweepTicks < SWEEP_SETTLE_TICKS) {
 			return;
 		}
-		Block block = BuiltInRegistries.BLOCK.getValue(Identifier.parse(collect.block()));
-		if (run.restarts < MAX_MINE_RESTARTS && !Observer.findBlocks(mc.level, player, block, collect.radius(), 1).isEmpty()) {
+		List<Block> blocks = run.collectBlocks;
+		if (run.restarts < MAX_MINE_RESTARTS && !Observer.nearest(mc.level, player, candidate -> blocks.contains(candidate.getBlock()), collect.radius(), 1).isEmpty()) {
 			run.restarts++;
 			run.sweepTicks = 0;
-			nav.mine(block, run.collectBaseline + collect.count());
+			nav.mine(blocks, run.collectBaseline + collect.count());
 			return;
 		}
 		if (collected > 0) {
@@ -532,10 +555,22 @@ public final class ActionRunner {
 	private static final int SWEEP_SETTLE_TICKS = 10;
 	private static final int MAX_MINE_RESTARTS = 2;
 
-	private static ItemEntity nearestDrop(ClientLevel level, LocalPlayer player, Identifier item) {
+	/** How many of the collected drops the player holds (any of them, for a tag or list). */
+	private static int collectCount(LocalPlayer player, Running run) {
+		if (run.collectItems.isEmpty()) {
+			return Observer.countItem(player, run.collectItem);
+		}
+		int count = 0;
+		for (Identifier item : run.collectItems) {
+			count += Observer.countItem(player, item);
+		}
+		return count;
+	}
+
+	private static ItemEntity nearestDrop(ClientLevel level, LocalPlayer player, java.util.Set<Identifier> items) {
 		ItemEntity best = null;
 		for (ItemEntity entity : level.getEntitiesOfClass(ItemEntity.class, player.getBoundingBox().inflate(8))) {
-			if (entity.isAlive() && BuiltInRegistries.ITEM.getKey(entity.getItem().getItem()).equals(item)
+			if (entity.isAlive() && items.contains(BuiltInRegistries.ITEM.getKey(entity.getItem().getItem()))
 				&& (best == null || entity.distanceToSqr(player) < best.distanceToSqr(player))) {
 				best = entity;
 			}
@@ -547,6 +582,11 @@ public final class ActionRunner {
 		JsonObject data = new JsonObject();
 		data.addProperty("item", run.collectItem.toString());
 		data.addProperty("collected", collected);
+		if (run.collectItems.size() > 1) {
+			JsonArray items = new JsonArray();
+			run.collectItems.stream().map(Identifier::toString).sorted().forEach(items::add);
+			data.add("counting", items);
+		}
 		return data;
 	}
 

@@ -45,8 +45,13 @@ docs/           # durable design docs
 - Inventory: `minecraft_inventory`, `minecraft_count_item`, `minecraft_equip_item`, `minecraft_drop_item`,
   `minecraft_drop_inventory`, `minecraft_give_player_item`, `minecraft_eat`
 - Moving: `minecraft_move_to`, `minecraft_go_to_player`, `minecraft_follow_player`, `minecraft_look_at`
-- Blocks: `minecraft_find_block`, `minecraft_dig_block`, `minecraft_collect_block`, `minecraft_place_block`,
-  `minecraft_activate_block`, `minecraft_craft_item`
+- Blocks: `minecraft_find_block`, `minecraft_dig_block`, `minecraft_collect_block` (both by name, `#tag` such as
+  `#logs` or `#ores`, or a comma list), `minecraft_place_block`, `minecraft_activate_block` (optionally holding an item:
+  buckets, hoe, seeds, bone meal, flint and steel), `minecraft_craft_item`, `minecraft_smelt` (furnace, smoker, blast
+  furnace: fuel, wait, take the output), `minecraft_build` (up to 512 blocks from boxes and single blocks in one action:
+  materials checked first, scaffolding and pillars placed and taken down again)
+- Items and mobs: `minecraft_use_item` (throw, drink, draw a bow), `minecraft_interact_entity` (shear, breed, milk,
+  name, leash, ride), `minecraft_trade` (list a villager's offers or trade), `minecraft_fish`
 - Containers: `minecraft_find_container`, `minecraft_container_contents`, `minecraft_deposit_item`,
   `minecraft_withdraw_item`
 - Combat: `minecraft_attack_entity`
@@ -186,7 +191,7 @@ If you want the stock Pi CLI and the NPC runner to share the same non-global pro
 | Command | What it runs | Time |
 | --- | --- | --- |
 | `npm run test:fast` | typecheck, vitest (backends, tools, config, against fake servers) and the mod's JUnit tests | ~5 s |
-| `npm run test:game` | the mod's Fabric client GameTest at 5x game speed (`-PtickRate=`; 20 is normal): a real 26.3 client and server in one Gradle run, 29 scenarios (8 of them fights against real mobs, 3 about digging and felling trees cleanly) with a fake second player (chat, observe, Baritone paths, digging, collecting, following, equipping, placing, 2x2 and table crafting, chests, dropping, looking, eating, attacking, retreating, levers, respawning, disconnecting, and the combat reflex against a zombie, a creeper, a skeleton and zombie packs), each checked on the server; the window never takes focus | ~80 s |
+| `npm run test:game` | the mod's Fabric client GameTest at 5x game speed (`-PtickRate=`; 20 is normal): a real 26.3 client and server in one Gradle run, 49 scenarios with a fake second player (chat, observe, Baritone paths, digging, collecting by name and tag, felling trees cleanly, following, equipping, placing, crafting, chests, dropping, looking, eating, attacking, retreating, levers, shearing, breeding, milking, buckets, fire, farming, fishing, trading, smelting, building a hut, a floating block and a tower, respawning, disconnecting; and the guardian against a zombie, a creeper, skeletons, zombie packs and on a ledge, wearing armor, and getting out of lava and deep water), each checked on the server; the window never takes focus | 2-6 min |
 | `npm run bench` / `npm run bench:field` | real-model scenarios (see Benchmark): the flat suite on purpose after prompt, tool or model changes; the field suite (natural terrain, a long day-in-the-life run) now and then | 8 min / 1 h |
 | `npm run test:live` | the whole NPC stack: builds and installs the mod and Baritone into the headless client, starts a fresh local vanilla 26.3 server, launches the headless client, then drives Pi's own tools and the survival reflexes through the Fabric backend at 5x game speed (`-- --tick-rate=`) (13 scenarios, including crafting a pickaxe at a placed table, a chest, hunting, eating, retreating, and rejoining after a kick) and checks results over RCON | ~75 s |
 | `npm run test:all` | all three | ~3 min |
@@ -222,6 +227,10 @@ npm run bench -- --keep                        # leave the stacks up; the next r
 | `follow-me` | "Follow me", then the player walks 45 blocks | within 6 blocks of the player at the end |
 | `fetch-logs` | "Bring me 4 logs from those trees" | the player holds 4 logs |
 | `craft-pickaxe` | "Make yourself a wooden pickaxe and hold it" (has 3 logs) | a wooden pickaxe in its hand |
+| `iron-pickaxe` | "Make yourself an iron pickaxe" (raw iron, coal, cobblestone, planks, sticks) | it has an iron pickaxe (furnace crafted, placed, iron smelted) |
+| `wheat-farm` | "Plant your seeds by the water, grow them with bone meal, bring me the wheat" | the player has 3 wheat |
+| `wool` | "Shear the two sheep and bring me the wool" | both sheep sheared, the player has 2+ wool |
+| `build-hut` | "Build a small 5x5 oak-plank hut with a doorway and a flat roof" | 60+ planks with a full roof-like layer, no dirt scaffolding left |
 | `chest-store` | "Put your cobblestone in the chest, keep the dirt" | chest 20 cobblestone, NPC 0 cobblestone and 5 dirt |
 | `night-zombie` | none: a zombie at night (the mod's combat reflex) | the zombie is dead and the NPC alive |
 | `zombie-mid-task` | 8 logs; a zombie turns up at night while the NPC works | the zombie is dead and Steve has 8 logs (Pi carried on after the fight) |

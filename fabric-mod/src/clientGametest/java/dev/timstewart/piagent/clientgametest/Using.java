@@ -1,0 +1,171 @@
+package dev.timstewart.piagent.clientgametest;
+
+import com.google.gson.JsonObject;
+import java.util.List;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.entity.EntitySpawnReason;
+import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.EntityTypes;
+import net.minecraft.world.entity.animal.cow.Cow;
+import net.minecraft.world.entity.npc.villager.Villager;
+import net.minecraft.world.entity.npc.villager.VillagerProfession;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.item.trading.ItemCost;
+import net.minecraft.world.item.trading.MerchantOffer;
+import net.minecraft.world.item.trading.MerchantOffers;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.CropBlock;
+
+/** Using items on mobs and blocks: shearing, breeding, milking, buckets, fire, farming, fishing and trading. */
+final class Using {
+	private static final int GROUND = PiAgentClientGameTests.GROUND;
+
+	private Using() {
+	}
+
+	/** Shears on a sheep (wool), wheat on two cows (breeding), a bucket on a cow (milk). */
+	static void animals(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.SHEARS), new ItemStack(Items.WHEAT, 2), new ItemStack(Items.BUCKET));
+		s.command("summon minecraft:sheep %d %d %d {NoAI:1b,PersistenceRequired:1b,Color:0b}", s.area.getX() + 4, GROUND, s.area.getZ() + 1);
+		int sheep = s.waitForClientEntity("minecraft:sheep");
+		Api.Response sheared = s.api.act("{\"type\":\"interact_entity\",\"entityId\":%d,\"item\":\"shears\"}", sheep);
+		Check.that(sheared.ok() && sheared.data().get("sheared").getAsBoolean(), "shear the sheep: %s", sheared.json());
+		Check.that(s.serverCount(Items.WOOL.pick(net.minecraft.world.item.DyeColor.WHITE)) >= 1, "no wool after shearing: %s", sheared.json());
+		Api.Response again = s.api.act("{\"type\":\"interact_entity\",\"entityId\":%d,\"item\":\"shears\"}", sheep);
+		Check.that(!again.ok() && again.message().contains("nothing happened"), "shearing a sheared sheep: %s", again.json());
+
+		for (int dz : new int[] {-2, -4}) {
+			s.command("summon minecraft:cow %d %d %d {NoAI:1b,PersistenceRequired:1b}", s.area.getX() + 4, GROUND, s.area.getZ() + dz);
+		}
+		List<Integer> cows = waitForClientEntities(s, EntityTypes.COW, 2);
+		for (int cow : cows) {
+			Api.Response fed = s.api.act("{\"type\":\"interact_entity\",\"entityId\":%d,\"item\":\"wheat\"}", cow);
+			Check.that(fed.ok() && fed.data().getAsJsonObject("used").get("minecraft:wheat").getAsInt() == 1, "feed a cow wheat: %s", fed.json());
+		}
+		long inLove = s.server.computeOnServer(srv -> srv.overworld().getEntitiesOfClass(Cow.class, new net.minecraft.world.phys.AABB(s.area).inflate(12), Cow::isInLove).size());
+		Check.equal("cows in love after the wheat", inLove, 2L);
+		Check.equal("wheat left", s.serverCount(Items.WHEAT), 0);
+
+		Api.Response milked = s.api.act("{\"type\":\"interact_entity\",\"entityId\":%d,\"item\":\"bucket\"}", cows.get(0));
+		Check.that(milked.ok() && milked.data().getAsJsonObject("gained").has("minecraft:milk_bucket"), "milk a cow: %s", milked.json());
+		Check.equal("milk buckets", s.serverCount(Items.MILK_BUCKET), 1);
+	}
+
+	/** A bucket fills from water and empties onto a block; flint and steel lights netherrack. */
+	static void bucketAndFire(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.BUCKET), new ItemStack(Items.FLINT_AND_STEEL));
+		BlockPos water = s.area.offset(3, -1, 0);
+		BlockPos rack = s.area.offset(3, -1, 3);
+		s.setBlocks(Blocks.WATER, water);
+		s.setBlocks(Blocks.NETHERRACK, rack);
+		Api.Response filled = s.api.act("{\"type\":\"activate_block\",\"position\":{\"x\":%d,\"y\":%d,\"z\":%d},\"item\":\"bucket\"}", water.getX(), water.getY(), water.getZ());
+		Check.that(filled.ok(), "fill the bucket: %s", filled.json());
+		Check.equal("water buckets", s.serverCount(Items.WATER_BUCKET), 1);
+		Check.that(s.server.computeOnServer(srv -> srv.overworld().getBlockState(water).isAir()), "the water source is still there");
+
+		BlockPos target = s.area.offset(-3, -1, 0);
+		Api.Response emptied = s.api.act("{\"type\":\"activate_block\",\"position\":{\"x\":%d,\"y\":%d,\"z\":%d},\"item\":\"water_bucket\",\"face\":\"up\"}",
+			target.getX(), target.getY(), target.getZ());
+		Check.that(emptied.ok(), "empty the water bucket: %s", emptied.json());
+		Check.that(s.server.computeOnServer(srv -> srv.overworld().getFluidState(target.above()).isSource()), "no water source on top of %s: %s", target, emptied.json());
+		Check.equal("empty buckets", s.serverCount(Items.BUCKET), 1);
+
+		Api.Response lit = s.api.act("{\"type\":\"activate_block\",\"position\":{\"x\":%d,\"y\":%d,\"z\":%d},\"item\":\"flint_and_steel\",\"face\":\"up\"}",
+			rack.getX(), rack.getY(), rack.getZ());
+		Check.that(lit.ok(), "light the netherrack: %s", lit.json());
+		Check.that(s.server.computeOnServer(srv -> srv.overworld().getBlockState(rack.above()).is(Blocks.FIRE)), "no fire on the netherrack: %s", lit.json());
+		s.setBlocks(Blocks.AIR, rack.above());
+	}
+
+	/** Till grass with a hoe, plant seeds, grow them with bone meal and harvest the wheat. */
+	static void farm(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.WOODEN_HOE), new ItemStack(Items.WHEAT_SEEDS, 2), new ItemStack(Items.BONE_MEAL, 16));
+		BlockPos soil = s.area.offset(3, -1, 0);
+		s.setBlocks(Blocks.WATER, s.area.offset(4, -1, 0));
+		Api.Response tilled = s.api.act("{\"type\":\"activate_block\",\"position\":{\"x\":%d,\"y\":%d,\"z\":%d},\"item\":\"wooden_hoe\",\"face\":\"up\"}", soil.getX(), soil.getY(), soil.getZ());
+		Check.that(tilled.ok(), "till the grass: %s", tilled.json());
+		Check.that(s.server.computeOnServer(srv -> srv.overworld().getBlockState(soil).is(Blocks.FARMLAND)), "no farmland after tilling: %s", tilled.json());
+
+		Api.Response planted = s.api.act("{\"type\":\"activate_block\",\"position\":{\"x\":%d,\"y\":%d,\"z\":%d},\"item\":\"wheat_seeds\",\"face\":\"up\"}", soil.getX(), soil.getY(), soil.getZ());
+		Check.that(planted.ok(), "plant the seeds: %s", planted.json());
+		BlockPos crop = soil.above();
+		Check.that(s.server.computeOnServer(srv -> srv.overworld().getBlockState(crop).is(Blocks.WHEAT)), "no wheat planted: %s", planted.json());
+
+		for (int i = 0; i < 8 && !mature(s, crop); i++) {
+			Api.Response grown = s.api.act("{\"type\":\"activate_block\",\"position\":{\"x\":%d,\"y\":%d,\"z\":%d},\"item\":\"bone_meal\"}", crop.getX(), crop.getY(), crop.getZ());
+			Check.that(grown.ok(), "bone meal on the wheat: %s", grown.json());
+		}
+		Check.that(mature(s, crop), "the wheat did not grow with bone meal");
+		Api.Response harvested = s.api.act("{\"type\":\"dig_block\",\"position\":{\"x\":%d,\"y\":%d,\"z\":%d}}", crop.getX(), crop.getY(), crop.getZ());
+		Check.that(harvested.ok(), "harvest the wheat: %s", harvested.json());
+		Check.that(s.serverCount(Items.WHEAT) >= 1, "no wheat after harvesting: %s", harvested.json());
+	}
+
+	private static boolean mature(PiAgentClientGameTests.Scenarios s, BlockPos crop) {
+		return s.server.computeOnServer(srv -> srv.overworld().getBlockState(crop).getBlock() instanceof CropBlock block
+			&& block.isMaxAge(srv.overworld().getBlockState(crop)));
+	}
+
+	/** A fishing rod at a pond: cast, wait for a bite, reel in a catch. */
+	static void fish(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.FISHING_ROD));
+		List<BlockPos> pond = new java.util.ArrayList<>();
+		for (int dx = 3; dx <= 8; dx++) {
+			for (int dz = -3; dz <= 3; dz++) {
+				for (int dy = -3; dy <= -1; dy++) {
+					pond.add(s.area.offset(dx, dy, dz));
+				}
+			}
+		}
+		s.setBlocks(Blocks.WATER, pond.toArray(BlockPos[]::new));
+		Api.Response fished = s.api.act("{\"type\":\"fish\",\"count\":2,\"timeoutMs\":180000}");
+		Check.that(fished.ok() && fished.data().get("catches").getAsInt() == 2, "fish twice: %s", fished.json());
+		JsonObject gained = fished.data().getAsJsonObject("gained");
+		Check.that(!gained.isEmpty(), "caught nothing: %s", fished.json());
+		Check.that(s.ctx.computeOnClient(mc -> mc.player.fishing == null), "the bobber is still out");
+	}
+
+	/** A farmer selling bread: list the offers, then buy bread twice with emeralds. */
+	static void trade(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.EMERALD, 3));
+		s.server.runOnServer(srv -> {
+			var level = srv.overworld();
+			Villager villager = EntityTypes.VILLAGER.create(level, EntitySpawnReason.COMMAND);
+			villager.snapTo(s.area.getX() + 4.5, GROUND, s.area.getZ() + 1.5, 0, 0);
+			villager.setNoAi(true);
+			villager.setPersistenceRequired();
+			villager.setVillagerData(villager.getVillagerData().withProfession(srv.registryAccess(), VillagerProfession.FARMER).withLevel(2));
+			MerchantOffers offers = new MerchantOffers();
+			offers.add(new MerchantOffer(new ItemCost(Items.EMERALD, 1), new ItemStack(Items.BREAD, 6), 12, 1, 0.05f));
+			offers.add(new MerchantOffer(new ItemCost(Items.WHEAT, 20), new ItemStack(Items.EMERALD), 12, 1, 0.05f));
+			villager.setOffers(offers);
+			level.addFreshEntity(villager);
+		});
+		int villager = s.waitForClientEntity("minecraft:villager");
+		Api.Response listed = s.api.act("{\"type\":\"trade\",\"entityId\":%d}", villager);
+		Check.that(listed.ok() && listed.data().getAsJsonArray("offers").size() == 2, "list the offers: %s", listed.json());
+		Check.that(s.ctx.computeOnClient(mc -> mc.player.containerMenu == mc.player.inventoryMenu), "the trade screen was left open");
+
+		Api.Response bought = s.api.act("{\"type\":\"trade\",\"entityId\":%d,\"want\":\"bread\",\"times\":2}", villager);
+		Check.that(bought.ok() && bought.data().get("trades").getAsInt() == 2, "buy bread twice: %s", bought.json());
+		Check.equal("bread", s.serverCount(Items.BREAD), 12);
+		Check.equal("emeralds left", s.serverCount(Items.EMERALD), 1);
+
+		Api.Response poor = s.api.act("{\"type\":\"trade\",\"entityId\":%d,\"offer\":1}", villager);
+		Check.that(!poor.ok() && poor.message().contains("not enough to pay"), "a trade it cannot pay for: %s", poor.json());
+		Check.equal("emeralds after the refused trade", s.serverCount(Items.EMERALD), 1);
+	}
+
+	/** Ids of client-side entities of a type, nearest first, once there are at least {@code count}. */
+	static List<Integer> waitForClientEntities(PiAgentClientGameTests.Scenarios s, EntityType<?> type, int count) {
+		s.ctx.waitFor(mc -> mc.level.getEntities((net.minecraft.world.entity.Entity)null, mc.player.getBoundingBox().inflate(32), e -> e.getType() == type).size() >= count, 200);
+		return s.ctx.computeOnClient(mc -> mc.level.getEntities((net.minecraft.world.entity.Entity)null, mc.player.getBoundingBox().inflate(32), e -> e.getType() == type).stream()
+			.sorted(java.util.Comparator.comparingDouble(e -> e.distanceToSqr(mc.player))).map(net.minecraft.world.entity.Entity::getId).toList());
+	}
+}
