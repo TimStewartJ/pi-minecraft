@@ -84,7 +84,9 @@ player's hands do, and the agent plans around it (`Guardian.java`).
 - **Creepers:** hit, then sprint away well past the fuse range; unarmed, keep away.
 - **Escape** when outmatched (health 6 or less, three or more melee mobs without a good weapon and health, two
   unarmed): pillar 3 blocks up with dirt, cobblestone, planks or similar carried (jump and place underfoot, like a
-  player), else sprint away and keep going until every chaser is 20 blocks behind.
+  player), else sprint away and keep going until every chaser is 20 blocks behind. With an archer or a trident-throwing
+  drowned among them it never pillars (a pillar is no shelter from arrows), and one that hits it on a pillar sends it
+  running.
 - **Friends:** another player within 16 blocks is a friend: a hostile mob going for them (aggressive and within 4 blocks of them and closer to them than to this player, or a creeper next to them) is fought as if it came for this player (`reason`: `zombie going for Steve`).
 - **Ledges:** while fighting next to a drop of 4 blocks or more, it sneaks (no step takes it over the edge) and backs away
   from the edge rather than from the mob.

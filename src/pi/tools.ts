@@ -32,6 +32,12 @@ export function toolActionType(toolName: string): MinecraftActionType | null {
   return name as MinecraftActionType;
 }
 
+/** An optional name left empty or naming nothing ("", "air", "none", "hand"): models fill every field, so this means not given. */
+function given<T extends string>(value: T | undefined): T | undefined {
+  if (value === undefined) return undefined;
+  return /^\s*(|air|minecraft:air|none|nothing|null|hand|empty|empty_hand|bare_hand)\s*$/i.test(value) ? undefined : value;
+}
+
 /** A count of 0 or less (models write -1 for "all") means all of them. */
 function allIfNotPositive(count: number | undefined): number | undefined {
   return count === undefined || count <= 0 ? undefined : count;
@@ -74,7 +80,7 @@ async function activateArea(
       stopped = "cancelled";
       break;
     }
-    const result = await backend.act({ type: "activate_block", position, item: params.item, face: params.face, timeoutMs: params.timeoutMs }, signal);
+    const result = await backend.act({ type: "activate_block", position, item: given(params.item), face: given(params.face), timeoutMs: params.timeoutMs }, signal);
     if (result.ok) {
       done++;
       continue;
@@ -204,7 +210,7 @@ export function createMinecraftTools(backend: MinecraftBackend, options: Minecra
       }),
       executionMode: "sequential",
       async execute(_toolCallId, params, signal) {
-        const result = await backend.act({ type: "drop_inventory", item: params.item, timeoutMs: params.timeoutMs }, signal);
+        const result = await backend.act({ type: "drop_inventory", item: given(params.item), timeoutMs: params.timeoutMs }, signal);
         return actionResult(result, "Done");
       },
     }),
@@ -504,7 +510,7 @@ export function createMinecraftTools(backend: MinecraftBackend, options: Minecra
       executionMode: "sequential",
       async execute(_toolCallId, params, signal) {
         const result = await backend.act(
-          { type: "place_block", position: { x: params.x, y: params.y, z: params.z }, item: params.item, timeoutMs: params.timeoutMs },
+          { type: "place_block", position: { x: params.x, y: params.y, z: params.z }, item: given(params.item), timeoutMs: params.timeoutMs },
           signal,
         );
         return actionResult(result, "Done");
@@ -531,9 +537,9 @@ export function createMinecraftTools(backend: MinecraftBackend, options: Minecra
       }),
       executionMode: "sequential",
       async execute(_toolCallId, params, signal) {
-        if (params.to) return activateArea(backend, params, params.to, signal);
+        if (params.to && serpentine(params, params.to).length > 1) return activateArea(backend, params, params.to, signal);
         const result = await backend.act(
-          { type: "activate_block", position: { x: params.x, y: params.y, z: params.z }, item: params.item, face: params.face, timeoutMs: params.timeoutMs },
+          { type: "activate_block", position: { x: params.x, y: params.y, z: params.z }, item: given(params.item), face: given(params.face), timeoutMs: params.timeoutMs },
           signal,
         );
         return actionResult(result, "Done");
@@ -555,7 +561,7 @@ export function createMinecraftTools(backend: MinecraftBackend, options: Minecra
       executionMode: "sequential",
       async execute(_toolCallId, params, signal) {
         const result = await backend.act(
-          { type: "use_item", item: params.item, lookAt: params.lookAt, entityId: params.entityId, holdTicks: params.holdTicks, timeoutMs: params.timeoutMs },
+          { type: "use_item", item: given(params.item), lookAt: params.lookAt, entityId: params.entityId, holdTicks: params.holdTicks, timeoutMs: params.timeoutMs },
           signal,
         );
         return actionResult(result, "Done");
@@ -574,7 +580,7 @@ export function createMinecraftTools(backend: MinecraftBackend, options: Minecra
       }),
       executionMode: "sequential",
       async execute(_toolCallId, params, signal) {
-        const result = await backend.act({ type: "interact_entity", entityId: params.entityId, item: params.item, timeoutMs: params.timeoutMs }, signal);
+        const result = await backend.act({ type: "interact_entity", entityId: params.entityId, item: given(params.item), timeoutMs: params.timeoutMs }, signal);
         return actionResult(result, "Done");
       },
     }),
@@ -594,7 +600,7 @@ export function createMinecraftTools(backend: MinecraftBackend, options: Minecra
       executionMode: "sequential",
       async execute(_toolCallId, params, signal) {
         const result = await backend.act(
-          { type: "trade", entityId: params.entityId, offer: params.offer, want: params.want, times: params.times, timeoutMs: params.timeoutMs },
+          { type: "trade", entityId: params.entityId, offer: params.offer, want: given(params.want), times: params.times, timeoutMs: params.timeoutMs },
           signal,
         );
         return actionResult(result, "Done");
@@ -636,7 +642,7 @@ export function createMinecraftTools(backend: MinecraftBackend, options: Minecra
       async execute(_toolCallId, params, signal) {
         const position = params.x !== undefined && params.y !== undefined && params.z !== undefined ? { x: params.x, y: params.y, z: params.z } : undefined;
         const result = await backend.act(
-          { type: "smelt", item: params.item, count: params.count, fuel: params.fuel, position, wait: params.wait, timeoutMs: params.timeoutMs },
+          { type: "smelt", item: params.item, count: params.count, fuel: given(params.fuel), position, wait: params.wait, timeoutMs: params.timeoutMs },
           signal,
         );
         return actionResult(result, "Done");
@@ -714,7 +720,7 @@ export function createMinecraftTools(backend: MinecraftBackend, options: Minecra
       }),
       executionMode: "sequential",
       async execute(_toolCallId, params, signal) {
-        const result = await backend.act({ type: "eat", item: params.item }, signal);
+        const result = await backend.act({ type: "eat", item: given(params.item) }, signal);
         return actionResult(result, "Ate");
       },
     }),

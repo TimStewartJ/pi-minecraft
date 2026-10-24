@@ -447,7 +447,12 @@ final class Guardian {
 	}
 
 	private void replan(Minecraft mc, LocalPlayer player, List<Threat> engaging) {
+		// a pillar keeps melee mobs off, not arrows or tridents
+		boolean shotAt = engaging.stream().anyMatch(threat -> threat.ranged() && !threat.unreachable());
 		if (mode == Mode.PILLAR) {
+			if (shotAt && engaging.stream().anyMatch(threat -> threat.ranged() && threat.hurtUs())) {
+				startFlee();
+			}
 			return;
 		}
 		int melee = 0;
@@ -461,7 +466,7 @@ final class Guardian {
 		boolean outmatched = health <= 6 || (melee >= 3 && (!armed || health < 16)) || (!armed && (melee >= 2 || health < 12));
 		Threat first = pick(engaging);
 		if (outmatched) {
-			if (mode != Mode.FLEE && canPillar(mc.level, player)) {
+			if (mode != Mode.FLEE && !shotAt && canPillar(mc.level, player)) {
 				startPillar(mc, player);
 			} else if (mode != Mode.FLEE) {
 				startFlee();

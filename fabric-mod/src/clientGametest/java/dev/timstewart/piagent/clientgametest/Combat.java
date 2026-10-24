@@ -215,4 +215,29 @@ final class Combat {
 		Check.that(!s.alive(zombie), "the zombie going for Buddy is still alive: %s", ended);
 		Check.that(ended.get("reason").getAsString().contains("going for Buddy"), "not engaged as defending Buddy: %s", ended);
 		Check.equal("deaths", s.deaths(), deaths);
+	}
+
+	/** Low on health with dirt carried and a skeleton shooting: a pillar is no shelter from arrows, so it runs instead. */
+	static void lowHealthArcherRuns(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.WOODEN_SWORD), new ItemStack(Items.DIRT, 16));
+		s.combatNight();
+		s.server.runOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).setHealth(5));
+		s.ctx.waitFor(mc -> mc.player.getHealth() <= 5, 100);
+		long after = s.lastEventSeq();
+		s.atNormalSpeed(() -> {
+			s.spawn(EntityTypes.SKELETON, 10, 0, new ItemStack(Items.BOW));
+			JsonObject ended = s.waitForGuardianEnd(after, 1200);
+			Check.that(!ended.get("outcome").getAsString().equals("sheltered"), "pillared up under arrows: %s", ended);
+		});
+		int dirtPlaced = s.server.computeOnServer(srv -> {
+			int found = 0;
+			for (net.minecraft.core.BlockPos pos : net.minecraft.core.BlockPos.betweenClosed(s.area.offset(-30, 0, -30), s.area.offset(30, 4, 30))) {
+				if (srv.overworld().getBlockState(pos).is(net.minecraft.world.level.block.Blocks.DIRT)) {
+					found++;
+				}
+			}
+			return found;
+		});
+		Check.equal("dirt pillar blocks", dirtPlaced, 0);
 	}}

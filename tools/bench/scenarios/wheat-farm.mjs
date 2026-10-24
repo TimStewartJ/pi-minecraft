@@ -12,7 +12,7 @@ export default {
   },
   async start(ctx) {
     await ctx.player.say(
-      `${ctx.npc.name}, please plant your wheat seeds on the grass next to the water, grow them with bone meal, then harvest the wheat and give it to me.`,
+      `${ctx.npc.name}, please plant all three of your wheat seeds on the grass next to the water, grow them with bone meal, then harvest the wheat and give it to me.`,
     );
   },
   async check(ctx) {

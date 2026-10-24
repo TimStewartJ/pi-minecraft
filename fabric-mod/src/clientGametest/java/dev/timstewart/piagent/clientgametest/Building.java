@@ -260,6 +260,46 @@ final class Building {
 		});
 		Check.equal("furnaces left standing", furnaces, 0);
 	}
+	/** The hut as the model plans it: a raised dirt floor, two-high plank walls, a roof, a doorway of air and a door in it. */
+	static void buildHutWithDoor(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.OAK_PLANKS, 64), new ItemStack(Items.DIRT, 32), new ItemStack(Items.OAK_DOOR, 1));
+		BlockPos c = s.area.offset(3, 0, -2);
+		String json = ("{\"type\":\"build\",\"timeoutMs\":180000,\"blocks\":[%s]}").formatted(String.join(",", hutBlocks(c)));
+		Api.Response built = s.api.act(json.replace("%", "%%"));
+		Check.that(built.ok() && built.data().get("skipped").getAsInt() == 0, "build the hut with a door: %s", built.json());
+		BlockPos door = c.offset(1, 1, 0);
+		var lower = s.server.computeOnServer(srv -> srv.overworld().getBlockState(door));
+		var upper = s.server.computeOnServer(srv -> srv.overworld().getBlockState(door.above()));
+		Check.that(lower.is(Blocks.OAK_DOOR) && upper.is(Blocks.OAK_DOOR), "no door in the doorway: %s / %s (%s)", lower, upper, built.json());
+		BlockPos at = s.server.computeOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).blockPosition());
+		boolean inside = at.getX() > c.getX() && at.getX() < c.getX() + 3 && at.getZ() > c.getZ() && at.getZ() < c.getZ() + 3;
+		Check.that(!inside, "ended inside the hut at %s", at.toShortString());
+	}
+
+	/** Floor y0 dirt 4x4, walls y1-2 planks, roof y3 planks, doorway air at (1,1..2,0) then a door facing north there. */
+	private static List<String> hutBlocks(BlockPos c) {
+		List<String> blocks = new ArrayList<>();
+		for (int x = 0; x <= 3; x++) {
+			for (int z = 0; z <= 3; z++) {
+				blocks.add(entry(c.offset(x, 0, z), "dirt"));
+				for (int y = 1; y <= 2; y++) {
+					if (x == 0 || x == 3 || z == 0 || z == 3) {
+						blocks.add(entry(c.offset(x, y, z), "oak_planks"));
+					}
+				}
+				blocks.add(entry(c.offset(x, 3, z), "oak_planks"));
+			}
+		}
+		blocks.add(entry(c.offset(1, 1, 0), "air"));
+		blocks.add(entry(c.offset(1, 2, 0), "air"));
+		blocks.add(entry(c.offset(1, 1, 0), "oak_door[facing=north]"));
+		return blocks;
+	}
+
+	private static String entry(BlockPos pos, String block) {
+		return "{\"x\":%d,\"y\":%d,\"z\":%d,\"block\":\"%s\"}".formatted(pos.getX(), pos.getY(), pos.getZ(), block);
+	}
 	/** The positions that do not hold {@code block} on the server, relative to nothing (absolute). */
 	static List<String> missing(PiAgentClientGameTests.Scenarios s, List<BlockPos> positions, Block block) {
 		return s.server.computeOnServer(srv -> positions.stream().filter(pos -> !srv.overworld().getBlockState(pos).is(block))

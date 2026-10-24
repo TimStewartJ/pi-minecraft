@@ -204,6 +204,32 @@ final class Gathering {
 		});
 	}
 
+	/** Felling an oak on a forest floor of leaf litter: the litter is walked over and left alone, not hoovered up. */
+	static void fellOakOnLitter(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.STONE_AXE), new ItemStack(Items.DIRT, 16));
+		withoutRandomTicks(s, () -> {
+			BlockPos base = s.area.offset(4, 0, 2);
+			List<BlockPos> litter = new java.util.ArrayList<>();
+			for (int dx = -5; dx <= 9; dx++) {
+				for (int dz = -5; dz <= 8; dz++) {
+					BlockPos pos = s.area.offset(dx, 0, dz);
+					if (!pos.equals(base) && !(dx == 0 && dz == 0)) {
+						litter.add(pos);
+					}
+				}
+			}
+			s.server.runOnServer(srv -> litter.forEach(pos -> srv.overworld().setBlockAndUpdate(pos, Blocks.LEAF_LITTER.defaultBlockState()
+				.setValue(((net.minecraft.world.level.block.LeafLitterBlock)Blocks.LEAF_LITTER).getSegmentAmountProperty(), 4))));
+			s.waitForBlock(litter.get(0), Blocks.LEAF_LITTER);
+			tree(s, base, Blocks.OAK_LOG, Blocks.OAK_LEAVES, 5);
+			Api.Response collected = s.api.act("{\"type\":\"collect_block\",\"block\":\"#logs\",\"count\":3,\"radius\":16,\"timeoutMs\":120000}");
+			Check.that(collected.ok(), "fell the oak: %s", collected.json());
+			int carried = s.serverCount(Items.LEAF_LITTER);
+			long left = s.server.computeOnServer(srv -> litter.stream().filter(pos -> srv.overworld().getBlockState(pos).is(Blocks.LEAF_LITTER)).count());
+			Check.that(carried == 0, "picked up %d leaf litter (%d of %d litter blocks left): %s", carried, left, litter.size(), collected.json());
+		});
+	}
 	/** A tree of fixed shape: a trunk and a canopy of natural (decaying, not player-placed) leaves. */
 	static void tree(PiAgentClientGameTests.Scenarios s, BlockPos base, Block log, Block leaves, int height) {
 		int top = base.getY() + height - 1;

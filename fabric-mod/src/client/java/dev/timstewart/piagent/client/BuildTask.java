@@ -112,6 +112,7 @@ final class BuildTask implements Task {
 	private BlockPos digging;
 	private boolean digStarted;
 	private Vec3 stepAwayTo;
+	private boolean stepAwayNav;
 	private int exits;
 	private boolean exiting;
 	private boolean exitNav;
@@ -498,6 +499,29 @@ final class BuildTask implements Task {
 				return go(Step.STEP_AWAY);
 			}
 		}
+		// nothing free right next to it: walk to the nearest free spot a little further off
+		BlockPos far = null;
+		for (int radius = 2; radius <= 4 && far == null; radius++) {
+			for (int dx = -radius; dx <= radius; dx++) {
+				for (int dz = -radius; dz <= radius; dz++) {
+					if (Math.max(Math.abs(dx), Math.abs(dz)) != radius) {
+						continue;
+					}
+					for (int dy = 1; dy >= -2; dy--) {
+						BlockPos to = feet.offset(dx, dy, dz);
+						if (!targetSpots.contains(to) && !targetSpots.contains(to.above()) && free(level, to) && free(level, to.above()) && !free(level, to.below())
+							&& (far == null || to.distSqr(feet) < far.distSqr(feet))) {
+							far = to;
+						}
+					}
+				}
+			}
+		}
+		if (far != null && runner.navigator() != null) {
+			stepAwayTo = Vec3.atBottomCenterOf(far);
+			stepAwayNav = true;
+			return go(Step.STEP_AWAY);
+		}
 		if (current.block() != null) {
 			skip(current, "the player is standing in the way and has nowhere to step");
 			pending.remove(current);
@@ -506,6 +530,19 @@ final class BuildTask implements Task {
 	}
 
 	private ActionResult tickStepAway(Minecraft mc, LocalPlayer player) {
+		if (stepAwayNav) {
+			Navigator nav = runner.navigator();
+			if (stepTicks == 1) {
+				nav.goTo(BlockPos.containing(stepAwayTo), 0);
+				return null;
+			}
+			if (nav.poll().phase() != Navigator.Phase.RUNNING || stepTicks > 300) {
+				nav.cancel();
+				stepAwayNav = false;
+				return go(Step.NEXT);
+			}
+			return null;
+		}
 		if (ActionRunner.walkToward(mc, player, stepAwayTo, 0.25) || stepTicks > 40) {
 			ActionRunner.releaseMovement(mc);
 			return go(Step.NEXT);

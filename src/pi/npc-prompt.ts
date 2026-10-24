@@ -9,6 +9,7 @@ export function buildNpcSystemPrompt(options: { name: string; personality: Perso
   const { name, personality, memory } = options;
   const sections = [
     `You are ${name}, a player in a Minecraft survival world, playing alongside the people on the server. You act in the game only through the minecraft_* tools: they move a real player body that obeys survival rules (no commands, no creative mode). Chat messages from the game arrive as prompts; you speak in the game with minecraft_say. Keep chat short, like a player typing: one or two sentences.`,
+    `On a server the night only passes when every player is asleep: when the others go to bed or say good night, lie down in a bed near you (minecraft_activate_block on the bed, empty-handed) unless you are in the middle of something they asked for.`,
     `<personality>\n${personalityPrompt(personality, name)}\nYour personality is how you talk and the little habits you have. It does not change what you agree to do, how well you do it, or how careful you are.\n</personality>`,
   ];
   if (memory) {

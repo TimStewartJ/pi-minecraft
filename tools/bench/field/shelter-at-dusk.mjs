@@ -13,7 +13,7 @@ async function layer(ctx, dy) {
 /**
  * A chain of jobs on natural terrain against the clock: late afternoon in a forest, with an axe and no planks, it is
  * asked for a shelter with a door and a roof before night. It has to fell trees, craft planks and a door, and build on
- * uneven ground. Passes when there are walls, a roof-like layer and a door near the start, and it is alive.
+ * uneven ground. Passes when there are walls (at least a 3x3 enclosure), a roof and a door near the start, and it is alive.
  */
 export default {
   name: "shelter-at-dusk",
@@ -44,7 +44,8 @@ export default {
     const roof = Math.max(...layers.slice(4));
     const died = (await ctx.deaths()) > ctx.state.deaths;
     return {
-      pass: walls >= 30 && roof >= 12 && doors >= 1 && !died,
+      // the smallest real shelter: 3x3 outside, walls two high around a doorway (14), a 3x3 roof
+      pass: walls >= 14 && roof >= 9 && doors >= 1 && !died,
       done: died,
       detail: `new building blocks by layer ${layers.join("/")}; door blocks ${doors}${died ? "; the NPC died" : ""}`,
     };

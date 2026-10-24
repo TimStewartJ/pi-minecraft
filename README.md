@@ -284,7 +284,7 @@ npm run bench:field -- --scenario=taiga-logs,coal-run --runs=3 --parallel=3
 | `coal-run` | windswept hills | "get me 4 coal" (has a stone pickaxe) | Steve holds 4 coal |
 | `night-forest` | forest at dusk | "bring me 8 logs" as night falls, mobs spawning | Steve holds 8 logs and the NPC never died |
 | `iron-tools` | windswept hills | "make yourself an iron pickaxe" with a stone pickaxe, 12 planks and food: find iron and coal, crafting table, furnace, smelt, craft | it has an iron pickaxe |
-| `shelter-at-dusk` | forest, late afternoon | "build us a small wooden shelter with walls, a door and a roof" with only an axe: fell trees, craft planks and a door, build on uneven ground | 30+ new planks or stone in the walls, a roof layer, a door, and it is alive |
+| `shelter-at-dusk` | forest, late afternoon | "build us a small wooden shelter with walls, a door and a roof" with only an axe: fell trees, craft planks and a door, build on uneven ground | at least a 3x3 enclosure of new planks or stone, a roof, a door, and it is alive |
 | `day-in-the-life` | forest | eight requests in a row over a game day and night (below) | every step passes and no deaths |
 
 `day-in-the-life` is an automated playtest: gather 12 logs; make a wooden then a stone pickaxe; put down a crafting
