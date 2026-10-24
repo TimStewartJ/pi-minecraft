@@ -194,7 +194,7 @@ If you want the stock Pi CLI and the NPC runner to share the same non-global pro
 | Command | What it runs | Time |
 | --- | --- | --- |
 | `npm run test:fast` | typecheck, vitest (backends, tools, config, against fake servers) and the mod's JUnit tests | ~5 s |
-| `npm run test:game` | the mod's Fabric client GameTest at 5x game speed (`-PtickRate=`; 20 is normal): a real 26.3 client and server in one Gradle run, 54 scenarios with a fake second player (chat, observe, Baritone paths, digging, collecting by name and tag, felling trees cleanly, harvesting and replanting crops, following, equipping, placing, crafting, chests, dropping, looking, eating, attacking, retreating, levers, shearing, breeding, milking, buckets, fire, farming, fishing, trading, smelting, building a hut, a floating block, a tower and oriented blocks (stairs, logs, slabs, door, bed, furnace), getting out of a box it shut itself in, smelting with a carried furnace, respawning, disconnecting; and the guardian against a zombie, a creeper, skeletons, zombie packs and on a ledge, defending another player, wearing armor, and getting out of lava and deep water), each checked on the server; the window never takes focus | 2-6 min |
+| `npm run test:game` | the mod's Fabric client GameTest at 5x game speed (`-PtickRate=`; 20 is normal): a real 26.3 client and server in one Gradle run, 58 scenarios with a fake second player (chat, observe, Baritone paths, digging, collecting by name and tag, felling trees cleanly, harvesting and replanting crops, following, equipping, placing, crafting, chests, dropping, looking, eating, attacking, retreating, levers, shearing, breeding, milking, buckets, fire, farming, fishing, trading, smelting, building a hut, a floating block, a tower and oriented blocks (stairs, logs, slabs, door, bed, furnace), getting out of a box it shut itself in, smelting with a carried furnace, respawning, disconnecting; and the guardian against a zombie, a creeper, skeletons, zombie packs and on a ledge, defending another player, wearing armor, and getting out of lava and deep water), each checked on the server; the window never takes focus | about 7 min |
 | `npm run bench` / `npm run bench:field` | real-model scenarios (see Benchmark): the flat suite on purpose after prompt, tool or model changes; the field suite (natural terrain, a long day-in-the-life run) now and then | 8 min / 1 h |
 | `npm run test:live` | the whole NPC stack: builds and installs the mod and Baritone into the headless client, starts a fresh local vanilla 26.3 server, launches the headless client, then drives Pi's own tools and the survival reflexes through the Fabric backend at 5x game speed (`-- --tick-rate=`) (13 scenarios, including crafting a pickaxe at a placed table, a chest, hunting, eating, retreating, and rejoining after a kick) and checks results over RCON | ~75 s |
 | `npm run test:all` | all three | ~3 min |
@@ -260,6 +260,25 @@ Stack i uses its own client folders (`.headless\bench-npc-i`, `.headless\bench-p
 live test. It makes real model requests: run it on purpose
 (before and after prompt, tool or model changes), not per commit. The scripted player has the mod's combat reflex
 turned off, so fights are the NPC's alone.
+
+### Reasoning effort
+
+`--thinking=` (bench), `--thinking=` (`npc:local`) or `PI_MINECRAFT_THINKING` set the model's reasoning effort; gpt-6-luna
+offers off, low, medium (the profile's default), high, xhigh and max. Compared on 2026-10-24 (each flat level: every
+scenario twice; field: whole suite):
+
+| Level | Flat suite | Field suite | Cost per run | Notes |
+| --- | --- | --- | --- | --- |
+| off | 42/42 | - | $0.0012 | fastest to answer; fine on the flat suite |
+| low | 38/40 | - | $0.0009 | both misses: planted one seed of three when the request was loosely worded |
+| medium | 41/42 | 8/8 (latest), 23/26 overall | $0.0011 flat, $0.005 field | the default; misses were bench bugs fixed since and one drowned death fixed in the guardian |
+| high | 38/42 | - | $0.0014 | misses: the one-seed habit and a tool bug since fixed (`item: ""`) |
+| xhigh | 42/42 | 7/8 | $0.0016 flat, $0.0066 field | about 40% more tokens; no better on the field suite |
+| max | 28/29 | - | $0.0023 | slowest; its one miss found the interrupt race fixed since |
+
+The flat suite no longer separates the levels; the field suite and long jobs decide. **Medium stays the default**: it
+did as well as xhigh on natural terrain for less, and the higher levels mostly cost time. Every level is cheap (a full
+flat suite of 42 runs costs under 10 cents).
 
 ### Field suite (natural terrain, occasionally)
 

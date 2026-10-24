@@ -89,6 +89,24 @@ describe("ChatRouter", () => {
     expect(steered).toHaveLength(1);
   });
 
+  it("cancels an action the agent starts after an interrupt it has not read yet (it was thinking when the message came)", async () => {
+    const { router, acts, logged } = setup({ decision: { decision: "interrupt", reason: "new task" } });
+    await router.handle(chat("Alex forget the wood, come here"));
+    expect(acts).toEqual([{ type: "cancel" }]);
+    // the agent goes on with what it planned before reading the message
+    router.toolStarted("minecraft_say", {});
+    router.toolEnded();
+    router.toolStarted("minecraft_collect_block", { block: "oak_log" });
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    expect(acts).toEqual([{ type: "cancel" }, { type: "cancel" }]);
+    expect(logged).toContain("chat_interrupt_late_cancel");
+    router.toolEnded();
+    // once it has read the message, its actions are its answer to it
+    router.steeringDelivered();
+    router.toolStarted("minecraft_go_to_player", { username: "Steve" });
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    expect(acts).toHaveLength(2);
+  });
   it("waits (queues) when triage fails, and prompts normally if the turn ended while triaging", async () => {
     const failed = setup({ decision: new Error("model unavailable") });
     await failed.router.handle(chat("Alex what's up"));

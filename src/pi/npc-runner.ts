@@ -204,6 +204,7 @@ async function main(): Promise<void> {
     }
     if (event.type === "queue_update") {
       logger.info("pi_queue_update", { steering: event.steering.length, followUp: event.followUp.length });
+      if (event.steering.length === 0) router?.steeringDelivered();
     }
     if (event.type === "agent_end") {
       logger.info("agent_end");

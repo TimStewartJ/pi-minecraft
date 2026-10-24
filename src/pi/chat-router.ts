@@ -25,10 +25,19 @@ const TRIAGE_TIMEOUT_MS = 20_000;
  * stopping, queued for after the task, or allowed to interrupt (the current action is cancelled and the message is
  * steered into the running turn). A short direct "stop" interrupts without waiting for the triage model.
  */
+/** Tools that take time in the world (an interrupt stops them); say, observe and the like are left to finish. */
+const MOVING_TOOLS = /^minecraft_(?!say|observe|status|inventory|count_item|find_block|find_container|remember|look_at|cancel)/;
+const LATE_CANCEL_MS = 400;
+
 export class ChatRouter {
   private task: string | undefined;
   private activity: { tool: string; args: unknown; startedAt: number } | undefined;
   private readonly recentChat: string[] = [];
+  /**
+   * An interrupt that found nothing to cancel (the agent was thinking): until the agent has read it, an action it starts
+   * is one it planned before the message, so it is cancelled as soon as it starts.
+   */
+  private interruptPending = false;
 
   constructor(
     private readonly deps: {
@@ -57,6 +66,21 @@ export class ChatRouter {
 
   toolStarted(tool: string, args: unknown): void {
     this.activity = { tool, args, startedAt: this.now() };
+    if (this.interruptPending && MOVING_TOOLS.test(tool)) {
+      const started = this.activity;
+      // give the action a moment to reach the mod, then stop it: the agent has a newer request waiting
+      setTimeout(() => {
+        if (this.interruptPending && this.activity === started) {
+          this.deps.logger.info("chat_interrupt_late_cancel", { tool });
+          void this.deps.backend.act({ type: "cancel" }).catch(() => undefined);
+        }
+      }, LATE_CANCEL_MS);
+    }
+  }
+
+  /** The agent has taken the steering messages: nothing planned before them is left. */
+  steeringDelivered(): void {
+    this.interruptPending = false;
   }
 
   toolEnded(): void {
@@ -115,6 +139,7 @@ export class ChatRouter {
       return;
     }
     this.deps.logger.info("chat_interrupt", { from: event.username ?? null, reason: reason ?? null, cancelled: cancelled.message ?? null });
+    if (this.activity === undefined) this.interruptPending = true;
     try {
       await this.deps.session.prompt(createInterruptPrompt(event, interruptedTask, observation), {
         expandPromptTemplates: false,

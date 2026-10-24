@@ -281,12 +281,20 @@ final class Inventories {
 		return best;
 	}
 
+	/** Carrying a real weapon (an axe or better), not just a tool to swing. */
+	static boolean armed(LocalPlayer player) {
+		int best = bestWeapon(player);
+		return best >= 0 && weaponScore(player.getInventory().getItem(best)) >= 50;
+	}
+
 	static int weaponScore(ItemStack stack) {
 		if (stack.isEmpty()) {
 			return 0;
 		}
 		String path = BuiltInRegistries.ITEM.getKey(stack.getItem()).getPath();
-		int kind = path.endsWith("_sword") ? 10 : path.endsWith("_axe") ? 5 : path.equals("mace") || path.equals("trident") ? 8 : 0;
+		// a pickaxe or shovel hits harder than a fist (and knocks a creeper back): better than nothing
+		int kind = path.endsWith("_sword") ? 10 : path.endsWith("_axe") ? 5 : path.equals("mace") || path.equals("trident") ? 8
+			: path.endsWith("_pickaxe") ? 2 : path.endsWith("_shovel") ? 1 : 0;
 		if (kind == 0) {
 			return 0;
 		}

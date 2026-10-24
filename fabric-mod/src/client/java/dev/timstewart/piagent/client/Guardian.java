@@ -461,7 +461,7 @@ final class Guardian {
 				melee++;
 			}
 		}
-		boolean armed = Inventories.bestWeapon(player) >= 0;
+		boolean armed = Inventories.armed(player);
 		float health = player.getHealth();
 		boolean outmatched = health <= 6 || (melee >= 3 && (!armed || health < 16)) || (!armed && (melee >= 2 || health < 12));
 		Threat first = pick(engaging);

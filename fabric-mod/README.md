@@ -78,7 +78,7 @@ player's hands do, and the agent plans around it (`Guardian.java`).
 - **When:** a hostile mob comes for the player: it is chasing within 10 blocks (the mob's synced "aggressive" flag),
   right next to it, a creeper within 7, an archer aiming with a clear line of sight, or whatever just hurt it. Neutral
   mobs count only once provoked. A melee mob below the player's feet cannot reach it and is ignored.
-- **Fight:** best weapon in hand and a shield in the off-hand if carried; full-strength hits only, raising the shield and
+- **Fight:** best weapon in hand (a pickaxe or shovel when that is all there is: better than a fist, though only an axe or better counts as armed when deciding to flee) and a shield in the off-hand if carried; full-strength hits only, raising the shield and
   stepping back while the swing recharges (a zombie's reach is shorter than a sword's), sprinting in on archers (behind
   the shield while one draws from afar). Melee mobs it cannot get closer to are left alone for a while.
 - **Creepers:** hit, then sprint away well past the fuse range; unarmed, keep away.
@@ -133,7 +133,7 @@ gradlew build              # jar in build/libs, unit tests and the in-game test
 ```
 
 The client GameTest (`src/clientGametest`) joins a dedicated server in survival with a fake second player and drives
-the HTTP API like the TypeScript backend does, in 54 scenarios: status and auth, observe, find_block, chat in and out,
+the HTTP API like the TypeScript backend does, in 58 scenarios: status and auth, observe, find_block, chat in and out,
 Baritone paths around a wall, digging behind a wall, digging and picking up the drop, collecting logs, felling an oak
 (whole tree, sapling replanted) and an 11-log birch (pillar up with dirt and back down, all dirt back), going to and following the other player,
 equipping and placing, crafting (2x2, then at a placed table), a chest, dropping and looking, eating (and the hunger
@@ -147,7 +147,7 @@ and list, shearing (the wool picked up), breeding and milking cows, a bucket fil
 and steel on netherrack, tilling, planting, bone meal and harvesting wheat, fishing twice at a pond, listing a villager's
 trades and buying bread (and a trade it cannot pay for), smelting raw iron (and dirt, which comes back), and building:
 a plank hut with a doorway (a dirt block in a wall's spot replaced), floating glass on a scaffold column that comes down
-again, and an 8-high tower placed from a pillar beside it; stairs, logs, a top slab, a door, a bed and a furnace each the wanted way round; a box whose last block shuts the player in (it gets out and closes it from outside); smelting with a carried furnace that is taken back; harvesting a half-ripe wheat field (ripe plants only, replanted; digging a young one refused); and defending another player from a zombie.
+again, and an 8-high tower placed from a pillar beside it; stairs, logs, a top slab, a door, a bed and a furnace each the wanted way round; a box whose last block shuts the player in (it gets out and closes it from outside); smelting with a carried furnace that is taken back; harvesting a half-ripe wheat field (ripe plants only, replanted; digging a young one refused); and defending another player from a zombie; felling an oak on a forest floor of leaf litter (the litter is left alone); a hut planned the way the model plans it (raised floor, doorway, door); running rather than pillaring when low on health under a skeleton's arrows; and killing a creeper with only a pickaxe.
 The last two run at normal speed: a sprinting client keeps loading terrain and cannot keep up with a 5x server, which
 would make the server's zombies faster than the player. Each scenario passes only if the server agrees (blocks
 placed or gone, items in inventories and chests, chat seen). Results are written to

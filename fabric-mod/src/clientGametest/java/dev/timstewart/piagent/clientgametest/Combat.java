@@ -240,4 +240,18 @@ final class Combat {
 			return found;
 		});
 		Check.equal("dirt pillar blocks", dirtPlaced, 0);
+	}
+
+	/** A creeper and only a stone pickaxe: the pickaxe is better than a fist, so it fights (hit and back off) rather than running for ever. */
+	static void creeperWithPickaxe(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.STONE_PICKAXE));
+		s.combatNight();
+		int deaths = s.deaths();
+		long after = s.lastEventSeq();
+		UUID creeper = s.spawn(EntityTypes.CREEPER, 8, 0, null);
+		JsonObject ended = s.waitForGuardianEnd(after, 2400);
+		Check.equal("deaths", s.deaths(), deaths);
+		Check.equal("ground blocks blown up", craters(s, 24), 0);
+		Check.that(!s.alive(creeper) && ended.getAsJsonObject("killed").has("minecraft:creeper"), "the creeper was not killed: %s", ended);
 	}}
