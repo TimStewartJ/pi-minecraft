@@ -58,7 +58,7 @@ const GROUND = -60;
 const AREA_SPACING = 3_000;
 const CHECK_INTERVAL_MS = 3_000;
 const DEFAULT_IDLE_FAIL_SEC = 60;
-const SCENARIO_ORDER = ["chat-hello", "come-here", "follow-me", "fetch-logs", "craft-pickaxe", "chest-store", "night-zombie", "zombie-mid-task", "dock",
+const SCENARIO_ORDER = ["chat-hello", "come-here", "follow-me", "fetch-logs", "craft-pickaxe", "chest-store", "night-zombie", "zombie-mid-task", "hurt-eats", "dock",
   "interrupt-stop", "interrupt-redirect", "side-question", "ignore-chatter"];
 
 const benchDir = path.join(headless, "bench");
@@ -198,9 +198,10 @@ async function startStacks(count, tickRate) {
       if (!isAlive(stack.entry.serverPid)) throw new Error(`the server exited; see ${path.join(stack.dir, "server.log")}`);
       return await Rcon.connect({ port: stack.ports.rcon, password: stack.entry.rconPassword, timeoutMs: 1_000 });
     }, 1_000);
-    // a still, quiet world: no day/night or weather changes, no natural mobs, no advancement chat waking Pi
+    // a still, quiet world: no day/night or weather changes, no natural mobs, no advancement chat waking Pi, no random
+    // ticks (leaves would decay)
     for (const rule of ["advance_time false", "advance_weather false", "spawn_mobs false", "spawn_patrols false", "spawn_phantoms false",
-      "spawn_wandering_traders false", "show_advancement_messages false"]) {
+      "spawn_wandering_traders false", "show_advancement_messages false", "random_tick_speed 0"]) {
       await stack.rcon.command(`gamerule ${rule}`);
     }
     await stack.rcon.command(`tick rate ${tickRate}`);

@@ -1,5 +1,6 @@
 package dev.timstewart.piagent.client;
 
+import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.function.Predicate;
@@ -202,6 +203,53 @@ final class Inventories {
 			}
 		}
 		return best;
+	}
+
+	/**
+	 * Blocks good for pillaring or scaffolding: common, solid and worthless, in order of preference (dirt first: it
+	 * breaks quickly by hand, so a pillar can be taken down again).
+	 */
+	private static final List<String> SCAFFOLD_BLOCKS = List.of("dirt", "coarse_dirt", "_planks", "cobblestone", "cobbled_deepslate", "netherrack",
+		"stone", "andesite", "diorite", "granite", "tuff", "deepslate", "blackstone", "sandstone", "mud_bricks");
+
+	/**
+	 * Inventory index of a stack good for scaffolding with at least {@code minCount} blocks, or -1. With
+	 * {@code removable}, only blocks the player can break and get back quickly (by hand, or with a fitting tool carried).
+	 */
+	static int scaffoldBlock(LocalPlayer player, int minCount, boolean removable) {
+		for (String wanted : SCAFFOLD_BLOCKS) {
+			for (int i = 0; i < MAIN_SIZE; i++) {
+				ItemStack stack = player.getInventory().getItem(i);
+				if (stack.getCount() < minCount || !(stack.getItem() instanceof net.minecraft.world.item.BlockItem blockItem)
+					|| !isScaffold(blockItem.getBlock(), wanted)) {
+					continue;
+				}
+				BlockState state = blockItem.getBlock().defaultBlockState();
+				if (removable && state.requiresCorrectToolForDrops() && find(player, tool -> tool.isCorrectToolForDrops(state)) < 0) {
+					continue;
+				}
+				return i;
+			}
+		}
+		return -1;
+	}
+
+	static boolean isScaffold(ItemStack stack) {
+		if (!(stack.getItem() instanceof net.minecraft.world.item.BlockItem blockItem)) {
+			return false;
+		}
+		for (String wanted : SCAFFOLD_BLOCKS) {
+			if (isScaffold(blockItem.getBlock(), wanted)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private static boolean isScaffold(net.minecraft.world.level.block.Block block, String wanted) {
+		String path = BuiltInRegistries.BLOCK.getKey(block).getPath();
+		boolean named = wanted.startsWith("_") ? path.endsWith(wanted) : path.equals(wanted);
+		return named && !(block instanceof net.minecraft.world.level.block.FallingBlock) && !(block instanceof net.minecraft.world.level.block.EntityBlock);
 	}
 
 	/** Best melee weapon carried (swords, then axes, by tier); -1 if none. */

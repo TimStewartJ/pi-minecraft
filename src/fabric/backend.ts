@@ -286,6 +286,16 @@ export class FabricBackend implements MinecraftBackend {
     const what = `${total ?? "the"} ${action.item}`;
     if (!before || total === undefined) return { ok: true, action: action.type, message: `threw ${what} to ${action.username}`, data };
 
+    // thrown items wait 2 s before anyone can pick them up; by then step back, so they go to the player, not back to the bot
+    const me = this.status().position;
+    if (feet && me) {
+      const dx = me.x - feet.x;
+      const dz = me.z - feet.z;
+      const length = Math.hypot(dx, dz) || 1;
+      const back = { x: Math.floor(me.x + (dx / length) * 2.5), y: Math.floor(me.y), z: Math.floor(me.z + (dz / length) * 2.5) };
+      await this.sendAction({ type: "move_to", position: back, range: 0.5, timeoutMs: 3_000 }, "move_to", 3_000, signal);
+    }
+
     const landed = await this.watchThrow(thrownId, before, signal).catch(() => undefined);
     if (!landed) return { ok: true, action: action.type, message: `threw ${what} to ${action.username}`, data };
     if (landed.onGround.length > 0) {
@@ -632,7 +642,9 @@ function toModAction(action: MinecraftAction): Record<string, JsonValue> {
     case "find_block":
       return withOptional(withOptional({ type: "find_block", block: action.block }, "radius", clamp(action.radius, 1, 128)), "count", clamp(action.count, 1, 64));
     case "dig_block":
-      return { type: "dig_block", position: { ...action.position }, timeoutMs: actionTimeout(action) };
+      return action.pickup === false
+        ? { type: "dig_block", position: { ...action.position }, timeoutMs: actionTimeout(action), pickup: false }
+        : { type: "dig_block", position: { ...action.position }, timeoutMs: actionTimeout(action) };
     case "collect_block":
       return withOptional(withOptional({ type: "collect_block", block: action.block, timeoutMs: actionTimeout(action) }, "count", action.count), "radius", clamp(action.radius, 1, 128));
     case "look_at": {
@@ -691,11 +703,16 @@ function clamp(value: number | undefined, min: number, max: number): number | un
 
 /** Collecting takes time per block: a timeout shorter than this per block (or no timeout) is raised to it. */
 const COLLECT_MS_PER_BLOCK = 6_000;
+const LOG_COLLECT_MIN_MS = 120_000;
 
 function actionTimeout(action: MinecraftAction): number {
   const fallback = DEFAULT_TIMEOUTS[action.type] ?? DEFAULT_ACTION_TIMEOUT_MS;
   let requested = "timeoutMs" in action && typeof action.timeoutMs === "number" ? action.timeoutMs : fallback;
-  if (action.type === "collect_block") requested = Math.max(requested, (action.count ?? 1) * COLLECT_MS_PER_BLOCK);
+  if (action.type === "collect_block") {
+    requested = Math.max(requested, (action.count ?? 1) * COLLECT_MS_PER_BLOCK);
+    // logs come a whole tree at a time, maybe climbing up a tall one and taking the pillar down again
+    if (/_(log|stem)$/.test(action.block)) requested = Math.max(requested, LOG_COLLECT_MIN_MS);
+  }
   return Math.max(1, Math.min(MAX_ACTION_TIMEOUT_MS, Math.round(requested)));
 }
 

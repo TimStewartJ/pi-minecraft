@@ -60,7 +60,8 @@ public sealed interface AgentAction {
 	}
 
 	/** Walk into reach of the block (pathfinding when Baritone is installed), then break it with what is in hand. */
-	record DigBlock(IntPos position, long timeoutMs) implements AgentAction {
+	/** {@code pickup} (default true): afterwards, walk over and pick up what the block dropped. */
+	record DigBlock(IntPos position, long timeoutMs, boolean pickup) implements AgentAction {
 		@Override
 		public String type() {
 			return "dig_block";
@@ -317,7 +318,7 @@ public sealed interface AgentAction {
 		String type = typeElement.getAsString();
 		return switch (type) {
 			case "move_to" -> new MoveTo(IntPos.parse(json, "position"), range(json, 1.0), timeout(json));
-			case "dig_block" -> new DigBlock(IntPos.parse(json, "position"), timeout(json));
+			case "dig_block" -> new DigBlock(IntPos.parse(json, "position"), timeout(json), !Boolean.FALSE.equals(optionalBoolean(json, "pickup")));
 			case "chat" -> new Chat(chatMessage(json));
 			case "go_to_player" -> new GoToPlayer(username(json), range(json, 2.0), timeout(json));
 			case "follow_player" -> new FollowPlayer(username(json), range(json, 2.0));

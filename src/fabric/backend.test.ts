@@ -251,6 +251,8 @@ describe("FabricBackend", () => {
     expect(await lying).toMatchObject({ ok: false, message: "threw 4 oak_log toward Steve, but nobody picked them up: they are on the ground at 3 64 3" });
     // the throw aims at their feet
     expect(mod.acts.find((act) => act.type === "look_at")).toEqual({ type: "look_at", position: { x: 5.5, y: 64, z: 3.5 } });
+    // and the bot steps back out of pickup range before the items can be picked up
+    expect(mod.acts.map((act) => act.type)).toEqual(["go_to_player", "look_at", "drop_item", "move_to"]);
 
     mod.observation = { inventory: log(4), entities: [] };
     mod.actHandler = (body) => {

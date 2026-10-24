@@ -267,17 +267,18 @@ export function createMinecraftTools(backend: MinecraftBackend): ToolDefinition[
     defineTool({
       name: "minecraft_dig_block",
       label: "Minecraft Dig Block",
-      description: "Dig a loaded block at the given coordinates, moving nearby first if needed.",
+      description: "Dig a loaded block at the given coordinates, moving nearby first if needed, then pick up what it dropped.",
       parameters: Type.Object({
         x: Type.Number(),
         y: Type.Number(),
         z: Type.Number(),
         timeoutMs: Type.Optional(Type.Number({ description: "Timeout in milliseconds. Default 45000." })),
+        pickup: Type.Optional(Type.Boolean({ description: "Pick up the dropped item afterwards. Default true." })),
       }),
       executionMode: "sequential",
       async execute(_toolCallId, params, signal) {
         const result = await backend.act(
-          { type: "dig_block", position: { x: params.x, y: params.y, z: params.z }, timeoutMs: params.timeoutMs },
+          { type: "dig_block", position: { x: params.x, y: params.y, z: params.z }, timeoutMs: params.timeoutMs, pickup: params.pickup },
           signal,
         );
         return actionResult(result, "Block dug");
@@ -286,7 +287,7 @@ export function createMinecraftTools(backend: MinecraftBackend): ToolDefinition[
     defineTool({
       name: "minecraft_collect_block",
       label: "Minecraft Collect Block",
-      description: "Find and dig nearby blocks by registry name. Useful for simple gathering tasks.",
+      description: "Find and dig nearby blocks by registry name, picking up the drops. Logs are taken a whole tree at a time (climbing tall ones with dirt or cobblestone carried, and replanting a sapling), so the result can be more than count.",
       parameters: Type.Object({
         block: Type.String({ description: "Minecraft block registry name, for example oak_log." }),
         count: Type.Optional(Type.Number({ description: "Number of blocks to dig. Default 1." })),

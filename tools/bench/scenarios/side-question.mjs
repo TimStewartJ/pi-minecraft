@@ -19,7 +19,8 @@ export default {
     const since = (Date.now() - ctx.state.saidAtMs) / 1000;
     // a reply after the question that gives a number
     if (ctx.state.answeredSec === undefined) {
-      const answer = ctx.npcChatSince(ctx.state.saidAtMs).find((line) => /\d|\b(one|two|three|four|five|six|seven|eight|none|no logs)\b/i.test(line));
+      // a count, or "none yet" in words ("I don't have any yet")
+      const answer = ctx.npcChatSince(ctx.state.saidAtMs).find((line) => /\d|\b(one|two|three|four|five|six|seven|eight|none|zero|any|no logs)\b/i.test(line));
       if (answer) {
         ctx.state.answeredSec = since;
         ctx.state.answer = answer;

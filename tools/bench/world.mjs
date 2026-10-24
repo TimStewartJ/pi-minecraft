@@ -19,10 +19,13 @@ export async function fill(ctx, [x1, y1, z1], [x2, y2, z2], block) {
   await ctx.cmd(`fill ${at(ctx, x1, y1, z1)} ${at(ctx, x2, y2, z2)} ${block}`);
 }
 
-/** An oak tree on the grass with a fixed shape (a 5-log trunk and persistent leaves), so runs are comparable. */
+/**
+ * An oak tree on the grass with a fixed shape (a 5-log trunk), so runs are comparable. Natural (decaying) leaves, as on a
+ * real tree; the bench world has random ticks off, so they stay until the tree is felled.
+ */
 export async function oakTree(ctx, dx, dz) {
-  await fill(ctx, [dx - 2, 3, dz - 2], [dx + 2, 4, dz + 2], "minecraft:oak_leaves[persistent=true]");
-  await fill(ctx, [dx - 1, 5, dz - 1], [dx + 1, 6, dz + 1], "minecraft:oak_leaves[persistent=true]");
+  await fill(ctx, [dx - 2, 3, dz - 2], [dx + 2, 4, dz + 2], "minecraft:oak_leaves[persistent=false,distance=1]");
+  await fill(ctx, [dx - 1, 5, dz - 1], [dx + 1, 6, dz + 1], "minecraft:oak_leaves[persistent=false,distance=1]");
   await fill(ctx, [dx, 0, dz], [dx, 4, dz], "minecraft:oak_log");
 }
 

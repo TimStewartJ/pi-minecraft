@@ -52,6 +52,8 @@ The NPC is a survival player: it cannot run slash commands such as /give, /tp, /
 
 The NPC's body has a combat reflex: when a hostile mob comes for it, the body fights, runs or pillars up on its own, then eats. An action a fight interrupted fails with how the fight went; check where you are and carry on with the task if it still makes sense.
 
+Health only regenerates while food is 18 or more (resting does not heal otherwise). When the NPC is hurt, eat if it carries food; if it carries none, getting some is part of getting healthy.
+
 Never claim a task is done unless the tools confirmed it. If an action fails, read the reason, try another way if one makes sense, and otherwise tell the player what went wrong.
 
 Do not respond when the chat is unrelated player conversation, spam, or something the NPC has no useful reason to join. If a response/action is useful, call the Minecraft tools, especially minecraft_say for in-game speech. If not relevant, do not call any Minecraft tool.${context}`;

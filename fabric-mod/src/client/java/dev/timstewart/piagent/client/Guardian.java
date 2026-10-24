@@ -25,22 +25,21 @@ import net.minecraft.world.InteractionHand;
 import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.Mob;
+import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.monster.Creeper;
 import net.minecraft.world.entity.monster.Enderman;
 import net.minecraft.world.entity.monster.Enemy;
 import net.minecraft.world.entity.monster.piglin.Piglin;
 import net.minecraft.world.entity.monster.spider.Spider;
 import net.minecraft.world.entity.monster.zombie.ZombifiedPiglin;
-import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.GameType;
-import net.minecraft.world.level.block.Block;
-import net.minecraft.world.level.block.EntityBlock;
-import net.minecraft.world.level.block.FallingBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 
 /**
@@ -60,7 +59,7 @@ import net.minecraft.world.phys.Vec3;
  * Never attacks players or passive mobs, never uses commands; every move is a key press, a look or a click.
  */
 final class Guardian {
-	enum Mode { IDLE, FIGHT, CREEPER, PILLAR, FLEE, EAT }
+	enum Mode { IDLE, FIGHT, CREEPER, PILLAR, FLEE, LOOT, EAT }
 
 	private static final double SCAN_RADIUS = 24;
 	/** A melee mob that is chasing the player engages within this distance; any hostile right next to it does. */
@@ -86,13 +85,12 @@ final class Guardian {
 	private static final int CREEPER_RUN_TICKS = 14;
 	/** Eat on its own at this food level: below 7 a player can no longer sprint away. */
 	private static final int HUNGRY = 6;
+	/** Mob drops are picked up within this distance after a won fight, for at most this many ticks. */
+	private static final double LOOT_RADIUS = 10;
+	private static final int LOOT_TICKS = 200;
 	private static final Set<String> RANGED = Set.of("minecraft:witch", "minecraft:blaze", "minecraft:ghast", "minecraft:breeze", "minecraft:shulker");
 	private static final Set<String> HAZARDS = Set.of("minecraft:fire", "minecraft:soul_fire", "minecraft:magma_block", "minecraft:cactus",
 		"minecraft:sweet_berry_bush", "minecraft:powder_snow", "minecraft:campfire", "minecraft:soul_campfire", "minecraft:wither_rose");
-	/** Blocks good for pillaring: common, solid and worthless. */
-	private static final List<String> PILLAR_BLOCKS = List.of("dirt", "coarse_dirt", "cobblestone", "cobbled_deepslate", "netherrack", "stone", "andesite",
-		"diorite", "granite", "tuff", "deepslate", "blackstone", "sandstone", "mud_bricks", "_planks");
-
 	private final ActionRunner runner;
 	private final EventLog events;
 	private final boolean enabled;
@@ -126,6 +124,12 @@ final class Guardian {
 	private EatTask eat;
 	private String ate;
 	private JsonObject lastEnded;
+	private boolean shieldUp;
+	private final java.util.Set<Integer> itemsBefore = new java.util.HashSet<>();
+	private boolean looted;
+	private boolean lootFound;
+	private boolean lootNav;
+	private int lootTicks;
 
 	Guardian(ActionRunner runner, EventLog events, boolean enabled) {
 		this.runner = runner;
@@ -146,6 +150,7 @@ final class Guardian {
 			case CREEPER -> "dealing with a creeper";
 			case PILLAR -> "pillaring up to escape";
 			case FLEE -> "running away";
+			case LOOT -> "picking up the drops";
 			case EAT -> "eating";
 		};
 		return target != null && mode != Mode.EAT && mode != Mode.IDLE ? what + " (" + name(target) + ")" : what;
@@ -206,6 +211,13 @@ final class Guardian {
 		ticks++;
 		if (System.nanoTime() - startedNanos > MAX_ENGAGEMENT_NANOS) {
 			finish(mc, player, "gave up");
+			return;
+		}
+		if (mode != Mode.FIGHT) {
+			lowerShield(mc, player);
+		}
+		if (mode == Mode.LOOT) {
+			tickLoot(mc, player, threats);
 			return;
 		}
 		if (mode == Mode.EAT) {
@@ -344,6 +356,13 @@ final class Guardian {
 		fleeNav = false;
 		eat = null;
 		ate = null;
+		looted = false;
+		lootFound = false;
+		lootNav = false;
+		itemsBefore.clear();
+		for (ItemEntity item : mc.level.getEntitiesOfClass(ItemEntity.class, player.getBoundingBox().inflate(SCAN_RADIUS), ItemEntity::isAlive)) {
+			itemsBefore.add(item.getId());
+		}
 		bestApproach = Double.MAX_VALUE;
 		approachTicks = 0;
 		Inventories.closeContainer(player);
@@ -416,6 +435,14 @@ final class Guardian {
 	}
 
 	private void afterFight(Minecraft mc, LocalPlayer player) {
+		if (!looted && !fled && !pillarDone && newDrop(mc, player) != null) {
+			stopNav();
+			release(mc);
+			mode = Mode.LOOT;
+			lootTicks = 0;
+			lootFound = true;
+			return;
+		}
 		int food = player.getFoodData().getFoodLevel();
 		boolean hurt = player.getHealth() < player.getMaxHealth();
 		if (ate == null && food < 20 && ((hurt && food < 18) || food <= 14) && Inventories.bestFood(player) >= 0) {
@@ -442,6 +469,10 @@ final class Guardian {
 			if (weapon >= 0 && Inventories.weaponScore(player.getInventory().getItem(weapon)) > Inventories.weaponScore(player.getMainHandItem())) {
 				Inventories.holdInMainHand(mc, player, weapon);
 			}
+			int shield = Inventories.find(player, stack -> stack.is(Items.SHIELD));
+			if (shield >= 0 && !player.getOffhandItem().is(Items.SHIELD)) {
+				Inventories.equipInto(mc, player, shield, EquipmentSlot.OFFHAND);
+			}
 		}
 		release(mc);
 		double reach = player.entityInteractionRange() - 0.25;
@@ -450,23 +481,37 @@ final class Guardian {
 		Vec3 toMob = mob.position().subtract(player.position()).multiply(1, 0, 1);
 		double flat = toMob.length();
 		if (threat.creeper()) {
+			lowerShield(mc, player);
 			tickCreeper(mc, player, (Creeper)mob, distance, reach, ready, toMob);
 			return;
 		}
 		if (distance <= reach && player.hasLineOfSight(mob)) {
 			player.lookAt(EntityAnchorArgument.Anchor.EYES, mob.getBoundingBox().getCenter());
 			if (ready) {
+				lowerShield(mc, player);
 				attack(mc, player, mob);
-			} else if (flat < 2.6 && safeToward(mc.level, player, toMob.scale(-1))) {
-				// out of its reach while the swing recharges: a zombie's arm is shorter than a sword
+				return;
+			}
+			// while the swing recharges: shield up, and out of its reach (a zombie's arm is shorter than a sword)
+			raiseShield(mc, player);
+			if (flat < 2.6 && safeToward(mc.level, player, toMob.scale(-1))) {
 				mc.options.keyDown.setDown(true);
 			}
 			return;
 		}
 		player.lookAt(EntityAnchorArgument.Anchor.EYES, mob.getBoundingBox().getCenter());
 		// close in on archers at once; let melee mobs walk into a charged swing
+		if (threat.ranged() && mob.isUsingItem() && flat > 6 && player.getOffhandItem().is(Items.SHIELD)) {
+			// an archer drawing: walk in behind the shield, sprint once it has shot
+			raiseShield(mc, player);
+			approach(mc, player, toMob, false);
+			trackApproach(threat, flat);
+			return;
+		}
+		lowerShield(mc, player);
 		if (threat.ranged() || ready) {
-			approach(mc, player, toMob, flat > 6);
+			// archers: sprint in (they back off); melee mobs: walk into a charged swing
+			approach(mc, player, toMob, threat.ranged() || flat > 6);
 			trackApproach(threat, flat);
 		}
 	}
@@ -532,6 +577,10 @@ final class Guardian {
 	}
 
 	private void trackApproach(Threat threat, double flat) {
+		if (threat.ranged() && threat.mob().isAggressive()) {
+			// an archer backing off while it shoots is not out of reach: keep after it
+			return;
+		}
 		if (flat < bestApproach - 0.3) {
 			bestApproach = flat;
 			approachTicks = 0;
@@ -577,33 +626,7 @@ final class Guardian {
 
 	/** Inventory index of a stack good for pillaring with at least {@link #PILLAR_HEIGHT} blocks; -1 if none. */
 	private static int pillarBlock(LocalPlayer player) {
-		for (String wanted : PILLAR_BLOCKS) {
-			for (int i = 0; i < Inventories.MAIN_SIZE; i++) {
-				ItemStack stack = player.getInventory().getItem(i);
-				if (stack.getCount() >= PILLAR_HEIGHT && stack.getItem() instanceof BlockItem blockItem && isPillarBlock(blockItem.getBlock(), wanted)) {
-					return i;
-				}
-			}
-		}
-		return -1;
-	}
-
-	private static boolean isPillarBlock(Block block, String wanted) {
-		String path = BuiltInRegistries.BLOCK.getKey(block).getPath();
-		boolean named = wanted.startsWith("_") ? path.endsWith(wanted) : path.equals(wanted);
-		return named && !(block instanceof FallingBlock) && !(block instanceof EntityBlock);
-	}
-
-	private static boolean isAnyPillarBlock(ItemStack stack) {
-		if (!(stack.getItem() instanceof BlockItem item)) {
-			return false;
-		}
-		for (String wanted : PILLAR_BLOCKS) {
-			if (isPillarBlock(item.getBlock(), wanted)) {
-				return true;
-			}
-		}
-		return false;
+		return Inventories.scaffoldBlock(player, PILLAR_HEIGHT, false);
 	}
 
 	private void startPillar(Minecraft mc, LocalPlayer player) {
@@ -657,7 +680,7 @@ final class Guardian {
 			startFlee();
 			return;
 		}
-		if (!isAnyPillarBlock(player.getMainHandItem())) {
+		if (!Inventories.isScaffold(player.getMainHandItem())) {
 			Inventories.holdInMainHand(mc, player, slot);
 		}
 		release(mc);
@@ -749,10 +772,93 @@ final class Guardian {
 		finish(mc, player, null);
 	}
 
-	// ---- ending -----------------------------------------------------------------------------------------------------
+	// ---- shield and loot --------------------------------------------------------------------------------------------
 
+	/**
+	 * Blocks with a shield in the off-hand, like holding the use key. Not while the crosshair is on a block: the use key
+	 * would open a door or chest there if blocking stopped.
+	 */
+	private void raiseShield(Minecraft mc, LocalPlayer player) {
+		if (!player.getOffhandItem().is(Items.SHIELD) || (mc.hitResult != null && mc.hitResult.getType() == HitResult.Type.BLOCK)) {
+			lowerShield(mc, player);
+			return;
+		}
+		if (!player.isUsingItem()) {
+			mc.gameMode.useItem(player, InteractionHand.OFF_HAND);
+		}
+		mc.options.keyUse.setDown(player.isUsingItem());
+		shieldUp = player.isUsingItem();
+	}
+
+	private void lowerShield(Minecraft mc, LocalPlayer player) {
+		if (!shieldUp) {
+			return;
+		}
+		shieldUp = false;
+		mc.options.keyUse.setDown(false);
+		if (player.isUsingItem() && mc.gameMode != null) {
+			mc.gameMode.releaseUsingItem(player);
+		}
+	}
+
+	/** An item that turned up near the player since the fight began (a mob's drop), or null. */
+	private ItemEntity newDrop(Minecraft mc, LocalPlayer player) {
+		ItemEntity nearest = null;
+		for (ItemEntity item : mc.level.getEntitiesOfClass(ItemEntity.class, player.getBoundingBox().inflate(LOOT_RADIUS, 4, LOOT_RADIUS), ItemEntity::isAlive)) {
+			if (!itemsBefore.contains(item.getId()) && (nearest == null || item.distanceToSqr(player) < nearest.distanceToSqr(player))) {
+				nearest = item;
+			}
+		}
+		return nearest;
+	}
+
+	/** After a won fight: pick up what the mobs dropped, then carry on as after any fight. */
+	private void tickLoot(Minecraft mc, LocalPlayer player, List<Threat> threats) {
+		List<Threat> engaging = engaging(threats, player);
+		if (!engaging.isEmpty()) {
+			stopLootNav();
+			mode = Mode.FIGHT;
+			replan(mc, player, engaging);
+			return;
+		}
+		ItemEntity drop = newDrop(mc, player);
+		if (drop == null || ++lootTicks > LOOT_TICKS) {
+			stopLootNav();
+			release(mc);
+			looted = true;
+			afterFight(mc, player);
+			return;
+		}
+		Vec3 to = drop.position();
+		if (Math.abs(to.y - player.getY()) < 1.2 && safeToward(mc.level, player, to.subtract(player.position()))) {
+			stopLootNav();
+			ActionRunner.walkToward(mc, player, to, 0.2);
+			return;
+		}
+		Navigator nav = runner.navigator();
+		if (nav == null) {
+			looted = true;
+			return;
+		}
+		if (!lootNav || nav.poll().phase() != Navigator.Phase.RUNNING) {
+			lootNav = true;
+			nav.goTo(drop.blockPosition(), 0);
+		}
+	}
+
+	private void stopLootNav() {
+		if (lootNav && runner.navigator() != null) {
+			runner.navigator().cancel();
+		}
+		lootNav = false;
+	}
+
+	// ---- ending -----------------------------------------------------------------------------------------------------
 	private void finish(Minecraft mc, LocalPlayer player, String forced) {
 		release(mc);
+		if (player != null) {
+			lowerShield(mc, player);
+		}
 		stopNav();
 		if (eat != null) {
 			eat.stop(mc);
@@ -828,6 +934,9 @@ final class Guardian {
 			parts.add("killed " + String.join(", ", kills));
 		} else if (outcome.equals("clear")) {
 			parts.add("the threat went away");
+		}
+		if (lootFound) {
+			parts.add("picked up the drops");
 		}
 		if (ate != null && !ate.equals("nothing") && !ate.equals("interrupted")) {
 			parts.add("ate " + ate.replace("minecraft:", ""));

@@ -170,7 +170,7 @@ If you want the stock Pi CLI and the NPC runner to share the same non-global pro
 | Command | What it runs | Time |
 | --- | --- | --- |
 | `npm run test:fast` | typecheck, vitest (backends, tools, config, against fake servers) and the mod's JUnit tests | ~5 s |
-| `npm run test:game` | the mod's Fabric client GameTest at 5x game speed (`-PtickRate=`; 20 is normal): a real 26.3 client and server in one Gradle run, 24 scenarios (6 of them fights against real mobs) with a fake second player (chat, observe, Baritone paths, digging, collecting, following, equipping, placing, 2x2 and table crafting, chests, dropping, looking, eating, attacking, retreating, levers, respawning, disconnecting, and the combat reflex against a zombie, a creeper, a skeleton and zombie packs), each checked on the server; the window never takes focus | ~80 s |
+| `npm run test:game` | the mod's Fabric client GameTest at 5x game speed (`-PtickRate=`; 20 is normal): a real 26.3 client and server in one Gradle run, 29 scenarios (8 of them fights against real mobs, 3 about digging and felling trees cleanly) with a fake second player (chat, observe, Baritone paths, digging, collecting, following, equipping, placing, 2x2 and table crafting, chests, dropping, looking, eating, attacking, retreating, levers, respawning, disconnecting, and the combat reflex against a zombie, a creeper, a skeleton and zombie packs), each checked on the server; the window never takes focus | ~80 s |
 | `npm run test:live` | the whole NPC stack: builds and installs the mod and Baritone into the headless client, starts a fresh local vanilla 26.3 server, launches the headless client, then drives Pi's own tools and the survival reflexes through the Fabric backend at 5x game speed (`-- --tick-rate=`) (13 scenarios, including crafting a pickaxe at a placed table, a chest, hunting, eating, retreating, and rejoining after a kick) and checks results over RCON | ~75 s |
 | `npm run test:all` | all three | ~3 min |
 
@@ -208,6 +208,7 @@ npm run bench -- --keep                        # leave the stacks up; the next r
 | `chest-store` | "Put your cobblestone in the chest, keep the dirt" | chest 20 cobblestone, NPC 0 cobblestone and 5 dirt |
 | `night-zombie` | none: a zombie at night (the mod's combat reflex) | the zombie is dead and the NPC alive |
 | `zombie-mid-task` | 8 logs; a zombie turns up at night while the NPC works | the zombie is dead and Steve has 8 logs (Pi carried on after the fight) |
+| `hurt-eats` | "are you ready to go?" while hurt (8/20), food under 18, carrying bread | it eats (health only regenerates at food 18+) |
 | `dock` | "Build a small wooden dock into the pond" (empty inventory) | 4 planks over the water, connected to the shore |
 
 The model does not act the same way twice, so read results as pass rates over several runs. Each run records pass or

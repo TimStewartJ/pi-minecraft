@@ -69,9 +69,13 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 			new Scenario("find-block", Scenarios::findBlock),
 			new Scenario("chat-in", Scenarios::chatIn),
 			new Scenario("chat-out", Scenarios::chatOut),
+			new Scenario("chat-mid-action", Gathering::chatMidAction),
 			new Scenario("path-around-wall", Scenarios::pathAroundWall),
 			new Scenario("dig-behind-wall", Scenarios::digBehindWall),
+			new Scenario("dig-picks-up", Gathering::digPicksUp),
 			new Scenario("collect-logs", Scenarios::collectLogs),
+			new Scenario("fell-oak", Gathering::fellOak),
+			new Scenario("fell-tall-birch", Gathering::fellTallBirch),
 			new Scenario("go-to-and-follow-player", Scenarios::goToAndFollowPlayer),
 			new Scenario("equip-and-place", Scenarios::equipAndPlace),
 			new Scenario("craft", Scenarios::craft),
@@ -82,6 +86,8 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 			new Scenario("fight-zombie", Combat::fightZombie),
 			new Scenario("fight-creeper", Combat::fightCreeper),
 			new Scenario("fight-skeleton", Combat::fightSkeleton),
+			new Scenario("fight-skeleton-shield", Combat::fightSkeletonShield),
+			new Scenario("fight-zombie-loot", Combat::fightZombieLoot),
 			new Scenario("zombies-pillar-up", Combat::zombiesPillarUp),
 			new Scenario("zombies-run-away", Combat::zombiesRunAway),
 			new Scenario("fight-interrupts-actions", Combat::fightInterruptsActions),
@@ -787,6 +793,17 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 				level.addFreshEntity(mob);
 				return mob.getUUID();
 			});
+		}
+
+		/** Like {@link #spawn}, holding an item it always drops when it dies. */
+		java.util.UUID spawnDropping(net.minecraft.world.entity.EntityType<? extends net.minecraft.world.entity.Mob> type, double dx, double dz, ItemStack held) {
+			java.util.UUID id = spawn(type, dx, dz, held);
+			server.runOnServer(srv -> {
+				if (srv.overworld().getEntity(id) instanceof net.minecraft.world.entity.Mob mob) {
+					mob.setGuaranteedDrop(EquipmentSlot.MAINHAND);
+				}
+			});
+			return id;
 		}
 
 		boolean alive(java.util.UUID id) {

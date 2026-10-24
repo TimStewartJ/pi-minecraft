@@ -66,6 +66,12 @@ public final class ActionRunner {
 		int sweepTicks;
 		int restarts;
 		BlockPos goalTarget;
+		/** Item entities already lying near the dug block when digging started (not its drops). */
+		java.util.Set<Integer> knownDrops;
+		/** Set once the block is broken and its drops are being picked up. */
+		JsonObject pickupData;
+		int pickupFrom;
+		boolean pickupNav;
 
 		Running(AgentAction action, CompletableFuture<ActionResult> result, Vec3 start) {
 			this.action = action;
@@ -169,6 +175,11 @@ public final class ActionRunner {
 			result.complete(ActionResult.ok("cancel", cancelled == null ? "nothing was running" : "cancelled " + cancelled, null));
 			return;
 		}
+		if (instant(action)) {
+			// talking or looking something up does not stop what the bot is doing (answering mid-task, say)
+			startInstant(mc, action, result);
+			return;
+		}
 		if (current != null) {
 			end(mc, ActionResult.fail(current.action.type(), "superseded by " + action.type()));
 		}
@@ -193,21 +204,6 @@ public final class ActionRunner {
 			return;
 		}
 		switch (action) {
-			case AgentAction.Chat chat -> {
-				mc.getConnection().sendChat(chat.message());
-				result.complete(ActionResult.ok(chat.type(), "said: " + chat.message(), null));
-			}
-			case AgentAction.FindBlock find -> {
-				Optional<Block> block = resolveBlock(find.block());
-				if (block.isEmpty()) {
-					result.complete(ActionResult.fail(find.type(), "unknown block " + find.block()));
-					return;
-				}
-				JsonArray blocks = Observer.findBlocks(level, player, block.get(), find.radius(), find.count());
-				JsonObject data = new JsonObject();
-				data.add("blocks", blocks);
-				result.complete(ActionResult.ok(find.type(), "found " + blocks.size() + " " + find.block() + " within " + find.radius() + " blocks", data));
-			}
 			case AgentAction.FollowPlayer follow -> {
 				if (Observer.findPlayer(level, follow.username()) == null) {
 					result.complete(ActionResult.fail(follow.type(), follow.username() + " is not visible"));
@@ -231,14 +227,6 @@ public final class ActionRunner {
 				result.complete(ActionResult.ok(disconnect.type(), "left the server", null));
 			}
 			case AgentAction.LookAt look -> result.complete(lookAt(level, player, look));
-			case AgentAction.FindContainer find -> {
-				String filter = find.container();
-				List<BlockPos> found = Observer.nearest(level, player, state -> Observer.isStorageContainer(state)
-					&& (filter == null || BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString().equals(filter)), find.radius(), find.count());
-				JsonObject data = new JsonObject();
-				data.add("blocks", Observer.toJson(level, player, found));
-				result.complete(ActionResult.ok(find.type(), "found " + found.size() + " containers within " + find.radius() + " blocks", data));
-			}
 			case AgentAction.EquipItem equip -> startTask(action, result, player, new EquipTask(equip));
 			case AgentAction.PlaceBlock place -> startTask(action, result, player, new PlaceTask(this, place));
 			case AgentAction.ActivateBlock activate -> startTask(action, result, player, new ActivateTask(this, activate));
@@ -269,6 +257,15 @@ public final class ActionRunner {
 					result.complete(ActionResult.fail(collect.type(), "unknown block " + collect.block()));
 					return;
 				}
+				if (TreeTask.isLog(block.get()) && TreeTask.treeNearby(level, player, block.get(), collect.radius())) {
+					// whole trees, the way a player fells them
+					Running run = new Running(action, result, player.position());
+					run.task = new TreeTask(this, collect, block.get(), player);
+					run.collectItem = BuiltInRegistries.ITEM.getKey(block.get().asItem());
+					run.collectBaseline = Observer.countItem(player, run.collectItem);
+					current = run;
+					return;
+				}
 				if (navigator() == null) {
 					result.complete(ActionResult.fail(collect.type(), "collecting needs Baritone, which is not installed"));
 					return;
@@ -289,6 +286,46 @@ public final class ActionRunner {
 				current = run;
 			}
 			default -> current = new Running(action, result, player.position());
+		}
+	}
+
+	private static boolean instant(AgentAction action) {
+		return action instanceof AgentAction.Chat || action instanceof AgentAction.FindBlock || action instanceof AgentAction.FindContainer;
+	}
+
+	/** Chat and lookups: answered at once, alongside whatever action is running. */
+	private void startInstant(Minecraft mc, AgentAction action, CompletableFuture<ActionResult> result) {
+		LocalPlayer player = mc.player;
+		ClientLevel level = mc.level;
+		if (player == null || level == null || mc.getConnection() == null) {
+			result.complete(ActionResult.fail(action.type(), "not in a world"));
+			return;
+		}
+		switch (action) {
+			case AgentAction.Chat chat -> {
+				mc.getConnection().sendChat(chat.message());
+				result.complete(ActionResult.ok(chat.type(), "said: " + chat.message(), null));
+			}
+			case AgentAction.FindBlock find -> {
+				Optional<Block> block = resolveBlock(find.block());
+				if (block.isEmpty()) {
+					result.complete(ActionResult.fail(find.type(), "unknown block " + find.block()));
+					return;
+				}
+				JsonArray blocks = Observer.findBlocks(level, player, block.get(), find.radius(), find.count());
+				JsonObject data = new JsonObject();
+				data.add("blocks", blocks);
+				result.complete(ActionResult.ok(find.type(), "found " + blocks.size() + " " + find.block() + " within " + find.radius() + " blocks", data));
+			}
+			case AgentAction.FindContainer find -> {
+				String filter = find.container();
+				List<BlockPos> found = Observer.nearest(level, player, state -> Observer.isStorageContainer(state)
+					&& (filter == null || BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString().equals(filter)), find.radius(), find.count());
+				JsonObject data = new JsonObject();
+				data.add("blocks", Observer.toJson(level, player, found));
+				result.complete(ActionResult.ok(find.type(), "found " + found.size() + " containers within " + find.radius() + " blocks", data));
+			}
+			default -> result.complete(ActionResult.fail(action.type(), "not an instant action"));
 		}
 	}
 
@@ -482,6 +519,16 @@ public final class ActionRunner {
 
 	private void tickDig(Minecraft mc, LocalPlayer player, Running run, AgentAction.DigBlock dig) {
 		BlockPos pos = toBlockPos(dig.position());
+		if (run.pickupData != null) {
+			tickPickup(mc, player, run, dig, pos);
+			return;
+		}
+		if (run.knownDrops == null) {
+			run.knownDrops = new java.util.HashSet<>();
+			for (ItemEntity item : drops(mc.level, pos)) {
+				run.knownDrops.add(item.getId());
+			}
+		}
 		BlockState state = mc.level.getBlockState(pos);
 		if (state.isAir()) {
 			if (run.brokenBlock == null) {
@@ -492,6 +539,11 @@ public final class ActionRunner {
 				JsonObject data = arrival(player, run);
 				data.addProperty("block", run.brokenBlock);
 				data.add("position", dig.position().toJson());
+				if (dig.pickup()) {
+					run.pickupData = data;
+					run.pickupFrom = run.tick;
+					return;
+				}
 				end(mc, ActionResult.ok(dig.type(), "broke " + run.brokenBlock, data));
 			}
 			return;
@@ -555,6 +607,56 @@ public final class ActionRunner {
 		player.swing(InteractionHand.MAIN_HAND, player.getMainHandItem().getAttackAnimation(), false);
 	}
 
+	/** Ticks to wait for a broken block's drop to appear, and the most spent walking to pick drops up. */
+	private static final int DROP_APPEAR_TICKS = 10;
+	private static final int PICKUP_LIMIT_TICKS = 100;
+
+	/** Item entities lying within a couple of blocks of a block (where its drops land). */
+	private static List<ItemEntity> drops(ClientLevel level, BlockPos pos) {
+		return level.getEntitiesOfClass(ItemEntity.class, new net.minecraft.world.phys.AABB(pos).inflate(2.5), ItemEntity::isAlive);
+	}
+
+	/** After a dig: walk over the block's new drops until they are picked up, they are out of the way, or time is up. */
+	private void tickPickup(Minecraft mc, LocalPlayer player, Running run, AgentAction.DigBlock dig, BlockPos pos) {
+		int waited = run.tick - run.pickupFrom;
+		ItemEntity nearest = null;
+		for (ItemEntity item : drops(mc.level, pos)) {
+			if (!run.knownDrops.contains(item.getId()) && (nearest == null || item.distanceToSqr(player) < nearest.distanceToSqr(player))) {
+				nearest = item;
+			}
+		}
+		if (nearest == null && waited < DROP_APPEAR_TICKS) {
+			return;
+		}
+		if (nearest == null || waited > PICKUP_LIMIT_TICKS) {
+			boolean left = nearest != null;
+			run.pickupData.addProperty("pickedUp", !left);
+			String message = "broke " + run.brokenBlock + (left ? "; its drop is still at " + nearest.blockPosition().toShortString() : "");
+			end(mc, ActionResult.ok(dig.type(), message, run.pickupData));
+			return;
+		}
+		Vec3 to = nearest.position();
+		boolean level = Math.abs(to.y - player.getY()) < 1.2;
+		if (level && Guardian.safeToward(mc.level, player, to.subtract(player.position()))) {
+			if (run.pickupNav && navigator() != null) {
+				navigator().cancel();
+				run.pickupNav = false;
+			}
+			walkToward(mc, player, to, 0.2);
+			return;
+		}
+		Navigator nav = navigator();
+		if (nav == null) {
+			// no safe straight way and no pathfinding: leave it
+			run.pickupFrom = run.tick - PICKUP_LIMIT_TICKS - 1;
+			return;
+		}
+		if (!run.pickupNav || nav.poll().phase() != Navigator.Phase.RUNNING) {
+			run.pickupNav = true;
+			nav.goTo(nearest.blockPosition(), 0);
+		}
+	}
+
 	private static JsonObject arrival(LocalPlayer player, Running run) {
 		JsonObject data = new JsonObject();
 		data.add("position", vec(player.position()));
@@ -603,7 +705,7 @@ public final class ActionRunner {
 		releaseMovement(mc);
 		if (run != null) {
 			stopDigging(mc, run);
-			if (run.navStarted && navigator != null) {
+			if ((run.navStarted || run.pickupNav) && navigator != null) {
 				navigator.cancel();
 			}
 			if (run.task != null) {

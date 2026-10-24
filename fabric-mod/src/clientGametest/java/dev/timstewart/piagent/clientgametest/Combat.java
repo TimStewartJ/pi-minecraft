@@ -67,6 +67,34 @@ final class Combat {
 		Check.that(s.npcHealth() >= 8, "health %.1f after a skeleton", s.npcHealth());
 	}
 
+	/** A skeleton with a bow, a stone sword and a shield: the shield goes in the off-hand and takes most of the arrows. */
+	static void fightSkeletonShield(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.STONE_SWORD), new ItemStack(Items.SHIELD));
+		s.combatNight();
+		int deaths = s.deaths();
+		long after = s.lastEventSeq();
+		UUID skeleton = s.spawn(EntityTypes.SKELETON, 12, 0, new ItemStack(Items.BOW));
+		JsonObject ended = s.waitForGuardianEnd(after, 1600);
+		Check.that(!s.alive(skeleton), "the skeleton is still alive: %s", ended);
+		Check.equal("deaths", s.deaths(), deaths);
+		Check.that(s.server.computeOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).getOffhandItem().is(Items.SHIELD)), "the shield is not in the off-hand");
+		Check.that(s.npcHealth() >= 14, "health %.1f after a skeleton, with a shield", s.npcHealth());
+	}
+
+	/** A zombie that drops what it holds: after the fight the item is picked up. */
+	static void fightZombieLoot(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.STONE_SWORD));
+		s.combatNight();
+		long after = s.lastEventSeq();
+		s.spawnDropping(EntityTypes.ZOMBIE, 7, -2, new ItemStack(Items.IRON_INGOT));
+		JsonObject ended = s.waitForGuardianEnd(after, 1200);
+		Check.equal("outcome", ended.get("outcome").getAsString(), "won");
+		Check.that(ended.get("summary").getAsString().contains("picked up the drops"), "no loot in the summary: %s", ended);
+		Check.equal("iron ingots picked up", s.serverCount(Items.IRON_INGOT), 1);
+	}
+
 	/** Three zombies, no weapon, a stack of dirt: pillar up out of reach and stay alive for a minute of game time. */
 	static void zombiesPillarUp(PiAgentClientGameTests.Scenarios s) {
 		s.goToArea();

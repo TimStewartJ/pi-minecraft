@@ -72,7 +72,7 @@ export interface NpcStatus {
  */
 export type GuardianStatus = {
   enabled: boolean;
-  state: "idle" | "fight" | "creeper" | "pillar" | "flee" | "eat";
+  state: "idle" | "fight" | "creeper" | "pillar" | "flee" | "loot" | "eat";
   doing?: string | undefined;
   reason?: string | undefined;
   /** How the latest engagement ended. */
@@ -188,7 +188,7 @@ export type MinecraftAction =
   | { type: "go_to_player"; username: string; range?: number | undefined; timeoutMs?: number | undefined }
   | { type: "follow_player"; username: string; range?: number | undefined }
   | { type: "find_block"; block: string; radius?: number | undefined; count?: number | undefined }
-  | { type: "dig_block"; position: Vec3Like; timeoutMs?: number | undefined }
+  | { type: "dig_block"; position: Vec3Like; timeoutMs?: number | undefined; pickup?: boolean | undefined }
   | { type: "collect_block"; block: string; count?: number | undefined; radius?: number | undefined; timeoutMs?: number | undefined }
   | { type: "find_container"; container?: string | undefined; radius?: number | undefined; count?: number | undefined }
   | { type: "container_contents"; position: Vec3Like; timeoutMs?: number | undefined }
