@@ -84,4 +84,5 @@ dock is a smoke test of the primitives working together, not a product feature.
 ## Deferred
 
 - Several NPCs, long-term memory beyond Pi's session, a web UI, an MCP adapter.
-- Running on a real (online-mode) server needs a real Minecraft account for the NPC.
+- Running on a real (online-mode) server: either a real Minecraft account for the NPC, or the pi-bot-login server mod
+  (`server-mod/`), which lets the NPC's offline name in after a secret proof without weakening anything for players.

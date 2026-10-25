@@ -38,6 +38,7 @@ public final class PiAgentClient implements ClientModInitializer {
 			}
 		});
 		GAME_EVENTS.register();
+		BotLoginResponder.register();
 		// an agent-driven client is usually in the background; the pause menu would stop it acting
 		ClientLifecycleEvents.CLIENT_STARTED.register(mc -> mc.options.pauseOnLostFocus = false);
 		ClientLifecycleEvents.CLIENT_STOPPING.register(mc -> {

@@ -11,17 +11,23 @@
 //   npm run npc:local -- --op=YourName         make your player an operator (creative, commands)
 //   npm run npc:local -- --difficulty=normal --port=25570 --name=Helper
 //   npm run npc:local -- --no-pi               server and NPC only (drive it through the mod API or tests)
+//   npm run npc:local -- --server=mc.example.org --name=Dobby   join a remote server instead (no local world)
 //   npm run npc:local -- --stop                stop a stack a crashed launcher left behind
 //
 // In this console: a line starting with / is a server command (/time set day, /give ...); any other line is a
 // prompt to Pi (as the control API's /prompt). The server listens on 127.0.0.1 only and runs in offline mode, so
 // only this PC can join and any name works. Logs: .headless\npc-local\ (server.log, client.log); Pi's in .pi\agent\logs.
 // The NPC's notebook (minecraft_remember, kept across restarts) belongs to the world: .headless\npc-local\memory\<name>.json.
+//
+// With --server= nothing is hosted here: the NPC joins that server under its offline name, so the server must be in
+// offline mode or run the pi-bot-login server mod (set up with: npm run bot-login -- --server=... --name=...).
+// /commands are not available (there is no console), and logs and the notebook go to .headless\remote\<server>\.
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
+import { clientSecret } from "./bot-login.mjs";
 import { Rcon } from "./live/rcon.mjs";
 import {
   agentAct,
@@ -44,14 +50,16 @@ import {
 } from "./live/stack.mjs";
 
 const SERVER_NAME = "npc-local";
-const work = path.join(headless, SERVER_NAME);
+const option = (name, fallback) => process.argv.find((arg) => arg.startsWith(`--${name}=`))?.slice(name.length + 3) ?? fallback;
+const flag = (name) => process.argv.includes(`--${name}`);
+/** A remote server to join instead of hosting the local world. */
+const remote = option("server", undefined);
+const work = remote ? path.join(headless, "remote", remote.toLowerCase().replace(/[^a-z0-9.-]+/g, "_")) : path.join(headless, SERVER_NAME);
 const stateFile = path.join(work, "state.json");
 /** `--stop` from another console asks a running launcher to shut down by creating this file. */
 const stopRequestFile = path.join(work, "stop.request");
 const RESTART_LIMIT = 5;
 
-const option = (name, fallback) => process.argv.find((arg) => arg.startsWith(`--${name}=`))?.slice(name.length + 3) ?? fallback;
-const flag = (name) => process.argv.includes(`--${name}`);
 const port = Number(option("port", "25565"));
 const rconPort = port + 1;
 const npcName = option("name", DEFAULT_NPC_NAME);
@@ -65,6 +73,11 @@ const log = createLog("npc");
 if (!/^[A-Za-z0-9_]{3,16}$/.test(npcName)) throw new Error(`invalid NPC name: ${npcName}`);
 if (!["peaceful", "easy", "normal", "hard"].includes(difficulty)) throw new Error(`invalid difficulty: ${difficulty}`);
 if (!Number.isInteger(port) || port < 1024 || port > 65534) throw new Error(`invalid port: ${port}`);
+if (remote !== undefined && !/^(\[[0-9a-f:]+\]|[A-Za-z0-9.-]+)(:\d{1,5})?$/i.test(remote)) throw new Error(`invalid --server: ${remote}`);
+if (remote && ["op", "fresh", "flat", "seed", "difficulty", "port"].some((name) => flag(name) || option(name, undefined) !== undefined)) {
+  // --fresh would only reset the notebook; refuse the world options so nobody expects them to reach a remote server
+  throw new Error("--server joins an existing remote world: --op, --fresh, --flat, --seed, --difficulty and --port do not apply");
+}
 
 const state = { launcherPid: process.pid, serverPid: 0, clientPid: 0, runnerPid: 0, rconPassword: "", port, rconPort };
 let rcon;
@@ -129,8 +142,12 @@ async function preflight() {
     if (isAlive(previous.launcherPid)) throw new Error("npc:local is already running in another console (stop it there, or: npm run npc:local -- --stop)");
   }
   if (await stopLeftovers()) log("stopped a stack a previous launcher left running");
-  if (await portInUse(port)) throw new Error(`port ${port} is in use (another server?); pick one with --port=`);
-  if (await portInUse(rconPort)) throw new Error(`port ${rconPort} (RCON, port+1) is in use; pick another --port=`);
+  if (remote) {
+    if (!clientSecret(remote)) {
+      log(`no bot login secret for ${remote}: fine for an offline-mode server; for a pi-bot-login server run npm run bot-login -- --server=${remote} --name=${npcName}`);
+    }
+  } else if (await portInUse(port)) throw new Error(`port ${port} is in use (another server?); pick one with --port=`);
+  if (!remote && (await portInUse(rconPort))) throw new Error(`port ${rconPort} (RCON, port+1) is in use; pick another --port=`);
   if (await agentStatus()) {
     throw new Error("another pi-agent client is already running (a kept live test? run: npm run test:live -- --stop)");
   }
@@ -185,17 +202,38 @@ async function startWorld() {
 }
 
 async function launchClient() {
-  log(`starting the NPC client as ${npcName}`);
-  const client = startClient({ address: `127.0.0.1:${port}`, name: npcName, logFile: path.join(work, "client.log") });
+  const address = remote ?? `127.0.0.1:${port}`;
+  log(`starting the NPC client as ${npcName}${remote ? ` (joining ${remote})` : ""}`);
+  const clientLog = path.join(work, "client.log");
+  const client = startClient({ address, name: npcName, logFile: clientLog });
   state.clientPid = client.pid;
   saveState();
-  await waitFor(`${npcName} to join`, 300_000, async () => {
-    if (!isAlive(client.pid)) throw new Error(`the client exited; see ${path.join(work, "client.log")}`);
-    if (!isAlive(state.serverPid)) throw new Error("the server stopped");
+  // waitFor retries after a thrown error, so a refusal comes back as a value to stop waiting at once
+  const outcome = await waitFor(`${npcName} to join`, 300_000, async () => {
+    if (!isAlive(client.pid)) throw new Error(`the client exited; see ${clientLog}`);
+    if (!remote && !isAlive(state.serverPid)) throw new Error("the server stopped");
     if (stopping) throw new Error("stopping");
-    return (await agentStatus())?.spawned;
+    const refusal = loginRefusal(clientLog);
+    if (refusal) return { refusal };
+    return (await agentStatus())?.spawned ? { joined: true } : undefined;
   }, 1_000);
+  if (outcome.refusal) {
+    killTree(client.pid);
+    throw new Error(`${address} refused ${npcName}: ${outcome.refusal}`);
+  }
   log(`${npcName} is in the world`);
+}
+
+/** Why the server refused the client's login, if it did (logged by the mod), else undefined. */
+function loginRefusal(clientLog) {
+  if (!existsSync(clientLog)) return undefined;
+  const text = readFileSync(clientLog, "utf8");
+  const refused = [...text.matchAll(/the server refused the login: (.*)/g)].pop()?.[1];
+  if (refused) return refused.trim();
+  const declined = /asked for a bot login proof, but .* has no secret for it/.exec(text);
+  if (declined) return `it asked for a bot login proof and this client has no secret for it (npm run bot-login -- --server=${remote} --name=${npcName})`;
+  const auth = [...text.matchAll(/Authentication failed: (.*)/g)].pop()?.[1];
+  return auth ? `${auth.trim()} (an online-mode server without the pi-bot-login mod?)` : undefined;
 }
 
 function launchRunner() {
@@ -237,7 +275,7 @@ async function prompt(text) {
 async function shutdown(code = 0) {
   if (stopping) return;
   stopping = true;
-  log("stopping: Pi, then the NPC, then the server (saving the world)");
+  log(remote ? "stopping: Pi, then the NPC" : "stopping: Pi, then the NPC, then the server (saving the world)");
   killTree(state.runnerPid);
   try {
     await agentAct({ type: "disconnect" });
@@ -269,7 +307,7 @@ async function supervise() {
       await shutdown(0);
       return;
     }
-    if (!isAlive(state.serverPid)) {
+    if (!remote && !isAlive(state.serverPid)) {
       log(`the server stopped; see ${path.join(work, "server.log")}`);
       await shutdown(1);
       return;
@@ -304,6 +342,8 @@ function readConsole() {
     if (!text) return;
     if (text === "/stop") {
       void shutdown(0);
+    } else if (text.startsWith("/") && remote) {
+      log("no server console on a remote server (only /stop works here)");
     } else if (text.startsWith("/")) {
       rcon.command(text.slice(1)).then((out) => log(out.trim() || "(done)"), (error) => log(`command failed: ${error.message}`));
     } else if (runner) {
@@ -325,7 +365,7 @@ async function main() {
   try {
     await preflight();
     await prepareClient(log);
-    await startWorld();
+    if (!remote) await startWorld();
     await launchClient();
     if (!flag("no-pi")) launchRunner();
   } catch (error) {
@@ -336,9 +376,13 @@ async function main() {
   console.log(
     [
       "",
-      `  Ready. In Minecraft 26.3: Multiplayer > Direct Connection > localhost${port === 25565 ? "" : `:${port}`}`,
+      remote
+        ? `  Ready. ${npcName} is on ${remote}.`
+        : `  Ready. In Minecraft 26.3: Multiplayer > Direct Connection > localhost${port === 25565 ? "" : `:${port}`}`,
       `  Talk to ${npcName} in chat${flag("no-pi") ? " (Pi is off: --no-pi)" : ""}.`,
-      "  Here: /command runs a server command, other text is a prompt to Pi, Ctrl+C (or /stop) stops everything.",
+      remote
+        ? "  Here: text is a prompt to Pi, Ctrl+C (or /stop) stops Pi and the NPC."
+        : "  Here: /command runs a server command, other text is a prompt to Pi, Ctrl+C (or /stop) stops everything.",
       "",
     ].join("\n"),
   );

@@ -1,0 +1,13 @@
+{
+	"required": true,
+	"package": "dev.timstewart.pibotlogin.mixin",
+	"compatibilityLevel": "JAVA_21",
+	"server": [
+		"PlayerListMixin",
+		"ServerGamePacketListenerImplMixin",
+		"ServerLoginPacketListenerImplMixin"
+	],
+	"injectors": {
+		"defaultRequire": 1
+	}
+}

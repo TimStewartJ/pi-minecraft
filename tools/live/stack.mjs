@@ -212,15 +212,20 @@ export function prepareExtraClient(name, port, { guardian = true } = {}) {
   return { mcRoot, gameDir: game, configFile };
 }
 
-/** Starts the headless client as an offline player that joins `address` (`mcRoot`: see {@link prepareExtraClient}). */
-export function startClient({ address, name, logFile, mcRoot = mcDir }) {
+/**
+ * Starts the headless client as an offline player that joins `address` (`mcRoot`: see {@link prepareExtraClient}).
+ * `account: true` logs in with the Microsoft account HeadlessMC has signed in instead (`name` is then ignored).
+ */
+export function startClient({ address, name, logFile, mcRoot = mcDir, account = false }) {
   const out = openSync(logFile, "w");
+  const login = account ? [] : ["--offline"];
+  const game = account ? [] : ["--game", `--username ${name}`];
   const client = spawn(
     java,
     hmcArgsFor(
       mcRoot,
-      "launch", "fabric", MC_VERSION, "--headless", "--offline", "-eula", "--server", address,
-      "--game", `--username ${name}`, "--jvm", `-Xmx${CLIENT_HEAP} -XX:StackShadowPages=32`,
+      "launch", "fabric", MC_VERSION, "--headless", ...login, "-eula", "--server", address,
+      ...game, "--jvm", `-Xmx${CLIENT_HEAP} -XX:StackShadowPages=32`,
     ),
     { env: hmcEnv(), stdio: ["ignore", out, out], detached: true, windowsHide: true },
   );

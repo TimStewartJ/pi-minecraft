@@ -1,0 +1,26 @@
+{
+	"schemaVersion": 1,
+	"id": "pi_bot_login",
+	"version": "${version}",
+	"name": "Pi Bot Login",
+	"description": "Lets one reserved bot name join an online-mode server without a Mojang account, after it proves a shared secret. Every other player still authenticates with Mojang; the whitelist and bans apply to the bot as usual.",
+	"authors": [
+		"Tim Stewart"
+	],
+	"license": "MIT",
+	"environment": "server",
+	"entrypoints": {
+		"main": [
+			"dev.timstewart.pibotlogin.PiBotLogin"
+		]
+	},
+	"mixins": [
+		"pi_bot_login.mixins.json"
+	],
+	"depends": {
+		"fabricloader": ">=${loaderVersion}",
+		"minecraft": "~${minecraftVersion}",
+		"java": ">=25",
+		"fabric-api": "*"
+	}
+}

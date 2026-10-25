@@ -35,6 +35,7 @@ src/
   pi/           # Pi tools, chat prompts, survival watchdog, control API, npc-runner, Pi extension
   protocol/     # shared action/event/observation/result types
 fabric-mod/     # the pi-agent Fabric mod (Java) and its unit and in-game tests
+server-mod/     # pi-bot-login: optional server mod that lets the NPC join an online-mode server (see below)
 tools/          # npc:local launcher, live test harness, Gradle and HeadlessMC helpers
 docs/           # durable design docs
 ```
@@ -78,6 +79,38 @@ to Pi. The server listens on 127.0.0.1 only and in offline mode, so only this PC
 restarted; Alex respawns after dying and rejoins after a kick. `npm run npc:local -- --stop` stops it from another
 console (or cleans up after a crash); `--no-pi` runs only the server and NPC. First start takes about 35 s (world
 generation), later starts about 25 s. Logs: `.headless\npc-local\server.log` and `client.log`, Pi's in `.pi\agent\logs`.
+
+### Joining a real server (bot login)
+
+The NPC has no Mojang account: it plays under an offline name. An offline-mode server takes it as is; an online-mode
+server can let it in with the small **pi-bot-login** server mod (`server-mod/`) without weakening
+anything for real players:
+
+- Only the one configured name (e.g. `Dobby`) skips Mojang authentication, and only after the client answers a fresh
+  random challenge with an HMAC of a shared secret. A wrong or missing answer is refused before the whitelist check,
+  so nobody can join as Dobby from a cracked launcher. Every other name logs in with Mojang as before.
+- The whitelist, bans and ops apply to the bot as to anyone (it is whitelisted under its offline UUID). Optionally the
+  bypass is accepted only from listed IP addresses (e.g. a Tailscale address).
+- Its chat has no Mojang signature, so the server relays it as server chat ("Not Secure" in the server log); other
+  players' chat stays signed. It does not take a player slot (`bypassPlayerLimit`, default on).
+- The bot's own connection is not encrypted (encryption comes with Mojang authentication). Limit it to a private
+  network (Tailscale) if that matters.
+- Players need nothing new; the client half is built into the pi-agent mod and answers only the server its secret
+  belongs to.
+
+```powershell
+npm run bot-login -- --server=mc.example.org --name=Dobby [--allow=100.64.0.5]
+# copy .headless\bot-login\mc.example.org_25565\ to the server as INSTALL.txt there says, then:
+npm run npc:local -- --server=mc.example.org --name=Dobby
+```
+
+`bot-login` keeps the secret in the NPC client's `config\pi-agent-login.json` and writes the server's jar, config
+and install notes; `--new-secret` replaces it. On the server, `botlogin whitelist add|remove`, `botlogin status` and
+`botlogin reload` (admins) manage it. With `--server=`, `npc:local` hosts nothing: it joins that server (offline
+mode, or one with pi-bot-login), keeps logs and the notebook in `.headless\remote\<server>\`, and stops with the
+server's reason if the login is refused. A server that requires content mods (the live server: mightyarchitect) needs them in
+the NPC client's `.headless\mc\fabric-26.3\mods` too. `npm run test:login` checks all of it on a local online-mode
+server; see `server-mod/README.md`.
 
 ### Personality and memory
 
@@ -224,15 +257,16 @@ If you want the stock Pi CLI and the NPC runner to share the same non-global pro
 
 | Command | What it runs | Time |
 | --- | --- | --- |
-| `npm run test:fast` | typecheck, vitest (backends, tools, config, against fake servers) and the mod's JUnit tests | ~5 s |
+| `npm run test:fast` | typecheck, vitest (backends, tools, config, against fake servers) and both mods' JUnit tests | ~5 s |
 | `npm run test:game` | the mod's Fabric client GameTest at 5x game speed (`-PtickRate=`; 20 is normal): a real 26.3 client and server in one Gradle run, 62 scenarios with a fake second player (chat, observe, Baritone paths, digging, collecting by name and tag, felling trees cleanly, harvesting and replanting crops, following, equipping, placing, crafting, chests, dropping, looking, eating, attacking, retreating, levers, shearing, breeding, milking, buckets, fire, farming, fishing, trading, smelting, building a hut, a floating block, a tower and oriented blocks (stairs, logs, slabs, door, bed, furnace), getting out of a box it shut itself in, smelting with a carried furnace, respawning, disconnecting; and the guardian against a zombie, a creeper, skeletons, zombie packs and on a ledge, defending another player, wearing armor, and getting out of lava and deep water), each checked on the server; the window never takes focus | about 7 min |
 | `npm run bench` / `npm run bench:field` | real-model scenarios (see Benchmark): the flat suite on purpose after prompt, tool or model changes; the field suite (natural terrain, a long day-in-the-life run) now and then | 8 min / 1 h |
 | `npm run test:live` | the whole NPC stack: builds and installs the mod and Baritone into the headless client, starts a fresh local vanilla 26.3 server, launches the headless client, then drives Pi's own tools and the survival reflexes through the Fabric backend at 5x game speed (`-- --tick-rate=`) (13 scenarios, including crafting a pickaxe at a placed table, a chest, hunting, eating, retreating, and rejoining after a kick) and checks results over RCON | ~75 s |
+| `npm run test:login` | the bot login end to end: a local Fabric 26.3 server in online mode with the whitelist and secure chat enforced, no free player slot, pi-bot-login and the client's content mods; the bot joins and chats with the right secret and is refused with a wrong one, another server's secret, another offline name, or when taken off the whitelist (`-- --with-account` also joins with your signed-in account on a plain client and checks it sees the bot's chat) | ~2.5 min |
 | `npm run test:all` | all three | ~3 min |
 
 `npm run test:live -- --keep` leaves the server and client running and the next `--keep` run reuses them (~45 s;
 building scenarios clear the area around the NPC first). `-- --only=chat-in,collect-logs` runs some scenarios and
-`-- --stop` stops a kept stack. The NPC joins as the offline name `Alex` (`-- --name=X` or `PI_NPC_NAME`), never a real account, so with `--keep` you can join `127.0.0.1:25594` from your own 26.3 client (vanilla is fine) and chat with it. Offline names only work on offline-mode servers: a real server such as the live server needs a real account for the NPC. Results and logs are in `.headless\live-test\` (`results.txt`, `server.log`,
+`-- --stop` stops a kept stack. The NPC joins as the offline name `Alex` (`-- --name=X` or `PI_NPC_NAME`), never a real account, so with `--keep` you can join `127.0.0.1:25594` from your own 26.3 client (vanilla is fine) and chat with it. Offline names only work on offline-mode servers, or on online-mode servers running pi-bot-login (see Joining a real server). Results and logs are in `.headless\live-test\` (`results.txt`, `server.log`,
 `client.log`). The live test uses ports 25594 (server) and 25595 (RCON), offline mode on 127.0.0.1 only, and refuses
 to start while another pi-agent client is answering on port 3335. Gradle needs JDK 25: `tools/gradle.mjs` finds it
 (`PI_JAVA_HOME`, `~/.jdks/jdk-25.0.3+9`, then `JAVA_HOME`).
