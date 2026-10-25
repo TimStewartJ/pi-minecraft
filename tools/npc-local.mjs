@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // One command to play with the NPC locally: a persistent vanilla 26.3 server on this PC, the headless NPC client
 // (offline name Alex by default, see DEFAULT_NPC_NAME, so your real account can join next to it) and Pi, the brain. Supervised: a client or
-// Pi that exits is restarted; Ctrl+C stops all three cleanly (the world is saved).
+// Pi that exits is restarted (pauses grow from 5 s to 5 min while it keeps failing; it never gives up), and a client
+// out of the world for 10 min is restarted; Ctrl+C stops all three cleanly (the world is saved).
 //
 //   npm run npc:local                          start (or continue) the world "npc-local" on localhost:25565
 //   npm run npc:local -- --fresh               throw the old world (and the NPC's notebook) away first
@@ -22,9 +23,12 @@
 // With --server= nothing is hosted here: the NPC joins that server under its offline name, so the server must be in
 // offline mode or run the pi-bot-login server mod (set up with: npm run bot-login -- --server=... --name=...).
 // /commands are not available (there is no console), and logs and the notebook go to .headless\remote\<server>\.
+// If the server is down, the NPC keeps trying to join; it stops only when the server refuses it for good (not
+// white-listed, banned, a wrong or missing bot login proof). launcher.log beside the other logs keeps this console's
+// messages; client.prev.log is the client log from before the last restart.
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
 import { clientSecret } from "./bot-login.mjs";
@@ -58,7 +62,16 @@ const work = remote ? path.join(headless, "remote", remote.toLowerCase().replace
 const stateFile = path.join(work, "state.json");
 /** `--stop` from another console asks a running launcher to shut down by creating this file. */
 const stopRequestFile = path.join(work, "stop.request");
-const RESTART_LIMIT = 5;
+/** Restart pauses after a crash: 5 s, doubling up to 5 min. A process that ran 10 min counts as healthy again. */
+const FIRST_RESTART_MS = 5_000;
+const MAX_RESTART_MS = 300_000;
+const STABLE_MS = 600_000;
+/** A client out of the world this long (the mod itself rejoins every minute at most) is restarted. */
+const OUT_OF_WORLD_MS = 600_000;
+/** A client that has not joined this long after starting is restarted. */
+const JOIN_TIMEOUT_MS = 180_000;
+/** Refusals worth retrying; any other refusal (whitelist, ban, bot login proof, version) needs a person. */
+const TRANSIENT_REFUSAL = /full|server closed|restart|took too long|timed out|maintenance/i;
 
 const port = Number(option("port", "25565"));
 const rconPort = port + 1;
@@ -68,7 +81,16 @@ const personality = option("personality", process.env.PI_MINECRAFT_PERSONALITY ?
 const thinking = option("thinking", process.env.PI_MINECRAFT_THINKING ?? "");
 const memoryFile = path.join(work, "memory", `${npcName}.json`);
 const controlPort = Number(process.env.PI_MINECRAFT_CONTROL_PORT ?? 3334);
-const log = createLog("npc");
+const consoleLog = createLog("npc");
+/** Logs to the console and to launcher.log (kept across runs, for unattended sessions). */
+function log(message) {
+  consoleLog(message);
+  try {
+    appendFileSync(path.join(work, "launcher.log"), `${new Date().toISOString()} ${message}\n`);
+  } catch {
+    // the log is a convenience
+  }
+}
 
 if (!/^[A-Za-z0-9_]{3,16}$/.test(npcName)) throw new Error(`invalid NPC name: ${npcName}`);
 if (!["peaceful", "easy", "normal", "hard"].includes(difficulty)) throw new Error(`invalid difficulty: ${difficulty}`);
@@ -83,7 +105,14 @@ const state = { launcherPid: process.pid, serverPid: 0, clientPid: 0, runnerPid:
 let rcon;
 let runner;
 let stopping = false;
-const restarts = { client: 0, runner: 0 };
+let ready = false;
+/**
+ * Supervision state. client.phase: "waiting" (until nextStart), "joining" (since startedAt) or "in-world".
+ * logOffset: where in client.log to look for refusals (after the last time the client was seen in the world).
+ */
+const client = { phase: "waiting", nextStart: 0, startedAt: 0, failures: 0, lastInWorld: 0, logOffset: 0, pid: 0 };
+const pi = { nextStart: 0, startedAt: 0, failures: 0, pending: false };
+const clientLog = () => path.join(work, "client.log");
 
 function saveState() {
   writeFileSync(stateFile, JSON.stringify(state));
@@ -201,41 +230,117 @@ async function startWorld() {
   if (op) log(`op ${op}: ${(await rcon.command(`op ${op}`)).trim()}`);
 }
 
-async function launchClient() {
+function startNpcClient() {
   const address = remote ?? `127.0.0.1:${port}`;
-  log(`starting the NPC client as ${npcName}${remote ? ` (joining ${remote})` : ""}`);
-  const clientLog = path.join(work, "client.log");
-  const client = startClient({ address, name: npcName, logFile: clientLog });
-  state.clientPid = client.pid;
-  saveState();
-  // waitFor retries after a thrown error, so a refusal comes back as a value to stop waiting at once
-  const outcome = await waitFor(`${npcName} to join`, 300_000, async () => {
-    if (!isAlive(client.pid)) throw new Error(`the client exited; see ${clientLog}`);
-    if (!remote && !isAlive(state.serverPid)) throw new Error("the server stopped");
-    if (stopping) throw new Error("stopping");
-    const refusal = loginRefusal(clientLog);
-    if (refusal) return { refusal };
-    return (await agentStatus())?.spawned ? { joined: true } : undefined;
-  }, 1_000);
-  if (outcome.refusal) {
-    killTree(client.pid);
-    throw new Error(`${address} refused ${npcName}: ${outcome.refusal}`);
+  const logFile = clientLog();
+  try {
+    if (existsSync(logFile)) renameSync(logFile, path.join(work, "client.prev.log"));
+  } catch {
+    // a dying client may still hold the file; it is overwritten then
   }
-  log(`${npcName} is in the world`);
+  log(`starting the NPC client as ${npcName}${remote ? ` (joining ${remote})` : ""}`);
+  const child = startClient({ address, name: npcName, logFile });
+  Object.assign(client, { phase: "joining", startedAt: Date.now(), logOffset: 0, pid: child.pid });
+  state.clientPid = child.pid;
+  saveState();
 }
 
-/** Why the server refused the client's login, if it did (logged by the mod), else undefined. */
-function loginRefusal(clientLog) {
-  if (!existsSync(clientLog)) return undefined;
-  const text = readFileSync(clientLog, "utf8");
-  const refused = [...text.matchAll(/the server refused the login: (.*)/g)].pop()?.[1];
-  if (refused) return refused.trim();
-  const declined = /asked for a bot login proof, but .* has no secret for it/.exec(text);
-  if (declined) return `it asked for a bot login proof and this client has no secret for it (npm run bot-login -- --server=${remote} --name=${npcName})`;
+/** client.log from byte `offset` on (it grows for days, so it is not read whole every check). */
+function readClientLog(offset) {
+  if (!existsSync(clientLog())) return "";
+  const size = statSync(clientLog()).size;
+  if (size <= offset) return "";
+  const buffer = Buffer.alloc(size - offset);
+  const fd = openSync(clientLog(), "r");
+  try {
+    readSync(fd, buffer, 0, buffer.length, offset);
+  } finally {
+    closeSync(fd);
+  }
+  return buffer.toString("utf8");
+}
+
+/**
+ * Why the server refused the client's login since `offset` in client.log (the mod logs it), with whether retrying
+ * can help; undefined if it did not refuse.
+ */
+function loginRefusal(offset = 0) {
+  const text = readClientLog(offset);
+  const refused = [...text.matchAll(/the server refused the login: (.*)/g)].pop()?.[1]?.trim();
+  if (refused) return { reason: refused, transient: TRANSIENT_REFUSAL.test(refused) };
+  if (/asked for a bot login proof, but .* has no secret for it/.test(text)) {
+    return { reason: `it asked for a bot login proof and this client has no secret for it (npm run bot-login -- --server=${remote} --name=${npcName})`, transient: false };
+  }
+  // vanilla logs this when the server cannot be reached at all (down, restarting, wrong address)
+  if (/Couldn't connect to server/.test(text)) return { reason: "could not reach it", transient: true };
   const auth = [...text.matchAll(/Authentication failed: (.*)/g)].pop()?.[1];
-  return auth ? `${auth.trim()} (an online-mode server without the pi-bot-login mod?)` : undefined;
+  return auth ? { reason: `${auth.trim()} (an online-mode server without the pi-bot-login mod?)`, transient: false } : undefined;
 }
 
+/** The pause before the next restart: grows while a process keeps failing, resets after it ran {@link STABLE_MS}. */
+function restartDelay(proc) {
+  if (Date.now() - proc.startedAt >= STABLE_MS) proc.failures = 0;
+  proc.failures++;
+  return Math.min(FIRST_RESTART_MS * 2 ** (proc.failures - 1), MAX_RESTART_MS);
+}
+
+function restartClient(why) {
+  killTree(client.pid);
+  const delay = restartDelay(client);
+  log(`${why}; restarting the NPC client in ${Math.round(delay / 1000)} s (failure ${client.failures} in a row; logs: ${clientLog()})`);
+  Object.assign(client, { phase: "waiting", nextStart: Date.now() + delay });
+}
+
+function printReady() {
+  console.log(
+    [
+      "",
+      remote
+        ? `  Ready. ${npcName} is on ${remote}.`
+        : `  Ready. In Minecraft 26.3: Multiplayer > Direct Connection > localhost${port === 25565 ? "" : `:${port}`}`,
+      `  Talk to ${npcName} in chat${flag("no-pi") ? " (Pi is off: --no-pi)" : ""}.`,
+      remote
+        ? "  Here: text is a prompt to Pi, Ctrl+C (or /stop) stops Pi and the NPC."
+        : "  Here: /command runs a server command, other text is a prompt to Pi, Ctrl+C (or /stop) stops everything.",
+      "",
+    ].join("\n"),
+  );
+}
+
+/** One supervision step for the client; returns a reason to stop everything, if any. */
+async function superviseClient() {
+  const now = Date.now();
+  if (client.phase === "waiting") {
+    if (now >= client.nextStart) startNpcClient();
+    return undefined;
+  }
+  const refusal = loginRefusal(client.logOffset);
+  if (refusal && !refusal.transient) return `${remote ?? "the server"} refused ${npcName}: ${refusal.reason}`;
+  if (!isAlive(client.pid)) {
+    restartClient("the NPC client exited");
+    return undefined;
+  }
+  const spawned = (await agentStatus())?.spawned;
+  if (spawned) {
+    if (client.phase === "joining") {
+      log(`${npcName} is in the world`);
+      client.phase = "in-world";
+      if (!ready) {
+        ready = true;
+        if (!flag("no-pi")) launchRunner();
+        printReady();
+      }
+    }
+    client.lastInWorld = now;
+    client.logOffset = existsSync(clientLog()) ? statSync(clientLog()).size : 0;
+  } else if (client.phase === "joining") {
+    if (refusal) restartClient(`${remote ?? "the server"} refused ${npcName} for now: ${refusal.reason}`);
+    else if (now - client.startedAt > JOIN_TIMEOUT_MS) restartClient(`${npcName} did not get into the world within ${JOIN_TIMEOUT_MS / 60_000} min`);
+  } else if (now - client.lastInWorld > OUT_OF_WORLD_MS) {
+    restartClient(`${npcName} has been out of the world for ${OUT_OF_WORLD_MS / 60_000} min`);
+  }
+  return undefined;
+}
 function launchRunner() {
   log(`starting Pi${personality ? ` (personality: ${personality})` : ""}`);
   runner = spawn(process.execPath, [path.join(root, "dist", "pi", "npc-runner.js")], {
@@ -254,6 +359,8 @@ function launchRunner() {
   });
   relay(runner.stdout, "[pi] ");
   relay(runner.stderr, "[pi!] ");
+  pi.startedAt = Date.now();
+  pi.pending = false;
   state.runnerPid = runner.pid;
   saveState();
 }
@@ -299,8 +406,6 @@ async function shutdown(code = 0) {
 
 async function supervise() {
   while (!stopping) {
-    await sleep(2_000);
-    if (stopping) return;
     if (existsSync(stopRequestFile)) {
       rmSync(stopRequestFile, { force: true });
       log("stop requested (--stop)");
@@ -312,28 +417,21 @@ async function supervise() {
       await shutdown(1);
       return;
     }
-    if (!isAlive(state.clientPid)) {
-      if (++restarts.client > RESTART_LIMIT) {
-        log("the NPC client keeps exiting; giving up");
-        await shutdown(1);
-        return;
-      }
-      log(`the NPC client exited; restarting it (${restarts.client}/${RESTART_LIMIT}), see ${path.join(work, "client.log")}`);
-      await launchClient().catch((error) => log(error.message));
+    const fatal = await superviseClient();
+    if (fatal) {
+      log(`failed: ${fatal}`);
+      await shutdown(1);
+      return;
     }
-    if (runner && runner.exitCode !== null) {
-      if (++restarts.runner > RESTART_LIMIT) {
-        log("Pi keeps exiting; giving up on it (server and NPC keep running; Ctrl+C to stop)");
-        runner = undefined;
-        continue;
-      }
-      log(`Pi exited (code ${runner.exitCode}); restarting it in 5 s (${restarts.runner}/${RESTART_LIMIT})`);
-      await sleep(5_000);
-      if (!stopping) launchRunner();
+    if (runner && runner.exitCode !== null && !pi.pending) {
+      const delay = restartDelay(pi);
+      log(`Pi exited (code ${runner.exitCode}); restarting it in ${Math.round(delay / 1000)} s (failure ${pi.failures} in a row)`);
+      Object.assign(pi, { pending: true, nextStart: Date.now() + delay });
     }
+    if (pi.pending && Date.now() >= pi.nextStart && !stopping) launchRunner();
+    await sleep(2_000);
   }
 }
-
 function readConsole() {
   if (!process.stdin.isTTY) return;
   const lines = readline.createInterface({ input: process.stdin });
@@ -349,7 +447,7 @@ function readConsole() {
     } else if (runner) {
       void prompt(text);
     } else {
-      log("Pi is not running (--no-pi); only /commands work here");
+      log(flag("no-pi") ? "Pi is not running (--no-pi); only /commands work here" : "Pi starts once the NPC is in the world");
     }
   });
 }
@@ -366,26 +464,12 @@ async function main() {
     await preflight();
     await prepareClient(log);
     if (!remote) await startWorld();
-    await launchClient();
-    if (!flag("no-pi")) launchRunner();
   } catch (error) {
     log(`failed: ${error.message}`);
     await shutdown(1);
     return;
   }
-  console.log(
-    [
-      "",
-      remote
-        ? `  Ready. ${npcName} is on ${remote}.`
-        : `  Ready. In Minecraft 26.3: Multiplayer > Direct Connection > localhost${port === 25565 ? "" : `:${port}`}`,
-      `  Talk to ${npcName} in chat${flag("no-pi") ? " (Pi is off: --no-pi)" : ""}.`,
-      remote
-        ? "  Here: text is a prompt to Pi, Ctrl+C (or /stop) stops Pi and the NPC."
-        : "  Here: /command runs a server command, other text is a prompt to Pi, Ctrl+C (or /stop) stops everything.",
-      "",
-    ].join("\n"),
-  );
+  // the client starts from the supervision loop, which also keeps it (and Pi, after the first join) running
   readConsole();
   await supervise();
 }

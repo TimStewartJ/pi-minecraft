@@ -76,7 +76,9 @@ player `Alex` (`--name=` or `PI_NPC_NAME`), and Pi on the Fabric backend with yo
 26.3 game (vanilla is fine) with Multiplayer > Direct Connection > `localhost` and talk to Alex in chat. In the
 launcher's console, `/time set day` (any line starting with `/`) runs a server command and any other line is a prompt
 to Pi. The server listens on 127.0.0.1 only and in offline mode, so only this PC can join. A client or Pi that exits is
-restarted; Alex respawns after dying and rejoins after a kick. `npm run npc:local -- --stop` stops it from another
+restarted (pauses grow from 5 s to 5 min while it keeps failing; it never gives up), a client out of the world for 10
+min is restarted, Alex respawns after dying and rejoins after a kick. `launcher.log` beside the other logs keeps the
+launcher's messages across runs, and `client.prev.log` the client log from before the last restart. `npm run npc:local -- --stop` stops it from another
 console (or cleans up after a crash); `--no-pi` runs only the server and NPC. First start takes about 35 s (world
 generation), later starts about 25 s. Logs: `.headless\npc-local\server.log` and `client.log`, Pi's in `.pi\agent\logs`.
 
@@ -107,8 +109,9 @@ npm run npc:local -- --server=mc.example.org --name=Dobby
 `bot-login` keeps the secret in the NPC client's `config\pi-agent-login.json` and writes the server's jar, config
 and install notes; `--new-secret` replaces it. On the server, `botlogin whitelist add|remove`, `botlogin status` and
 `botlogin reload` (admins) manage it. With `--server=`, `npc:local` hosts nothing: it joins that server (offline
-mode, or one with pi-bot-login), keeps logs and the notebook in `.headless\remote\<server>\`, and stops with the
-server's reason if the login is refused. A server that requires content mods (the live server: mightyarchitect) needs them in
+mode, or one with pi-bot-login), keeps logs and the notebook in `.headless\remote\<server>\`, keeps trying while
+the server is down or restarting, and stops with the server's reason only if it refuses the bot for good (not
+white-listed, banned, a wrong bot login proof). A server that requires content mods (the live server: mightyarchitect) needs them in
 the NPC client's `.headless\mc\fabric-26.3\mods` too. `npm run test:login` checks all of it on a local online-mode
 server; see `server-mod/README.md`.
 
