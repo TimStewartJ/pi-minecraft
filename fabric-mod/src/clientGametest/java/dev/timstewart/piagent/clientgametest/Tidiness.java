@@ -42,10 +42,24 @@ final class Tidiness {
 		java.util.UUID cowId = s.spawn(EntityTypes.COW, -3, -3, null);
 		s.server.runOnServer(srv -> srv.overworld().getEntity(cowId).setCustomName(Component.literal("Daisy")));
 		s.waitForClientEntity("minecraft:cow");
+		// a fallen tree: logs on their side, which is how one generates
+		s.command("fill %d %d %d %d %d %d minecraft:oak_log[axis=x]", s.area.getX() - 9, GROUND, s.area.getZ() - 8, s.area.getX() - 5, GROUND, s.area.getZ() - 8);
+		s.waitForBlock(s.area.offset(-5, 0, -8), Blocks.OAK_LOG);
 
 		Api.Response survey = s.api.act("{\"type\":\"survey_area\",\"radius\":16,\"height\":8}");
-		Check.that(survey.ok() && survey.data().getAsJsonArray("structures").size() == 1, "survey: %s", survey.json());
-		JsonObject house = survey.data().getAsJsonArray("structures").get(0).getAsJsonObject();
+		Check.that(survey.ok() && survey.data().getAsJsonArray("structures").size() == 2, "survey: %s", survey.json());
+		JsonObject house = null;
+		JsonObject fallen = null;
+		for (var element : survey.data().getAsJsonArray("structures")) {
+			JsonObject structure = element.getAsJsonObject();
+			if (structure.getAsJsonObject("from").get("x").getAsInt() == a.getX()) {
+				house = structure;
+			} else {
+				fallen = structure;
+			}
+		}
+		Check.notNull(house, "no structure where the house is: %s", survey.json());
+		Check.that(fallen != null && fallen.getAsJsonArray("features").toString().contains("fallen tree"), "the fallen tree is not told apart: %s", fallen);
 		JsonObject from = house.getAsJsonObject("from");
 		JsonObject to = house.getAsJsonObject("to");
 		Check.that(from.get("x").getAsInt() == a.getX() && to.get("x").getAsInt() == b.getX() && to.get("y").getAsInt() == b.getY(), "house extent: %s", house);

@@ -246,6 +246,10 @@ final class Survey {
 		json.add("materials", top);
 		JsonArray signs = new JsonArray();
 		features.forEach(signs::add);
+		if (materials.keySet().stream().allMatch(path -> isLog(path) || path.endsWith("_wood"))) {
+			// fallen trees (taiga, forests) generate as logs on their side, sometimes with moss or mushrooms on them
+			signs.add("only logs lying on their side: a fallen tree looks like this");
+		}
 		json.add("features", signs);
 		BlockPos above = new BlockPos((minX + maxX) / 2, maxY + 1, (minZ + maxZ) / 2);
 		json.addProperty("underground", level.getBrightness(LightLayer.SKY, above) == 0);

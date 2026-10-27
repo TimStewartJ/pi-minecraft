@@ -440,4 +440,10 @@ back the crafting table it put down for the door), but on a slope, below the che
 than the course under it, over walls at least two courses high (it had been passing mid-build, taking a wall course
 still going up for a roof). With that, shelter-at-dusk 2/2: field suite 8/8 with gpt-6.1-terra.
 
+2026-10-27, after replacing careful mode with the survey and the agent's areas (walking no longer digs on its own):
+field suite 7/8 (day-in-the-life 8/8 steps, no deaths); the miss was shelter-at-dusk with Steve, a stationary prop,
+standing in the doorway Pi had left for the door. Flat suite 26/26, including mine-where-told and mine-near-house
+(a plank house with stone corner posts as the nearest stone, and a stone patch further off): with no hint the model
+surveyed, protected the house, set a mine area on the patch and mined only there.
+
 `npm run hooks:install` enables a pre-commit hook that runs `test:fast` (skip once with `git commit --no-verify`).
