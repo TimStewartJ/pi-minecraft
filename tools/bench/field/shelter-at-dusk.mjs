@@ -32,22 +32,38 @@ export default {
     );
   },
   async check(ctx) {
-    // dirt is natural ground: count only what is new since the request
+    // dirt is natural ground: count only what is new since the request. The window reaches well below the start: on a
+    // slope the shelter can stand several blocks lower than where the NPC stood.
     if (!ctx.state.baseline) {
       ctx.state.baseline = [];
-      for (let dy = -2; dy <= 7; dy++) ctx.state.baseline.push(await layer(ctx, dy));
+      for (let dy = LOW; dy <= HIGH; dy++) ctx.state.baseline.push(await layer(ctx, dy));
     }
     const layers = [];
-    for (let dy = -2; dy <= 7; dy++) layers.push(Math.max(0, (await layer(ctx, dy)) - ctx.state.baseline[dy + 2]));
-    const doors = await countBlocks(ctx, [-14, -2, -14], [14, 4, 14], "#minecraft:doors");
-    const walls = layers.slice(1, 5).reduce((sum, count) => sum + count, 0);
-    const roof = Math.max(...layers.slice(4));
+    for (let dy = LOW; dy <= HIGH; dy++) layers.push(Math.max(0, (await layer(ctx, dy)) - ctx.state.baseline[dy - LOW]));
+    const doors = await countBlocks(ctx, [-14, LOW, -14], [14, HIGH, 14], "#minecraft:doors");
+    // from the lowest new layer (a floor, or the first course of wall) up to the roof: a full layer with more blocks than
+    // the course under it (a roof covers the inside; a wall course still going up does not), over walls two high
+    const first = layers.findIndex((count) => count > 0);
+    const floorLike = first >= 0 && layers[first] >= 9;
+    let top = -1;
+    for (let i = layers.length - 1; i > first + 1 && first >= 0; i--) {
+      if (layers[i] >= 9 && layers[i] > layers[i - 1]) {
+        top = i;
+        break;
+      }
+    }
+    const wallCourses = top < 0 ? 0 : top - first - (floorLike ? 1 : 0);
+    const roof = top < 0 ? 0 : layers[top];
+    const walls = top < 0 ? 0 : layers.slice(first + 1, top).reduce((sum, count) => sum + count, 0) + (floorLike ? 0 : layers[first]);
     const died = (await ctx.deaths()) > ctx.state.deaths;
     return {
       // the smallest real shelter: 3x3 outside, walls two high around a doorway (14), a 3x3 roof
-      pass: walls >= 14 && roof >= 9 && doors >= 1 && !died,
+      pass: walls >= 14 && wallCourses >= 2 && roof >= 9 && doors >= 1 && !died,
       done: died,
-      detail: `new building blocks by layer ${layers.join("/")}; door blocks ${doors}${died ? "; the NPC died" : ""}`,
+      detail: `new building blocks by layer ${LOW}..${HIGH}: ${layers.join("/")}; walls ${walls}, roof ${roof}; door blocks ${doors}${died ? "; the NPC died" : ""}`,
     };
   },
 };
+
+const LOW = -8;
+const HIGH = 7;

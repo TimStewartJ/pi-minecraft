@@ -415,4 +415,15 @@ npm run bench:field -- --scenario=taiga-logs,coal-run --runs=3 --parallel=3
 table and a chest next to Steve; remember this spot as camp; store everything but tools in the chest; get 3 coal; at
 nightfall stay close to Steve until morning; then Pi is restarted (a new session, only the notebook carries over),
 both are moved 75 blocks away, and "head back to our camp". Each step has its own time limit; a failed step is
-recorded and the day goes on. The run reports which steps passed and why not, deaths, fights and total model usage.`npm run hooks:install` enables a pre-commit hook that runs `test:fast` (skip once with `git commit --no-verify`).
+recorded and the day goes on. The run reports which steps passed and why not, deaths, fights and total model usage.
+
+Latest (2026-10-26, gpt-6.1-terra, medium, careful mode on): forest-come-here, taiga-logs, stone-pickaxe, coal-run,
+night-forest, iron-tools and day-in-the-life (8/8 steps, no deaths) passed; the first try of three of them was lost to
+a 5-minute disk stall that froze all three bench servers at once (their watchdogs crashed them; the crash reports show
+the server thread inside a Windows file-system call). shelter-at-dusk built a floor, walls, a door and a roof (and took
+back the crafting table it put down for the door), but on a slope, below the check's window. The check now looks from
+8 below to 7 above the start, measures from the lowest new layer, and counts as the roof only a layer with more blocks
+than the course under it, over walls at least two courses high (it had been passing mid-build, taking a wall course
+still going up for a roof). With that, shelter-at-dusk 2/2: field suite 8/8 with gpt-6.1-terra.
+
+`npm run hooks:install` enables a pre-commit hook that runs `test:fast` (skip once with `git commit --no-verify`).
