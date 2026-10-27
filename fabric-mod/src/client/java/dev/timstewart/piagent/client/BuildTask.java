@@ -185,6 +185,10 @@ final class BuildTask implements Task {
 			}
 			Block block = wanted.state().getBlock();
 			boolean clear = block == Blocks.AIR || block == Blocks.CAVE_AIR;
+			String refused = clear ? null : Careful.refusePlacing(block);
+			if (refused != null) {
+				return ActionResult.fail(action.type(), refused + " (nothing was built)");
+			}
 			Item item = clear ? Items.AIR : block.asItem();
 			if (!clear && item == Items.AIR) {
 				return ActionResult.fail(action.type(), entry.block() + " has no item to place it with");
@@ -1055,6 +1059,15 @@ final class BuildTask implements Task {
 	public void stop(Minecraft mc) {
 		if (placeTask != null) {
 			placeTask.stop(mc);
+		}
+		Litter litter = PiAgentClient.litter();
+		if (litter != null && mc.level != null) {
+			// stopped before taking its scaffolding down: the clean-up does it later
+			for (BlockPos pos : java.util.stream.Stream.concat(scaffold.stream(), pillar.stream()).toList()) {
+				if (!mc.level.getBlockState(pos).isAir()) {
+					litter.add(mc.level, pos, mc.level.getBlockState(pos).getBlock(), "build scaffolding");
+				}
+			}
 		}
 		stopDigging(mc);
 		mc.options.keyJump.setDown(false);

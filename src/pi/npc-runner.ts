@@ -159,12 +159,12 @@ async function main(): Promise<void> {
     logger.info("inventory_rules_applied", { file: inventoryFile ?? null, rules: inventory.get().rules.length, ok: applied.ok, message: applied.ok ? null : (applied.message ?? null) });
   };
   await applyInventory();
-  logger.info("npc_identity", { name, personality: personality.id, memoryFile: memory?.file ?? null, notes: memory?.list().length ?? 0 });
+  logger.info("npc_identity", { name, personality: personality.id, memoryFile: memory?.file ?? null, notes: memory?.list().length ?? 0, careful: backend.status().careful ?? null });
   // the NPC's own standing instructions, not a coding agent's, and none of the repository's developer files
   const resourceLoader = new DefaultResourceLoader({
     cwd: process.cwd(),
     agentDir: piRuntime.agentDir,
-    systemPrompt: buildNpcSystemPrompt({ name, personality, memory }),
+    systemPrompt: buildNpcSystemPrompt({ name, personality, memory, careful: backend.status().careful === true }),
     noContextFiles: true,
     noSkills: true,
     noPromptTemplates: true,

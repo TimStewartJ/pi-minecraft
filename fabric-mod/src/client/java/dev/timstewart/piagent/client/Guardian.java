@@ -64,7 +64,7 @@ import net.minecraft.world.phys.Vec3;
  * Never attacks players or passive mobs, never uses commands; every move is a key press, a look or a click.
  */
 final class Guardian {
-	enum Mode { IDLE, FIGHT, CREEPER, PILLAR, FLEE, LOOT, EAT, ESCAPE }
+	enum Mode { IDLE, FIGHT, CREEPER, PILLAR, FLEE, LOOT, EAT, ESCAPE, DESCEND }
 
 	private static final double SCAN_RADIUS = 24;
 	/** A melee mob that is chasing the player engages within this distance; any hostile right next to it does. */
@@ -127,6 +127,10 @@ final class Guardian {
 	private int pillarTop;
 	private int pillarStall;
 	private boolean pillarDone;
+	/** Came back down after a pillar fight, taking the pillar away. */
+	private boolean descended;
+	private int descendTicks;
+	private boolean descendDigging;
 	private boolean fleeNav;
 	private Vec3 fleeFrom;
 	/** Toward the chasers when last seen; running continues away from there once they are out of range. */
@@ -163,6 +167,7 @@ final class Guardian {
 			case FIGHT -> "fighting";
 			case CREEPER -> "dealing with a creeper";
 			case PILLAR -> "pillaring up to escape";
+			case DESCEND -> "coming down from its pillar";
 			case FLEE -> "running away";
 			case LOOT -> "picking up the drops";
 			case ESCAPE -> "getting to safety (" + escapeReason + ")";
@@ -264,6 +269,18 @@ final class Guardian {
 		}
 		if (mode == Mode.EAT) {
 			tickEat(mc, player, threats);
+			return;
+		}
+		if (mode == Mode.DESCEND) {
+			if (!engaging(threats, player).isEmpty()) {
+				// back to the fight; whatever is left of the pillar still helps
+				stopDescendDig(mc);
+				mode = Mode.PILLAR;
+				calmTicks = 0;
+				replan(mc, player, engaging(threats, player));
+				return;
+			}
+			tickDescend(mc, player);
 			return;
 		}
 		List<Threat> engaging = engaging(threats, player);
@@ -419,6 +436,8 @@ final class Guardian {
 		runTicks = 0;
 		pillarBase = null;
 		pillarDone = false;
+		descended = false;
+		descendTicks = 0;
 		fleeNav = false;
 		eat = null;
 		ate = null;
@@ -506,6 +525,14 @@ final class Guardian {
 	}
 
 	private void afterFight(Minecraft mc, LocalPlayer player) {
+		if (pillarDone && !descended && onOwnPillar(mc, player) && !Litter.hostileNear(mc.level, player)) {
+			// the coast is clear: come down and take the pillar away, as a player would
+			stopNav();
+			release(mc);
+			mode = Mode.DESCEND;
+			descendTicks = 0;
+			return;
+		}
 		if (!looted && !fled && !pillarDone && newDrop(mc, player) != null) {
 			stopNav();
 			release(mc);
@@ -721,6 +748,11 @@ final class Guardian {
 		BlockPos column = new BlockPos(pillarBase.getX(), pillarTop + 1, pillarBase.getZ());
 		while (!level.getBlockState(column).getCollisionShape(level, column).isEmpty() && column.getY() < pillarBase.getY() + PILLAR_HEIGHT) {
 			pillarTop = column.getY();
+			Litter litter = PiAgentClient.litter();
+			if (litter != null) {
+				// taken away again once the fight is over (or later, by the clean-up)
+				litter.add(level, column, level.getBlockState(column).getBlock(), "escape pillar");
+			}
 			column = column.above();
 			pillarStall = 0;
 		}
@@ -768,6 +800,60 @@ final class Guardian {
 			mc.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, new BlockHitResult(hitAt, Direction.UP, below, false));
 			player.swing(InteractionHand.MAIN_HAND, player.getMainHandItem().getInteractAnimation(), false);
 		}
+	}
+
+	/** Standing on top of an escape pillar the bot built (the block under the feet is one of its own). */
+	private static boolean onOwnPillar(Minecraft mc, LocalPlayer player) {
+		Litter litter = PiAgentClient.litter();
+		BlockPos below = player.blockPosition().below();
+		return litter != null && player.onGround() && !mc.level.getBlockState(below).isAir() && litter.isEntry(mc.level, below);
+	}
+
+	private static final int DESCEND_STALL_TICKS = 400;
+
+	/** Dig away the pillar block underfoot, top down, dropping onto the next; on the ground again, carry on as after any fight. */
+	private void tickDescend(Minecraft mc, LocalPlayer player) {
+		if (!player.onGround()) {
+			return;
+		}
+		if (!onOwnPillar(mc, player)) {
+			stopDescendDig(mc);
+			descended = true;
+			pillarDone = false;
+			afterFight(mc, player);
+			return;
+		}
+		if (++descendTicks > DESCEND_STALL_TICKS) {
+			// cannot get it down (no tool good enough, say): leave it for the clean-up and stay put
+			stopDescendDig(mc);
+			descended = true;
+			afterFight(mc, player);
+			return;
+		}
+		release(mc);
+		BlockPos below = player.blockPosition().below();
+		player.setXRot(90.0F);
+		if (!descendDigging) {
+			int tool = Inventories.bestTool(player, mc.level.getBlockState(below));
+			if (tool >= 0) {
+				Inventories.holdInMainHand(mc, player, tool);
+			}
+			mc.gameMode.startDestroyBlock(below, Direction.UP);
+			descendDigging = true;
+		} else {
+			mc.gameMode.continueDestroyBlock(below, Direction.UP);
+		}
+		player.swing(InteractionHand.MAIN_HAND, player.getMainHandItem().getAttackAnimation(), false);
+		if (mc.level.getBlockState(below).isAir()) {
+			descendDigging = false;
+		}
+	}
+
+	private void stopDescendDig(Minecraft mc) {
+		if (descendDigging && mc.gameMode != null) {
+			mc.gameMode.stopDestroyBlock();
+		}
+		descendDigging = false;
 	}
 
 	private void startFlee() {
@@ -1088,6 +1174,7 @@ final class Guardian {
 
 	private void finish(Minecraft mc, LocalPlayer player, String forced) {
 		release(mc);
+		stopDescendDig(mc);
 		if (player != null) {
 			lowerShield(mc, player);
 		}
@@ -1172,6 +1259,9 @@ final class Guardian {
 		}
 		if (lootFound) {
 			parts.add("picked up the drops");
+		}
+		if (descended && !pillarDone) {
+			parts.add("came back down and took the pillar away");
 		}
 		if (ate != null && !ate.equals("nothing") && !ate.equals("interrupted")) {
 			parts.add("ate " + ate.replace("minecraft:", ""));

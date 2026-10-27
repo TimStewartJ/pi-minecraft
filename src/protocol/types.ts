@@ -65,8 +65,28 @@ export interface NpcStatus {
   guardian?: GuardianStatus | undefined;
   /** Free main-inventory slots and the tidying reflex's settings. */
   inventory?: InventoryStatus | undefined;
+  /** Careful mode: the world matters to its players (gathers only natural blocks, no fire/lava/TNT, tidies up after itself). */
+  careful?: boolean | undefined;
+  /** Light at the feet: block light (0 = monsters can spawn), sky light (0 = underground), and the light right now. */
+  light?: { block: number; sky: number; now: number } | undefined;
+  /** Where the NPC last died: what it carried lies there until the items vanish. */
+  lastDeath?: DeathInfo | undefined;
+  /** Blocks the NPC put down only for itself and left standing (taken away by minecraft_clean_up). */
+  litter?: { count: number; nearest: LitterEntry[] } | undefined;
   lastError?: string | undefined;
 }
+
+export type DeathInfo = {
+  position: Vec3Like;
+  dimension: string;
+  /** Blocks from the NPC, when in the same dimension. */
+  distance?: number | undefined;
+  secondsAgo?: number | undefined;
+  /** Dropped items last 5 minutes while the spot is loaded: at least this long from now. */
+  itemsLastAtLeastSeconds?: number | undefined;
+};
+
+export type LitterEntry = { position: Vec3Like; block: string; why: string; distance?: number | undefined };
 
 export type InventoryStatus = { freeSlots: number; slots: number; autoTidy: boolean; tidyAt: number; full?: boolean | undefined };
 
@@ -83,7 +103,7 @@ export type InventoryRule = { match: string; carry?: number | "all" | undefined;
  */
 export type GuardianStatus = {
   enabled: boolean;
-  state: "idle" | "fight" | "creeper" | "pillar" | "flee" | "loot" | "eat" | "escape";
+  state: "idle" | "fight" | "creeper" | "pillar" | "flee" | "loot" | "eat" | "escape" | "descend";
   doing?: string | undefined;
   reason?: string | undefined;
   /** How the latest engagement ended. */
@@ -240,6 +260,10 @@ export type MinecraftAction =
   | { type: "inventory_policy"; rules?: InventoryRule[] | undefined; tidyAt?: number | undefined; autoTidy?: boolean | undefined; reset?: boolean | undefined }
   /** Merge stacks and throw away what the rules let go; with chest, put away everything beyond what the rules keep carried. */
   | { type: "tidy_inventory"; chest?: Vec3Like | undefined; keep?: string[] | undefined; timeoutMs?: number | undefined }
+  /** Walk to position (or stay) and pick up the items lying within radius: all, or the named ones (ids, #tags, @classes). */
+  | { type: "pick_up_items"; position?: Vec3Like | undefined; radius?: number | undefined; items?: string[] | undefined; timeoutMs?: number | undefined }
+  /** Take away the blocks the NPC put down only for itself (escape pillars, leftover scaffolding) within radius. */
+  | { type: "clean_up"; radius?: number | undefined; timeoutMs?: number | undefined }
   /** Place (or with block "air", clear) up to 512 blocks; scaffolding is used and removed. */
   | { type: "build"; blocks: BuildBlock[]; timeoutMs?: number | undefined }
   | {

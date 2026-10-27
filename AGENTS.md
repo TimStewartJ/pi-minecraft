@@ -20,7 +20,11 @@ the body. It is not a standalone agent runtime.
 - Tools are a survival player's primitives. Do not add single-purpose task tools (build a dock, build a house); goals
   are plans Pi makes from the primitives.
 - Prefer small typed tools over broad string-command or raw-API escape hatches.
-- Treat safety as part of the action path (validation in the mod), not only prompt instructions.
+- Treat safety as part of the action path (validation in the mod), not only prompt instructions. Careful mode (the
+  default, for worlds that matter) is enforced there: natural blocks only for gathering, no fire, lava or explosives,
+  no harm to pets, named animals, villagers or golems, and the bot's own temporary blocks are taken away again.
+- Leave no mess: whatever the bot puts down only for itself (pillars, scaffolding, a crafting table for one craft) goes
+  on the litter list and is taken away; pathfinding and mining never break building blocks.
 - A failed action must reach Pi with its reason.
 - Keep the NPC resilient: respawn, rejoin, surface errors, preserve useful state.
 

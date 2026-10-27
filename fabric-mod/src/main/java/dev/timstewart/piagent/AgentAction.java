@@ -341,6 +341,28 @@ public sealed interface AgentAction {
 		}
 	}
 
+	/**
+	 * Pick up items lying on the ground within {@code radius} blocks of {@code position} (walking there first), or of
+	 * the player: all of them, or those {@code items} names (ids, #tags, @classes). Things to get back after a death.
+	 */
+	record PickUpItems(IntPos position, int radius, java.util.List<String> items, long timeoutMs) implements AgentAction {
+		@Override
+		public String type() {
+			return "pick_up_items";
+		}
+	}
+
+	/**
+	 * Take away the blocks the bot put down only for itself and left standing (an escape pillar, a tree-felling
+	 * pillar) within {@code radius} blocks, and pick up what they drop.
+	 */
+	record CleanUp(int radius, long timeoutMs) implements AgentAction {
+		@Override
+		public String type() {
+			return "clean_up";
+		}
+	}
+
 	/** Hit a visible non-player mob until it dies, or {@code maxHits} times (0 = until it dies); chase it unless {@code chase} is false. */
 	record AttackEntity(int entityId, int maxHits, boolean chase, long timeoutMs) implements AgentAction {
 		@Override
@@ -471,6 +493,9 @@ public sealed interface AgentAction {
 			case "craft_item" -> new CraftItem(itemName(json, "item"), intField(json, "count", 1, 1, 576), optionalBoolean(json, "useCraftingTable"),
 				intField(json, "radius", 32, 1, 64), timeout(json, 60_000));
 			case "eat" -> new Eat(optionalItem(json, "item"), timeout(json, 10_000));
+			case "pick_up_items" -> new PickUpItems(has(json, "position") ? IntPos.parse(json, "position") : null, intField(json, "radius", 8, 1, 32),
+				matchList(json, "items"), timeout(json, 60_000));
+			case "clean_up" -> new CleanUp(intField(json, "radius", 32, 1, 64), timeout(json, 60_000));
 			case "attack_entity" -> {
 				if (!has(json, "entityId")) {
 					throw new IllegalArgumentException("entityId must be a number");

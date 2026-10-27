@@ -224,4 +224,22 @@ class AgentActionTest {
 		assertEquals(null, here.chest());
 		assertEquals(java.util.List.of("dirt", "sand"), here.keep());
 		assertThrows(IllegalArgumentException.class, () -> AgentAction.parse(json("{\"type\":\"tidy_inventory\",\"keep\":[\"bad item!\"]}")));
+	}
+
+	@Test
+	void parsesPickUpAndCleanUp() {
+		AgentAction.PickUpItems pick = assertInstanceOf(AgentAction.PickUpItems.class, AgentAction.parse(json(
+			"{\"type\":\"pick_up_items\",\"position\":{\"x\":10.5,\"y\":64,\"z\":-3.2},\"items\":[\"Iron Pickaxe\",\"@armor\"]}")));
+		assertEquals(new AgentAction.IntPos(10, 64, -4), pick.position());
+		assertEquals(8, pick.radius());
+		assertEquals(java.util.List.of("iron_pickaxe", "@armor"), pick.items());
+		assertEquals(60_000, pick.timeoutMs());
+		AgentAction.PickUpItems here = assertInstanceOf(AgentAction.PickUpItems.class, AgentAction.parse(json("{\"type\":\"pick_up_items\",\"radius\":20}")));
+		assertEquals(null, here.position());
+		assertEquals(java.util.List.of(), here.items());
+		assertThrows(IllegalArgumentException.class, () -> AgentAction.parse(json("{\"type\":\"pick_up_items\",\"radius\":100}")));
+
+		AgentAction.CleanUp clean = assertInstanceOf(AgentAction.CleanUp.class, AgentAction.parse(json("{\"type\":\"clean_up\"}")));
+		assertEquals(32, clean.radius());
+		assertThrows(IllegalArgumentException.class, () -> AgentAction.parse(json("{\"type\":\"clean_up\",\"radius\":0}")));
 	}}

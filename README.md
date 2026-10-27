@@ -62,6 +62,38 @@ docs/           # durable design docs
 - Pockets: `minecraft_tidy_inventory` (make room now, or put things away at a chest keeping tools, food and a working
   stock) and `minecraft_inventory_rules` (see or change what to carry and what may be thrown away; remembered). See
   Inventory below.
+- Tidying up: `minecraft_pick_up_items` (go to a spot, such as where it died, and pick up what lies there) and
+  `minecraft_clean_up` (take away blocks it put down only for itself: escape pillars, leftover scaffolding). See
+  Careful mode below.
+
+## Careful mode (worlds that matter)
+
+On by default (`"careful": false` in the client's `config\pi-agent.json` or `-Dpiagent.careful=false` turns it off for
+a throwaway world). Checked in the mod's action path, whatever the model decides:
+
+- `minecraft_collect_block` gathers only what the world grows by itself (ground, stone, ores, plants, leaves) and logs
+  only from trees; planks, cobblestone, bricks or a log wall are refused (a particular block can still be dug with
+  `minecraft_dig_block` when asked).
+- Pathfinding and mining never break building blocks on the way (always, not only in careful mode); digging out of a
+  pit makes a staircase instead of leaving throwaway blocks.
+- No fire (flint and steel, fire charges) except to light a portal, a campfire or a candle; no lava poured out except
+  into a cauldron; no TNT or end crystals.
+- Pets, named or leashed animals, villagers and golems are never attacked.
+- The blocks it put down only for itself are tracked and taken away: after a pillar fight it comes back down and takes
+  the pillar away once nothing hostile is near; leftovers (a pillar it had to leave, scaffolding from a stopped build or
+  tree) are cleaned up by a reflex when it has been idle for a while with them within 24 blocks, or with
+  `minecraft_clean_up`. `minecraft_status` lists what is left (`litter`); the list is saved with the client
+  (`config\pi-agent-litter.json`, per server) so a restart does not forget it.
+- Pi's system prompt gets a short "this world" section: take back what you put down for yourself (a crafting table,
+  furnace or bed away from home), leave players' builds, farms and chests alone unless asked, fill holes near where
+  people live.
+
+Also part of finishing a job without leaving a mess (all modes): when the tool for a gathering job wears out (Baritone
+keeps 10 uses so it never breaks), the backend crafts a new one from what is carried (stone first, iron or diamond only
+when the block needs it; planks, sticks and a crafting table as needed, the table taken back afterwards) and carries
+on; a job a fight interrupts carries on by itself when the fight went well (up to 6 fights); while mining in the dark
+underground the body puts down carried torches; after dying, `minecraft_status` has `lastDeath` (where, and how long
+the items last) and Pi is told to fetch them with `minecraft_pick_up_items`.
 ## Play with it locally (one command)
 
 ```powershell
@@ -72,7 +104,7 @@ npm run npc:local -- --personality=house-elf   # companion (default), house-elf,
 
 This starts a vanilla 26.3 server on `localhost:25565` with a persistent world (`npc-local`; `--fresh` starts a new
 one, `--flat`/`--seed=` shape a new world, `--difficulty=` defaults to easy), the headless NPC client as the offline
-player `Alex` (`--name=` or `PI_NPC_NAME`), and Pi on the Fabric backend with your `.pi\agent` profile (gpt-6-luna). Join from your own
+player `Alex` (`--name=` or `PI_NPC_NAME`), and Pi on the Fabric backend with your `.pi\agent` profile (gpt-6.1-terra). Join from your own
 26.3 game (vanilla is fine) with Multiplayer > Direct Connection > `localhost` and talk to Alex in chat. In the
 launcher's console, `/time set day` (any line starting with `/`) runs a server command and any other line is a prompt
 to Pi. The server listens on 127.0.0.1 only and in offline mode, so only this PC can join. A client or Pi that exits is
@@ -201,12 +233,14 @@ stop", "wait", "never mind", or a whispered "hold on") cancels at once without a
 Fights are not Pi's to make: a model thinks in seconds, a fight is decided in game ticks. The mod's combat reflex (the
 guardian, see `fabric-mod/README.md`) takes the body when a hostile mob comes for the NPC: it fights with the best
 weapon carried (stepping back between full-strength hits), hits and runs from creepers, closes in on archers, and when
-outmatched pillars up 3 blocks or runs; afterwards it eats. Pi's actions wait the fight out: a tool the fight
-interrupted returns once it is over, as failed with how it went (`interrupted: the bot had to defend itself: zombie
-coming at it 7 blocks away. Afterwards: killed 1 zombie; health 16/20, food 20/20.`), and actions sent mid-fight are
+outmatched pillars up 3 blocks or runs; afterwards it eats, and comes back down from a pillar taking it away once
+nothing hostile is near. Pi's actions wait the fight out: a job the fight interrupted carries on by itself when the
+fight went well (won, the threat left), and its result says so (`... [a fight interrupted it (killed 1 zombie; health
+16/20, food 20/20), then it carried on]`); after an escape or a pillar it returns as failed with how it went
+(`interrupted: the bot had to defend itself: 3 zombies. Afterwards: ran away; ...`), and actions sent mid-fight are
 sent again afterwards. The runner's survival watchdog (`src/pi/survival-watchdog.ts`) holds chat prompts while the
 guardian is busy, tells an idle Pi when a fight ended in an escape, a pillar or heavy damage, and on death stops Pi,
-drops stale prompts and, once respawned, tells Pi how it died and that its items lie where it died.
+drops stale prompts and, once respawned, tells Pi how it died, where its items lie and how long they last.
 Runtime logs are written to:
 
 ```text
@@ -248,7 +282,7 @@ $env:PI_CODING_AGENT_DIR = "$PWD\.pi\agent"
 pi
 ```
 
-Then use `/login`, choose GitHub Copilot, complete the browser/device flow, use `/model` to select the Copilot-backed model, and quit Pi. The NPC runner will use `.pi\agent` by default. As of 2026-10-22 Copilot rejects Pi 0.75.x's client id ("model is not available for integrator") and `gpt-5.5` on newer Pi; the NPC profile uses `gpt-6-luna` (1M context, needs Pi 1.4+). Override the profile with:
+Then use `/login`, choose GitHub Copilot, complete the browser/device flow, use `/model` to select the Copilot-backed model, and quit Pi. The NPC runner will use `.pi\agent` by default. As of 2026-10-22 Copilot rejects Pi 0.75.x's client id ("model is not available for integrator") and `gpt-5.5` on newer Pi. Since 2026-10-26 the NPC profile uses `gpt-6.1-terra` (needs Pi 1.4+). Pi 1.4.0's catalog (also after `pi update --models`) does not list it yet, so `.pi\agent\models.json` adds it to the `github-copilot` provider with the same API, endpoint, headers and thinking levels as `gpt-6.1-sol` (a copy is in `examples\pi-agent-models.json`); remove that entry once the catalog has it. `PI_MINECRAFT_MODEL=gpt-6-luna` (or `--model=` in the bench) still runs the previous model. Override the profile with:
 
 ```powershell
 $env:PI_MINECRAFT_AGENT_DIR = "E:\somewhere\pi-minecraft-agent"
@@ -261,7 +295,7 @@ If you want the stock Pi CLI and the NPC runner to share the same non-global pro
 | Command | What it runs | Time |
 | --- | --- | --- |
 | `npm run test:fast` | typecheck, vitest (backends, tools, config, against fake servers) and both mods' JUnit tests | ~5 s |
-| `npm run test:game` | the mod's Fabric client GameTest at 5x game speed (`-PtickRate=`; 20 is normal): a real 26.3 client and server in one Gradle run, 62 scenarios with a fake second player (chat, observe, Baritone paths, digging, collecting by name and tag, felling trees cleanly, harvesting and replanting crops, following, equipping, placing, crafting, chests, dropping, looking, eating, attacking, retreating, levers, shearing, breeding, milking, buckets, fire, farming, fishing, trading, smelting, building a hut, a floating block, a tower and oriented blocks (stairs, logs, slabs, door, bed, furnace), getting out of a box it shut itself in, smelting with a carried furnace, respawning, disconnecting; and the guardian against a zombie, a creeper, skeletons, zombie packs and on a ledge, defending another player, wearing armor, and getting out of lava and deep water), each checked on the server; the window never takes focus | about 7 min |
+| `npm run test:game` | the mod's Fabric client GameTest at 5x game speed (`-PtickRate=`; 20 is normal): a real 26.3 client and server in one Gradle run, 68 scenarios with a fake second player (chat, observe, Baritone paths, digging, collecting by name and tag, felling trees cleanly, harvesting and replanting crops, following, equipping, placing, crafting, chests, dropping, looking, eating, attacking, retreating, levers, shearing, breeding, milking, buckets, fire, farming, fishing, trading, smelting, building a hut, a floating block, a tower and oriented blocks (stairs, logs, slabs, door, bed, furnace), getting out of a box it shut itself in, smelting with a carried furnace, respawning, disconnecting; and the guardian against a zombie, a creeper, skeletons, zombie packs and on a ledge, defending another player, wearing armor, and getting out of lava and deep water; careful mode's refusals and mining that leaves a planks shell alone, an escape pillar taken away again, getting things back after dying, a worn-out tool, torches while mining in the dark, a wall torch and a bed), each checked on the server; the window never takes focus | about 9 min |
 | `npm run bench` / `npm run bench:field` | real-model scenarios (see Benchmark): the flat suite on purpose after prompt, tool or model changes; the field suite (natural terrain, a long day-in-the-life run) now and then | 8 min / 1 h |
 | `npm run test:live` | the whole NPC stack: builds and installs the mod and Baritone into the headless client, starts a fresh local vanilla 26.3 server, launches the headless client, then drives Pi's own tools and the survival reflexes through the Fabric backend at 5x game speed (`-- --tick-rate=`) (13 scenarios, including crafting a pickaxe at a placed table, a chest, hunting, eating, retreating, and rejoining after a kick) and checks results over RCON | ~75 s |
 | `npm run test:login` | the bot login end to end: a local Fabric 26.3 server in online mode with the whitelist and secure chat enforced, no free player slot, pi-bot-login and the client's content mods; the bot joins and chats with the right secret and is refused with a wrong one, another server's secret, another offline name, or when taken off the whitelist (`-- --with-account` also joins with your signed-in account on a plain client and checks it sees the bot's chat) | ~2.5 min |
@@ -335,7 +369,7 @@ turned off, so fights are the NPC's alone.
 ### Reasoning effort
 
 `--thinking=` (bench), `--thinking=` (`npc:local`) or `PI_MINECRAFT_THINKING` set the model's reasoning effort; gpt-6-luna
-offers off, low, medium (the profile's default), high, xhigh and max. Compared on 2026-10-24 (each flat level: every
+and gpt-6.1-terra offer off, low, medium (the profile's default), high, xhigh and max. Compared on 2026-10-24 with gpt-6-luna (each flat level: every
 scenario twice; field: whole suite):
 
 | Level | Flat suite | Field suite | Cost per run | Notes |

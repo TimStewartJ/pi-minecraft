@@ -125,6 +125,12 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 			new Scenario("pockets-craft-makes-room", Pockets::craftMakesRoom),
 			new Scenario("activate-lever", Scenarios::activateLever),
 			new Scenario("respawn", Scenarios::respawn),
+			new Scenario("careful-world", Tidiness::carefulWorld),
+			new Scenario("pillar-cleaned-up", Tidiness::pillarCleanedUp),
+			new Scenario("pick-up-after-death", Tidiness::pickUpAfterDeath),
+			new Scenario("worn-tool-stops", Tidiness::wornToolStops),
+			new Scenario("torch-while-mining", Tidiness::torchWhileMining),
+			new Scenario("torch-and-bed", Tidiness::torchAndBed),
 			new Scenario("disconnect", Scenarios::disconnect));
 	}
 
@@ -359,6 +365,11 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 		}
 
 		static void collectLogs(Scenarios s) {
+			// loose logs are not a tree: this is about mining them the plain way, which careful mode keeps to trees
+			s.withoutCareful(() -> collectLooseLogs(s));
+		}
+
+		private static void collectLooseLogs(Scenarios s) {
 			s.goToArea();
 			// a sword in hand must not be used (and worn down) to chop wood
 			s.server.runOnServer(srv -> npc(srv).getInventory().setItem(npc(srv).getInventory().getSelectedSlot(), new ItemStack(Items.STONE_SWORD)));
@@ -854,6 +865,16 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 
 		float npcHealth() {
 			return server.computeOnServer(srv -> npc(srv).getHealth());
+		}
+
+		/** Runs part of a scenario with careful mode off (a world that does not matter), then turns it back on. */
+		void withoutCareful(Runnable body) {
+			ctx.runOnClient(mc -> dev.timstewart.piagent.client.Careful.enabled(false));
+			try {
+				body.run();
+			} finally {
+				ctx.runOnClient(mc -> dev.timstewart.piagent.client.Careful.enabled(true));
+			}
 		}
 
 		/** Runs part of a scenario at 20 ticks per second (whatever the suite's rate), then restores the rate. */

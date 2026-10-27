@@ -43,6 +43,10 @@ final class AttackTask implements Task {
 			if (entity instanceof Player) {
 				return ActionResult.fail(action.type(), "attacking players is not allowed");
 			}
+			String refused = Careful.refuseAttack(entity);
+			if (refused != null) {
+				return ActionResult.fail(action.type(), refused);
+			}
 			if (!(entity instanceof LivingEntity living) || !living.isAlive()) {
 				return ActionResult.fail(action.type(), EntityType.getKey(entity.getType()) + " is not a living mob");
 			}

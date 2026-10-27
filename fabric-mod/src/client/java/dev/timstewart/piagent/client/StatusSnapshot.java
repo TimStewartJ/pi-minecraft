@@ -29,7 +29,28 @@ final class StatusSnapshot {
 			if (!player.getMainHandItem().isEmpty()) {
 				json.addProperty("heldItem", Inventories.id(player.getMainHandItem().getItem()));
 			}
+			if (mc.level != null) {
+				net.minecraft.core.BlockPos feet = player.blockPosition();
+				JsonObject light = new JsonObject();
+				// block light 0 is where monsters can spawn; sky 0 means underground
+				light.addProperty("block", mc.level.getBrightness(net.minecraft.world.level.LightLayer.BLOCK, feet));
+				light.addProperty("sky", mc.level.getBrightness(net.minecraft.world.level.LightLayer.SKY, feet));
+				light.addProperty("now", mc.level.getRawBrightness(feet, mc.level.getSkyDarken()));
+				json.add("light", light);
+				Litter litter = PiAgentClient.litter();
+				if (litter != null) {
+					JsonObject left = litter.status(mc.level, player);
+					if (left.get("count").getAsInt() > 0) {
+						json.add("litter", left);
+					}
+				}
+			}
+			JsonObject death = Deaths.status(mc, player);
+			if (death != null) {
+				json.add("lastDeath", death);
+			}
 		}
+		json.addProperty("careful", Careful.enabled());
 		if (mc.gameMode != null) {
 			json.addProperty("gameMode", mc.gameMode.getPlayerMode().getName());
 		}

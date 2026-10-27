@@ -18,6 +18,7 @@ public final class PiAgentClient implements ClientModInitializer {
 	private static ConnectionKeeper keeper;
 	private static Guardian guardian;
 	private static Housekeeping housekeeping;
+	private static Litter litter;
 
 	@Override
 	public void onInitializeClient() {
@@ -30,8 +31,12 @@ public final class PiAgentClient implements ClientModInitializer {
 			if (housekeeping != null) {
 				housekeeping.tick(mc);
 			}
+			Deaths.tick(mc);
 			Sightings.tick(mc);
 			RUNNER.tick(mc);
+			if (litter != null) {
+				litter.tick(mc);
+			}
 			GAME_EVENTS.tick(mc);
 			if (keeper != null) {
 				keeper.tick(mc);
@@ -58,6 +63,9 @@ public final class PiAgentClient implements ClientModInitializer {
 			RUNNER.guardian(guardian);
 			housekeeping = new Housekeeping(RUNNER, EVENTS);
 			RUNNER.housekeeping(housekeeping);
+			Careful.enabled(config.careful());
+			litter = new Litter(RUNNER, FabricLoader.getInstance().getConfigDir().resolve("pi-agent-litter.json"));
+			LOG.info("pi-agent careful mode: {}", config.careful() ? "on (a world that matters)" : "off");
 			server = AgentHttpServer.start(config, RUNNER, EVENTS);
 			LOG.info("pi-agent API listening on http://{}:{}", config.host(), server.port());
 		} catch (Exception e) {
@@ -97,6 +105,10 @@ public final class PiAgentClient implements ClientModInitializer {
 
 	static Guardian guardian() {
 		return guardian;
+	}
+
+	static Litter litter() {
+		return litter;
 	}
 
 	public static ActionRunner runner() {

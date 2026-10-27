@@ -41,6 +41,8 @@ final class BaritoneNavigator implements Navigator {
 		"mud", "moss_block", "dripstone_block", "pointed_dripstone", "sandstone", "red_sandstone", "short_grass", "tall_grass", "fern", "large_fern");
 	private static final List<Block> DIGGABLE = BuiltInRegistries.BLOCK.stream()
 		.filter(block -> path(block).endsWith("_leaves") || path(block).endsWith("_ore") || TERRAIN.contains(path(block))).toList();
+	/** Never broken on the way to anything, mining included: blocks someone may have built with (see {@link Careful#building}). */
+	private static final List<Block> BUILDING = Careful.building();
 
 	private static String path(Block block) {
 		return BuiltInRegistries.BLOCK.getKey(block).getPath();
@@ -83,6 +85,7 @@ final class BaritoneNavigator implements Navigator {
 		settings.allowPlace.value = false;
 		// except leaves: pushing through foliage is how a player gets out of a tree canopy or a dense forest
 		settings.allowBreakAnyway.value = new java.util.ArrayList<>(LEAVES);
+		settings.blocksToDisallowBreaking.value = new java.util.ArrayList<>(BUILDING);
 		// mine with the right tool or by hand, never with a weapon, and stop using a tool before it breaks
 		settings.autoTool.value = true;
 		settings.useSwordToMine.value = false;
@@ -143,6 +146,10 @@ final class BaritoneNavigator implements Navigator {
 	public void mine(java.util.List<Block> blocks, int totalWanted) {
 		cancel();
 		setBreaking(true);
+		// what is being mined may be broken; every other building block stays off limits on the way to it
+		java.util.List<Block> disallowed = new java.util.ArrayList<>(BUILDING);
+		disallowed.removeAll(blocks);
+		BaritoneAPI.getSettings().blocksToDisallowBreaking.value = disallowed;
 		mode = Mode.MINE;
 		ticksSinceStart = 0;
 		lastEvent = null;
@@ -180,7 +187,8 @@ final class BaritoneNavigator implements Navigator {
 			digOut = true;
 			Settings settings = BaritoneAPI.getSettings();
 			settings.allowBreakAnyway.value = new java.util.ArrayList<>(DIGGABLE);
-			settings.allowPlace.value = true;
+			// throwaway blocks to climb on would be left standing: a careful world gets a dug staircase instead
+			settings.allowPlace.value = !Careful.enabled();
 			ticksSinceStart = 0;
 			lastEvent = null;
 			baritone.getCustomGoalProcess().setGoalAndPath(goal);
@@ -226,6 +234,9 @@ final class BaritoneNavigator implements Navigator {
 	private void finish() {
 		mode = Mode.IDLE;
 		goal = null;
+		if (BaritoneAPI.getSettings().blocksToDisallowBreaking.value.size() != BUILDING.size()) {
+			BaritoneAPI.getSettings().blocksToDisallowBreaking.value = new java.util.ArrayList<>(BUILDING);
+		}
 		if (digOut) {
 			digOut = false;
 			Settings settings = BaritoneAPI.getSettings();

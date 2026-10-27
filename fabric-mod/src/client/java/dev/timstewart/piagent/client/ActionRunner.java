@@ -97,6 +97,20 @@ public final class ActionRunner {
 		return result;
 	}
 
+	/**
+	 * A reflex of the bot's own (tidying up after itself), run as an ordinary action while nothing else is: whatever
+	 * the agent asks for next supersedes it. Client thread.
+	 */
+	void startReflex(AgentAction action) {
+		Minecraft mc = Minecraft.getInstance();
+		if (current != null || following != null || mc.player == null) {
+			return;
+		}
+		CompletableFuture<ActionResult> result = new CompletableFuture<>();
+		result.thenAccept(done -> PiAgentClient.LOG.info("pi-agent reflex {}: {}", action.type(), done.message()));
+		start(mc, action, result);
+	}
+
 	/** The type of the running action, or null. Client thread only. */
 	String currentType() {
 		return current == null ? null : current.action.type();
@@ -144,6 +158,11 @@ public final class ActionRunner {
 		if (current != null) {
 			JsonObject data = new JsonObject();
 			data.addProperty("interruptedBy", "guardian");
+			if (current.action instanceof AgentAction.CollectBlock && current.collectItem != null && mc.player != null) {
+				// how far the job got, so it can carry on with the rest after the fight
+				data.addProperty("item", current.collectItem.toString());
+				data.addProperty("collected", collectCount(mc.player, current) - current.collectBaseline);
+			}
 			end(mc, ActionResult.fail(type, "interrupted: the bot " + why, data));
 		}
 		if (following != null) {
@@ -276,6 +295,8 @@ public final class ActionRunner {
 			case AgentAction.Smelt smelt -> startTask(action, result, player, new SmeltTask(this, smelt));
 			case AgentAction.Build build -> startTask(action, result, player, new BuildTask(this, build));
 			case AgentAction.TidyInventory tidy -> startTask(action, result, player, new TidyTask(this, housekeeping, tidy));
+			case AgentAction.PickUpItems pick -> startTask(action, result, player, new PickUpTask(this, pick));
+			case AgentAction.CleanUp clean -> startTask(action, result, player, new CleanUpTask(this, PiAgentClient.litter(), clean));
 			case AgentAction.DropItem drop -> {
 				Optional<Item> item = Inventories.resolveItem(drop.item());
 				if (item.isEmpty()) {
@@ -305,6 +326,12 @@ public final class ActionRunner {
 					result.complete(ActionResult.fail(collect.type(), "no " + collect.block() + " within " + collect.radius() + " blocks"));
 					return;
 				}
+				if (Careful.enabled() && !Careful.natural(block.get()) && !CropTask.isCrop(block.get()) && !TreeTask.isLog(block.get())) {
+					result.complete(ActionResult.fail(collect.type(), "careful mode: " + BuiltInRegistries.BLOCK.getKey(block.get())
+						+ " is something people build with, and collect_block only gathers what the world grows by itself (ground, stone, ores, plants, trees)"
+						+ " so it never strips a build. To take one particular block, dig it with minecraft_dig_block"));
+					return;
+				}
 				if (CropTask.isCrop(block.get())) {
 					// ripe plants only, replanted: the field stays a field
 					Running run = new Running(action, result, player.position());
@@ -324,6 +351,11 @@ public final class ActionRunner {
 					current = run;
 					return;
 				}
+				if (Careful.enabled() && TreeTask.isLog(block.get())) {
+					result.complete(ActionResult.fail(collect.type(), "no tree with " + BuiltInRegistries.BLOCK.getKey(block.get()) + " within " + collect.radius()
+						+ " blocks (careful mode: logs come only from trees, never from anything built)"));
+					return;
+				}
 				if (navigator() == null) {
 					result.complete(ActionResult.fail(collect.type(), "collecting needs Baritone, which is not installed"));
 					return;
@@ -338,9 +370,16 @@ public final class ActionRunner {
 				}
 				Running run = new Running(action, result, player.position());
 				run.collectBlock = block.get();
-				// a tag or list mines every kind it names; a single block just that one
+				// a tag or list mines every kind it names; a single block just that one (in careful mode, only natural kinds)
 				run.collectBlocks = matcher.get().single() != null ? List.of(block.get()) : BuiltInRegistries.BLOCK.stream()
-					.filter(candidate -> matcher.get().test(candidate.defaultBlockState()) && Drops.of(candidate) != Items.AIR).toList();
+					.filter(candidate -> matcher.get().test(candidate.defaultBlockState()) && Drops.of(candidate) != Items.AIR
+						&& (!Careful.enabled() || Careful.natural(candidate))).toList();
+				JsonObject missing = Inventories.missingTool(player, block.get().defaultBlockState(), Inventories.WORN_USES);
+				if (missing != null) {
+					result.complete(ActionResult.fail(collect.type(), Inventories.describeMissingTool(missing)
+						+ ": craft one (minecraft_craft_item) and collect again", missing));
+					return;
+				}
 				// what mining it yields: coal for coal ore, cobblestone for stone
 				run.collectItem = BuiltInRegistries.ITEM.getKey(Drops.of(block.get()));
 				run.collectItems = run.collectBlocks.stream().map(candidate -> BuiltInRegistries.ITEM.getKey(Drops.of(candidate))).collect(java.util.stream.Collectors.toSet());
@@ -461,6 +500,21 @@ public final class ActionRunner {
 				end(mc, full);
 				return;
 			}
+		}
+		if (run.action instanceof AgentAction.CollectBlock collecting && run.task == null && run.collectBlock != null && run.tick % 20 == 10) {
+			JsonObject missing = Inventories.missingTool(player, run.collectBlock.defaultBlockState(), Inventories.WORN_USES);
+			if (missing != null) {
+				// the tool wore out mid-job: say how far it got, so a new one can carry on with the rest
+				int collected = collectCount(player, run) - run.collectBaseline;
+				JsonObject data = collected(run, collected);
+				missing.entrySet().forEach(entry -> data.add(entry.getKey(), entry.getValue()));
+				end(mc, ActionResult.fail(collecting.type(), Inventories.describeMissingTool(missing) + ": stopped with " + collected + " of "
+					+ collecting.count() + " " + run.collectItem + "; craft a new one (minecraft_craft_item) and collect the rest", data));
+				return;
+			}
+		}
+		if (run.action instanceof AgentAction.CollectBlock && run.task == null && run.tick % 10 == 5) {
+			Torches.lightUnderground(mc, player);
 		}
 		if (run.task != null) {
 			ActionResult done = run.task.tick(mc, player);
@@ -737,6 +791,12 @@ public final class ActionRunner {
 		Direction face = facing(eye.subtract(center));
 		if (!run.toolChosen) {
 			run.toolChosen = true;
+			JsonObject missing = Inventories.missingTool(player, state, 2);
+			if (missing != null) {
+				end(mc, ActionResult.fail(dig.type(), Inventories.describeMissingTool(missing) + ": by hand it would take long and drop nothing;"
+					+ " craft one (minecraft_craft_item) and dig again", missing));
+				return;
+			}
 			int tool = Inventories.bestTool(player, state);
 			if (tool >= 0) {
 				Inventories.holdInMainHand(mc, player, tool);

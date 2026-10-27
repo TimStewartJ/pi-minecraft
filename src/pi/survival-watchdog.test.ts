@@ -10,7 +10,15 @@ function setup(streaming = false) {
   const act = vi.fn(async () => ({ ok: true, action: "cancel" as const }));
   const backend = {
     act,
-    status: () => ({ connected: true, spawned: true, host: "", port: 0, username: "Alex", position: { x: 10.4, y: 64, z: -3.6 } }),
+    status: () => ({
+      connected: true,
+      spawned: true,
+      host: "",
+      port: 0,
+      username: "Alex",
+      position: { x: 10.4, y: 64, z: -3.6 },
+      lastDeath: { position: { x: 120, y: 58, z: -40 }, dimension: "minecraft:overworld", distance: 116, secondsAgo: 4, itemsLastAtLeastSeconds: 296 },
+    }),
   } as unknown as MinecraftBackend;
   const session = { isStreaming: streaming, abort: vi.fn(async () => {}), prompt: vi.fn(async () => {}) };
   const options = { suspendPrompts: vi.fn(), resumePrompts: vi.fn(), clearPrompts: vi.fn(), respawnSettleMs: 5, deathHoldMs: 1_000 };
@@ -77,7 +85,9 @@ describe("SurvivalWatchdog", () => {
     watchdog.handleEvent({ type: "respawned", timestamp: 0 });
     await vi.waitFor(() => expect(session.prompt).toHaveBeenCalledTimes(1));
     expect(session.prompt.mock.calls[0]?.[0]).toBe(
-      "[survival] You died (Alex was slain by Zombie) and respawned at 10 64 -4. What you carried was dropped where you died; dropped items disappear after about 5 minutes.",
+      "[survival] You died (Alex was slain by Zombie) and respawned at 10 64 -4. What you carried was dropped where you died: 120 58 -40, 116 blocks from here;" +
+        " dropped items vanish about 5 minutes after the death (while someone is near enough to keep the spot loaded) (at least 4 min 56 s left)." +
+        " minecraft_pick_up_items with that spot collects them.",
     );
     expect(options.resumePrompts).toHaveBeenCalled();
   });

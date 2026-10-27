@@ -424,7 +424,7 @@ describe("FabricBackend", () => {
     expect(observation.notes).toBeUndefined();
   });
 
-  it("waits out the guardian: a busy action is sent again afterwards, an interrupted one fails with how the fight went", async () => {
+  it("waits out the guardian: a busy action is sent again afterwards, an interrupted one carries on after a fight that went well", async () => {
     const mod = await fakeMod();
     const ended = { kind: "fight", outcome: "won", summary: "killed 1 zombie; health 16/20, food 20/20", health: 16 };
     let fighting = 0;
@@ -433,7 +433,7 @@ describe("FabricBackend", () => {
         fighting = 3;
         return { status: 200, body: { ok: false, action: "dig_block", message: "busy: the bot is fighting (minecraft:zombie)", data: { busy: "guardian" } } };
       }
-      if (body.type === "move_to") {
+      if (body.type === "move_to" && mod.acts.filter((act) => act.type === "move_to").length === 1) {
         fighting = 3;
         return {
           status: 200,
@@ -456,14 +456,93 @@ describe("FabricBackend", () => {
 
     const walked = await backend.act({ type: "move_to", position: { x: 40, y: 64, z: 0 } });
     expect(walked).toMatchObject({
-      ok: false,
+      ok: true,
       action: "move_to",
-      message: "interrupted: the bot had to defend itself: zombie coming at it 7 blocks away. Afterwards: killed 1 zombie; health 16/20, food 20/20.",
-      data: { interruptedBy: "guardian", guardian: ended },
+      message: "done [a fight interrupted it (killed 1 zombie; health 16/20, food 20/20), then it carried on]",
+      data: { carriedOn: ["a fight interrupted it (killed 1 zombie; health 16/20, food 20/20), then it carried on"] },
     });
-    expect(mod.acts.filter((act) => act.type === "move_to")).toHaveLength(1);
+    expect(mod.acts.filter((act) => act.type === "move_to")).toHaveLength(2);
     expect(backend.status().guardian).toMatchObject({ state: "idle", last: { outcome: "won" } });
   }, 10_000);
+
+  it("hands an interrupted job back with the fight's outcome when the NPC had to run or pillar up", async () => {
+    const mod = await fakeMod();
+    const ended = { kind: "fight", outcome: "escaped", summary: "ran away; health 6/20, food 18/20; 3 zombies still within 24 blocks", health: 6 };
+    mod.status = { ...mod.status, guardian: { enabled: true, state: "idle", last: ended } };
+    mod.actHandler = (body) => ({
+      status: 200,
+      body: { ok: false, action: body.type, message: "interrupted: the bot had to defend itself: 3 zombies", data: { interruptedBy: "guardian" } },
+    });
+    const backend = backendFor(mod);
+    const walked = await backend.act({ type: "move_to", position: { x: 40, y: 64, z: 0 } });
+    expect(walked).toMatchObject({
+      ok: false,
+      message: "interrupted: the bot had to defend itself: 3 zombies. Afterwards: ran away; health 6/20, food 18/20; 3 zombies still within 24 blocks.",
+      data: { interruptedBy: "guardian", guardian: ended },
+    });
+    expect(mod.acts).toHaveLength(1);
+  });
+
+  it("carries a collection on with what is left after a fight, and counts it all", async () => {
+    const mod = await fakeMod();
+    mod.status = { ...mod.status, guardian: { enabled: true, state: "idle", last: { kind: "fight", outcome: "won", summary: "killed 1 spider" } } };
+    mod.actHandler = (body) =>
+      mod.acts.length === 1
+        ? { status: 200, body: { ok: false, action: "collect_block", message: "interrupted", data: { interruptedBy: "guardian", item: "minecraft:cobblestone", collected: 3 } } }
+        : { status: 200, body: { ok: true, action: "collect_block", message: `collected ${String(body.count)} minecraft:cobblestone`, data: { collected: body.count } } };
+    const backend = backendFor(mod);
+    const result = await backend.act({ type: "collect_block", block: "stone", count: 5 });
+    expect(mod.acts.map((act) => act.count)).toEqual([5, 2]);
+    expect(result).toMatchObject({ ok: true, data: { collected: 5 } });
+    expect(result.message).toContain("collected 2 minecraft:cobblestone; 5 of 5 in all [a fight interrupted it (killed 1 spider), then it carried on]");
+  });
+
+  it("crafts a new tool when one wears out mid-job, putting a crafting table down and taking it back", async () => {
+    const mod = await fakeMod();
+    mod.observation = {
+      inventory: [
+        { name: "minecraft:cobblestone", count: 20, type: 0 },
+        { name: "minecraft:oak_log", count: 2, type: 0 },
+        { name: "minecraft:stone_pickaxe", count: 1, type: 0 },
+      ],
+    };
+    let collects = 0;
+    mod.actHandler = (body) => {
+      if (body.type === "collect_block" && collects++ === 0) {
+        return {
+          status: 200,
+          body: {
+            ok: false,
+            action: "collect_block",
+            message: "no pickaxe left that can mine stone",
+            data: { needTool: "pickaxe", minTier: "wooden", block: "minecraft:stone", worn: "minecraft:stone_pickaxe", usesLeft: 9, collected: 4, item: "minecraft:cobblestone" },
+          },
+        };
+      }
+      if (body.type === "craft_item" && body.item === "minecraft:stone_pickaxe" && !mod.acts.some((act) => act.type === "place_block")) {
+        return { status: 200, body: { ok: false, action: "craft_item", message: "minecraft:stone_pickaxe needs a crafting table and there is none within 32 blocks" } };
+      }
+      if (body.type === "collect_block") return { status: 200, body: { ok: true, action: "collect_block", message: "collected 6", data: { collected: 6 } } };
+      return { status: 200, body: { ok: true, action: body.type, message: "done" } };
+    };
+    const backend = backendFor(mod);
+    const result = await backend.act({ type: "collect_block", block: "stone", count: 10 });
+    expect(mod.acts.map((act) => `${String(act.type)}${act.item ? ` ${String(act.item)}` : ""}`)).toEqual([
+      "collect_block",
+      "craft_item minecraft:oak_planks",
+      "craft_item minecraft:stick",
+      "craft_item minecraft:stone_pickaxe",
+      "craft_item minecraft:crafting_table",
+      "place_block minecraft:crafting_table",
+      "craft_item minecraft:stone_pickaxe",
+      "dig_block",
+      "equip_item minecraft:stone_pickaxe",
+      "collect_block",
+    ]);
+    expect(mod.acts.at(-1)).toMatchObject({ count: 6 });
+    expect(result).toMatchObject({ ok: true, data: { collected: 10 } });
+    expect(result.message).toContain("the stone_pickaxe wore out, so it crafted a stone pickaxe (planks, sticks, put a crafting table down and took it back)");
+  });
 
   it("turns the guardian's events into Minecraft events", async () => {
     const mod = await fakeMod();

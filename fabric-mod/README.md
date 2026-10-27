@@ -21,6 +21,9 @@ in `mods` (recommended dependency); without it `move_to` and `go_to_player` walk
 checked) to `build/deps/`. The mod sets Baritone
 up for an NPC: no chat commands, no path rendering, never places blocks, parkour off, no inventory shuffling, and it
 breaks blocks only while `collect_block` runs (`move_to`, `go_to_player` and `follow_player` walk around obstacles).
+Even then it never breaks a building block on the way (`blocksToDisallowBreaking`: everything but natural ground,
+ore and foliage, minus what is being mined), and with no walkable way it digs only through natural terrain (in
+careful mode without throwaway blocks to climb on).
 `/status` reports `pathfinding` (`baritone` or `straight-line`), the current `navigation` state and who the bot is
 `following`.
 
@@ -88,7 +91,8 @@ player's hands do, and the agent plans around it (`Guardian.java`).
   unarmed): pillar 3 blocks up with dirt, cobblestone, planks or similar carried (jump and place underfoot, like a
   player), else sprint away and keep going until every chaser is 20 blocks behind. With an archer or a trident-throwing
   drowned among them it never pillars (a pillar is no shelter from arrows), and one that hits it on a pillar sends it
-  running.
+  running. The pillar blocks go on the litter list; once the fight is over and nothing hostile is within 16 blocks it
+  digs its way back down, taking the pillar away (state `descend`), else the litter reflex does it later.
 - **Friends:** another player within 16 blocks is a friend: a hostile mob going for them (aggressive and within 4 blocks of them and closer to them than to this player, or a creeper next to them) is fought as if it came for this player (`reason`: `zombie going for Steve`).
 - **Ledges:** while fighting next to a drop of 4 blocks or more, it sneaks (no step takes it over the edge) and backs away
   from the edge rather than from the mob.
@@ -117,7 +121,31 @@ player's hands do, and the agent plans around it (`Guardian.java`).
 `config/pi-agent.json` also takes `"autoRespawn"` (press Respawn a second after dying) and `"autoReconnect"` (rejoin the
 last server after a kick or lost connection: after 5 s, doubling up to 60 s; never after the agent's own `disconnect`).
 Both default to `true`; `-Dpiagent.autoReconnect=false` overrides the file. `"guardian"` (default `true`) turns the combat
-reflex on or off.
+reflex on or off. `"careful"` (default `true`; `-Dpiagent.careful=false`) is for worlds that matter, below.
+
+## Careful mode and leaving no mess
+
+`Careful.java`, checked in the action path: `collect_block` takes only natural blocks (ground, stone, ores, plants,
+leaves; logs only as trees), `activate_block`/`use_item` refuse flint and steel and fire charges except on obsidian,
+netherrack, soul sand or soil, campfires and candles, a lava bucket except into a cauldron, and TNT, TNT minecarts and
+end crystals; `place_block` and `build` refuse TNT; `attack_entity` refuses pets (an owner), named or leashed mobs,
+villagers and golems. `/status` has `careful`.
+
+`Litter.java` lists the blocks the bot put down only for itself and left standing: escape pillars, and the pillar or
+scaffolding of a tree or build that stopped early. `clean_up` (`radius`, default 32) digs them away (from on top when
+it stands on them, top first otherwise) and picks up the drops; in careful mode a reflex runs it when the bot has been
+idle 200 ticks with leftovers within 24 blocks and nothing hostile within 16. `/status` has `litter` (`count`,
+`nearest`) while any are left. The list is kept per server and dimension and saved in `config/pi-agent-litter.json`, so
+a restarted client still cleans up what it left.
+
+Also: `pick_up_items` (`position`, `radius` default 8, `items`) walks there and picks up what lies around it (items the
+housekeeping reflex just threw away are left); `/status` has `lastDeath` (`position`, `dimension`, `distance`,
+`secondsAgo`, `itemsLastAtLeastSeconds`) and `light` (`block`, `sky`, `now`) at the feet. `collect_block` and `dig_block`
+stop with `data.needTool` (`pickaxe`/`axe`/`shovel`/`hoe`), `minTier`, `block` and `worn`/`usesLeft` when nothing carried
+can harvest the block any more (10 uses left counts as worn for Baritone, 2 for `dig_block`), with how many were
+collected; the TypeScript backend crafts a new tool and carries on. While `collect_block` mines underground (sky light
+0) where block light is 0, a torch carried on the hotbar (moved there from the pockets if a hotbar slot is free) is put
+down at the feet.
 
 ## Game speed
 

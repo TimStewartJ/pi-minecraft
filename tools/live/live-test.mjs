@@ -261,8 +261,11 @@ async function main() {
       ["collect-logs", async () => {
         const p = await clearArena();
         await cmd(`clear ${me} minecraft:oak_log`);
-        const logs = [[3, 0, 3], [5, 0, -2], [7, 0, 2]].map(([dx, dy, dz]) => [p.x + dx, p.y + dy, p.z + dz]);
+        // a small oak (careful mode takes logs only from trees): a 4-log trunk under a crown of leaves
+        const [tx, tz] = [p.x + 4, p.z + 2];
+        const logs = [0, 1, 2, 3].map((dy) => [tx, p.y + dy, tz]);
         for (const [x, y, z] of logs) await cmd(`setblock ${x} ${y} ${z} minecraft:oak_log`);
+        await cmd(`fill ${tx - 2} ${p.y + 3} ${tz - 2} ${tx + 2} ${p.y + 4} ${tz + 2} minecraft:oak_leaves replace air`);
         await sleep(500);
         const collected = await tool("minecraft_collect_block", { block: "oak_log", count: 3, radius: 24, timeoutMs: 90_000 });
         assert(collected.ok && collected.data?.collected >= 3, `collect_block: ${JSON.stringify(collected)}`);
@@ -321,8 +324,8 @@ async function main() {
         await expectPassed("execute unless entity @e[type=minecraft:pig,tag=live_hunt]", "the hunted pig is still alive");
       }],
       ["guardian", async () => {
-        // a walk past a zombie at night: the mod's combat reflex takes the body, and Pi's tool comes back, once the fight
-        // is over, as interrupted with how it went
+        // a walk past a zombie at night: the mod's combat reflex takes the body, and once the fight is won the walk carries
+        // on by itself; Pi's tool comes back arrived, saying what happened on the way
         const p = await clearArena();
         await cmd(`clear ${me}`);
         await cmd(`give ${me} minecraft:stone_sword`);
@@ -333,7 +336,7 @@ async function main() {
           const before = events.length;
           await cmd(`summon minecraft:zombie ${p.x + 9} ${p.y} ${p.z} {PersistenceRequired:1b,Tags:["live_guardian"]}`);
           const walked = await tool("minecraft_move_to", { x: p.x + 30, y: p.y, z: p.z, timeoutMs: 60_000 });
-          assert(!walked.ok && /interrupted/.test(walked.message ?? "") && /Afterwards: .*killed 1 zombie/.test(walked.message ?? ""),
+          assert(walked.ok && /a fight interrupted it \(killed 1 zombie.*then it carried on/.test(walked.message ?? ""),
             `walk past a zombie: ${JSON.stringify(walked).slice(0, 400)}`);
           await expectPassed("execute unless entity @e[type=minecraft:zombie,tag=live_guardian]", "the zombie is still alive");
           const seen = events.slice(before);

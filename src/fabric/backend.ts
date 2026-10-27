@@ -48,6 +48,8 @@ const DEFAULT_TIMEOUTS: Partial<Record<MinecraftActionType, number>> = {
   smelt: 120_000,
   build: 120_000,
   tidy_inventory: 60_000,
+  pick_up_items: 60_000,
+  clean_up: 60_000,
 };
 const MAX_ACTION_TIMEOUT_MS = 300_000;
 const ACTION_GRACE_MS = 10_000;
@@ -65,6 +67,26 @@ const GUARDIAN_RETRIES = 3;
 const GIVE_CONFIRM_MS = 6_000;
 const GIVE_SPAWN_GRACE_MS = 1_000;
 const GIVE_POLL_MS = 200;
+/** Jobs that pick up where they left off when sent again (collect_block with the rest of its count, build skips what is done). */
+const RESUMABLE: ReadonlySet<MinecraftActionType> = new Set<MinecraftActionType>([
+  "collect_block",
+  "dig_block",
+  "move_to",
+  "go_to_player",
+  "build",
+  "fish",
+  "pick_up_items",
+  "clean_up",
+  "tidy_inventory",
+]);
+/** How a fight ended for the interrupted job to carry on by itself: the threat is gone and the NPC is back on the ground. */
+const RESUME_AFTER: ReadonlySet<string> = new Set(["won", "clear", "ate", "safe"]);
+/** A busy night can bring fight after fight: carry on after this many at most, within this much real time. */
+const MAX_RESUMES = 6;
+const CARRY_ON_LIMIT_MS = 15 * 60_000;
+const MAX_TOOL_REPLACEMENTS = 2;
+const TOOL_TIERS = ["wooden", "stone", "iron", "diamond"] as const;
+type ToolTier = (typeof TOOL_TIERS)[number];
 
 export interface FabricBackendOptions {
   /** Base URL of the pi-agent API. Defaults to the port in `configFile`, else http://127.0.0.1:3335. */
@@ -104,6 +126,10 @@ interface ModStatus {
   navigation?: string;
   guardian?: GuardianStatus;
   inventory?: InventoryStatus;
+  careful?: boolean;
+  light?: NpcStatus["light"];
+  lastDeath?: NpcStatus["lastDeath"];
+  litter?: NpcStatus["litter"];
 }
 
 interface ModEvent {
@@ -209,6 +235,10 @@ export class FabricBackend implements MinecraftBackend {
     if (this.last?.heldItem !== undefined) status.heldItem = this.last.heldItem;
     if (this.last?.guardian !== undefined) status.guardian = this.last.guardian;
     if (this.last?.inventory !== undefined) status.inventory = this.last.inventory;
+    if (this.last?.careful !== undefined) status.careful = this.last.careful;
+    if (this.last?.light !== undefined) status.light = this.last.light;
+    if (this.last?.lastDeath !== undefined) status.lastDeath = this.last.lastDeath;
+    if (this.last?.litter !== undefined) status.litter = this.last.litter;
     if (this.lastError !== undefined) status.lastError = this.lastError;
     return status;
   }
@@ -248,7 +278,7 @@ export class FabricBackend implements MinecraftBackend {
     if (action.type === "wait") return await this.waitLocally(action, signal);
     if (action.type === "inventory" || action.type === "count_item") return await this.inventoryAction(action);
     if (action.type === "give_player_item") return await this.givePlayerItem(action, signal);
-    const result = await this.sendAction(toModAction(action), action.type, actionTimeout(action), signal);
+    const result = await this.runJob(action, signal);
     // status() is a polled snapshot; refresh it so the caller sees where the action left the bot
     if (this.running && !READ_ONLY_ACTIONS.has(action.type)) await this.refreshStatus();
     // nearly full pockets are worth knowing whatever the action was: say so, with what to do about it
@@ -261,6 +291,141 @@ export class FabricBackend implements MinecraftBackend {
       result.data = result.data.blocks as JsonValue;
     }
     return result;
+  }
+
+  /**
+   * One job, seen through to the end the way a player would: when a fight interrupts it and goes well (the threat is
+   * gone, the NPC back on its feet), it carries on with the rest; when the tool for a gathering job wears out, a new
+   * one is crafted from what is carried and the job carries on. Everything that happened along the way is in the result.
+   */
+  private async runJob(action: MinecraftAction, signal?: AbortSignal): Promise<ActionResult> {
+    const started = Date.now();
+    const notes: string[] = [];
+    let current = action;
+    let resumes = 0;
+    let replaced = 0;
+    let gathered = 0;
+    for (;;) {
+      const result = await this.sendAction(toModAction(current), current.type, actionTimeout(current), signal);
+      const data = isRecord(result.data) ? result.data : undefined;
+      const collected = current.type === "collect_block" && typeof data?.collected === "number" ? data.collected : 0;
+      gathered += collected;
+      const finish = (final: ActionResult): ActionResult => (notes.length === 0 ? final : withNotes(final, notes, action, gathered));
+      if (result.ok || signal?.aborted || Date.now() - started > CARRY_ON_LIMIT_MS) return finish(result);
+      const report = data && isRecord(data.guardian) ? data.guardian : undefined;
+      const fightWentWell = data?.interruptedBy === "guardian" && typeof report?.outcome === "string" && RESUME_AFTER.has(report.outcome);
+      if (fightWentWell && RESUMABLE.has(current.type) && resumes < MAX_RESUMES) {
+        resumes++;
+        notes.push(`a fight interrupted it (${typeof report?.summary === "string" ? report.summary : "won"}), then it carried on`);
+      } else if (typeof data?.needTool === "string" && (current.type === "collect_block" || current.type === "dig_block") && replaced < MAX_TOOL_REPLACEMENTS) {
+        const tool = await this.replaceTool(data, signal);
+        if (!tool.ok) return finish({ ...result, message: `${result.message ?? "no tool"}; making a new one failed: ${tool.message}` });
+        replaced++;
+        notes.push(tool.message);
+      } else {
+        return finish(result);
+      }
+      const next = remainder(current, collected);
+      if (!next) return finish({ ok: true, action: action.type, message: `collected all ${gathered}`, data: { collected: gathered } });
+      current = next;
+    }
+  }
+
+  /**
+   * Crafts a replacement for a worn-out (or missing) tool from what is carried: stone if there is cobblestone, else wood,
+   * iron or diamond only when the block needs it. Makes planks and sticks first if needed; with no crafting table near,
+   * puts one down (crafting it from planks if none is carried), uses it and takes it back.
+   */
+  private async replaceTool(need: Record<string, unknown>, signal?: AbortSignal): Promise<{ ok: boolean; message: string }> {
+    const kind = typeof need.needTool === "string" ? need.needTool : "pickaxe";
+    const minTier = (TOOL_TIERS as readonly string[]).includes(String(need.minTier)) ? (need.minTier as ToolTier) : "wooden";
+    const worn = typeof need.worn === "string" ? need.worn.replace("minecraft:", "") : undefined;
+    const heads = kind === "shovel" ? 1 : kind === "hoe" ? 2 : 3;
+    const have = await this.carried();
+    const total = (test: (id: string) => boolean) => [...have].filter(([id]) => test(id)).reduce((sum, [, count]) => sum + count, 0);
+    const stone = total((id) => ["minecraft:cobblestone", "minecraft:cobbled_deepslate", "minecraft:blackstone"].includes(id));
+    const planks = total((id) => id.endsWith("_planks"));
+    const logs = total((id) => /_(log|stem)$|_wood$|_hyphae$/.test(id));
+    const sticks = have.get("minecraft:stick") ?? 0;
+    const sticksPlanks = sticks >= 2 ? 0 : 2;
+    const affordable: Record<ToolTier, boolean> = {
+      stone: stone >= heads && planks + logs * 4 >= sticksPlanks,
+      wooden: planks + logs * 4 >= heads + sticksPlanks,
+      iron: (have.get("minecraft:iron_ingot") ?? 0) >= heads && planks + logs * 4 >= sticksPlanks,
+      diamond: (have.get("minecraft:diamond") ?? 0) >= heads && planks + logs * 4 >= sticksPlanks,
+    };
+    const rank = (tier: ToolTier) => TOOL_TIERS.indexOf(tier);
+    // cheap tiers first; iron or diamonds only go into a tool the block actually needs
+    const tier = (["stone", "wooden", "iron", "diamond"] as const).find(
+      (candidate) => rank(candidate) >= rank(minTier) && affordable[candidate] && (rank(candidate) <= rank("stone") || rank(candidate) === rank(minTier)),
+    );
+    if (!tier) {
+      return { ok: false, message: `not enough materials for a ${minTier} ${kind} or better (${heads} of the head material and 2 sticks)` };
+    }
+    const tool = `${tier}_${kind}`;
+    const steps: string[] = [];
+    const neededPlanks = (tier === "wooden" ? heads : 0) + sticksPlanks;
+    if (planks < neededPlanks) {
+      const log = [...have.keys()].find((id) => /_(log|stem)$/.test(id));
+      if (!log) return { ok: false, message: `no planks or logs for ${tool}` };
+      const plankId = log.replace(/^minecraft:(stripped_)?/, "minecraft:").replace(/_(log|stem)$/, "_planks");
+      const made = await this.craftNearTable(plankId, Math.ceil((neededPlanks - planks) / 4) * 4, signal);
+      if (!made.ok) return { ok: false, message: `crafting planks: ${made.message}` };
+      steps.push("planks");
+    }
+    if (sticks < 2) {
+      const made = await this.craftNearTable("minecraft:stick", 4, signal);
+      if (!made.ok) return { ok: false, message: `crafting sticks: ${made.message}` };
+      steps.push("sticks");
+    }
+    const made = await this.craftNearTable(`minecraft:${tool}`, 1, signal);
+    if (!made.ok) return { ok: false, message: `crafting ${tool}: ${made.message}` };
+    if (made.message) steps.push(made.message);
+    // into the hand: pathfinding only mines with what is on the hotbar
+    await this.sendAction({ type: "equip_item", item: `minecraft:${tool}` }, "equip_item", 10_000, signal);
+    const how = steps.length > 0 ? ` (${steps.join(", ")})` : "";
+    return { ok: true, message: `the ${worn ?? kind} wore out, so it crafted a ${tool.replace("_", " ")}${how}` };
+  }
+
+  /**
+   * Crafts with a crafting table if the recipe needs one; with none within reach, puts one down beside the NPC (making
+   * it from 4 planks if none is carried), crafts, and takes the table back up.
+   */
+  private async craftNearTable(item: string, count: number, signal?: AbortSignal): Promise<{ ok: boolean; message?: string }> {
+    const craft = () => this.sendAction({ type: "craft_item", item, count, timeoutMs: 60_000 }, "craft_item", 60_000, signal);
+    const first = await craft();
+    if (first.ok) return { ok: true };
+    if (!/needs a crafting table and there is none/.test(first.message ?? "")) return { ok: false, message: first.message ?? "failed" };
+    if (((await this.carried()).get("minecraft:crafting_table") ?? 0) === 0) {
+      const table = await this.sendAction({ type: "craft_item", item: "minecraft:crafting_table", count: 1, timeoutMs: 30_000 }, "craft_item", 30_000, signal);
+      if (!table.ok) return { ok: false, message: `no crafting table near, and making one failed: ${table.message ?? "unknown"}` };
+    }
+    await this.refreshStatus();
+    const me = this.status().position;
+    if (!me) return { ok: false, message: "no position to put a crafting table down at" };
+    const feet = blockOf(me);
+    let spot: { x: number; y: number; z: number } | undefined;
+    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, -1], [1, -1], [-1, 1]] as const) {
+      const at = { x: feet.x + dx, y: feet.y, z: feet.z + dz };
+      const placed = await this.sendAction({ type: "place_block", position: at, item: "minecraft:crafting_table", timeoutMs: 15_000 }, "place_block", 15_000, signal);
+      if (placed.ok) {
+        spot = at;
+        break;
+      }
+    }
+    if (!spot) return { ok: false, message: "no crafting table near, and no room to put one down" };
+    const second = await craft();
+    // take it back either way: it was put down only for this
+    await this.sendAction({ type: "dig_block", position: spot, timeoutMs: 20_000 }, "dig_block", 20_000, signal);
+    return second.ok ? { ok: true, message: "put a crafting table down and took it back" } : { ok: false, message: second.message ?? "failed" };
+  }
+
+  /** What the NPC carries, by item id. */
+  private async carried(): Promise<Map<string, number>> {
+    const { inventory } = await this.observe({ maxBlocks: 0, maxEntities: 0, maxPlayers: 0 });
+    const counts = new Map<string, number>();
+    for (const item of inventory) counts.set(item.name, (counts.get(item.name) ?? 0) + item.count);
+    return counts;
   }
 
   private async inventoryAction(action: Extract<MinecraftAction, { type: "inventory" | "count_item" }>): Promise<ActionResult> {
@@ -745,6 +910,14 @@ function toModAction(action: MinecraftAction): Record<string, JsonValue> {
       if (action.keep?.length) body.keep = [...action.keep];
       return body;
     }
+    case "pick_up_items": {
+      const body = withOptional({ type: "pick_up_items", timeoutMs: actionTimeout(action) }, "radius", clamp(action.radius, 1, 32));
+      if (action.position) body.position = blockOf(action.position);
+      if (action.items?.length) body.items = [...action.items];
+      return body;
+    }
+    case "clean_up":
+      return withOptional({ type: "clean_up", timeoutMs: actionTimeout(action) }, "radius", clamp(action.radius, 1, 64));
     case "container_contents":
       return { type: action.type, position: { ...action.position }, timeoutMs: actionTimeout(action) };
     case "drop_item":
@@ -773,6 +946,25 @@ function toModAction(action: MinecraftAction): Record<string, JsonValue> {
     default:
       return { type: action.type };
   }
+}
+
+/** The same job with what is left of it: collect_block for the rest of its count (none left: undefined). */
+function remainder(action: MinecraftAction, collected: number): MinecraftAction | undefined {
+  if (action.type !== "collect_block") return action;
+  const left = (action.count ?? 1) - collected;
+  return left > 0 ? { ...action, count: left } : undefined;
+}
+
+/** A job's final result with what happened along the way (fights it carried on after, tools it replaced). */
+function withNotes(result: ActionResult, notes: string[], original: MinecraftAction, gathered: number): ActionResult {
+  let message = result.message ?? (result.ok ? "done" : "failed");
+  const data: Record<string, JsonValue> = isRecord(result.data) ? { ...(result.data as Record<string, JsonValue>) } : {};
+  if (original.type === "collect_block") {
+    message += `; ${gathered} of ${original.count ?? 1} in all`;
+    data.collected = gathered;
+  }
+  data.carriedOn = [...notes];
+  return { ...result, action: original.type, message: `${message} [${notes.join("; ")}]`, data };
 }
 
 /** Search limits (radius, how many results) are capped to what the mod allows; a larger ask still gets an answer. */

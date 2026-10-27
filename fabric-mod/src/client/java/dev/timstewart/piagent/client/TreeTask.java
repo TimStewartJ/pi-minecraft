@@ -359,6 +359,19 @@ final class TreeTask implements Task {
 		return pillar.isEmpty() ? base.getY() - 1 : pillar.get(pillar.size() - 1).getY();
 	}
 
+	/** Pillar blocks still standing go on the bot's list of things to take away later ({@link Litter}). */
+	private void leavePillar(Minecraft mc) {
+		Litter litter = PiAgentClient.litter();
+		if (litter != null && mc.level != null) {
+			for (BlockPos pos : pillar) {
+				if (!mc.level.getBlockState(pos).isAir()) {
+					litter.add(mc.level, pos, mc.level.getBlockState(pos).getBlock(), "tree-felling pillar");
+				}
+			}
+		}
+		pillar.clear();
+	}
+
 	/** Break the pillar block underfoot, top down, and drop onto the next one. */
 	private void tickDescend(Minecraft mc, LocalPlayer player) {
 		ClientLevel level = mc.level;
@@ -374,9 +387,9 @@ final class TreeTask implements Task {
 			return;
 		}
 		if (ticks - lastProgressTick > CHOP_STALL_TICKS) {
-			// cannot take it down (knocked off it, say): leave the rest
+			// cannot take it down (knocked off it, say): leave the rest for the clean-up
 			stopReason = "left " + pillar.size() + " pillar blocks";
-			pillar.clear();
+			leavePillar(mc);
 			setPhase(Phase.SWEEP);
 			return;
 		}
@@ -535,6 +548,7 @@ final class TreeTask implements Task {
 
 	@Override
 	public void stop(Minecraft mc) {
+		leavePillar(mc);
 		stopDigging(mc);
 		cancelNav();
 		mc.options.keyJump.setDown(false);

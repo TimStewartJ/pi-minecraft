@@ -57,6 +57,10 @@ final class UseItemTask implements Task {
 					return ActionResult.fail(action.type(), "nothing in hand to use; name the item");
 				}
 				used = Inventories.id(player.getMainHandItem().getItem());
+				String refused = Careful.refuseItemUse(player.getMainHandItem().getItem(), block == null ? null : mc.level.getBlockState(block));
+				if (refused != null) {
+					return ActionResult.fail(action.type(), refused);
+				}
 				next(reach == null ? Phase.USE : Phase.APPROACH);
 			}
 			case APPROACH -> {

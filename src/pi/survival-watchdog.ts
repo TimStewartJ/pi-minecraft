@@ -1,6 +1,6 @@
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import type { MinecraftBackend } from "../backend/types.js";
-import type { GuardianEvent, MinecraftEvent } from "../protocol/types.js";
+import type { DeathInfo, GuardianEvent, MinecraftEvent } from "../protocol/types.js";
 import type { NpcLogger } from "./logger.js";
 
 /** The parts of a Pi session the watchdog uses. */
@@ -122,12 +122,10 @@ export class SurvivalWatchdog {
       const cause = this.deathMessage ? ` (${this.deathMessage})` : "";
       this.deathMessage = undefined;
       this.release("death");
-      const position = this.backend.status().position;
+      const status = this.backend.status();
+      const position = status.position;
       const where = position ? ` at ${Math.round(position.x)} ${Math.round(position.y)} ${Math.round(position.z)}` : "";
-      void this.prompt(
-        `[survival] You died${cause} and respawned${where}. What you carried was dropped where you died; dropped items disappear after about 5 minutes.`,
-        "survival_death_reported",
-      );
+      void this.prompt(`[survival] You died${cause} and respawned${where}. ${describeDeathSpot(status.lastDeath)}`, "survival_death_reported");
     }, ms);
     this.deathTimer.unref?.();
   }
@@ -171,6 +169,17 @@ export class SurvivalWatchdog {
     if (!this.holds.delete(reason)) return;
     if (this.holds.size === 0) this.options.resumePrompts?.();
   }
+}
+
+/** Where the NPC died and how long its things last there, for the death report. */
+export function describeDeathSpot(death: DeathInfo | undefined): string {
+  const lifetime = "dropped items vanish about 5 minutes after the death (while someone is near enough to keep the spot loaded)";
+  if (!death) return `What you carried was dropped where you died; ${lifetime}.`;
+  const { x, y, z } = death.position;
+  const dimension = death.dimension === "minecraft:overworld" ? "" : ` in ${death.dimension.replace("minecraft:", "")}`;
+  const away = death.distance !== undefined ? `, ${death.distance} blocks from here` : "";
+  const left = death.itemsLastAtLeastSeconds !== undefined ? ` (at least ${Math.floor(death.itemsLastAtLeastSeconds / 60)} min ${death.itemsLastAtLeastSeconds % 60} s left)` : "";
+  return `What you carried was dropped where you died: ${x} ${y} ${z}${dimension}${away}; ${lifetime}${left}. minecraft_pick_up_items with that spot collects them.`;
 }
 
 const DEATH_PHRASES = [

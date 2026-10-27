@@ -368,7 +368,7 @@ export function createMinecraftTools(backend: MinecraftBackend, options: Minecra
       name: "minecraft_collect_block",
       label: "Minecraft Collect Block",
       description:
-        "Find and dig nearby blocks by registry name, picking up the drops; it digs its way to blocks inside the ground, so it is the way to mine ore. A tag (#logs: any tree; #ores; #iron_ores) or comma list takes every matching kind. Crops (wheat, carrots, potatoes, beetroots, nether_wart) are harvested like a farmer: only ripe plants, drops picked up, each spot replanted from them. Logs are taken a whole tree at a time (climbing tall ones with dirt or cobblestone carried, and replanting a sapling), so the result can be more than count.",
+        "Find and dig nearby blocks by registry name, picking up the drops; it digs its way to blocks inside the ground, so it is the way to mine ore. A tag (#logs: any tree; #ores; #iron_ores) or comma list takes every matching kind. Crops (wheat, carrots, potatoes, beetroots, nether_wart) are harvested like a farmer: only ripe plants, drops picked up, each spot replanted from them. Logs are taken a whole tree at a time (climbing tall ones with dirt or cobblestone carried, and replanting a sapling), so the result can be more than count. When the tool wears out, a new one is crafted from what you carry and the job carries on; so does a job a fight interrupted.",
       parameters: Type.Object({
         block: Type.String({ description: "Block name, #tag or comma list, for example oak_log, #logs or #iron_ores." }),
         count: Type.Optional(Type.Number({ description: "Number of blocks to dig. Default 1." })),
@@ -761,6 +761,44 @@ export function createMinecraftTools(backend: MinecraftBackend, options: Minecra
       async execute(_toolCallId, params, signal) {
         const result = await backend.act({ type: "tidy_inventory", chest: params.chest, keep: params.keep, timeoutMs: params.timeoutMs }, signal);
         return actionResult(result, "Tidied");
+      },
+    }),
+    defineTool({
+      name: "minecraft_pick_up_items",
+      label: "Minecraft Pick Up Items",
+      description:
+        "Walk to a spot (or stay where you are) and pick up the items lying on the ground within radius blocks of it: everything, or only the named items (names, #tags, @tools/@armor/@food/@blocks). For example your things where you died (minecraft_status lastDeath has the spot), or something a player dropped for you. Items you just threw away are left lying.",
+      promptSnippet: "minecraft_pick_up_items: go to a spot and pick up the items lying there (e.g. where you died).",
+      parameters: Type.Object({
+        x: Type.Optional(Type.Number({ description: "Where to go; leave out x, y and z to pick up around where you stand." })),
+        y: Type.Optional(Type.Number()),
+        z: Type.Optional(Type.Number()),
+        radius: Type.Optional(Type.Number({ description: "How far around the spot to pick things up. Default 8, at most 32." })),
+        items: Type.Optional(Type.Array(Type.String(), { description: "Only these items (names, #tags, @classes). Default: everything." })),
+        timeoutMs: Type.Optional(Type.Number({ description: "Timeout in milliseconds. Default 60000." })),
+      }),
+      executionMode: "sequential",
+      async execute(_toolCallId, params, signal) {
+        const position = params.x !== undefined && params.y !== undefined && params.z !== undefined ? { x: params.x, y: params.y, z: params.z } : undefined;
+        const items = params.items?.map((item) => given(item)).filter((item): item is string => item !== undefined);
+        const result = await backend.act({ type: "pick_up_items", position, radius: params.radius, items: items?.length ? items : undefined, timeoutMs: params.timeoutMs }, signal);
+        return actionResult(result, "Picked up");
+      },
+    }),
+    defineTool({
+      name: "minecraft_clean_up",
+      label: "Minecraft Clean Up",
+      description:
+        "Take away the blocks you put down only for yourself and left standing (an escape pillar from a fight, scaffolding or a tree-felling pillar left when a job stopped) within radius blocks, and pick up what they drop. minecraft_status litter lists what is left. Your body does this by itself when idle and they are close; use this for ones further away.",
+      promptSnippet: "minecraft_clean_up: take away blocks you left standing for yourself (pillars, scaffolding).",
+      parameters: Type.Object({
+        radius: Type.Optional(Type.Number({ description: "How far to look. Default 32, at most 64." })),
+        timeoutMs: Type.Optional(Type.Number({ description: "Timeout in milliseconds. Default 60000." })),
+      }),
+      executionMode: "sequential",
+      async execute(_toolCallId, params, signal) {
+        const result = await backend.act({ type: "clean_up", radius: params.radius, timeoutMs: params.timeoutMs }, signal);
+        return actionResult(result, "Cleaned up");
       },
     }),
     defineTool({

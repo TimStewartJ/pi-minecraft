@@ -332,6 +332,68 @@ final class Inventories {
 		return stack.isEmpty() ? 1.0f : stack.getDestroySpeed(state);
 	}
 
+	/** Uses left at which a tool counts as worn out: Baritone stops mining with it there (its item saver). */
+	static final int WORN_USES = 10;
+
+	static boolean worn(ItemStack stack, int wornUses) {
+		return stack.isDamageableItem() && stack.getMaxDamage() - stack.getDamageValue() <= wornUses;
+	}
+
+	/** Whether something carried (with more than {@code wornUses} uses left) gets {@code state}'s drops, or it needs no tool. */
+	static boolean canHarvest(LocalPlayer player, BlockState state, int wornUses) {
+		if (!state.requiresCorrectToolForDrops()) {
+			return true;
+		}
+		for (int i = 0; i < player.getInventory().getContainerSize(); i++) {
+			ItemStack stack = player.getInventory().getItem(i);
+			if (!stack.isEmpty() && stack.isCorrectToolForDrops(state) && !worn(stack, wornUses)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * What harvesting {@code state} needs when nothing carried will do: {@code needTool} (pickaxe, axe, shovel, hoe),
+	 * {@code minTier} (wooden, stone, iron, diamond), {@code block}, and {@code worn}, a matching tool carried but worn
+	 * out, with its {@code usesLeft}. Null when something carried does.
+	 */
+	static com.google.gson.JsonObject missingTool(LocalPlayer player, BlockState state, int wornUses) {
+		if (canHarvest(player, state, wornUses)) {
+			return null;
+		}
+		com.google.gson.JsonObject json = new com.google.gson.JsonObject();
+		String kind = state.is(net.minecraft.tags.BlockTags.MINEABLE_WITH_PICKAXE) ? "pickaxe" : state.is(net.minecraft.tags.BlockTags.MINEABLE_WITH_AXE) ? "axe"
+			: state.is(net.minecraft.tags.BlockTags.MINEABLE_WITH_SHOVEL) ? "shovel" : state.is(net.minecraft.tags.BlockTags.MINEABLE_WITH_HOE) ? "hoe" : "pickaxe";
+		String tier = state.is(net.minecraft.tags.BlockTags.NEEDS_DIAMOND_TOOL) ? "diamond" : state.is(net.minecraft.tags.BlockTags.NEEDS_IRON_TOOL) ? "iron"
+			: state.is(net.minecraft.tags.BlockTags.NEEDS_STONE_TOOL) ? "stone" : "wooden";
+		json.addProperty("needTool", kind);
+		json.addProperty("minTier", tier);
+		json.addProperty("block", net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString());
+		for (int i = 0; i < player.getInventory().getContainerSize(); i++) {
+			ItemStack stack = player.getInventory().getItem(i);
+			if (!stack.isEmpty() && stack.isCorrectToolForDrops(state) && worn(stack, wornUses)) {
+				json.addProperty("worn", id(stack.getItem()));
+				json.addProperty("usesLeft", stack.getMaxDamage() - stack.getDamageValue());
+				break;
+			}
+		}
+		return json;
+	}
+
+	/** One sentence for Pi about a {@link #missingTool} answer. */
+	static String describeMissingTool(com.google.gson.JsonObject missing) {
+		String kind = missing.get("needTool").getAsString();
+		String tier = missing.get("minTier").getAsString();
+		String block = missing.get("block").getAsString().replace("minecraft:", "");
+		String message = "no " + kind + " left that can mine " + block + " (it needs a " + tier + " " + kind + " or better)";
+		if (missing.has("worn")) {
+			message += "; the " + missing.get("worn").getAsString().replace("minecraft:", "") + " is worn out (" + missing.get("usesLeft").getAsInt()
+				+ " uses left, kept from breaking)";
+		}
+		return message;
+	}
+
 	/**
 	 * When nothing carried breaks {@code state} better than a bare hand, stop holding a tool or weapon that would only
 	 * wear down doing it (a sword mining logs): select an empty hotbar slot, or one with an item that has no durability.
