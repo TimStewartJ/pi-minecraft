@@ -84,10 +84,6 @@ final class PlaceTask implements Task {
 				? "nothing in hand to place; name the block item to place"
 				: Inventories.id(item) + " is not a block that can be placed");
 		}
-		String refused = Careful.refusePlacing(((BlockItem)item).getBlock());
-		if (refused != null) {
-			return ActionResult.fail(action.type(), refused);
-		}
 		for (Direction direction : REFERENCE_ORDER) {
 			BlockPos neighbor = target.relative(direction);
 			if (!mc.level.getBlockState(neighbor).canBeReplaced()) {

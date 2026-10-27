@@ -27,9 +27,14 @@ interface Navigator {
 	/** Walk to a spot from which {@code block} can be reached. */
 	void goToReach(BlockPos block);
 
+	/** Get within reach of {@code block}, digging a way to it if needed (a block in the ground). */
+	default void digToReach(BlockPos block) {
+		goToReach(block);
+	}
+
 	/**
-	 * Whether a goal with no walkable path may be retried digging through terrain and climbing on throwaway blocks
-	 * (default true). Building turns it off: it places and removes its own scaffolding, and would leave pathfinding's.
+	 * Whether a goal with no walkable path may be retried digging through what is in the way and climbing on carried
+	 * blocks (default false: the agent decides, per action). Building keeps it off: it places its own scaffolding.
 	 */
 	default void allowDigOut(boolean allowed) {
 	}

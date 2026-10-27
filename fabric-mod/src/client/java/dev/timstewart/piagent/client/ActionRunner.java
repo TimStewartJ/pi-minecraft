@@ -25,6 +25,7 @@ import net.minecraft.world.item.Item;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 
 /**
@@ -71,6 +72,8 @@ public final class ActionRunner {
 		int sweepTicks;
 		int restarts;
 		BlockPos goalTarget;
+		/** Breaks the areas guard had refused when this action started (a walk walled off by a protected area gives up). */
+		int refusalsAtStart = Areas.refusals();
 		/** The block collect_block mines (the nearest kind, when asked for a tag). */
 		Block collectBlock;
 		/** Where go_to_player is heading while the player is out of sight. */
@@ -191,7 +194,8 @@ public final class ActionRunner {
 	/** Actions that do not move the body or use the hands, allowed while the guardian fights. */
 	private static boolean allowedDuringFight(AgentAction action) {
 		return action instanceof AgentAction.Chat || action instanceof AgentAction.FindBlock || action instanceof AgentAction.FindContainer
-			|| action instanceof AgentAction.InventoryPolicy || action instanceof AgentAction.Disconnect || action instanceof AgentAction.Connect;
+			|| action instanceof AgentAction.InventoryPolicy || action instanceof AgentAction.Disconnect || action instanceof AgentAction.Connect
+			|| action instanceof AgentAction.SurveyArea || action instanceof AgentAction.AreaPolicy;
 	}
 
 	/** The player being followed, or null. Client thread only. */
@@ -206,6 +210,11 @@ public final class ActionRunner {
 			navigator = Navigator.create();
 			PiAgentClient.LOG.info("pi-agent pathfinding: {}", navigator == null ? "none (straight-line walking only)" : navigator.name());
 		}
+		return navigator;
+	}
+
+	/** The navigator if it has been created, without creating it. */
+	Navigator navigatorIfReady() {
 		return navigator;
 	}
 
@@ -255,6 +264,10 @@ public final class ActionRunner {
 		if (player == null || level == null || mc.gameMode == null || mc.getConnection() == null) {
 			result.complete(ActionResult.fail(action.type(), "not in a world"));
 			return;
+		}
+		if (navigator() != null) {
+			// digging a way through is the agent's decision, per walk
+			navigator().allowDigOut(action instanceof AgentAction.MoveTo move ? move.dig() : action instanceof AgentAction.GoToPlayer go && go.dig());
 		}
 		switch (action) {
 			case AgentAction.FollowPlayer follow -> {
@@ -326,12 +339,6 @@ public final class ActionRunner {
 					result.complete(ActionResult.fail(collect.type(), "no " + collect.block() + " within " + collect.radius() + " blocks"));
 					return;
 				}
-				if (Careful.enabled() && !Careful.natural(block.get()) && !CropTask.isCrop(block.get()) && !TreeTask.isLog(block.get())) {
-					result.complete(ActionResult.fail(collect.type(), "careful mode: " + BuiltInRegistries.BLOCK.getKey(block.get())
-						+ " is something people build with, and collect_block only gathers what the world grows by itself (ground, stone, ores, plants, trees)"
-						+ " so it never strips a build. To take one particular block, dig it with minecraft_dig_block"));
-					return;
-				}
 				if (CropTask.isCrop(block.get())) {
 					// ripe plants only, replanted: the field stays a field
 					Running run = new Running(action, result, player.position());
@@ -351,11 +358,6 @@ public final class ActionRunner {
 					current = run;
 					return;
 				}
-				if (Careful.enabled() && TreeTask.isLog(block.get())) {
-					result.complete(ActionResult.fail(collect.type(), "no tree with " + BuiltInRegistries.BLOCK.getKey(block.get()) + " within " + collect.radius()
-						+ " blocks (careful mode: logs come only from trees, never from anything built)"));
-					return;
-				}
 				if (navigator() == null) {
 					result.complete(ActionResult.fail(collect.type(), "collecting needs Baritone, which is not installed"));
 					return;
@@ -368,12 +370,28 @@ public final class ActionRunner {
 					result.complete(ActionResult.fail(collect.type(), "no " + BuiltInRegistries.BLOCK.getKey(block.get()) + " within " + collect.radius() + " blocks"));
 					return;
 				}
+				// where the agent's areas let it mine: a named mine area, or all of them when it keeps to mine areas
+				List<Areas.Area> scope = null;
+				if (collect.area() != null && !collect.area().isBlank()) {
+					Areas.Area area = Areas.mineArea(collect.area());
+					if (area == null) {
+						result.complete(ActionResult.fail(collect.type(), "no mine area named " + collect.area() + " (yours: "
+							+ Areas.mineAreas().stream().map(Areas.Area::name).toList() + "; minecraft_areas sets them)"));
+						return;
+					}
+					scope = List.of(area);
+				} else if (Areas.onlyMineInMineAreas()) {
+					scope = Areas.mineAreas();
+					if (scope.isEmpty()) {
+						result.complete(ActionResult.fail(collect.type(), "you keep mining to mine areas, and none is set (minecraft_areas)"));
+						return;
+					}
+				}
 				Running run = new Running(action, result, player.position());
 				run.collectBlock = block.get();
-				// a tag or list mines every kind it names; a single block just that one (in careful mode, only natural kinds)
+				// a tag or list mines every kind it names; a single block just that one
 				run.collectBlocks = matcher.get().single() != null ? List.of(block.get()) : BuiltInRegistries.BLOCK.stream()
-					.filter(candidate -> matcher.get().test(candidate.defaultBlockState()) && Drops.of(candidate) != Items.AIR
-						&& (!Careful.enabled() || Careful.natural(candidate))).toList();
+					.filter(candidate -> matcher.get().test(candidate.defaultBlockState()) && Drops.of(candidate) != Items.AIR).toList();
 				JsonObject missing = Inventories.missingTool(player, block.get().defaultBlockState(), Inventories.WORN_USES);
 				if (missing != null) {
 					result.complete(ActionResult.fail(collect.type(), Inventories.describeMissingTool(missing)
@@ -386,6 +404,13 @@ public final class ActionRunner {
 				run.collectBaseline = collectCount(player, run);
 				// Baritone picks a better hotbar tool itself; this only stops it starting with a sword in hand
 				Inventories.sparePoorTool(player, block.get().defaultBlockState());
+				AABB reach = player.getBoundingBox().inflate(collect.radius() + 8);
+				if (scope != null || Areas.anyProtectedNear(reach)) {
+					// the agent's areas decide where: pick each block outside protected ones (inside the mine area)
+					Running area = run;
+					run.task = new AreaMineTask(this, collect, run.collectBlocks, scope, run.collectItems.isEmpty() ? Set.of(run.collectItem) : run.collectItems,
+						() -> collectCount(Minecraft.getInstance().player, area) - area.collectBaseline);
+				}
 				current = run;
 			}
 			default -> current = new Running(action, result, player.position());
@@ -393,7 +418,8 @@ public final class ActionRunner {
 	}
 
 	private static boolean instant(AgentAction action) {
-		return action instanceof AgentAction.Chat || action instanceof AgentAction.InventoryPolicy || action instanceof AgentAction.FindBlock || action instanceof AgentAction.FindContainer;
+		return action instanceof AgentAction.Chat || action instanceof AgentAction.InventoryPolicy || action instanceof AgentAction.FindBlock || action instanceof AgentAction.FindContainer
+			|| action instanceof AgentAction.SurveyArea || action instanceof AgentAction.AreaPolicy;
 	}
 
 	/** Chat and lookups: answered at once, alongside whatever action is running. */
@@ -433,6 +459,14 @@ public final class ActionRunner {
 				JsonObject data = housekeeping.policyJson();
 				data.add("inventory", housekeeping.status(player));
 				result.complete(problem == null ? ActionResult.ok(policy.type(), "inventory rules", data) : ActionResult.fail(policy.type(), problem, data));
+			}
+			case AgentAction.SurveyArea survey -> result.complete(Survey.run(level, player, survey));
+			case AgentAction.AreaPolicy policy -> {
+				String problem = Areas.apply(policy.areas(), policy.onlyMineInMineAreas());
+				JsonObject data = new JsonObject();
+				data.add("areas", Areas.toJson());
+				data.addProperty("onlyMineInMineAreas", Areas.onlyMineInMineAreas());
+				result.complete(problem == null ? ActionResult.ok(policy.type(), Areas.all().size() + " areas", data) : ActionResult.fail(policy.type(), problem, data));
 			}
 			default -> result.complete(ActionResult.fail(action.type(), "not an instant action"));
 		}
@@ -501,7 +535,7 @@ public final class ActionRunner {
 				return;
 			}
 		}
-		if (run.action instanceof AgentAction.CollectBlock collecting && run.task == null && run.collectBlock != null && run.tick % 20 == 10) {
+		if (run.action instanceof AgentAction.CollectBlock collecting && (run.task == null || run.task instanceof AreaMineTask) && run.collectBlock != null && run.tick % 20 == 10) {
 			JsonObject missing = Inventories.missingTool(player, run.collectBlock.defaultBlockState(), Inventories.WORN_USES);
 			if (missing != null) {
 				// the tool wore out mid-job: say how far it got, so a new one can carry on with the rest
@@ -513,7 +547,7 @@ public final class ActionRunner {
 				return;
 			}
 		}
-		if (run.action instanceof AgentAction.CollectBlock && run.task == null && run.tick % 10 == 5) {
+		if (run.action instanceof AgentAction.CollectBlock && (run.task == null || run.task instanceof AreaMineTask) && run.tick % 10 == 5) {
 			Torches.lightUnderground(mc, player);
 		}
 		if (run.task != null) {
@@ -551,8 +585,17 @@ public final class ActionRunner {
 			end(mc, ActionResult.ok(move.type(), "arrived", arrival(player, run)));
 		} else if (state.phase() == Navigator.Phase.FAILED) {
 			end(mc, ActionResult.fail(move.type(), state.message()));
+		} else if (walledOff(run)) {
+			end(mc, ActionResult.fail(move.type(), "the only way it found goes through a protected area (" + Areas.lastRefusal() + "); stopped"));
 		}
 	}
+
+	/** Pathfinding keeps trying to dig through a protected area: no way there the agent allowed. */
+	private static boolean walledOff(Running run) {
+		return Areas.refusals() - run.refusalsAtStart > WALLED_OFF_REFUSALS;
+	}
+
+	private static final int WALLED_OFF_REFUSALS = 40;
 
 	private void tickGoToPlayer(Minecraft mc, LocalPlayer player, Running run, AgentAction.GoToPlayer go) {
 		AbstractClientPlayer target = Observer.findPlayer(mc.level, go.username());
@@ -611,6 +654,8 @@ public final class ActionRunner {
 		Navigator.State state = nav.poll();
 		if (state.phase() == Navigator.Phase.FAILED) {
 			end(mc, ActionResult.fail(go.type(), state.message()));
+		} else if (walledOff(run)) {
+			end(mc, ActionResult.fail(go.type(), "the only way it found goes through a protected area (" + Areas.lastRefusal() + "); stopped"));
 		}
 	}
 

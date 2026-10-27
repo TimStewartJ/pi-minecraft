@@ -63,31 +63,45 @@ docs/           # durable design docs
   stock) and `minecraft_inventory_rules` (see or change what to carry and what may be thrown away; remembered). See
   Inventory below.
 - Tidying up: `minecraft_pick_up_items` (go to a spot, such as where it died, and pick up what lies there) and
-  `minecraft_clean_up` (take away blocks it put down only for itself: escape pillars, leftover scaffolding). See
-  Careful mode below.
+  `minecraft_clean_up` (take away blocks it put down only for itself: escape pillars, leftover scaffolding).
+- Judging places: `minecraft_survey` (what is built, farmed or looked after around) and `minecraft_areas` (protect and
+  mine areas, remembered). See "Judging what to break" below.
 
-## Careful mode (worlds that matter)
+## Judging what to break: survey and areas
 
-On by default (`"careful": false` in the client's `config\pi-agent.json` or `-Dpiagent.careful=false` turns it off for
-a throwaway world). Checked in the mod's action path, whatever the model decides:
+There are no built-in rules about which blocks may be broken or gathered, or about fire, lava, TNT or which animals may
+be hit (only players are never attacked). The agent judges, and the body carries out its decisions where the agent
+cannot watch every block:
 
-- `minecraft_collect_block` gathers only what the world grows by itself (ground, stone, ores, plants, leaves) and logs
-  only from trees; planks, cobblestone, bricks or a log wall are refused (a particular block can still be dug with
-  `minecraft_dig_block` when asked).
-- Pathfinding and mining never break building blocks on the way (always, not only in careful mode); digging out of a
-  pit makes a staircase instead of leaving throwaway blocks.
-- No fire (flint and steel, fire charges) except to light a portal, a campfire or a candle; no lava poured out except
-  into a cauldron; no TNT or end crystals.
-- Pets, named or leashed animals, villagers and golems are never attacked.
+- `minecraft_survey` reports what is around: placed blocks (anything that does not generate on its own, leaves someone
+  placed, logs on their side) grouped into structures with their corners, distance, main materials and signs of use
+  (doors, beds, storage, workstations, crops, lights, fences, signs, rails, a village bell, a spawner), whether each is
+  underground and which of the agent's areas covers it; scattered placed blocks; villagers, golems and looked-after
+  animals (named, tamed, on a lead); players; natural resources. Facts, not verdicts: home, farm, village, ruin or old
+  mineshaft is the agent's reading.
+- `minecraft_areas` keeps the agent's decisions about places, remembered beside the notebook (`<name>.areas.json`):
+  **protect** (someone's build, farm, garden, a village, what a player said to keep off) and **mine** (where digging is
+  welcome), each a box or a center and radius with a note, plus `onlyMineInMineAreas`. Players' high-level guidance
+  ("mine in the hills east of camp", "only dig in the quarry", "leave the village alone") becomes areas.
+- The body applies them: a guard on the game's own block breaking refuses any break inside a protected area while
+  walking, digging a way, mining or felling (Baritone included); what the agent does on purpose (`dig_block`,
+  `place_block`, `build`, `activate_block`...), the combat reflex and taking away the bot's own leftovers are not
+  stopped. `collect_block` picks its blocks outside protected areas and, with `area` (or `onlyMineInMineAreas`), only
+  inside mine areas; trees in a protected area are not felled. A walk or a mining target that can only be reached
+  through a protected area is given up with that reason.
+- Walking breaks nothing but leaves. With no walkable path it says so; `dig: true` on `minecraft_move_to` /
+  `minecraft_go_to_player` lets it dig through what is in the way (and climb on carried blocks, listed as footholds
+  and taken away again), which is the agent's call after looking.
+- Mining with `collect_block` digs through whatever is on its way outside protected areas, so the prompt asks the agent
+  to survey and protect before mining near anything built.
 - The blocks it put down only for itself are tracked and taken away: after a pillar fight it comes back down and takes
-  the pillar away once nothing hostile is near; leftovers (a pillar it had to leave, scaffolding from a stopped build or
-  tree) are cleaned up by a reflex when it has been idle for a while with them within 24 blocks, or with
-  `minecraft_clean_up`. `minecraft_status` lists what is left (`litter`); the list is saved with the client
+  the pillar away once nothing hostile is near; leftovers (a pillar it had to leave, footholds, scaffolding from a
+  stopped build or tree) are cleaned up by a reflex when it has been idle for a while with them within 24 blocks, or
+  with `minecraft_clean_up`. `minecraft_status` lists what is left (`litter`); the list is saved with the client
   (`config\pi-agent-litter.json`, per server) so a restart does not forget it.
-- Pi's system prompt gets a short "this world" section: take back what you put down for yourself (a crafting table,
-  furnace or bed away from home), leave players' builds, farms and chests alone unless asked, fill holes near where
-  people live.
-
+- Pi's system prompt has a "this world" section: how to tell what is someone's, protect before mining near it, turn
+  guidance into areas, take back what you put down for yourself, fill holes near where people live, and weigh fire,
+  lava and TNT near builds.
 Also part of finishing a job without leaving a mess (all modes): when the tool for a gathering job wears out (Baritone
 keeps 10 uses so it never breaks), the backend crafts a new one from what is carried (stone first, iron or diamond only
 when the block needs it; planks, sticks and a crafting table as needed, the table taken back afterwards) and carries
@@ -295,7 +309,7 @@ If you want the stock Pi CLI and the NPC runner to share the same non-global pro
 | Command | What it runs | Time |
 | --- | --- | --- |
 | `npm run test:fast` | typecheck, vitest (backends, tools, config, against fake servers) and both mods' JUnit tests | ~5 s |
-| `npm run test:game` | the mod's Fabric client GameTest at 5x game speed (`-PtickRate=`; 20 is normal): a real 26.3 client and server in one Gradle run, 68 scenarios with a fake second player (chat, observe, Baritone paths, digging, collecting by name and tag, felling trees cleanly, harvesting and replanting crops, following, equipping, placing, crafting, chests, dropping, looking, eating, attacking, retreating, levers, shearing, breeding, milking, buckets, fire, farming, fishing, trading, smelting, building a hut, a floating block, a tower and oriented blocks (stairs, logs, slabs, door, bed, furnace), getting out of a box it shut itself in, smelting with a carried furnace, respawning, disconnecting; and the guardian against a zombie, a creeper, skeletons, zombie packs and on a ledge, defending another player, wearing armor, and getting out of lava and deep water; careful mode's refusals and mining that leaves a planks shell alone, an escape pillar taken away again, getting things back after dying, a worn-out tool, torches while mining in the dark, a wall torch and a bed), each checked on the server; the window never takes focus | about 9 min |
+| `npm run test:game` | the mod's Fabric client GameTest at 5x game speed (`-PtickRate=`; 20 is normal): a real 26.3 client and server in one Gradle run, 69 scenarios with a fake second player (chat, observe, Baritone paths, digging, collecting by name and tag, felling trees cleanly, harvesting and replanting crops, following, equipping, placing, crafting, chests, dropping, looking, eating, attacking, retreating, levers, shearing, breeding, milking, buckets, fire, farming, fishing, trading, smelting, building a hut, a floating block, a tower and oriented blocks (stairs, logs, slabs, door, bed, furnace), getting out of a box it shut itself in, smelting with a carried furnace, respawning, disconnecting; and the guardian against a zombie, a creeper, skeletons, zombie packs and on a ledge, defending another player, wearing armor, and getting out of lava and deep water; the survey finding a house, mining around it once it is protected, mining only in a mine area, digging out only when allowed and never through a protected box, an escape pillar taken away again, getting things back after dying, a worn-out tool, torches while mining in the dark, a wall torch and a bed), each checked on the server; the window never takes focus | about 9 min |
 | `npm run bench` / `npm run bench:field` | real-model scenarios (see Benchmark): the flat suite on purpose after prompt, tool or model changes; the field suite (natural terrain, a long day-in-the-life run) now and then | 8 min / 1 h |
 | `npm run test:live` | the whole NPC stack: builds and installs the mod and Baritone into the headless client, starts a fresh local vanilla 26.3 server, launches the headless client, then drives Pi's own tools and the survival reflexes through the Fabric backend at 5x game speed (`-- --tick-rate=`) (13 scenarios, including crafting a pickaxe at a placed table, a chest, hunting, eating, retreating, and rejoining after a kick) and checks results over RCON | ~75 s |
 | `npm run test:login` | the bot login end to end: a local Fabric 26.3 server in online mode with the whitelist and secure chat enforced, no free player slot, pi-bot-login and the client's content mods; the bot joins and chats with the right secret and is refused with a wrong one, another server's secret, another offline name, or when taken off the whitelist (`-- --with-account` also joins with your signed-in account on a plain client and checks it sees the bot's chat) | ~2.5 min |
@@ -417,7 +431,7 @@ nightfall stay close to Steve until morning; then Pi is restarted (a new session
 both are moved 75 blocks away, and "head back to our camp". Each step has its own time limit; a failed step is
 recorded and the day goes on. The run reports which steps passed and why not, deaths, fights and total model usage.
 
-Latest (2026-10-26, gpt-6.1-terra, medium, careful mode on): forest-come-here, taiga-logs, stone-pickaxe, coal-run,
+Latest (2026-10-26, gpt-6.1-terra, medium, with the careful mode of that day): forest-come-here, taiga-logs, stone-pickaxe, coal-run,
 night-forest, iron-tools and day-in-the-life (8/8 steps, no deaths) passed; the first try of three of them was lost to
 a 5-minute disk stall that froze all three bench servers at once (their watchdogs crashed them; the crash reports show
 the server thread inside a Windows file-system call). shelter-at-dusk built a floor, walls, a door and a roof (and took

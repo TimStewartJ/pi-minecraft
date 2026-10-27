@@ -22,6 +22,7 @@ describe("createMinecraftTools", () => {
     expect(toolNames).toEqual(
       [
         "minecraft_activate_block",
+        "minecraft_areas",
         "minecraft_attack_entity",
         "minecraft_build",
         "minecraft_cancel",
@@ -53,6 +54,7 @@ describe("createMinecraftTools", () => {
         "minecraft_say",
         "minecraft_smelt",
         "minecraft_status",
+        "minecraft_survey",
         "minecraft_tidy_inventory",
         "minecraft_trade",
         "minecraft_use_item",
@@ -73,7 +75,7 @@ describe("createMinecraftTools", () => {
       "go_to_player", "follow_player", "find_block", "dig_block", "collect_block", "find_container", "container_contents",
       "deposit_item", "withdraw_item", "equip_item", "place_block", "activate_block", "craft_item", "eat", "attack_entity",
       "cancel", "use_item", "interact_entity", "trade", "fish", "smelt", "build", "inventory_policy", "tidy_inventory",
-      "pick_up_items", "clean_up",
+      "pick_up_items", "clean_up", "survey_area", "area_policy",
     ];
     for (const tool of createMinecraftTools(fakeBackend())) {
       const action = toolActionType(tool.name);

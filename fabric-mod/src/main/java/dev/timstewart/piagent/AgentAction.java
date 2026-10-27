@@ -49,10 +49,11 @@ public sealed interface AgentAction {
 	}
 
 	/**
-	 * Walk to within {@code range} blocks of the block. Uses Baritone's pathfinding when it is installed (walking only:
-	 * no breaking or placing blocks on the way), else a straight line.
+	 * Walk to within {@code range} blocks of the block. Uses Baritone's pathfinding when it is installed (walking only,
+	 * pushing through leaves; with {@code dig}, digging through what is in the way when there is no walkable path), else a
+	 * straight line.
 	 */
-	record MoveTo(IntPos position, double range, long timeoutMs) implements AgentAction {
+	record MoveTo(IntPos position, double range, long timeoutMs, boolean dig) implements AgentAction {
 		@Override
 		public String type() {
 			return "move_to";
@@ -82,7 +83,7 @@ public sealed interface AgentAction {
 	}
 
 	/** Walk (pathfinding) to within {@code range} blocks of a player that is currently visible. */
-	record GoToPlayer(String username, double range, long timeoutMs) implements AgentAction {
+	record GoToPlayer(String username, double range, long timeoutMs, boolean dig) implements AgentAction {
 		@Override
 		public String type() {
 			return "go_to_player";
@@ -115,8 +116,11 @@ public sealed interface AgentAction {
 		}
 	}
 
-	/** Mine {@code count} blocks of one type (pathfinding to them and picking up the drops). */
-	record CollectBlock(String block, int count, int radius, long timeoutMs) implements AgentAction {
+	/**
+	 * Mine {@code count} blocks of one type (pathfinding to them and picking up the drops), never inside the agent's
+	 * protected areas; with {@code area}, only inside that mine area.
+	 */
+	record CollectBlock(String block, int count, int radius, long timeoutMs, String area) implements AgentAction {
 		@Override
 		public String type() {
 			return "collect_block";
@@ -333,6 +337,39 @@ public sealed interface AgentAction {
 		}
 	}
 
+	/**
+	 * Look around: what is built (clusters of placed blocks, with their extent, materials and signs of use such as
+	 * doors, beds, chests, crops and torches), who lives here (villagers, named or tamed animals) and what is natural,
+	 * within {@code radius} blocks and {@code height} above and below. Information for the agent's judgement.
+	 */
+	record SurveyArea(int radius, int height) implements AgentAction {
+		@Override
+		public String type() {
+			return "survey_area";
+		}
+
+		@Override
+		public long timeoutMs() {
+			return 10_000;
+		}
+	}
+
+	/**
+	 * The agent's areas, replacing the previous list when {@code areas} is given: each {name, kind protect|mine, from,
+	 * to, note}; {@code onlyMineInMineAreas} keeps collect_block to mine areas. Answers with the current areas.
+	 */
+	record AreaPolicy(com.google.gson.JsonArray areas, Boolean onlyMineInMineAreas) implements AgentAction {
+		@Override
+		public String type() {
+			return "area_policy";
+		}
+
+		@Override
+		public long timeoutMs() {
+			return 5_000;
+		}
+	}
+
 	/** Eat the named food, or the best food carried. */
 	record Eat(String item, long timeoutMs) implements AgentAction {
 		@Override
@@ -438,13 +475,16 @@ public sealed interface AgentAction {
 		}
 		String type = typeElement.getAsString();
 		return switch (type) {
-			case "move_to" -> new MoveTo(IntPos.parse(json, "position"), range(json, 1.0), timeout(json));
+			case "move_to" -> new MoveTo(IntPos.parse(json, "position"), range(json, 1.0), timeout(json), Boolean.TRUE.equals(optionalBoolean(json, "dig")));
 			case "dig_block" -> new DigBlock(IntPos.parse(json, "position"), timeout(json), !Boolean.FALSE.equals(optionalBoolean(json, "pickup")));
 			case "chat" -> new Chat(chatMessage(json));
-			case "go_to_player" -> new GoToPlayer(username(json), range(json, 2.0), timeout(json));
+			case "go_to_player" -> new GoToPlayer(username(json), range(json, 2.0), timeout(json), Boolean.TRUE.equals(optionalBoolean(json, "dig")));
 			case "follow_player" -> new FollowPlayer(username(json), range(json, 2.0));
 			case "find_block" -> new FindBlock(blockName(json), intField(json, "radius", 32, 1, 128), intField(json, "count", 1, 1, 64));
-			case "collect_block" -> new CollectBlock(blockName(json), intField(json, "count", 1, 1, 64), intField(json, "radius", 32, 1, 128), timeout(json, 120_000));
+			case "collect_block" -> new CollectBlock(blockName(json), intField(json, "count", 1, 1, 64), intField(json, "radius", 32, 1, 128), timeout(json, 120_000),
+				has(json, "area") ? stringField(json, "area").strip() : null);
+			case "survey_area" -> new SurveyArea(intField(json, "radius", 24, 4, 48), intField(json, "height", 12, 4, 32));
+			case "area_policy" -> new AreaPolicy(has(json, "areas") && json.get("areas").isJsonArray() ? json.getAsJsonArray("areas") : null, optionalBoolean(json, "onlyMineInMineAreas"));
 			case "look_at" -> lookAt(json);
 			case "equip_item" -> new EquipItem(itemName(json, "item"), destination(json));
 			case "place_block" -> new PlaceBlock(IntPos.parse(json, "position"), optionalItem(json, "item"), timeout(json, 45_000));

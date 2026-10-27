@@ -10,6 +10,7 @@ import { createControlServer } from "./control-server.js";
 import { createNpcLogger, type NpcLogger } from "./logger.js";
 import { NpcMemory } from "./memory.js";
 import { InventoryPolicyStore } from "./inventory-policy.js";
+import { AreaStore } from "./areas.js";
 import { buildNpcSystemPrompt } from "./npc-prompt.js";
 import { personalityVoice, resolvePersonality } from "./personalities.js";
 import { SurvivalWatchdog } from "./survival-watchdog.js";
@@ -159,12 +160,20 @@ async function main(): Promise<void> {
     logger.info("inventory_rules_applied", { file: inventoryFile ?? null, rules: inventory.get().rules.length, ok: applied.ok, message: applied.ok ? null : (applied.message ?? null) });
   };
   await applyInventory();
-  logger.info("npc_identity", { name, personality: personality.id, memoryFile: memory?.file ?? null, notes: memory?.list().length ?? 0, careful: backend.status().careful ?? null });
+  // the NPC's areas (what it protects, where it may mine): beside the notebook too, re-sent after a rejoin
+  const areasFile = process.env.PI_MINECRAFT_AREAS_FILE?.trim() || (memory ? memory.file.replace(/\.json$/i, "") + ".areas.json" : undefined);
+  const areas = new AreaStore(areasFile);
+  const applyAreas = async () => {
+    const applied = await areas.apply(backend).catch((error: unknown) => ({ ok: false, message: error instanceof Error ? error.message : String(error) }));
+    logger.info("areas_applied", { file: areasFile ?? null, areas: areas.get().areas.length, ok: applied.ok, message: applied.ok ? null : (applied.message ?? null) });
+  };
+  await applyAreas();
+  logger.info("npc_identity", { name, personality: personality.id, memoryFile: memory?.file ?? null, notes: memory?.list().length ?? 0, areas: areas.get().areas.length });
   // the NPC's own standing instructions, not a coding agent's, and none of the repository's developer files
   const resourceLoader = new DefaultResourceLoader({
     cwd: process.cwd(),
     agentDir: piRuntime.agentDir,
-    systemPrompt: buildNpcSystemPrompt({ name, personality, memory, careful: backend.status().careful === true }),
+    systemPrompt: buildNpcSystemPrompt({ name, personality, memory }),
     noContextFiles: true,
     noSkills: true,
     noPromptTemplates: true,
@@ -173,7 +182,7 @@ async function main(): Promise<void> {
   const { session } = await createAgentSession({
     agentDir: piRuntime.agentDir,
     noTools: "builtin",
-    customTools: createMinecraftTools(backend, { memory, inventory }),
+    customTools: createMinecraftTools(backend, { memory, inventory, areas }),
     resourceLoader,
     sessionManager: SessionManager.create(process.cwd(), piRuntime.sessionDir),
   });
@@ -252,7 +261,10 @@ async function main(): Promise<void> {
     logger.info("minecraft_event", event);
     watchdog.handleEvent(event);
     // a restarted client starts with the built-in rules: give it the NPC's own again
-    if (event.type === "spawned") void applyInventory();
+    if (event.type === "spawned") {
+      void applyInventory();
+      void applyAreas();
+    }
     if (event.type !== "chat" || !backend.shouldForwardChat(event) || watchdog.isOwnDeathMessage(event)) continue;
     // not awaited: triage takes a moment, and events (and other chat) keep flowing meanwhile
     void chat.handle(event).catch((error: unknown) => logger.error("chat_route_failed", { message: error instanceof Error ? error.message : String(error) }));

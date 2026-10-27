@@ -16,12 +16,9 @@ import java.util.HexFormat;
  * the system properties {@code piagent.port} and {@code piagent.token} override the file (tests use port 0).
  * {@code autoRespawn} presses Respawn after death; {@code autoReconnect} rejoins the last server after a kick or a lost
  * connection (never after the agent's own disconnect). Both default to true ({@code piagent.autoReconnect} overrides).
- * {@code guardian} turns on the combat reflex (default true; {@code piagent.guardian} overrides). {@code careful} is
- * for worlds that matter to their players (default true; {@code piagent.careful} overrides): the bot gathers only what
- * the world grows by itself, starts no fires, empties no lava, places no TNT, leaves pets, named animals and villagers
- * alone, and tidies up the blocks it put down only for itself.
+ * {@code guardian} turns on the combat reflex (default true; {@code piagent.guardian} overrides).
  */
-public record AgentConfig(String host, int port, String token, boolean autoRespawn, boolean autoReconnect, boolean guardian, boolean careful) {
+public record AgentConfig(String host, int port, String token, boolean autoRespawn, boolean autoReconnect, boolean guardian) {
 	public static final String HOST = "127.0.0.1";
 	public static final int DEFAULT_PORT = 3335;
 	private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
@@ -54,9 +51,7 @@ public record AgentConfig(String host, int port, String token, boolean autoRespa
 			String.valueOf(!json.has("autoReconnect") || json.get("autoReconnect").getAsBoolean())));
 		boolean guardian = Boolean.parseBoolean(System.getProperty("piagent.guardian",
 			String.valueOf(!json.has("guardian") || json.get("guardian").getAsBoolean())));
-		boolean careful = Boolean.parseBoolean(System.getProperty("piagent.careful",
-			String.valueOf(!json.has("careful") || json.get("careful").getAsBoolean())));
-		return new AgentConfig(HOST, port, token, autoRespawn, autoReconnect, guardian, careful);
+		return new AgentConfig(HOST, port, token, autoRespawn, autoReconnect, guardian);
 	}
 
 	static String newToken() {

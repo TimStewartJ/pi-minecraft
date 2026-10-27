@@ -1,0 +1,230 @@
+package dev.timstewart.piagent.client;
+
+import com.google.gson.JsonObject;
+import dev.timstewart.piagent.ActionResult;
+import dev.timstewart.piagent.AgentAction;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.function.IntSupplier;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.commands.arguments.EntityAnchorArgument;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.Identifier;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.Vec3;
+
+/**
+ * collect_block where the agent's areas matter (a mine area to keep to, or protected areas nearby): one block at a time,
+ * the nearest one outside protected areas (and inside the mine area, if one is given), digging a way to it, breaking it
+ * and picking up what it dropped. A block it cannot get to without breaking into a protected area is passed over.
+ */
+final class AreaMineTask implements Task {
+	private enum Phase { PICK, GO, DIG, SWEEP }
+
+	private static final int GO_LIMIT_TICKS = 600;
+	private static final int DIG_LIMIT_TICKS = 300;
+	private static final int SWEEP_TICKS = 60;
+	/** Refused breaks while heading for one block before it counts as walled off by a protected area. */
+	private static final int REFUSALS_BEFORE_SKIP = 20;
+	private static final int CANDIDATES = 64;
+
+	private final ActionRunner runner;
+	private final AgentAction.CollectBlock action;
+	private final List<Block> blocks;
+	private final List<Areas.Area> scope;
+	private final Set<Identifier> drops;
+	private final IntSupplier collected;
+	private final Set<BlockPos> skipped = new HashSet<>();
+	private Phase phase = Phase.PICK;
+	private BlockPos target;
+	private int phaseTicks;
+	private int refusalsAtStart;
+	private boolean digStarted;
+	private boolean navStarted;
+	private int walledOff;
+
+	AreaMineTask(ActionRunner runner, AgentAction.CollectBlock action, List<Block> blocks, List<Areas.Area> scope, Set<Identifier> drops, IntSupplier collected) {
+		this.runner = runner;
+		this.action = action;
+		this.blocks = blocks;
+		this.scope = scope;
+		this.drops = drops;
+		this.collected = collected;
+	}
+
+	@Override
+	public ActionResult tick(Minecraft mc, LocalPlayer player) {
+		phaseTicks++;
+		int have = collected.getAsInt();
+		if (have >= action.count() && phase != Phase.DIG) {
+			return finish(have, null);
+		}
+		switch (phase) {
+			case PICK -> {
+				target = next(mc, player);
+				if (target == null) {
+					return finish(have, have > 0 ? "no more within reach and allowed" : "none");
+				}
+				go(Phase.GO);
+				refusalsAtStart = Areas.refusals();
+				runner.navigator().digToReach(target);
+				navStarted = true;
+			}
+			case GO -> {
+				if (!matches(mc, target)) {
+					go(Phase.SWEEP);
+					return null;
+				}
+				if (Reach.inReach(player, target)) {
+					stopNav();
+					go(Phase.DIG);
+					return null;
+				}
+				Navigator.State state = runner.navigator().poll();
+				boolean walled = Areas.refusals() - refusalsAtStart > REFUSALS_BEFORE_SKIP;
+				if (state.phase() == Navigator.Phase.FAILED || phaseTicks > GO_LIMIT_TICKS || walled) {
+					walledOff += walled ? 1 : 0;
+					skip();
+				} else if (state.phase() == Navigator.Phase.DONE) {
+					// next to it but not quite in reach: step closer
+					ActionRunner.walkToward(mc, player, Vec3.atCenterOf(target), Reach.reach(player) - 1);
+				}
+			}
+			case DIG -> {
+				if (!matches(mc, target)) {
+					stopDigging(mc);
+					go(Phase.SWEEP);
+					return null;
+				}
+				if (!Reach.inReach(player, target) || phaseTicks > DIG_LIMIT_TICKS) {
+					stopDigging(mc);
+					skip();
+					return null;
+				}
+				dig(mc, player);
+			}
+			case SWEEP -> {
+				ItemEntity drop = nearestDrop(mc, player);
+				if (drop == null || phaseTicks > SWEEP_TICKS) {
+					stopNav();
+					ActionRunner.releaseMovement(mc);
+					go(Phase.PICK);
+					return null;
+				}
+				Vec3 to = drop.position();
+				if (Math.abs(to.y - player.getY()) < 1.2 && Guardian.safeToward(mc.level, player, to.subtract(player.position()))) {
+					stopNav();
+					ActionRunner.walkToward(mc, player, to, 0.2);
+				} else if (!navStarted || runner.navigator().poll().phase() != Navigator.Phase.RUNNING) {
+					runner.navigator().goTo(drop.blockPosition(), 0);
+					navStarted = true;
+				}
+			}
+		}
+		return null;
+	}
+
+	private void go(Phase next) {
+		phase = next;
+		phaseTicks = 0;
+	}
+
+	private void skip() {
+		skipped.add(target);
+		stopNav();
+		target = null;
+		go(Phase.PICK);
+	}
+
+	private boolean matches(Minecraft mc, BlockPos pos) {
+		return blocks.contains(mc.level.getBlockState(pos).getBlock());
+	}
+
+	private boolean allowed(BlockPos pos) {
+		if (skipped.contains(pos) || Areas.protecting(pos) != null) {
+			return false;
+		}
+		return scope == null || scope.stream().anyMatch(area -> area.contains(pos));
+	}
+
+	private BlockPos next(Minecraft mc, LocalPlayer player) {
+		List<BlockPos> candidates = Observer.nearest(mc.level, player, state -> blocks.contains(state.getBlock()), action.radius(), CANDIDATES);
+		return candidates.stream().filter(this::allowed).findFirst().orElse(null);
+	}
+
+	private void dig(Minecraft mc, LocalPlayer player) {
+		Vec3 center = Vec3.atCenterOf(target);
+		player.lookAt(EntityAnchorArgument.Anchor.EYES, center);
+		Direction face = ActionRunner.facing(player.getEyePosition().subtract(center));
+		if (!digStarted) {
+			int tool = Inventories.bestTool(player, mc.level.getBlockState(target));
+			if (tool >= 0) {
+				Inventories.holdInMainHand(mc, player, tool);
+			}
+			mc.gameMode.startDestroyBlock(target, face);
+			digStarted = true;
+		} else {
+			mc.gameMode.continueDestroyBlock(target, face);
+		}
+		player.swing(InteractionHand.MAIN_HAND, player.getMainHandItem().getAttackAnimation(), false);
+	}
+
+	private void stopDigging(Minecraft mc) {
+		if (digStarted && mc.gameMode != null) {
+			mc.gameMode.stopDestroyBlock();
+		}
+		digStarted = false;
+	}
+
+	private ItemEntity nearestDrop(Minecraft mc, LocalPlayer player) {
+		if (target == null) {
+			return null;
+		}
+		ItemEntity best = null;
+		for (ItemEntity item : mc.level.getEntitiesOfClass(ItemEntity.class, new AABB(target).inflate(4), ItemEntity::isAlive)) {
+			if (drops.contains(BuiltInRegistries.ITEM.getKey(item.getItem().getItem())) && (best == null || item.distanceToSqr(player) < best.distanceToSqr(player))) {
+				best = item;
+			}
+		}
+		return best;
+	}
+
+	private void stopNav() {
+		if (navStarted && runner.navigator() != null) {
+			runner.navigator().cancel();
+		}
+		navStarted = false;
+	}
+
+	private ActionResult finish(int have, String why) {
+		JsonObject data = new JsonObject();
+		data.addProperty("collected", have);
+		data.addProperty("skipped", skipped.size());
+		if (scope != null) {
+			data.addProperty("area", scope.size() == 1 ? scope.get(0).name() : "your mine areas");
+		}
+		String where = scope == null ? "outside protected areas" : "in " + (scope.size() == 1 ? "the mine area " + scope.get(0).name() : "your mine areas");
+		String walled = walledOff > 0 ? "; " + walledOff + " could only be reached through a protected area (" + Areas.lastRefusal() + ")" : "";
+		if (why == null) {
+			return ActionResult.ok(action.type(), "collected " + have + " (" + where + ")", data);
+		}
+		if (have > 0) {
+			return ActionResult.ok(action.type(), "collected " + have + " of " + action.count() + " " + where + " (" + why + ")" + walled, data);
+		}
+		return ActionResult.fail(action.type(), "could not collect any " + action.block() + " " + where + " within " + action.radius() + " blocks" + walled, data);
+	}
+
+	@Override
+	public void stop(Minecraft mc) {
+		stopDigging(mc);
+		stopNav();
+		ActionRunner.releaseMovement(mc);
+	}
+}

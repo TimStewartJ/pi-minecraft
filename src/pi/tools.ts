@@ -4,6 +4,7 @@ import { Type } from "typebox";
 import type { MinecraftActionType, MinecraftBackend } from "../backend/types.js";
 import type { ActionResult, MinecraftAction } from "../protocol/types.js";
 import { materials, planBuild } from "./build-plan.js";
+import { AreaStore, describeAreas } from "./areas.js";
 import { describePolicy, InventoryPolicyStore } from "./inventory-policy.js";
 import type { NpcMemory } from "./memory.js";
 
@@ -31,6 +32,8 @@ export function toolActionType(toolName: string): MinecraftActionType | null {
   if (name === "status" || name === "observe" || name === "remember") return null;
   if (name === "say") return "chat";
   if (name === "inventory_rules") return "inventory_policy";
+  if (name === "survey") return "survey_area";
+  if (name === "areas") return "area_policy";
   return name as MinecraftActionType;
 }
 
@@ -106,10 +109,13 @@ export interface MinecraftToolOptions {
   memory?: NpcMemory | undefined;
   /** Where the NPC's own inventory rules are kept (default: in memory only). */
   inventory?: InventoryPolicyStore | undefined;
+  /** Where the NPC's areas are kept (default: in memory only). */
+  areas?: AreaStore | undefined;
 }
 
 export function createMinecraftTools(backend: MinecraftBackend, options: MinecraftToolOptions = {}): ToolDefinition[] {
   const inventoryRules = options.inventory ?? new InventoryPolicyStore();
+  const areaStore = options.areas ?? new AreaStore();
   const tools: ToolDefinition[] = [
     defineTool({
       name: "minecraft_status",
@@ -279,18 +285,19 @@ export function createMinecraftTools(backend: MinecraftBackend, options: Minecra
       name: "minecraft_move_to",
       label: "Minecraft Move To",
       description:
-        "Walk the NPC to a block position with Baritone pathfinding: it walks around obstacles and avoids hazards, but never breaks or places blocks on the way. Fails if there is no walkable path.",
+        "Walk the NPC to a block position with Baritone pathfinding: it walks around obstacles and avoids hazards, pushing through leaves but breaking and placing nothing else. Fails if there is no walkable path; then, if what is in the way may be dug through (your judgement: natural ground, not someone's wall), move again with dig: true to dig a way (and climb on carried blocks, taken away again later). Protected areas are never dug through.",
       parameters: Type.Object({
         x: Type.Number(),
         y: Type.Number(),
         z: Type.Number(),
         range: Type.Optional(Type.Number({ description: "Stop within this many blocks of the target. Default 1." })),
+        dig: Type.Optional(Type.Boolean({ description: "Dig through what is in the way if there is no walkable path. Default false." })),
         timeoutMs: Type.Optional(Type.Number({ description: "Timeout in milliseconds. Default 60000." })),
       }),
       executionMode: "sequential",
       async execute(_toolCallId, params, signal) {
         const result = await backend.act(
-          { type: "move_to", position: { x: params.x, y: params.y, z: params.z }, range: params.range, timeoutMs: params.timeoutMs },
+          { type: "move_to", position: { x: params.x, y: params.y, z: params.z }, range: params.range, timeoutMs: params.timeoutMs, dig: params.dig },
           signal,
         );
         return actionResult(result, "Arrived");
@@ -299,16 +306,17 @@ export function createMinecraftTools(backend: MinecraftBackend, options: Minecra
     defineTool({
       name: "minecraft_go_to_player",
       label: "Minecraft Go To Player",
-      description: "Move near a visible player once using pathfinding.",
+      description: "Move near a visible player once using pathfinding (walking only unless dig: true, as for minecraft_move_to).",
       promptSnippet: "minecraft_go_to_player: walk near a visible player without continuing to follow them.",
       parameters: Type.Object({
         username: Type.String({ description: "Visible player username." }),
         range: Type.Optional(Type.Number({ description: "Acceptable range from player. Default 2." })),
+        dig: Type.Optional(Type.Boolean({ description: "Dig through what is in the way if there is no walkable path. Default false." })),
         timeoutMs: Type.Optional(Type.Number({ description: "Timeout in milliseconds. Default 60000." })),
       }),
       executionMode: "sequential",
       async execute(_toolCallId, params, signal) {
-        const result = await backend.act({ type: "go_to_player", username: params.username, range: params.range, timeoutMs: params.timeoutMs }, signal);
+        const result = await backend.act({ type: "go_to_player", username: params.username, range: params.range, timeoutMs: params.timeoutMs, dig: params.dig }, signal);
         return actionResult(result, "Arrived near player");
       },
     }),
@@ -368,11 +376,12 @@ export function createMinecraftTools(backend: MinecraftBackend, options: Minecra
       name: "minecraft_collect_block",
       label: "Minecraft Collect Block",
       description:
-        "Find and dig nearby blocks by registry name, picking up the drops; it digs its way to blocks inside the ground, so it is the way to mine ore. A tag (#logs: any tree; #ores; #iron_ores) or comma list takes every matching kind. Crops (wheat, carrots, potatoes, beetroots, nether_wart) are harvested like a farmer: only ripe plants, drops picked up, each spot replanted from them. Logs are taken a whole tree at a time (climbing tall ones with dirt or cobblestone carried, and replanting a sapling), so the result can be more than count. When the tool wears out, a new one is crafted from what you carry and the job carries on; so does a job a fight interrupted.",
+        "Find and dig nearby blocks by registry name, picking up the drops; it digs its way to blocks inside the ground, so it is the way to mine ore. It never digs in your protected areas (minecraft_areas), and with area it mines only inside that mine area. It digs through whatever else is on the way, so near anything people built, look first (minecraft_survey) and protect what should stay. A tag (#logs: any tree; #ores; #iron_ores) or comma list takes every matching kind. Crops (wheat, carrots, potatoes, beetroots, nether_wart) are harvested like a farmer: only ripe plants, drops picked up, each spot replanted from them. Logs are taken a whole tree at a time (climbing tall ones with dirt or cobblestone carried, and replanting a sapling), so the result can be more than count. When the tool wears out, a new one is crafted from what you carry and the job carries on; so does a job a fight interrupted.",
       parameters: Type.Object({
         block: Type.String({ description: "Block name, #tag or comma list, for example oak_log, #logs or #iron_ores." }),
         count: Type.Optional(Type.Number({ description: "Number of blocks to dig. Default 1." })),
         radius: Type.Optional(Type.Number({ description: "Search radius. Default 32." })),
+        area: Type.Optional(Type.String({ description: "Name of one of your mine areas to mine in (and nowhere else)." })),
         timeoutMs: Type.Optional(Type.Number({ description: "Timeout for the whole collection in milliseconds. Default 120000, and at least 6000 per block requested (up to 300000)." })),
       }),
       executionMode: "sequential",
@@ -384,10 +393,59 @@ export function createMinecraftTools(backend: MinecraftBackend, options: Minecra
             count: allIfNotPositive(params.count),
             radius: params.radius,
             timeoutMs: params.timeoutMs,
+            area: given(params.area),
           },
           signal,
         );
         return actionResult(result, "Done");
+      },
+    }),
+    defineTool({
+      name: "minecraft_survey",
+      label: "Minecraft Survey",
+      description:
+        "Look around before digging, gathering or building somewhere: what is built (placed blocks grouped into structures, each with its corners, distance, main materials, and signs of use such as doors, beds, storage, workstations, crops, lights, fences; whether it is underground; which of your areas covers it), scattered placed blocks (torches, a lone block), villagers, golems and looked-after animals (named, tamed, on a lead), players, and natural resources around. Facts for your judgement: whether something is someone's home, a farm, a village, a ruin or an old mineshaft, and what to leave alone, is up to you.",
+      promptSnippet: "minecraft_survey: see what is built, farmed or looked after around you before you dig or gather.",
+      parameters: Type.Object({
+        radius: Type.Optional(Type.Number({ description: "How far around to look. Default 24, at most 48." })),
+        height: Type.Optional(Type.Number({ description: "How far above and below. Default 12, at most 32." })),
+      }),
+      async execute(_toolCallId, params) {
+        const result = await backend.act({ type: "survey_area", radius: params.radius, height: params.height });
+        return actionResult(result, "Surveyed");
+      },
+    }),
+    defineTool({
+      name: "minecraft_areas",
+      label: "Minecraft Areas",
+      description:
+        "See or change the places you have decided about; they are remembered. protect: leave it as it is (someone's house, farm, pen or garden, a village, what a player told you to keep off); your body then never breaks anything there while walking, digging a way, mining or felling (what you do on purpose with dig_block, place_block or build is still up to you). mine: a place where digging is welcome (a quarry, the hills a player pointed you to); collect_block with area mines only there, and onlyMineInMineAreas keeps all mining to mine areas. Give an area as two corners (from, to; a survey gives a structure's corners: add a block or two around them) or as a center and radius. Turn players' guidance into areas: \"mine in the hills east of camp\" -> a mine area there; \"don't dig near the village\" -> protect it. With no parameters it lists them.",
+      promptSnippet: "minecraft_areas: protect places (builds, farms, what players said to leave alone) or mark where mining is welcome (remembered).",
+      parameters: Type.Object({
+        set: Type.Optional(
+          Type.Array(
+            Type.Object({
+              name: Type.String({ description: "Short name, for example steve_house, village, east_quarry." }),
+              kind: Type.Union([Type.Literal("protect"), Type.Literal("mine")]),
+              from: Type.Optional(Type.Object({ x: Type.Number(), y: Type.Number(), z: Type.Number() }, { description: "One corner." })),
+              to: Type.Optional(Type.Object({ x: Type.Number(), y: Type.Number(), z: Type.Number() }, { description: "The opposite corner." })),
+              center: Type.Optional(Type.Object({ x: Type.Number(), y: Type.Number(), z: Type.Number() }, { description: "Center, with radius." })),
+              radius: Type.Optional(Type.Number({ description: "Blocks around the center." })),
+              height: Type.Optional(Type.Number({ description: "Blocks above and below the center (default: radius)." })),
+              note: Type.Optional(Type.String({ description: "Why, or who asked." })),
+            }),
+            { description: "Areas to add (or replace, same name)." },
+          ),
+        ),
+        remove: Type.Optional(Type.Array(Type.String(), { description: "Names of areas to remove." })),
+        onlyMineInMineAreas: Type.Optional(Type.Boolean({ description: "Keep all mining to mine areas." })),
+      }),
+      async execute(_toolCallId, params, signal) {
+        const changing = params.set !== undefined || params.remove !== undefined || params.onlyMineInMineAreas !== undefined;
+        if (!changing) return textResult(describeAreas(areaStore.get()), areaStore.get());
+        const result = await areaStore.change(backend, { set: params.set, remove: params.remove, onlyMineInMineAreas: params.onlyMineInMineAreas }, signal);
+        if (!result.ok) throw new Error(result.message ?? "the areas were not accepted");
+        return textResult(`Areas updated (remembered).\n${describeAreas(areaStore.get())}`, areaStore.get());
       },
     }),
     defineTool({

@@ -18,7 +18,7 @@ import net.minecraft.world.level.block.Block;
 /**
  * The blocks the bot put down only for itself and left standing: an escape pillar it had to leave, a tree-felling
  * pillar it could not take down, leftover scaffolding. A player would not leave these in someone's world, so neither
- * does the bot: {@code clean_up} ({@link CleanUpTask}) takes them away, and in careful mode a reflex does it once the
+ * does the bot: {@code clean_up} ({@link CleanUpTask}) takes them away, and a reflex does it once the
  * bot has been idle for a while with nothing hostile around and the blocks close by. Status reports what is left.
  * <p>
  * An entry is forgotten once its block is no longer there (someone else took it, or it was dug up). Entries are kept
@@ -148,7 +148,7 @@ final class Litter {
 		return json;
 	}
 
-	/** The reflex: careful mode, idle, safe, leftovers close by: clean them up as the bot's own action. */
+	/** The reflex: idle, safe, leftovers close by: clean them up as the bot's own action. */
 	void tick(Minecraft mc) {
 		clock++;
 		LocalPlayer player = mc.player;
@@ -159,7 +159,7 @@ final class Litter {
 		boolean idle = runner.currentType() == null && runner.following() == null
 			&& (PiAgentClient.guardian() == null || !PiAgentClient.guardian().active());
 		idleTicks = idle ? idleTicks + 1 : 0;
-		if (!Careful.enabled() || idleTicks < IDLE_TICKS || clock % CHECK_TICKS != 0 || clock < retryAt || entries.isEmpty()) {
+		if (idleTicks < IDLE_TICKS || clock % CHECK_TICKS != 0 || clock < retryAt || entries.isEmpty()) {
 			return;
 		}
 		List<Entry> near = here(mc.level, player).stream().filter(entry -> entry.pos.distSqr(player.blockPosition()) <= REFLEX_RADIUS * REFLEX_RADIUS).toList();

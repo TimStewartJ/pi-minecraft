@@ -1,0 +1,387 @@
+package dev.timstewart.piagent.client;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+import dev.timstewart.piagent.ActionResult;
+import dev.timstewart.piagent.AgentAction;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.Leashable;
+import net.minecraft.world.entity.OwnableEntity;
+import net.minecraft.world.entity.animal.golem.AbstractGolem;
+import net.minecraft.world.entity.npc.villager.AbstractVillager;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.level.LightLayer;
+import net.minecraft.world.level.block.RotatedPillarBlock;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.BlockStateProperties;
+import net.minecraft.world.phys.AABB;
+
+/**
+ * survey_area: what is around, for the agent to judge what may be dug, gathered or built on. It reports facts, not
+ * verdicts: blocks that never generate on their own (planks, glass, bricks, fences, crops, torches, leaves someone
+ * placed, logs lying on their side) grouped into structures with their extent, materials and signs of use; villagers,
+ * golems and animals with a name, an owner or a lead; and what natural resources lie around. Whether a structure is a
+ * home, a ruin, a village or a mineshaft, and what to leave alone, is the agent's call.
+ */
+final class Survey {
+	/** Ground, stone, ores, plants and foliage: what a world generates by itself (logs are judged by how they lie). */
+	private static final Set<String> NATURAL = Set.of("stone", "deepslate", "dirt", "grass_block", "coarse_dirt", "rooted_dirt", "podzol",
+		"mycelium", "gravel", "sand", "red_sand", "suspicious_sand", "suspicious_gravel", "clay", "andesite", "diorite", "granite", "tuff", "calcite",
+		"netherrack", "snow_block", "snow", "powder_snow", "ice", "packed_ice", "blue_ice", "mud", "moss_block", "pale_moss_block", "dripstone_block",
+		"pointed_dripstone", "sandstone", "red_sandstone", "soul_sand", "soul_soil", "basalt", "blackstone", "magma_block", "end_stone", "obsidian",
+		"smooth_basalt", "amethyst_block", "budding_amethyst", "small_amethyst_bud", "medium_amethyst_bud", "large_amethyst_bud", "amethyst_cluster",
+		"sculk", "sculk_vein", "glowstone", "raw_iron_block", "raw_copper_block", "ancient_debris", "crimson_nylium", "warped_nylium", "bedrock",
+		"short_grass", "tall_grass", "fern", "large_fern", "dead_bush", "seagrass", "tall_seagrass", "kelp", "kelp_plant", "sugar_cane", "cactus",
+		"bamboo", "vine", "glow_lichen", "hanging_roots", "moss_carpet", "pale_moss_carpet", "big_dripleaf", "big_dripleaf_stem", "small_dripleaf",
+		"spore_blossom", "sweet_berry_bush", "pumpkin", "melon", "brown_mushroom", "red_mushroom", "brown_mushroom_block", "red_mushroom_block",
+		"mushroom_stem", "lily_pad", "cocoa", "leaf_litter", "bush", "short_dry_grass", "tall_dry_grass", "firefly_bush", "cobweb", "bee_nest",
+		"crimson_roots", "warped_roots", "nether_sprouts", "weeping_vines", "weeping_vines_plant", "twisting_vines", "twisting_vines_plant",
+		"nether_wart_block", "warped_wart_block", "shroomlight", "crimson_fungus", "warped_fungus", "chorus_plant", "chorus_flower", "dandelion",
+		"poppy", "blue_orchid", "allium", "azure_bluet", "oxeye_daisy", "cornflower", "lily_of_the_valley", "sunflower", "lilac", "rose_bush",
+		"peony", "pink_petals", "wildflowers", "open_eyeblossom", "closed_eyeblossom", "cactus_flower", "water", "lava", "bubble_column",
+		"terracotta", "white_terracotta", "orange_terracotta", "yellow_terracotta", "brown_terracotta", "red_terracotta", "light_gray_terracotta",
+		"cave_vines", "cave_vines_plant", "azalea", "flowering_azalea", "mangrove_roots", "muddy_mangrove_roots", "frogspawn", "sea_pickle",
+		"tube_coral_block", "brain_coral_block", "bubble_coral_block", "fire_coral_block", "horn_coral_block", "creaking_heart", "pale_hanging_moss");
+
+	private static final int MAX_MADE = 30_000;
+	private static final int SMALL = 4;
+
+	private Survey() {
+	}
+
+	static ActionResult run(ClientLevel level, LocalPlayer player, AgentAction.SurveyArea survey) {
+		BlockPos center = player.blockPosition();
+		int r = survey.radius();
+		int h = survey.height();
+		Set<Long> made = new HashSet<>();
+		Map<String, Integer> resources = new LinkedHashMap<>();
+		BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+		int scanned = 0;
+		for (int x = center.getX() - r; x <= center.getX() + r; x++) {
+			for (int z = center.getZ() - r; z <= center.getZ() + r; z++) {
+				if (!level.hasChunk(x >> 4, z >> 4)) {
+					continue;
+				}
+				for (int y = Math.max(level.getMinY(), center.getY() - h); y <= Math.min(level.getMaxY(), center.getY() + h); y++) {
+					pos.set(x, y, z);
+					BlockState state = level.getBlockState(pos);
+					if (state.isAir()) {
+						continue;
+					}
+					scanned++;
+					String path = path(state);
+					if (isMade(state, path)) {
+						if (made.size() < MAX_MADE) {
+							made.add(pos.asLong());
+						}
+					} else if (path.endsWith("_ore") || isLog(path) || path.equals("stone") || path.equals("deepslate")) {
+						String kind = isLog(path) ? "logs (trees)" : path.endsWith("_ore") ? path : "stone/deepslate";
+						resources.merge(kind, 1, Integer::sum);
+					}
+				}
+			}
+		}
+		absorbLogWalls(level, made);
+		List<JsonObject> structures = new ArrayList<>();
+		List<String> scattered = new ArrayList<>();
+		int scatteredCount = 0;
+		Set<Long> seen = new HashSet<>();
+		for (long start : made) {
+			if (!seen.add(start)) {
+				continue;
+			}
+			List<BlockPos> cluster = cluster(start, made, seen);
+			if (cluster.size() < SMALL) {
+				scatteredCount += cluster.size();
+				if (scattered.size() < 8) {
+					BlockPos at = cluster.get(0);
+					scattered.add(path(level.getBlockState(at)) + " at " + at.getX() + " " + at.getY() + " " + at.getZ());
+				}
+				continue;
+			}
+			structures.add(describe(level, player, cluster));
+		}
+		structures.sort(Comparator.comparingDouble(json -> json.get("distance").getAsDouble()));
+
+		JsonObject data = new JsonObject();
+		JsonObject at = new JsonObject();
+		at.addProperty("x", center.getX());
+		at.addProperty("y", center.getY());
+		at.addProperty("z", center.getZ());
+		data.add("center", at);
+		data.addProperty("radius", r);
+		data.addProperty("height", h);
+		JsonArray list = new JsonArray();
+		for (int i = 0; i < structures.size(); i++) {
+			structures.get(i).addProperty("id", i + 1);
+			list.add(structures.get(i));
+		}
+		data.add("structures", list);
+		JsonObject loose = new JsonObject();
+		loose.addProperty("blocks", scatteredCount);
+		JsonArray examples = new JsonArray();
+		scattered.forEach(examples::add);
+		loose.add("examples", examples);
+		data.add("scatteredPlacedBlocks", loose);
+		data.add("living", living(level, player, r, h));
+		JsonObject natural = new JsonObject();
+		resources.forEach(natural::addProperty);
+		data.add("naturalResources", natural);
+		data.add("areas", Areas.toJson());
+		data.addProperty("blocksScanned", scanned);
+		return ActionResult.ok("survey_area", summary(structures, scatteredCount, data.getAsJsonObject("living"), r), data);
+	}
+
+	private static String path(BlockState state) {
+		return BuiltInRegistries.BLOCK.getKey(state.getBlock()).getPath();
+	}
+
+	/** A block that does not generate on its own, or a natural kind set the way people set it. */
+	private static boolean isMade(BlockState state, String path) {
+		if (path.endsWith("_leaves")) {
+			return state.hasProperty(BlockStateProperties.PERSISTENT) && state.getValue(BlockStateProperties.PERSISTENT);
+		}
+		if (isLog(path) || path.endsWith("_wood") || path.endsWith("_hyphae")) {
+			// trees grow upright; a log on its side or stripped is someone's
+			return path.startsWith("stripped_") || path.endsWith("_wood") || path.endsWith("_hyphae")
+				|| (state.getBlock() instanceof RotatedPillarBlock && state.getValue(RotatedPillarBlock.AXIS) != Direction.Axis.Y);
+		}
+		if (path.endsWith("_ore") || path.contains("coral") || path.endsWith("_tulip") || path.endsWith("_sapling")) {
+			return false;
+		}
+		return !NATURAL.contains(path) && state.getFluidState().isEmpty();
+	}
+
+	private static boolean isLog(String path) {
+		return path.endsWith("_log") || path.equals("crimson_stem") || path.equals("warped_stem") || path.equals("stripped_crimson_stem")
+			|| path.equals("stripped_warped_stem");
+	}
+
+	/** Upright logs touching placed blocks are part of the build (log-frame houses), not trees. */
+	private static void absorbLogWalls(ClientLevel level, Set<Long> made) {
+		List<Long> added = new ArrayList<>();
+		for (long packed : made) {
+			BlockPos at = BlockPos.of(packed);
+			for (Direction direction : Direction.values()) {
+				BlockPos next = at.relative(direction);
+				String path = path(level.getBlockState(next));
+				if (isLog(path) && !path.startsWith("stripped_") && !made.contains(next.asLong())) {
+					added.add(next.asLong());
+				}
+			}
+		}
+		made.addAll(added);
+	}
+
+	/** Placed blocks within two blocks of each other belong together (a doorway or a window does not split a house). */
+	private static List<BlockPos> cluster(long start, Set<Long> made, Set<Long> seen) {
+		List<BlockPos> out = new ArrayList<>();
+		ArrayDeque<Long> queue = new ArrayDeque<>();
+		queue.add(start);
+		while (!queue.isEmpty()) {
+			BlockPos at = BlockPos.of(queue.poll());
+			out.add(at);
+			for (int dx = -2; dx <= 2; dx++) {
+				for (int dy = -2; dy <= 2; dy++) {
+					for (int dz = -2; dz <= 2; dz++) {
+						long next = BlockPos.asLong(at.getX() + dx, at.getY() + dy, at.getZ() + dz);
+						if (made.contains(next) && seen.add(next)) {
+							queue.add(next);
+						}
+					}
+				}
+			}
+		}
+		return out;
+	}
+
+	private static JsonObject describe(ClientLevel level, LocalPlayer player, List<BlockPos> blocks) {
+		int minX = Integer.MAX_VALUE, minY = Integer.MAX_VALUE, minZ = Integer.MAX_VALUE;
+		int maxX = Integer.MIN_VALUE, maxY = Integer.MIN_VALUE, maxZ = Integer.MIN_VALUE;
+		Map<String, Integer> materials = new HashMap<>();
+		Set<String> features = new LinkedHashSet<>();
+		int lit = 0;
+		for (BlockPos at : blocks) {
+			minX = Math.min(minX, at.getX());
+			minY = Math.min(minY, at.getY());
+			minZ = Math.min(minZ, at.getZ());
+			maxX = Math.max(maxX, at.getX());
+			maxY = Math.max(maxY, at.getY());
+			maxZ = Math.max(maxZ, at.getZ());
+			String path = path(level.getBlockState(at));
+			materials.merge(path, 1, Integer::sum);
+			String feature = feature(path);
+			if (feature != null) {
+				features.add(feature);
+			}
+			if (path.contains("torch") || path.contains("lantern") || path.contains("campfire")) {
+				lit++;
+			}
+		}
+		JsonObject json = new JsonObject();
+		json.addProperty("blocks", blocks.size());
+		json.add("from", corner(minX, minY, minZ));
+		json.add("to", corner(maxX, maxY, maxZ));
+		AABB box = new AABB(minX, minY, minZ, maxX + 1, maxY + 1, maxZ + 1);
+		json.addProperty("distance", Math.round(Math.sqrt(box.distanceToSqr(player.position())) * 10) / 10.0);
+		JsonObject top = new JsonObject();
+		materials.entrySet().stream().sorted(Map.Entry.<String, Integer>comparingByValue().reversed()).limit(5)
+			.forEach(entry -> top.addProperty(entry.getKey(), entry.getValue()));
+		json.add("materials", top);
+		JsonArray signs = new JsonArray();
+		features.forEach(signs::add);
+		json.add("features", signs);
+		BlockPos above = new BlockPos((minX + maxX) / 2, maxY + 1, (minZ + maxZ) / 2);
+		json.addProperty("underground", level.getBrightness(LightLayer.SKY, above) == 0);
+		json.addProperty("lightSources", lit);
+		JsonArray in = new JsonArray();
+		for (Areas.Area area : Areas.all()) {
+			if (area.intersects(box)) {
+				in.add(area.name() + " (" + area.kind().name().toLowerCase(java.util.Locale.ROOT) + ")");
+			}
+		}
+		json.add("inAreas", in);
+		return json;
+	}
+
+	private static String feature(String path) {
+		if (path.endsWith("_door") || path.endsWith("_trapdoor")) {
+			return "doors";
+		}
+		if (path.endsWith("_bed")) {
+			return "beds";
+		}
+		if (path.equals("chest") || path.equals("barrel") || path.equals("trapped_chest") || path.endsWith("shulker_box")) {
+			return "storage";
+		}
+		if (path.equals("crafting_table") || path.contains("furnace") || path.equals("smoker") || path.contains("anvil") || path.equals("enchanting_table")
+			|| path.equals("brewing_stand") || path.endsWith("_table") || path.equals("loom") || path.equals("stonecutter") || path.equals("grindstone")
+			|| path.equals("composter") || path.equals("lectern") || path.equals("cauldron")) {
+			return "workstations";
+		}
+		if (path.equals("farmland") || path.equals("wheat") || path.equals("carrots") || path.equals("potatoes") || path.equals("beetroots")
+			|| path.endsWith("_stem") && path.contains("melon") || path.contains("pumpkin_stem") || path.equals("nether_wart")) {
+			return "crops";
+		}
+		if (path.contains("torch") || path.contains("lantern") || path.contains("campfire")) {
+			return "lights";
+		}
+		if (path.endsWith("_fence") || path.endsWith("_fence_gate") || path.endsWith("_wall")) {
+			return "fences or walls";
+		}
+		if (path.contains("glass")) {
+			return "windows";
+		}
+		if (path.endsWith("_sign") || path.endsWith("_hanging_sign")) {
+			return "signs";
+		}
+		if (path.contains("rail")) {
+			return "rails";
+		}
+		if (path.equals("bell")) {
+			return "a bell (villages have one)";
+		}
+		if (path.equals("spawner")) {
+			return "a mob spawner (dungeon)";
+		}
+		if (path.equals("dirt_path")) {
+			return "paths";
+		}
+		return null;
+	}
+
+	private static JsonObject corner(int x, int y, int z) {
+		JsonObject json = new JsonObject();
+		json.addProperty("x", x);
+		json.addProperty("y", y);
+		json.addProperty("z", z);
+		return json;
+	}
+
+	/** Villagers, golems, players and animals that someone looks after (a name, an owner, a lead). */
+	private static JsonObject living(ClientLevel level, LocalPlayer player, int r, int h) {
+		JsonObject json = new JsonObject();
+		int villagers = 0;
+		int golems = 0;
+		JsonArray cared = new JsonArray();
+		JsonArray players = new JsonArray();
+		AABB box = player.getBoundingBox().inflate(r, h, r);
+		for (Entity entity : level.getEntities(player, box)) {
+			if (entity instanceof AbstractVillager) {
+				villagers++;
+			} else if (entity instanceof AbstractGolem && !(entity instanceof net.minecraft.world.entity.monster.Shulker)) {
+				golems++;
+			} else if (entity instanceof Player other) {
+				players.add(other.getGameProfile().name());
+			}
+			boolean owned = entity instanceof OwnableEntity ownable && ownable.getOwnerReference() != null;
+			boolean leashed = entity instanceof Leashable leashable && leashable.isLeashed();
+			if (owned || leashed || entity.hasCustomName()) {
+				String what = EntityType.getKey(entity.getType()).getPath() + (entity.hasCustomName() ? " named " + entity.getCustomName().getString() : "")
+					+ (owned ? " (tamed)" : "") + (leashed ? " (on a lead)" : "") + " at " + entity.blockPosition().toShortString();
+				if (cared.size() < 10) {
+					cared.add(what);
+				}
+			}
+		}
+		json.addProperty("villagers", villagers);
+		json.addProperty("golems", golems);
+		json.add("lookedAfterAnimals", cared);
+		json.add("players", players);
+		return json;
+	}
+
+	private static String summary(List<JsonObject> structures, int scattered, JsonObject living, int r) {
+		StringBuilder text = new StringBuilder();
+		if (structures.isEmpty()) {
+			text.append("nothing built within ").append(r).append(" blocks");
+		} else {
+			text.append(structures.size()).append(" built structure").append(structures.size() == 1 ? "" : "s").append(" within ").append(r).append(" blocks:");
+			for (JsonObject json : structures.subList(0, Math.min(8, structures.size()))) {
+				JsonObject from = json.getAsJsonObject("from");
+				JsonObject to = json.getAsJsonObject("to");
+				text.append("\n#").append(json.get("id").getAsInt()).append(": ").append(json.get("blocks").getAsInt()).append(" placed blocks from ")
+					.append(from.get("x")).append(' ').append(from.get("y")).append(' ').append(from.get("z")).append(" to ")
+					.append(to.get("x")).append(' ').append(to.get("y")).append(' ').append(to.get("z")).append(", ")
+					.append(json.get("distance").getAsDouble()).append(" away");
+				if (json.get("underground").getAsBoolean()) {
+					text.append(", underground");
+				}
+				text.append("; ").append(json.getAsJsonObject("materials").entrySet().stream().map(e -> e.getKey() + " " + e.getValue()).toList());
+				if (!json.getAsJsonArray("features").isEmpty()) {
+					text.append("; has ").append(json.getAsJsonArray("features").asList().stream().map(e -> e.getAsString()).toList());
+				}
+				if (!json.getAsJsonArray("inAreas").isEmpty()) {
+					text.append("; in your areas ").append(json.getAsJsonArray("inAreas").asList().stream().map(e -> e.getAsString()).toList());
+				}
+			}
+		}
+		if (scattered > 0) {
+			text.append("\n").append(scattered).append(" scattered placed blocks (torches, a lone block...)");
+		}
+		int villagers = living.get("villagers").getAsInt();
+		if (villagers > 0) {
+			text.append("\n").append(villagers).append(" villagers");
+		}
+		if (!living.getAsJsonArray("lookedAfterAnimals").isEmpty()) {
+			text.append("\nlooked-after animals: ").append(living.getAsJsonArray("lookedAfterAnimals").asList().stream().map(e -> e.getAsString()).toList());
+		}
+		return text.toString();
+	}
+}

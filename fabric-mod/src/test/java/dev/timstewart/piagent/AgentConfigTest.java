@@ -35,13 +35,4 @@ class AgentConfigTest {
 		assertEquals(4000, config.port());
 		assertEquals("0123456789abcdef0123", config.token());
 	}
-
-	@Test
-	void carefulUnlessTurnedOff() throws Exception {
-		Path file = dir.resolve("pi-agent.json");
-		Files.writeString(file, "{\"port\": 4000, \"token\": \"0123456789abcdef0123\"}");
-		assertTrue(AgentConfig.load(file).careful());
-		Files.writeString(file, "{\"port\": 4000, \"token\": \"0123456789abcdef0123\", \"careful\": false}");
-		assertEquals(false, AgentConfig.load(file).careful());
-	}
 }

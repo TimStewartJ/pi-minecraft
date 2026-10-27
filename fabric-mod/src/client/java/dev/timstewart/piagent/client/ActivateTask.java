@@ -68,10 +68,6 @@ final class ActivateTask implements Task {
 					if (item != null && !player.getMainHandItem().is(item) && !Inventories.holdInMainHand(mc, player, item)) {
 						return ActionResult.fail(action.type(), "no " + Inventories.id(item) + " in the inventory");
 					}
-					String refused = player.getMainHandItem().isEmpty() ? null : Careful.refuseItemUse(player.getMainHandItem().getItem(), mc.level.getBlockState(target));
-					if (refused != null) {
-						return ActionResult.fail(action.type(), refused);
-					}
 					before = mc.level.getBlockState(target).toString();
 					usedItem = player.getMainHandItem().isEmpty() ? null : Inventories.id(player.getMainHandItem().getItem());
 					heldBefore = item == null ? 0 : Inventories.count(player, item);

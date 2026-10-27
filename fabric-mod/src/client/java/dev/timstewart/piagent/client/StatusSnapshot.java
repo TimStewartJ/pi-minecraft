@@ -49,8 +49,8 @@ final class StatusSnapshot {
 			if (death != null) {
 				json.add("lastDeath", death);
 			}
+			json.add("areas", Areas.status(player.blockPosition()));
 		}
-		json.addProperty("careful", Careful.enabled());
 		if (mc.gameMode != null) {
 			json.addProperty("gameMode", mc.gameMode.getPlayerMode().getName());
 		}

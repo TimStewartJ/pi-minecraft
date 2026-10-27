@@ -159,7 +159,8 @@ final class TreeTask implements Task {
 				continue;
 			}
 			List<BlockPos> logs = connectedLogs(level, start, log);
-			if (natural(level, logs)) {
+			// a tree in an area the agent protects (a garden, an orchard) is left standing
+			if (natural(level, logs) && logs.stream().noneMatch(pos -> Areas.protecting(pos) != null)) {
 				return logs;
 			}
 		}

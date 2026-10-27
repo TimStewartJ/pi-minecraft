@@ -1,0 +1,206 @@
+package dev.timstewart.piagent.client;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import net.minecraft.client.Minecraft;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.phys.AABB;
+
+/**
+ * The areas the agent has decided about, from what it saw ({@code survey_area}) or what players told it: {@code protect}
+ * (someone's build, farm or garden: leave it as it is) and {@code mine} (a place where digging is welcome). The body
+ * applies the agent's decisions where the agent cannot watch every block: pathfinding, mining and tree felling never
+ * break a block inside a protected area (a guard on the game's own block breaking, whoever drives it), and
+ * {@code collect_block} picks its blocks outside them (and, when asked, only inside a mine area).
+ * <p>
+ * What the agent does on purpose is its own call: {@code dig_block}, {@code place_block}, {@code build},
+ * {@code activate_block} and the like are not stopped, nor is the combat reflex, nor taking away the bot's own
+ * leftovers. Nothing here says what kind of block may be broken: that is the agent's discernment.
+ */
+final class Areas {
+	enum Kind { PROTECT, MINE }
+
+	record Area(String name, Kind kind, int minX, int minY, int minZ, int maxX, int maxY, int maxZ, String note) {
+		boolean contains(BlockPos pos) {
+			return pos.getX() >= minX && pos.getX() <= maxX && pos.getY() >= minY && pos.getY() <= maxY && pos.getZ() >= minZ && pos.getZ() <= maxZ;
+		}
+
+		boolean intersects(AABB box) {
+			return box.intersects(minX, minY, minZ, maxX + 1, maxY + 1, maxZ + 1);
+		}
+
+		JsonObject toJson() {
+			JsonObject json = new JsonObject();
+			json.addProperty("name", name);
+			json.addProperty("kind", kind.name().toLowerCase(Locale.ROOT));
+			JsonObject from = new JsonObject();
+			from.addProperty("x", minX);
+			from.addProperty("y", minY);
+			from.addProperty("z", minZ);
+			JsonObject to = new JsonObject();
+			to.addProperty("x", maxX);
+			to.addProperty("y", maxY);
+			to.addProperty("z", maxZ);
+			json.add("from", from);
+			json.add("to", to);
+			if (note != null && !note.isBlank()) {
+				json.addProperty("note", note);
+			}
+			return json;
+		}
+	}
+
+	/** Actions the agent takes on purpose: what they break or place is its choice, protected area or not. */
+	private static final Set<String> DELIBERATE = Set.of("dig_block", "place_block", "build", "activate_block", "use_item", "smelt", "interact_entity",
+		"trade", "clean_up");
+
+	private static volatile List<Area> areas = List.of();
+	private static volatile boolean onlyMineInMineAreas;
+	/** The latest block the guard kept something from breaking, and how many times, for reports. */
+	private static volatile BlockPos lastRefused;
+	private static volatile String lastRefusedArea;
+	private static int refusals;
+
+	private Areas() {
+	}
+
+	static List<Area> all() {
+		return areas;
+	}
+
+	static boolean onlyMineInMineAreas() {
+		return onlyMineInMineAreas;
+	}
+
+	/** Replaces the areas (the agent's whole list) from {@code area_policy}; null when fine, else what is wrong. */
+	static String apply(JsonArray list, Boolean onlyMine) {
+		List<Area> parsed = new ArrayList<>();
+		if (list != null) {
+			for (JsonElement element : list) {
+				if (!element.isJsonObject()) {
+					return "each area must be an object {name, kind, from, to}";
+				}
+				JsonObject json = element.getAsJsonObject();
+				String name = json.has("name") ? json.get("name").getAsString().strip() : "";
+				if (name.isEmpty()) {
+					return "an area needs a name";
+				}
+				Kind kind;
+				try {
+					kind = Kind.valueOf(json.has("kind") ? json.get("kind").getAsString().strip().toUpperCase(Locale.ROOT) : "");
+				} catch (IllegalArgumentException e) {
+					return "area " + name + ": kind must be protect or mine";
+				}
+				if (!json.has("from") || !json.has("to") || !json.get("from").isJsonObject() || !json.get("to").isJsonObject()) {
+					return "area " + name + " needs from and to corners {x, y, z}";
+				}
+				JsonObject from = json.getAsJsonObject("from");
+				JsonObject to = json.getAsJsonObject("to");
+				int x1 = from.get("x").getAsInt(), y1 = from.get("y").getAsInt(), z1 = from.get("z").getAsInt();
+				int x2 = to.get("x").getAsInt(), y2 = to.get("y").getAsInt(), z2 = to.get("z").getAsInt();
+				parsed.add(new Area(name, kind, Math.min(x1, x2), Math.min(y1, y2), Math.min(z1, z2), Math.max(x1, x2), Math.max(y1, y2), Math.max(z1, z2),
+					json.has("note") ? json.get("note").getAsString() : null));
+			}
+		}
+		areas = List.copyOf(parsed);
+		if (onlyMine != null) {
+			onlyMineInMineAreas = onlyMine;
+		}
+		return null;
+	}
+
+	static Area protecting(BlockPos pos) {
+		for (Area area : areas) {
+			if (area.kind == Kind.PROTECT && area.contains(pos)) {
+				return area;
+			}
+		}
+		return null;
+	}
+
+	static Area mineArea(String name) {
+		for (Area area : areas) {
+			if (area.kind == Kind.MINE && area.name.equalsIgnoreCase(name.strip())) {
+				return area;
+			}
+		}
+		return null;
+	}
+
+	static List<Area> mineAreas() {
+		return areas.stream().filter(area -> area.kind == Kind.MINE).toList();
+	}
+
+	static boolean anyProtectedNear(AABB box) {
+		return areas.stream().anyMatch(area -> area.kind == Kind.PROTECT && area.intersects(box));
+	}
+
+	/**
+	 * The guard, asked before the game breaks a block: no when it lies in a protected area and nothing deliberate is
+	 * going on (the agent's own dig, place or build, the combat reflex, or one of the bot's own leftovers).
+	 */
+	static boolean mayBreak(BlockPos pos) {
+		Area area = protecting(pos);
+		if (area == null) {
+			return true;
+		}
+		Guardian guardian = PiAgentClient.guardian();
+		if (guardian != null && guardian.active()) {
+			return true;
+		}
+		String action = PiAgentClient.runner().currentType();
+		if (action != null && DELIBERATE.contains(action)) {
+			return true;
+		}
+		Litter litter = PiAgentClient.litter();
+		Minecraft mc = Minecraft.getInstance();
+		if (litter != null && mc.level != null && litter.isEntry(mc.level, pos)) {
+			return true;
+		}
+		if (!pos.equals(lastRefused)) {
+			PiAgentClient.LOG.info("pi-agent areas: kept {} from breaking {} (protected area {})", action == null ? "pathfinding" : action, pos.toShortString(), area.name);
+		}
+		lastRefused = pos.immutable();
+		lastRefusedArea = area.name;
+		refusals++;
+		return false;
+	}
+
+	/** How many breaks the guard has refused so far (tasks compare before and after). */
+	static int refusals() {
+		return refusals;
+	}
+
+	/** "a block at x y z in protected area NAME", for a task's report. */
+	static String lastRefusal() {
+		return lastRefused == null ? "" : "a block at " + lastRefused.toShortString() + " in the protected area " + lastRefusedArea;
+	}
+
+	/** {@code areas} for the status: counts, the rule, and the area the bot stands in, if any. */
+	static JsonObject status(BlockPos at) {
+		JsonObject json = new JsonObject();
+		json.addProperty("protect", areas.stream().filter(area -> area.kind == Kind.PROTECT).count());
+		json.addProperty("mine", areas.stream().filter(area -> area.kind == Kind.MINE).count());
+		json.addProperty("onlyMineInMineAreas", onlyMineInMineAreas);
+		if (at != null) {
+			for (Area area : areas) {
+				if (area.contains(at)) {
+					json.addProperty("standingIn", area.name + " (" + area.kind.name().toLowerCase(Locale.ROOT) + ")");
+					break;
+				}
+			}
+		}
+		return json;
+	}
+
+	static JsonArray toJson() {
+		JsonArray array = new JsonArray();
+		areas.forEach(area -> array.add(area.toJson()));
+		return array;
+	}
+}

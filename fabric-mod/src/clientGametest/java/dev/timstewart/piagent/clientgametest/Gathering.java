@@ -100,18 +100,25 @@ final class Gathering {
 		Check.equal("coal carried", s.serverCount(Items.COAL), 3);
 	}
 
-	/** Shut in by stone, it digs its way out; shut in by planks (someone's building), it breaks nothing and says so. */
-	static void digOutOnlyThroughTerrain(PiAgentClientGameTests.Scenarios s) {
+	/**
+	 * Shut in by stone: walking alone says there is no way and breaks nothing; allowed to dig, it digs its way out. Shut
+	 * in by planks the agent protects, it breaks none of them even allowed to dig, and says so.
+	 */
+	static void digOutWhenAllowed(PiAgentClientGameTests.Scenarios s) {
 		s.goToArea();
 		s.giveOnly(new ItemStack(Items.STONE_PICKAXE), new ItemStack(Items.DIRT, 8));
 		List<BlockPos> stone = box(s.area);
 		s.setBlocks(Blocks.STONE, stone.toArray(BlockPos[]::new));
-		Api.Response out = s.api.act("{\"type\":\"move_to\",\"position\":{\"x\":%d,\"y\":%d,\"z\":%d},\"range\":1,\"timeoutMs\":90000}",
+		Api.Response walk = s.api.act("{\"type\":\"move_to\",\"position\":{\"x\":%d,\"y\":%d,\"z\":%d},\"range\":1,\"timeoutMs\":30000}",
+			s.area.getX() + 8, GROUND, s.area.getZ());
+		Check.that(!walk.ok() && walk.message().contains("with dig"), "walking out of a stone box without digging: %s", walk.json());
+		Check.equal("stone broken without dig", s.server.computeOnServer(srv -> stone.stream().filter(pos -> !srv.overworld().getBlockState(pos).is(Blocks.STONE)).count()), 0L);
+		Api.Response out = s.api.act("{\"type\":\"move_to\",\"position\":{\"x\":%d,\"y\":%d,\"z\":%d},\"range\":1,\"timeoutMs\":90000,\"dig\":true}",
 			s.area.getX() + 8, GROUND, s.area.getZ());
 		Check.that(out.ok(), "dig out of a stone box: %s", out.json());
 
 		s.goToArea();
-		// a building: walls, roof and a floor (under a dirt floor it would tunnel out, which is fine)
+		// a building: walls, roof and a floor, which the agent protects
 		List<BlockPos> planks = new java.util.ArrayList<>(box(s.area));
 		for (int dx = -1; dx <= 1; dx++) {
 			for (int dz = -1; dz <= 1; dz++) {
@@ -120,12 +127,15 @@ final class Gathering {
 		}
 		s.server.runOnServer(srv -> stone.forEach(pos -> srv.overworld().setBlockAndUpdate(pos, Blocks.AIR.defaultBlockState())));
 		s.setBlocks(Blocks.OAK_PLANKS, planks.toArray(BlockPos[]::new));
-		Api.Response stuck = s.api.act("{\"type\":\"move_to\",\"position\":{\"x\":%d,\"y\":%d,\"z\":%d},\"range\":1,\"timeoutMs\":60000}",
+		Api.Response protect = s.api.act("{\"type\":\"area_policy\",\"areas\":[{\"name\":\"hut\",\"kind\":\"protect\",\"from\":{\"x\":%d,\"y\":%d,\"z\":%d},\"to\":{\"x\":%d,\"y\":%d,\"z\":%d}}]}",
+			s.area.getX() - 1, GROUND - 1, s.area.getZ() - 1, s.area.getX() + 1, GROUND + 2, s.area.getZ() + 1);
+		Check.that(protect.ok(), "protect the hut: %s", protect.json());
+		Api.Response stuck = s.api.act("{\"type\":\"move_to\",\"position\":{\"x\":%d,\"y\":%d,\"z\":%d},\"range\":1,\"timeoutMs\":60000,\"dig\":true}",
 			s.area.getX() + 8, GROUND, s.area.getZ());
 		java.util.List<String> changed = s.server.computeOnServer(srv -> planks.stream().filter(pos -> !srv.overworld().getBlockState(pos).is(Blocks.OAK_PLANKS))
 			.map(pos -> pos.subtract(s.area).toShortString() + "=" + srv.overworld().getBlockState(pos).getBlock()).toList());
-		Check.that(changed.isEmpty(), "planks broken or replaced: %s (move: %s)", changed, stuck.json());
-		Check.that(!stuck.ok() && stuck.message().contains("no path found"), "a plank box is not dug through: %s", stuck.json());
+		Check.that(changed.isEmpty(), "protected planks broken or replaced: %s (move: %s)", changed, stuck.json());
+		Check.that(!stuck.ok() && stuck.message().contains("protected"), "got out of a protected plank box, or did not say why: %s", stuck.json());
 	}
 
 	/** Walls two high around a spot and a roof over it. */

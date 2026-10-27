@@ -100,6 +100,9 @@ final class BuildTask implements Task {
 	private final List<BlockPos> scaffold = new ArrayList<>();
 	/** The pillar the player stands on, bottom first. */
 	private final List<BlockPos> pillar = new ArrayList<>();
+	/** Ticks on the ground since the last pillar block went. */
+	private int landedTicks;
+	private static final int LANDED_TICKS = 5;
 	private final Set<BlockPos> targetSpots = new HashSet<>();
 	/** Second spots of two-block items (a door's upper half, a bed's head): filled when the item is placed. */
 	private final Set<BlockPos> companions = new HashSet<>();
@@ -185,10 +188,6 @@ final class BuildTask implements Task {
 			}
 			Block block = wanted.state().getBlock();
 			boolean clear = block == Blocks.AIR || block == Blocks.CAVE_AIR;
-			String refused = clear ? null : Careful.refusePlacing(block);
-			if (refused != null) {
-				return ActionResult.fail(action.type(), refused + " (nothing was built)");
-			}
 			Item item = clear ? Items.AIR : block.asItem();
 			if (!clear && item == Items.AIR) {
 				return ActionResult.fail(action.type(), entry.block() + " has no item to place it with");
@@ -824,8 +823,10 @@ final class BuildTask implements Task {
 			break;
 		}
 		if (pillar.isEmpty()) {
-			return player.onGround() ? go(Step.NEXT) : null;
+			// the last block is gone on the client a moment before the fall: settle on the ground first
+			return player.onGround() && ++landedTicks >= LANDED_TICKS ? go(Step.NEXT) : null;
 		}
+		landedTicks = 0;
 		if (stepTicks > DIG_LIMIT_TICKS) {
 			scaffold.addAll(pillar);
 			pillar.clear();
@@ -963,7 +964,7 @@ final class BuildTask implements Task {
 		ActionRunner.releaseMovement(mc);
 		if (runner.navigator() != null) {
 			runner.navigator().cancel();
-			runner.navigator().allowDigOut(true);
+			runner.navigator().allowDigOut(false);
 		}
 		JsonObject data = new JsonObject();
 		data.addProperty("placed", placed);
@@ -1074,7 +1075,7 @@ final class BuildTask implements Task {
 		mc.options.keyShift.setDown(false);
 		ActionRunner.releaseMovement(mc);
 		if (runner.navigator() != null) {
-			runner.navigator().allowDigOut(true);
+			runner.navigator().allowDigOut(false);
 		}
 	}
 }

@@ -6,7 +6,8 @@
 		"ClientHandshakeAccessor",
 		"FishingHookAccessor",
 		"LoginRefusedLogMixin",
-		"MinecraftTickRateMixin"
+		"MinecraftTickRateMixin",
+		"BreakGuardMixin"
 	],
 	"injectors": {
 		"defaultRequire": 1

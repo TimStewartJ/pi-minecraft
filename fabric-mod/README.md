@@ -21,9 +21,10 @@ in `mods` (recommended dependency); without it `move_to` and `go_to_player` walk
 checked) to `build/deps/`. The mod sets Baritone
 up for an NPC: no chat commands, no path rendering, never places blocks, parkour off, no inventory shuffling, and it
 breaks blocks only while `collect_block` runs (`move_to`, `go_to_player` and `follow_player` walk around obstacles).
-Even then it never breaks a building block on the way (`blocksToDisallowBreaking`: everything but natural ground,
-ore and foliage, minus what is being mined), and with no walkable way it digs only through natural terrain (in
-careful mode without throwaway blocks to climb on).
+Which blocks may go is never decided by kind: the agent's protected areas (`Areas.java`) are enforced on every break by a
+guard on the game mode (`BreakGuardMixin`), whoever drives it. With no walkable way, `move_to`/`go_to_player` fail
+unless the agent passed `dig: true`; then Baritone digs and climbs on carried blocks (`WorldEdits` lists them as
+footholds on the litter list). A walk the guard keeps refusing (40 refusals) gives up, saying a protected area is in the way.
 `/status` reports `pathfinding` (`baritone` or `straight-line`), the current `navigation` state and who the bot is
 `following`.
 
@@ -121,19 +122,24 @@ player's hands do, and the agent plans around it (`Guardian.java`).
 `config/pi-agent.json` also takes `"autoRespawn"` (press Respawn a second after dying) and `"autoReconnect"` (rejoin the
 last server after a kick or lost connection: after 5 s, doubling up to 60 s; never after the agent's own `disconnect`).
 Both default to `true`; `-Dpiagent.autoReconnect=false` overrides the file. `"guardian"` (default `true`) turns the combat
-reflex on or off. `"careful"` (default `true`; `-Dpiagent.careful=false`) is for worlds that matter, below.
+reflex on or off.
 
-## Careful mode and leaving no mess
+## Judging places and leaving no mess
 
-`Careful.java`, checked in the action path: `collect_block` takes only natural blocks (ground, stone, ores, plants,
-leaves; logs only as trees), `activate_block`/`use_item` refuse flint and steel and fire charges except on obsidian,
-netherrack, soul sand or soil, campfires and candles, a lava bucket except into a cauldron, and TNT, TNT minecarts and
-end crystals; `place_block` and `build` refuse TNT; `attack_entity` refuses pets (an owner), named or leashed mobs,
-villagers and golems. `/status` has `careful`.
+`survey_area` (`radius` default 24, `height` 12; `Survey.java`) reports structures (placed blocks within two blocks of
+each other: corners, distance, materials, features, underground, covering areas), scattered placed blocks, villagers,
+golems, looked-after animals, players and natural resources. `area_policy` (`areas`: `{name, kind protect|mine, from,
+to, note}`, replacing the list; `onlyMineInMineAreas`) sets the agent's areas; `/status` has `areas` (counts, the rule,
+`standingIn`). The guard refuses breaks inside protect areas except during deliberate actions (`dig_block`,
+`place_block`, `build`, `activate_block`, `use_item`, `smelt`, `interact_entity`, `trade`, `clean_up`), the guardian, and the
+bot's own litter. `collect_block` (`area`: a mine area's name) uses `AreaMineTask` when a mine area applies or a
+protected area is within reach: the nearest matching block allowed, Baritone digging a way to it, a block reachable only
+through a protected area skipped. `TreeTask` leaves trees in protected areas. Nothing refuses fire, lava, TNT or
+attacking mobs: that is the agent's judgement (players are never attacked).
 
 `Litter.java` lists the blocks the bot put down only for itself and left standing: escape pillars, and the pillar or
 scaffolding of a tree or build that stopped early. `clean_up` (`radius`, default 32) digs them away (from on top when
-it stands on them, top first otherwise) and picks up the drops; in careful mode a reflex runs it when the bot has been
+it stands on them, top first otherwise) and picks up the drops; a reflex runs it when the bot has been
 idle 200 ticks with leftovers within 24 blocks and nothing hostile within 16. `/status` has `litter` (`count`,
 `nearest`) while any are left. The list is kept per server and dimension and saved in `config/pi-agent-litter.json`, so
 a restarted client still cleans up what it left.

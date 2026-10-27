@@ -12,8 +12,8 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.WallTorchBlock;
 
 /**
- * Careful mode (the default: a world that matters) and leaving no mess: what the bot refuses, what mining leaves
- * alone, pillars and leftovers taken away, things got back after dying, worn tools, torches and beds.
+ * Judging what may be dug (the survey, the agent's areas) and leaving no mess: pillars and leftovers taken away, things
+ * got back after dying, worn tools, torches and beds.
  */
 final class Tidiness {
 	private static final int GROUND = PiAgentClientGameTests.GROUND;
@@ -22,63 +22,82 @@ final class Tidiness {
 	}
 
 	/**
-	 * Refused in careful mode: gathering building blocks, logs that are not a tree, fire on grass, TNT, hitting a
-	 * named animal. Mining stone never breaks the planks shell around one of the stone blocks.
+	 * The survey finds a plank house (its extent, storage and light) and a named cow. Once the house is protected (as
+	 * the agent would, having seen it), collecting stone takes the stone outside and leaves the stone inside the house
+	 * and the house itself alone; digging one of its blocks on purpose still works.
 	 */
-	static void carefulWorld(PiAgentClientGameTests.Scenarios s) {
+	static void surveyAndAreas(PiAgentClientGameTests.Scenarios s) {
 		s.goToArea();
-		Check.that(s.api.get("/status").json().get("careful").getAsBoolean(), "careful mode is not on by default");
-		s.giveOnly(new ItemStack(Items.STONE_PICKAXE), new ItemStack(Items.FLINT_AND_STEEL), new ItemStack(Items.TNT, 2), new ItemStack(Items.STONE_SWORD));
-
-		s.setBlocks(Blocks.OAK_PLANKS, s.area.offset(5, 0, -3));
-		Api.Response planks = s.api.act("{\"type\":\"collect_block\",\"block\":\"oak_planks\",\"count\":1,\"radius\":16}");
-		Check.that(!planks.ok() && planks.message().contains("careful mode"), "collecting planks was not refused: %s", planks.json());
-		Check.that(s.server.computeOnServer(srv -> srv.overworld().getBlockState(s.area.offset(5, 0, -3)).is(Blocks.OAK_PLANKS)), "the planks were taken");
-
-		// a log wall is a building, not a tree
-		s.setBlocks(Blocks.OAK_LOG, s.area.offset(-5, 0, 0), s.area.offset(-5, 1, 0));
-		Api.Response logs = s.api.act("{\"type\":\"collect_block\",\"block\":\"oak_log\",\"count\":1,\"radius\":16}");
-		Check.that(!logs.ok() && logs.message().contains("only from trees"), "collecting logs from a wall was not refused: %s", logs.json());
-
-		BlockPos grass = s.area.offset(3, -1, 3);
-		Api.Response fire = s.api.act("{\"type\":\"activate_block\",\"position\":{\"x\":%d,\"y\":%d,\"z\":%d},\"item\":\"flint_and_steel\",\"face\":\"up\"}",
-			grass.getX(), grass.getY(), grass.getZ());
-		Check.that(!fire.ok() && fire.message().contains("no fires"), "lighting grass was not refused: %s", fire.json());
-		Check.that(s.server.computeOnServer(srv -> !srv.overworld().getBlockState(grass.above()).is(Blocks.FIRE)), "there is fire on the grass");
-
-		Api.Response tnt = s.place(s.area.offset(2, 0, -2), "tnt");
-		Check.that(!tnt.ok() && tnt.message().contains("careful mode"), "placing TNT was not refused: %s", tnt.json());
-		Check.equal("TNT carried", s.serverCount(Items.TNT), 2);
-
-		java.util.UUID cowId = s.spawn(EntityTypes.COW, 3, 0, null);
+		s.giveOnly(new ItemStack(Items.STONE_PICKAXE));
+		BlockPos a = s.area.offset(5, 0, -2);
+		BlockPos b = s.area.offset(9, 3, 2);
+		s.command("fill %d %d %d %d %d %d minecraft:oak_planks hollow", a.getX(), a.getY(), a.getZ(), b.getX(), b.getY(), b.getZ());
+		s.waitForBlock(b, Blocks.OAK_PLANKS);
+		BlockPos inside = s.area.offset(7, 1, 0);
+		s.setBlocks(Blocks.STONE, inside);
+		s.setBlocks(Blocks.CHEST, s.area.offset(6, 1, 1));
+		s.setBlocks(Blocks.TORCH, s.area.offset(8, 1, 1));
+		BlockPos open = s.area.offset(-4, 0, 4);
+		s.setBlocks(Blocks.STONE, open);
+		java.util.UUID cowId = s.spawn(EntityTypes.COW, -3, -3, null);
 		s.server.runOnServer(srv -> srv.overworld().getEntity(cowId).setCustomName(Component.literal("Daisy")));
-		int cow = s.waitForClientEntity("minecraft:cow");
-		Api.Response hit = s.api.act("{\"type\":\"attack_entity\",\"entityId\":%d,\"timeoutMs\":10000}", cow);
-		Check.that(!hit.ok() && hit.message().contains("Daisy"), "attacking a named cow was not refused: %s", hit.json());
-		Check.that(s.alive(cowId), "Daisy was hurt");
+		s.waitForClientEntity("minecraft:cow");
 
-		// stone in a planks shell, and stone in the open: only the open one is mined
-		BlockPos shut = s.area.offset(8, 0, 4);
-		List<BlockPos> shell = new ArrayList<>();
-		for (int dx = -1; dx <= 1; dx++) {
-			for (int dy = -1; dy <= 1; dy++) {
-				for (int dz = -1; dz <= 1; dz++) {
-					if (dx != 0 || dy != 0 || dz != 0) {
-						shell.add(shut.offset(dx, dy, dz));
-					}
-				}
-			}
-		}
-		s.setBlocks(Blocks.OAK_PLANKS, shell.toArray(BlockPos[]::new));
-		s.setBlocks(Blocks.STONE, shut, s.area.offset(-4, 0, 4));
+		Api.Response survey = s.api.act("{\"type\":\"survey_area\",\"radius\":16,\"height\":8}");
+		Check.that(survey.ok() && survey.data().getAsJsonArray("structures").size() == 1, "survey: %s", survey.json());
+		JsonObject house = survey.data().getAsJsonArray("structures").get(0).getAsJsonObject();
+		JsonObject from = house.getAsJsonObject("from");
+		JsonObject to = house.getAsJsonObject("to");
+		Check.that(from.get("x").getAsInt() == a.getX() && to.get("x").getAsInt() == b.getX() && to.get("y").getAsInt() == b.getY(), "house extent: %s", house);
+		String features = house.getAsJsonArray("features").toString();
+		Check.that(features.contains("storage") && features.contains("lights"), "house features: %s", house);
+		Check.that(survey.message().contains("Daisy"), "the named cow is not reported: %s", survey.message());
+
+		Api.Response protect = s.api.act("{\"type\":\"area_policy\",\"areas\":[{\"name\":\"house\",\"kind\":\"protect\",\"from\":%s,\"to\":%s}]}", from, to);
+		Check.that(protect.ok(), "protect the house: %s", protect.json());
+		Check.that(s.api.get("/status").json().getAsJsonObject("areas").get("protect").getAsInt() == 1, "status areas: %s", s.api.get("/status").json());
+
 		Api.Response mined = s.api.act("{\"type\":\"collect_block\",\"block\":\"stone\",\"count\":2,\"radius\":16,\"timeoutMs\":60000}");
-		List<String> broken = s.server.computeOnServer(srv -> shell.stream().filter(pos -> !srv.overworld().getBlockState(pos).is(Blocks.OAK_PLANKS))
-			.map(BlockPos::toShortString).toList());
-		Check.that(broken.isEmpty(), "mining broke the planks shell at %s: %s", broken, mined.json());
-		Check.that(s.server.computeOnServer(srv -> srv.overworld().getBlockState(s.area.offset(-4, 0, 4)).isAir()), "the open stone was not mined: %s", mined.json());
-		Check.that(s.server.computeOnServer(srv -> srv.overworld().getBlockState(shut).is(Blocks.STONE)), "the shut-in stone was mined");
+		Check.that(mined.ok() && mined.data().get("collected").getAsInt() == 1, "collect stone around a protected house: %s", mined.json());
+		Check.that(s.server.computeOnServer(srv -> srv.overworld().getBlockState(open).isAir()), "the open stone was not mined: %s", mined.json());
+		Check.that(s.server.computeOnServer(srv -> srv.overworld().getBlockState(inside).is(Blocks.STONE)), "the stone in the house was mined");
+		long walls = s.server.computeOnServer(srv -> BlockPos.betweenClosedStream(a, b).filter(pos -> srv.overworld().getBlockState(pos).is(Blocks.OAK_PLANKS)).count());
+		Check.equal("house planks", walls, 5L * 4 * 5 - 3L * 2 * 3);
+
+		// on purpose, the agent may still take a block of it (a player asked, say)
+		BlockPos wall = s.area.offset(5, 1, 0);
+		Api.Response dug = s.api.act("{\"type\":\"dig_block\",\"position\":{\"x\":%d,\"y\":%d,\"z\":%d}}", wall.getX(), wall.getY(), wall.getZ());
+		Check.that(dug.ok() && s.server.computeOnServer(srv -> srv.overworld().getBlockState(wall).isAir()), "deliberate dig in a protected area: %s", dug.json());
 	}
 
+	/** With a mine area named, collecting keeps to it; with "only mine in mine areas" set, also when none is named. */
+	static void mineArea(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.STONE_PICKAXE));
+		BlockPos near = s.area.offset(2, 0, 0);
+		BlockPos q1 = s.area.offset(-8, 0, 3);
+		BlockPos q2 = s.area.offset(-9, 0, 5);
+		BlockPos q3 = s.area.offset(-10, 0, 3);
+		s.setBlocks(Blocks.STONE, near, q1, q2, q3);
+		Api.Response set = s.api.act("{\"type\":\"area_policy\",\"areas\":[{\"name\":\"quarry\",\"kind\":\"mine\",\"from\":{\"x\":%d,\"y\":%d,\"z\":%d},\"to\":{\"x\":%d,\"y\":%d,\"z\":%d}}]}",
+			s.area.getX() - 12, GROUND - 4, s.area.getZ() + 1, s.area.getX() - 6, GROUND + 4, s.area.getZ() + 7);
+		Check.that(set.ok(), "set the quarry: %s", set.json());
+		Api.Response unknown = s.api.act("{\"type\":\"collect_block\",\"block\":\"stone\",\"area\":\"garden\"}");
+		Check.that(!unknown.ok() && unknown.message().contains("quarry"), "an unknown mine area: %s", unknown.json());
+
+		Api.Response two = s.api.act("{\"type\":\"collect_block\",\"block\":\"stone\",\"count\":2,\"radius\":20,\"area\":\"quarry\",\"timeoutMs\":60000}");
+		Check.that(two.ok() && two.data().get("collected").getAsInt() == 2, "collect in the quarry: %s", two.json());
+		Check.that(s.server.computeOnServer(srv -> srv.overworld().getBlockState(near).is(Blocks.STONE)), "the stone outside the quarry was mined");
+
+		Api.Response only = s.api.act("{\"type\":\"area_policy\",\"areas\":[{\"name\":\"quarry\",\"kind\":\"mine\",\"from\":{\"x\":%d,\"y\":%d,\"z\":%d},\"to\":{\"x\":%d,\"y\":%d,\"z\":%d}}],\"onlyMineInMineAreas\":true}",
+			s.area.getX() - 12, GROUND - 4, s.area.getZ() + 1, s.area.getX() - 6, GROUND + 4, s.area.getZ() + 7);
+		Check.that(only.ok(), "only mine in mine areas: %s", only.json());
+		Api.Response rest = s.api.act("{\"type\":\"collect_block\",\"block\":\"stone\",\"count\":3,\"radius\":20,\"timeoutMs\":60000}");
+		Check.that(rest.ok() && rest.data().get("collected").getAsInt() == 1, "collect with only mine areas: %s", rest.json());
+		Check.that(s.server.computeOnServer(srv -> srv.overworld().getBlockState(near).is(Blocks.STONE)), "the stone outside the quarry was mined");
+		long left = s.server.computeOnServer(srv -> java.util.stream.Stream.of(q1, q2, q3).filter(pos -> srv.overworld().getBlockState(pos).is(Blocks.STONE)).count());
+		Check.equal("quarry stone left", left, 0L);
+	}
 	/**
 	 * Pillared up away from three zombies; once they are gone (killed by the test), the bot comes back down by itself
 	 * and takes the pillar away, picking the dirt up again.

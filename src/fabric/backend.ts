@@ -27,6 +27,8 @@ const READ_ONLY_ACTIONS: ReadonlySet<MinecraftActionType> = new Set<MinecraftAct
   "inventory",
   "count_item",
   "inventory_policy",
+  "survey_area",
+  "area_policy",
 ]);
 
 const DEFAULT_ACTION_TIMEOUT_MS = 30_000;
@@ -126,7 +128,7 @@ interface ModStatus {
   navigation?: string;
   guardian?: GuardianStatus;
   inventory?: InventoryStatus;
-  careful?: boolean;
+  areas?: NpcStatus["areas"];
   light?: NpcStatus["light"];
   lastDeath?: NpcStatus["lastDeath"];
   litter?: NpcStatus["litter"];
@@ -235,7 +237,7 @@ export class FabricBackend implements MinecraftBackend {
     if (this.last?.heldItem !== undefined) status.heldItem = this.last.heldItem;
     if (this.last?.guardian !== undefined) status.guardian = this.last.guardian;
     if (this.last?.inventory !== undefined) status.inventory = this.last.inventory;
-    if (this.last?.careful !== undefined) status.careful = this.last.careful;
+    if (this.last?.areas !== undefined) status.areas = this.last.areas;
     if (this.last?.light !== undefined) status.light = this.last.light;
     if (this.last?.lastDeath !== undefined) status.lastDeath = this.last.lastDeath;
     if (this.last?.litter !== undefined) status.litter = this.last.litter;
@@ -821,7 +823,7 @@ export class FabricBackend implements MinecraftBackend {
   }
 }
 
-function withOptional(body: Record<string, JsonValue>, key: string, value: number | string | undefined): Record<string, JsonValue> {
+function withOptional(body: Record<string, JsonValue>, key: string, value: number | string | boolean | undefined): Record<string, JsonValue> {
   if (value !== undefined) body[key] = value;
   return body;
 }
@@ -832,13 +834,13 @@ function toModAction(action: MinecraftAction): Record<string, JsonValue> {
       return { type: "chat", message: action.message };
     case "move_to":
       return withOptional(
-        { type: "move_to", position: { ...action.position }, timeoutMs: actionTimeout(action) },
+        withOptional({ type: "move_to", position: { ...action.position }, timeoutMs: actionTimeout(action) }, "dig", action.dig ? true : undefined),
         "range",
         action.range === undefined ? undefined : Math.max(MIN_RANGE, action.range),
       );
     case "go_to_player":
       return withOptional(
-        { type: "go_to_player", username: action.username, timeoutMs: actionTimeout(action) },
+        withOptional({ type: "go_to_player", username: action.username, timeoutMs: actionTimeout(action) }, "dig", action.dig ? true : undefined),
         "range",
         action.range === undefined ? undefined : Math.max(MIN_RANGE, action.range),
       );
@@ -851,7 +853,19 @@ function toModAction(action: MinecraftAction): Record<string, JsonValue> {
         ? { type: "dig_block", position: { ...action.position }, timeoutMs: actionTimeout(action), pickup: false }
         : { type: "dig_block", position: { ...action.position }, timeoutMs: actionTimeout(action) };
     case "collect_block":
-      return withOptional(withOptional({ type: "collect_block", block: action.block, timeoutMs: actionTimeout(action) }, "count", action.count), "radius", clamp(action.radius, 1, 128));
+      return withOptional(
+        withOptional(withOptional({ type: "collect_block", block: action.block, timeoutMs: actionTimeout(action) }, "count", action.count), "radius", clamp(action.radius, 1, 128)),
+        "area",
+        action.area,
+      );
+    case "survey_area":
+      return withOptional(withOptional({ type: "survey_area" }, "radius", clamp(action.radius, 4, 48)), "height", clamp(action.height, 4, 32));
+    case "area_policy": {
+      const body: Record<string, JsonValue> = { type: "area_policy" };
+      if (action.areas) body.areas = action.areas.map((area) => ({ ...area, from: blockOf(area.from), to: blockOf(area.to) }) as unknown as Record<string, JsonValue>);
+      if (action.onlyMineInMineAreas !== undefined) body.onlyMineInMineAreas = action.onlyMineInMineAreas;
+      return body;
+    }
     case "look_at": {
       const body: Record<string, JsonValue> = { type: "look_at" };
       if (action.position) body.position = { ...action.position };

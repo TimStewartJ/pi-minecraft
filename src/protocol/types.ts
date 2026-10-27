@@ -65,8 +65,8 @@ export interface NpcStatus {
   guardian?: GuardianStatus | undefined;
   /** Free main-inventory slots and the tidying reflex's settings. */
   inventory?: InventoryStatus | undefined;
-  /** Careful mode: the world matters to its players (gathers only natural blocks, no fire/lava/TNT, tidies up after itself). */
-  careful?: boolean | undefined;
+  /** The agent's areas: how many protect and mine areas, the mining rule, and the area the NPC stands in. */
+  areas?: { protect: number; mine: number; onlyMineInMineAreas: boolean; standingIn?: string | undefined } | undefined;
   /** Light at the feet: block light (0 = monsters can spawn), sky light (0 = underground), and the light right now. */
   light?: { block: number; sky: number; now: number } | undefined;
   /** Where the NPC last died: what it carried lies there until the items vanish. */
@@ -215,12 +215,18 @@ export type MinecraftAction =
       username?: string | undefined;
       entityId?: number | undefined;
     }
-  | { type: "move_to"; position: Vec3Like; range?: number | undefined; timeoutMs?: number | undefined }
-  | { type: "go_to_player"; username: string; range?: number | undefined; timeoutMs?: number | undefined }
+  /** Walk there; with dig, dig through what is in the way when there is no walkable path (never through protected areas). */
+  | { type: "move_to"; position: Vec3Like; range?: number | undefined; timeoutMs?: number | undefined; dig?: boolean | undefined }
+  | { type: "go_to_player"; username: string; range?: number | undefined; timeoutMs?: number | undefined; dig?: boolean | undefined }
   | { type: "follow_player"; username: string; range?: number | undefined }
   | { type: "find_block"; block: string; radius?: number | undefined; count?: number | undefined }
   | { type: "dig_block"; position: Vec3Like; timeoutMs?: number | undefined; pickup?: boolean | undefined }
-  | { type: "collect_block"; block: string; count?: number | undefined; radius?: number | undefined; timeoutMs?: number | undefined }
+  /** Mine blocks (never in protected areas; with area, only inside that mine area). */
+  | { type: "collect_block"; block: string; count?: number | undefined; radius?: number | undefined; timeoutMs?: number | undefined; area?: string | undefined }
+  /** What is around: built structures (extent, materials, signs of use), villagers and looked-after animals, natural resources. */
+  | { type: "survey_area"; radius?: number | undefined; height?: number | undefined }
+  /** The agent's areas (replacing the list when given) and whether mining keeps to mine areas. */
+  | { type: "area_policy"; areas?: AreaSpec[] | undefined; onlyMineInMineAreas?: boolean | undefined }
   | { type: "find_container"; container?: string | undefined; radius?: number | undefined; count?: number | undefined }
   | { type: "container_contents"; position: Vec3Like; timeoutMs?: number | undefined }
   | { type: "deposit_item"; position: Vec3Like; item: string; count?: number | undefined; timeoutMs?: number | undefined }
@@ -283,6 +289,9 @@ export type MinecraftAction =
   | { type: "connect"; server: string }
   /** Leave the server cleanly. Operator-only: no Pi tool sends it. */
   | { type: "disconnect" };
+
+/** An area the agent decided about: protect (leave it as it is) or mine (digging welcome). */
+export type AreaSpec = { name: string; kind: "protect" | "mine"; from: Vec3Like; to: Vec3Like; note?: string | undefined };
 
 export type BlockFace = "up" | "down" | "north" | "south" | "east" | "west";
 

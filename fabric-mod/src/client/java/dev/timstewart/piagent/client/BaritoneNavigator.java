@@ -21,8 +21,10 @@ import net.minecraft.world.level.block.Block;
 
 /**
  * Pathfinding through Baritone's API. Baritone is set up for an agent on someone else's world: no chat control (only
- * this API drives it), no rendering, no inventory shuffling, no parkour, and by default no breaking (except leaves) or
- * placing blocks while walking. Mining turns breaking on for its own duration only.
+ * this API drives it), no rendering, no inventory shuffling, no parkour, and by default no breaking (except pushing
+ * through leaves) or placing blocks while walking. Mining, and walking the agent allows to dig, turn breaking on for
+ * their own duration only. Which blocks may go is not decided here: the agent's protected areas ({@link Areas}) are
+ * enforced on every break by the game-mode guard.
  */
 final class BaritoneNavigator implements Navigator {
 	/** Ticks a newly started process gets to become active before "inactive" counts as finished. */
@@ -32,17 +34,6 @@ final class BaritoneNavigator implements Navigator {
 
 	/** Leaves, by name (block tags are not known until the client joins a world). */
 	private static final List<Block> LEAVES = BuiltInRegistries.BLOCK.stream().filter(block -> path(block).endsWith("_leaves")).toList();
-	/**
-	 * Natural terrain a stuck player would dig through (never building blocks such as planks, bricks or cobblestone):
-	 * used only when there is no walkable way at all, for example out of a mining pit.
-	 */
-	private static final Set<String> TERRAIN = Set.of("stone", "deepslate", "dirt", "grass_block", "coarse_dirt", "rooted_dirt", "podzol",
-		"mycelium", "gravel", "sand", "red_sand", "clay", "andesite", "diorite", "granite", "tuff", "calcite", "netherrack", "snow_block", "snow",
-		"mud", "moss_block", "dripstone_block", "pointed_dripstone", "sandstone", "red_sandstone", "short_grass", "tall_grass", "fern", "large_fern");
-	private static final List<Block> DIGGABLE = BuiltInRegistries.BLOCK.stream()
-		.filter(block -> path(block).endsWith("_leaves") || path(block).endsWith("_ore") || TERRAIN.contains(path(block))).toList();
-	/** Never broken on the way to anything, mining included: blocks someone may have built with (see {@link Careful#building}). */
-	private static final List<Block> BUILDING = Careful.building();
 
 	private static String path(Block block) {
 		return BuiltInRegistries.BLOCK.getKey(block).getPath();
@@ -52,7 +43,7 @@ final class BaritoneNavigator implements Navigator {
 	private Mode mode = Mode.IDLE;
 	private Goal goal;
 	private int ticksSinceStart;
-	/** The current goal is being retried digging through terrain (and climbing with throwaway blocks). */
+	/** The current goal is being retried digging through what is in the way (and climbing on carried blocks). */
 	private boolean digOut;
 	private volatile PathEvent lastEvent;
 
@@ -85,7 +76,7 @@ final class BaritoneNavigator implements Navigator {
 		settings.allowPlace.value = false;
 		// except leaves: pushing through foliage is how a player gets out of a tree canopy or a dense forest
 		settings.allowBreakAnyway.value = new java.util.ArrayList<>(LEAVES);
-		settings.blocksToDisallowBreaking.value = new java.util.ArrayList<>(BUILDING);
+		settings.blocksToDisallowBreaking.value = new java.util.ArrayList<>();
 		// mine with the right tool or by hand, never with a weapon, and stop using a tool before it breaks
 		settings.autoTool.value = true;
 		settings.useSwordToMine.value = false;
@@ -115,11 +106,23 @@ final class BaritoneNavigator implements Navigator {
 	}
 
 	@Override
+	public void digToReach(BlockPos block) {
+		startGoal(new GoalGetToBlock(block));
+		setBreaking(true);
+	}
+
+	@Override
 	public void runAway(BlockPos from, int distance) {
 		startGoal(new GoalRunAway(distance, from));
 	}
 
-	private boolean digOutAllowed = true;
+	/** Off unless the running action allows it (the agent's dig option); building turns it off for itself. */
+	private boolean digOutAllowed;
+
+	/** Whether pathfinding is digging and climbing its way through right now (the blocks it places are footholds). */
+	boolean diggingOut() {
+		return digOut;
+	}
 
 	private void startGoal(Goal newGoal) {
 		cancel();
@@ -146,10 +149,6 @@ final class BaritoneNavigator implements Navigator {
 	public void mine(java.util.List<Block> blocks, int totalWanted) {
 		cancel();
 		setBreaking(true);
-		// what is being mined may be broken; every other building block stays off limits on the way to it
-		java.util.List<Block> disallowed = new java.util.ArrayList<>(BUILDING);
-		disallowed.removeAll(blocks);
-		BaritoneAPI.getSettings().blocksToDisallowBreaking.value = disallowed;
 		mode = Mode.MINE;
 		ticksSinceStart = 0;
 		lastEvent = null;
@@ -182,22 +181,23 @@ final class BaritoneNavigator implements Navigator {
 		}
 		boolean noPath = lastEvent == PathEvent.CALC_FAILED || lastEvent == PathEvent.NEXT_CALC_FAILED || lastEvent == PathEvent.CANCELED;
 		if (noPath && !digOut && digOutAllowed) {
-			// no way on foot: try once more allowed to dig through natural terrain and to climb on throwaway blocks
+			// no way on foot and the agent allowed digging: try once more breaking what is in the way (the guard keeps
+			// protected areas whole) and climbing on carried blocks (listed as footholds, taken away later)
 			PiAgentClient.LOG.info("pi-agent: no walkable path to {}; digging a way", goal);
 			digOut = true;
 			Settings settings = BaritoneAPI.getSettings();
-			settings.allowBreakAnyway.value = new java.util.ArrayList<>(DIGGABLE);
-			// throwaway blocks to climb on would be left standing: a careful world gets a dug staircase instead
-			settings.allowPlace.value = !Careful.enabled();
+			settings.allowBreak.value = true;
+			settings.allowPlace.value = true;
 			ticksSinceStart = 0;
 			lastEvent = null;
 			baritone.getCustomGoalProcess().setGoalAndPath(goal);
 			return State.running();
 		}
 		// Baritone reports a search that found no way at all as cancelled
-		String why = lastEvent == PathEvent.CALC_FAILED || lastEvent == PathEvent.NEXT_CALC_FAILED || lastEvent == PathEvent.CANCELED
-			? "no path found, even digging through natural terrain (walking never breaks building blocks; minecraft_collect_block digs its way to blocks in the ground)"
-			: "pathfinding stopped before arriving" + (lastEvent == null ? "" : " (" + lastEvent.name().toLowerCase() + ")");
+		boolean failed = lastEvent == PathEvent.CALC_FAILED || lastEvent == PathEvent.NEXT_CALC_FAILED || lastEvent == PathEvent.CANCELED;
+		String why = !failed ? "pathfinding stopped before arriving" + (lastEvent == null ? "" : " (" + lastEvent.name().toLowerCase() + ")")
+			: digOut ? "no path found, even digging through (protected areas are never dug through)"
+			: "no walkable path (walking only pushes through leaves); look at what is in the way and, if it may be dug through, move again with dig";
 		finish();
 		return State.failed(why);
 	}
@@ -234,14 +234,9 @@ final class BaritoneNavigator implements Navigator {
 	private void finish() {
 		mode = Mode.IDLE;
 		goal = null;
-		if (BaritoneAPI.getSettings().blocksToDisallowBreaking.value.size() != BUILDING.size()) {
-			BaritoneAPI.getSettings().blocksToDisallowBreaking.value = new java.util.ArrayList<>(BUILDING);
-		}
 		if (digOut) {
 			digOut = false;
-			Settings settings = BaritoneAPI.getSettings();
-			settings.allowBreakAnyway.value = new java.util.ArrayList<>(LEAVES);
-			settings.allowPlace.value = false;
+			BaritoneAPI.getSettings().allowPlace.value = false;
 		}
 		setBreaking(false);
 		Minecraft mc = Minecraft.getInstance();
