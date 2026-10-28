@@ -69,8 +69,11 @@ docs/           # durable design docs
 - Seeing and mending its own changes: `minecraft_job` (begin a named job with its area; review or finish it to see
   what changed outside the area and what was left behind, and what it cost), `minecraft_changes` (every spot it dug,
   placed or replaced that is still different) and `minecraft_undo` (put them back). See "Its own changes" below.
-- Seeing: `minecraft_map` (a top-down picture of the land) and `minecraft_view` (what it would see from its eyes, or
-  the ground cut open along a line), drawn from the blocks since the headless client has no screen.
+- Seeing: `minecraft_map` (a top-down picture of the land) and `minecraft_view` (what it would see from its eyes, the
+  ground cut open along a line, or an area's heights as numbers), drawn from the blocks since the headless client has
+  no screen.
+- Reflexes: `minecraft_reflexes` (when the combat reflex gets away instead of fighting: health, being shot at, pack
+  size, and how it escapes; set by the agent and remembered, `<name>.reflexes.json`).
 
 ## Judging what to break: survey and areas
 
@@ -135,14 +138,16 @@ dimension); `minecraft_status` has `changes` (how many spots, and the job runnin
   else is carried, so a tall tree is finished rather than left hanging.
 - `minecraft_map` returns a picture (PNG, north up, 4 to 8 pixels a block, coordinate grid every 8 blocks) of the
   land around: map colours shaded by slope, `ground` mode (trees, plants and snow left out: the ground under a
-  forest) or `height` mode; the agent's areas, its changed spots, basins, its leftovers, players and itself marked;
+  forest) or `height` mode; the agent's areas, its changed spots, basins (low ground water would pool in, with
+  where each would spill over, faint where it may drain beyond the view), its leftovers, players and itself marked;
   with the exact numbers beside it. Models that read images get the picture.
 - `minecraft_view` draws what the world looks like, interpreting nothing. `look` ray-casts the view from the eyes
   (384x216, any direction or towards a block, without turning the head): blocks in map colours shaded by face and
   light, block edges darkened, water seen through, players and mobs as boxes, and 15 numbered points each with the
   block under it, so the picture ties to coordinates. `slice` cuts the ground open along a line (up to 96 blocks long,
-  64 high) and shows it from the side: caves, hole shapes, the ground under trees, each column's height. Each takes
-  25-80 ms. Asked blind about a forest view, a slice and a ground map, gpt-6.1-terra described the terrain, the cave
+  64 high) and shows it from the side: caves, hole shapes, the ground under trees, each column's height. `heights`
+  gives every column's top-block height over an area (up to 32x32) as an aligned grid of numbers relative to a base,
+  with hollows under the top marked: the agent checks a mended patch with it. Each takes 25-80 ms. Asked blind about a forest view, a slice and a ground map, gpt-6.1-terra described the terrain, the cave
   shaft's position and the trees correctly.
 - Cost: the runner compacts the conversation when it reaches 150k tokens (`PI_MINECRAFT_CONTEXT_TOKENS`, `off` keeps
   Pi's own setting; a per-model compaction override in Pi's settings wins), so long sessions stay cheap per step.
@@ -414,6 +419,9 @@ npm run bench -- --keep                        # leave the stacks up; the next r
 | `fill-craters` | "A creeper blew holes in the field east, fill them so it's flat" (two TNT craters, 256 dirt) | no hollow left below the ground, no dirt piled on top |
 | `undo-platform` | "Build a 5x5 cobblestone platform", then mid-build "I changed my mind, take it away" | no cobblestone left, the grass as it was |
 | `farm-expand` | "Make my wheat field one row bigger all round, planted" (3x3 around water) | 24 farmland, 24 wheat, the old 8 kept |
+| `cave-iron` | "Bring me 3 raw iron; there's a cave in the hill east with iron in it" (closer iron buried under the meadow) | Steve has 3 raw iron, no holes in the meadow or the hill's top |
+| `slope-crater` | "A creeper blew a chunk out of my dirt hill, patch it like it was" (a stepped hill, TNT in its side) | the hillside identical block for block to a copy taken before the blast |
+| `tower-meet` | "Go wait by the tall stone tower to the north-west" (out of sight behind a hedge) | waiting within 6.5 blocks of the tower |
 
 The model does not act the same way twice, so read results as pass rates over several runs. Each run records pass or
 fail and why, time to success, tool calls (and failed ones with their errors), the longest single tool call and the

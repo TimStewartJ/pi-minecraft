@@ -139,6 +139,9 @@ final class Guardian {
 	private String reason;
 	private long startedNanos;
 	private float startHealth;
+	/** Health a tick ago, and the hardest single hit taken in this engagement: how hard this fight hits. */
+	private float lastHealth;
+	private float hardestHit;
 	private int ticks;
 	private int calmTicks;
 	private boolean weaponChosen;
@@ -280,6 +283,20 @@ final class Guardian {
 			return;
 		}
 		ticks++;
+		float now = player.getHealth();
+		boolean hitHard = false;
+		if (now < lastHealth) {
+			hardestHit = Math.max(hardestHit, lastHealth - now);
+			hitHard = true;
+		}
+		lastHealth = now;
+		if (hitHard && mode == Mode.FIGHT || hitHard && mode == Mode.CREEPER) {
+			// a hit just landed: decide again now rather than at the next replan
+			List<Threat> hitBy = engaging(scan(mc.level, player), player);
+			if (!hitBy.isEmpty()) {
+				replan(mc, player, hitBy);
+			}
+		}
 		if (System.nanoTime() - startedNanos > MAX_ENGAGEMENT_NANOS) {
 			finish(mc, player, "gave up");
 			return;
@@ -453,6 +470,8 @@ final class Guardian {
 		mode = kind.equals("eat") ? Mode.EAT : kind.equals("escape") ? Mode.ESCAPE : Mode.FIGHT;
 		startedNanos = System.nanoTime();
 		startHealth = player.getHealth();
+		lastHealth = player.getHealth();
+		hardestHit = 0;
 		ticks = 0;
 		calmTicks = 0;
 		weaponChosen = false;
@@ -517,8 +536,10 @@ final class Guardian {
 		// a pack counts archers and trident throwers too: five drowned are a pack whatever they hold
 		// an arrow or a trident takes up to 8: at 10 or less, being shot at is a reason to get away
 		// the agent's thresholds; an unarmed body cannot hold off two at once whatever the settings
+		// and two more hits as hard as the hardest so far would kill: get away while it still can
+		boolean twoHitsFromDeath = hardestHit >= 3 && health <= 2 * hardestHit;
 		boolean outmatched = health <= Policy.fleeAtHealth || (shotAt && health <= Policy.fleeWhenShotAtHealth) || pack >= Policy.fleeFromPackOf
-			|| (!armed && (melee >= 2 || health < 12));
+			|| twoHitsFromDeath || (!armed && (melee >= 2 || health < 12));
 		Threat first = pick(engaging);
 		if (outmatched) {
 			boolean pillar = !Policy.escape.equals("run") && !shotAt && canPillar(mc.level, player);

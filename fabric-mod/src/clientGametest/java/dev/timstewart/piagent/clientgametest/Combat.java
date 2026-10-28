@@ -141,6 +141,25 @@ final class Combat {
 	}
 
 	/**
+	 * One drowned with a trident against an unarmoured player with a sword: each throw takes 8 of 20. The reflex reads
+	 * how hard it is being hit and gets away before two more such hits would kill it, rather than trading blows to death.
+	 */
+	static void tridentDrowned(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.IRON_SWORD), new ItemStack(Items.BREAD, 4), new ItemStack(Items.DIRT, 16));
+		s.combatNight();
+		s.atNormalSpeed(() -> {
+			int deaths = s.deaths();
+			long after = s.lastEventSeq();
+			s.spawn(EntityTypes.DROWNED, 10, 0, new ItemStack(Items.TRIDENT));
+			JsonObject ended = s.waitForGuardianEnd(after, 1600);
+			Check.that(!ended.get("outcome").getAsString().equals("died"), "died to one trident drowned: %s", ended);
+			s.ctx.waitTicks(100);
+			Check.equal("deaths", s.deaths(), deaths);
+		});
+	}
+
+	/**
 	 * The agent decides how much risk to take: with an iron sword two zombies are a fight by default; told to get away
 	 * from packs of two by running, it runs.
 	 */

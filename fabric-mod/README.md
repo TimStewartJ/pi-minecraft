@@ -149,12 +149,18 @@ world) starts afresh. Saved in
 runs as a `BuildTask` (`Restore.java`; a bot standing in a hole it fills climbs out on the blocks). `Terrain.java` finds ground heights, holes (priority flood: what
 water would fill) and how exposed a block is; `find_block` takes `exposed` and `source` and reports `exposed`
 (sky/cave/buried) or `source`/`openToSky`; `survey_area` adds `terrain` (holes, exposed rock with ores, open water).
-`build` takes `onlyEmpty`, `followGround` and `preview` (previews of build and undo answer at once without stopping
+`collect_block` takes `positions` (up to 64 blocks the agent chose, mined in that order). `reflex_policy`
+(`fleeAtHealth`, `fleeWhenShotAtHealth`, `fleeFromPackOf`, `escape` either/pillar/run, `reset`) sets when the guardian gets
+away (defaults 6, 10, 4, either; unarmed it never takes on two). Basins (`Terrain.holes`) report the water level, where
+they would spill (`spillsAt`) and `spillsAtEdgeOfView`. Ledger and litter entries are keyed by server, dimension and the
+world's hashed seed (`BiomeManagerAccessor`). `build` takes `onlyEmpty`, `followGround` and `preview` (previews of build and undo answer at once without stopping
 the running action). `map` (`radius` 8-64, default 24; `mode` surface/ground/height; `MapImage.java`) draws a PNG (base64
 in `data.image`). `view` (`Views.java`) draws from block data too: `mode` look (`yaw`, `pitch` or `at`; `fov` 30-110,
 default 70; `distance` 8-96, default 48) ray-casts a 384x216 first-person picture with 15 numbered reference points
 (`data.points`) and visible players, mobs and items (`data.entities`); `mode` slice (`from`, `to`, optional
-`bottom`/`top`) draws a vertical cut up to 96x64 blocks with each column's top block (`data.columns`). `Canvas.java` holds
+`bottom`/`top`) draws a vertical cut up to 96x64 blocks with each column's top block (`data.columns`); `mode` heights
+(`from`, `to`, up to 32x32) gives `data.grid`, each column's top height above `data.baseY` with `*` where air lies within 4
+blocks under the top. `Canvas.java` holds
 the drawing helpers and PNG encoder. `/status` has `changes` (`spots`, `byKind`, `job`).
 
 `Litter.java` lists the blocks the bot put down only for itself and left standing: escape pillars, and the pillar or
