@@ -23,8 +23,8 @@ up for an NPC: no chat commands, no path rendering, never places blocks, parkour
 breaks blocks only while `collect_block` runs (`move_to`, `go_to_player` and `follow_player` walk around obstacles).
 Which blocks may go is never decided by kind: the agent's protected areas (`Areas.java`) are enforced on every break by a
 guard on the game mode (`BreakGuardMixin`), whoever drives it. With no walkable way, `move_to`/`go_to_player` fail
-unless the agent passed `dig: true` (also on `pick_up_items`; `collect_block` always may, as it digs its way to blocks
-anyway); then Baritone digs and climbs on carried blocks (`WorldEdits` lists them as footholds on the litter list,
+unless the agent passed `dig: true` (also on `pick_up_items`; `collect_block` breaks its way to buried blocks but never
+climbs or bridges: it gives up on those and says why, in its message and `data.skippedBecause`); then Baritone digs and climbs on carried blocks (`WorldEdits` lists them as footholds on the litter list,
 except those that fill back in a spot the bot itself dug out: a repair, not litter). A walk the guard keeps refusing (40 refusals) gives up, saying a protected area is in the way.
 `/status` reports `pathfinding` (`baritone` or `straight-line`), the current `navigation` state and who the bot is
 `following`.

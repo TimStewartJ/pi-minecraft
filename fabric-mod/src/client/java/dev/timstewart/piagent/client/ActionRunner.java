@@ -268,12 +268,11 @@ public final class ActionRunner {
 		}
 		if (navigator() != null) {
 			// digging a way through is the agent's decision, per walk
-			// (collect_block digs its way to blocks already, so to what they drop too)
+			// (collect_block breaks its way to buried blocks, but climbing or bridging to one out of walking reach is the agent's call too)
 			navigator().allowDigOut(switch (action) {
 				case AgentAction.MoveTo move -> move.dig();
 				case AgentAction.GoToPlayer go -> go.dig();
 				case AgentAction.PickUpItems pick -> pick.dig();
-				case AgentAction.CollectBlock collect -> true;
 				default -> false;
 			});
 		}

@@ -418,6 +418,25 @@ final class Mess {
 		Check.that(!near, "the dirt it climbed on in its own shaft is listed as litter: %s", litter);
 	}
 
+	/**
+	 * A stone on top of a bedrock column six high: no walking or breaking way up, and climbing is the agent's call, so
+	 * collect_block gives up on it and says why (and names the tool that climbs).
+	 */
+	static void collectSaysWhy(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		freshGround(s);
+		s.giveOnly(new ItemStack(Items.STONE_PICKAXE));
+		BlockPos column = s.area.offset(4, 0, 0);
+		s.command("fill %d %d %d %d %d %d minecraft:bedrock", column.getX(), column.getY(), column.getZ(), column.getX(), column.getY() + 5, column.getZ());
+		BlockPos top = column.above(6);
+		s.setBlocks(Blocks.STONE, top);
+		Api.Response got = s.api.act("{\"type\":\"collect_block\",\"block\":\"stone\",\"positions\":[%s],\"timeoutMs\":60000}", pos(top));
+		Check.that(!got.ok() && got.message().contains("gave up on " + top.toShortString()) && got.message().contains("move_to dig"), "say why it gave up: %s", got.json());
+		Check.that(got.data().getAsJsonObject("skippedBecause").has(top.toShortString()), "skippedBecause: %s", got.json());
+		Check.equal("the stone up there", serverBlock(s, top), Blocks.STONE);
+		s.command("fill %d %d %d %d %d %d minecraft:air", column.getX(), column.getY(), column.getZ(), column.getX(), column.getY() + 6, column.getZ());
+	}
+
 	/** The agent picks the block: the far stone it named is mined, the nearer one left. */
 	static void chosenBlocks(PiAgentClientGameTests.Scenarios s) {
 		s.goToArea();

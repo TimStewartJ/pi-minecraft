@@ -119,7 +119,8 @@ final class AreaMineTask implements Task {
 					}
 					if (state.phase() != Navigator.Phase.RUNNING) {
 						if (Areas.protecting(blocking) != null || !Terrain.empty(mc.level.getBlockState(blocking)) && mc.level.getBlockState(blocking).getDestroySpeed(mc.level, blocking) < 0) {
-							skip();
+							skip("out of sight behind " + Inventories.id(mc.level.getBlockState(blocking).getBlock().asItem()).replace("minecraft:", "")
+								+ (Areas.protecting(blocking) != null ? " in a protected area" : " that cannot be broken"));
 							return null;
 						}
 						stopNav();
@@ -137,7 +138,8 @@ final class AreaMineTask implements Task {
 				}
 				if (state.phase() == Navigator.Phase.FAILED || phaseTicks > GO_LIMIT_TICKS || walled) {
 					walledOff += walled ? 1 : 0;
-					skip();
+					skip(walled ? "only through a protected area" : state.phase() == Navigator.Phase.FAILED
+						? "no way there, walking or breaking through (it climbs and bridges only with minecraft_move_to dig)" : "took too long getting there");
 				} else if (state.phase() == Navigator.Phase.DONE) {
 					// next to it but not quite in reach: step closer
 					ActionRunner.walkToward(mc, player, Vec3.atCenterOf(target), Reach.reach(player) - 1);
@@ -162,7 +164,7 @@ final class AreaMineTask implements Task {
 				}
 				if (!Reach.inReach(player, target) || phaseTicks > DIG_LIMIT_TICKS) {
 					stopDigging(mc);
-					skip();
+					skip(phaseTicks > DIG_LIMIT_TICKS ? "took too long to break" : "out of reach while breaking it");
 					return null;
 				}
 				dig(mc, player, target);
@@ -215,7 +217,10 @@ final class AreaMineTask implements Task {
 	private Pocket pocket;
 	private boolean sightTried;
 
-	private void skip() {
+	private final java.util.Map<BlockPos, String> skipReasons = new java.util.LinkedHashMap<>();
+
+	private void skip(String why) {
+		skipReasons.put(target, why);
 		skipped.add(target);
 		stopNav();
 		target = null;
@@ -306,6 +311,11 @@ final class AreaMineTask implements Task {
 			data.add("counting", counting);
 		}
 		data.addProperty("skipped", skipped.size());
+		if (!skipReasons.isEmpty()) {
+			JsonObject reasons = new JsonObject();
+			skipReasons.entrySet().stream().limit(6).forEach(entry -> reasons.addProperty(entry.getKey().toShortString(), entry.getValue()));
+			data.add("skippedBecause", reasons);
+		}
 		if (scope != null) {
 			data.addProperty("area", scope.size() == 1 ? scope.get(0).name() : "your mine areas");
 		}
@@ -316,6 +326,10 @@ final class AreaMineTask implements Task {
 		if (lostDrops > 0) {
 			data.addProperty("brokeWithoutPickingUp", lostDrops);
 			walled += "; " + lostDrops + " broke but what they dropped was not picked up (out of reach, fallen somewhere, or nothing dropped: the wrong tool)";
+		}
+		if (!skipReasons.isEmpty() && walledOff < skipReasons.size()) {
+			walled += "; gave up on " + skipReasons.entrySet().stream().limit(3).map(entry -> entry.getKey().toShortString() + " (" + entry.getValue() + ")")
+				.collect(java.util.stream.Collectors.joining(", ")) + (skipReasons.size() > 3 ? " and " + (skipReasons.size() - 3) + " more" : "");
 		}
 		JsonObject alsoBroke = alsoBroke();
 		if (alsoBroke.size() > 0) {
