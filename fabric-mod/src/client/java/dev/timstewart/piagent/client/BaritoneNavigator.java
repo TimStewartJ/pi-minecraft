@@ -96,6 +96,14 @@ final class BaritoneNavigator implements Navigator {
 	}
 
 	@Override
+	public void allowGapJumps(boolean allowed) {
+		gapJumpsNext = allowed;
+	}
+
+	/** For the next goal only (cancelling the last one resets the setting). */
+	private boolean gapJumpsNext;
+
+	@Override
 	public void allowDigOut(boolean allowed) {
 		digOutAllowed = allowed;
 	}
@@ -127,6 +135,8 @@ final class BaritoneNavigator implements Navigator {
 	private void startGoal(Goal newGoal) {
 		cancel();
 		setBreaking(false);
+		BaritoneAPI.getSettings().allowParkour.value = gapJumpsNext;
+		gapJumpsNext = false;
 		goal = newGoal;
 		mode = Mode.GOAL;
 		ticksSinceStart = 0;
@@ -238,6 +248,7 @@ final class BaritoneNavigator implements Navigator {
 			digOut = false;
 			BaritoneAPI.getSettings().allowPlace.value = false;
 		}
+		BaritoneAPI.getSettings().allowParkour.value = false;
 		setBreaking(false);
 		Minecraft mc = Minecraft.getInstance();
 		mc.options.keyUp.setDown(false);

@@ -39,6 +39,13 @@ interface Navigator {
 	default void allowDigOut(boolean allowed) {
 	}
 
+	/**
+	 * Whether the next walk may jump a one- or two-block gap at the same height, as a player hops from a scaffold onto a
+	 * roof (default off; it goes back off when that walk ends).
+	 */
+	default void allowGapJumps(boolean allowed) {
+	}
+
 	/** Get at least {@code distance} blocks away from {@code from}, by whatever walkable way there is. */
 	void runAway(BlockPos from, int distance);
 

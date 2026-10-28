@@ -157,6 +157,50 @@ final class Building {
 		s.command("kill @e[type=minecraft:item]");
 	}
 
+	/**
+	 * A second storey on a house: plank walls and a plank roof on top of a 7 by 7 house with a stair-rimmed roof. Every
+	 * block goes on, without wasting time on spots up on the old roof that walking cannot get to.
+	 */
+	static void storeyOnHouse(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.OAK_PLANKS, 64), new ItemStack(Items.OAK_PLANKS, 64), new ItemStack(Items.OAK_PLANKS, 64), new ItemStack(Items.DIRT, 64));
+		BlockPos c = s.area.offset(7, 0, 0);
+		s.command("fill %d %d %d %d %d %d minecraft:oak_planks hollow", c.getX() - 3, GROUND - 1, c.getZ() - 3, c.getX() + 3, GROUND + 3, c.getZ() + 3);
+		s.command("fill %d %d %d %d %d %d minecraft:spruce_planks", c.getX() - 4, GROUND + 4, c.getZ() - 4, c.getX() + 4, GROUND + 4, c.getZ() + 4);
+		s.command("fill %d %d %d %d %d %d minecraft:spruce_stairs[facing=east]", c.getX() - 4, GROUND + 4, c.getZ() - 4, c.getX() - 4, GROUND + 4, c.getZ() + 4);
+		s.command("fill %d %d %d %d %d %d minecraft:spruce_stairs[facing=west]", c.getX() + 4, GROUND + 4, c.getZ() - 4, c.getX() + 4, GROUND + 4, c.getZ() + 4);
+		s.ctx.waitFor(mc -> mc.level.getBlockState(c.offset(4, 4, 0)).is(Blocks.SPRUCE_STAIRS), 100);
+		List<BlockPos> wanted = new ArrayList<>();
+		StringBuilder json = new StringBuilder("{\"type\":\"build\",\"timeoutMs\":300000,\"blocks\":[");
+		for (int y = 5; y <= 8; y++) {
+			for (int x = -3; x <= 3; x++) {
+				for (int z = -3; z <= 3; z++) {
+					if (y == 8 || x == -3 || x == 3 || z == -3 || z == 3) {
+						BlockPos pos = c.offset(x, y, z);
+						wanted.add(pos);
+						json.append("{\"x\":%d,\"y\":%d,\"z\":%d,\"block\":\"oak_planks\"},".formatted(pos.getX(), pos.getY(), pos.getZ()));
+					}
+				}
+			}
+		}
+		json.setLength(json.length() - 1);
+		json.append("]}");
+		long started = System.nanoTime();
+		Api.Response built = s.api.act(json.toString());
+		double seconds = (System.nanoTime() - started) / 1e9;
+		PiAgentClientGameTests.LOG.info("storey-on-house: {} blocks in {} s: {}", wanted.size(), Math.round(seconds), built.message());
+		Check.that(built.ok() && built.data().get("skipped").getAsInt() == 0, "build the storey: %s", built.json());
+		Check.equal("storey placed", missing(s, wanted, Blocks.OAK_PLANKS), List.of());
+		s.ctx.waitTicks(40);
+		long dirt = s.server.computeOnServer(srv -> BlockPos.betweenClosedStream(c.offset(-7, 0, -7), c.offset(7, 12, 7)).filter(p -> srv.overworld().getBlockState(p).is(Blocks.DIRT)).count());
+		Check.equal("scaffold dirt left standing", dirt, 0L);
+		double y = s.server.computeOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).getY());
+		Check.that(y < GROUND + 0.5, "left up high: y %.1f", y);
+		s.command("fill %d %d %d %d %d %d minecraft:air", c.getX() - 5, GROUND, c.getZ() - 5, c.getX() + 5, GROUND + 10, c.getZ() + 5);
+		s.command("fill %d %d %d %d %d %d minecraft:grass_block", c.getX() - 5, GROUND - 1, c.getZ() - 5, c.getX() + 5, GROUND - 1, c.getZ() + 5);
+		s.command("kill @e[type=minecraft:item]");
+	}
+
 	static void buildHut(PiAgentClientGameTests.Scenarios s) {
 		s.goToArea();
 		s.giveOnly(new ItemStack(Items.OAK_PLANKS, 64), new ItemStack(Items.OAK_PLANKS, 16), new ItemStack(Items.STONE_SHOVEL));

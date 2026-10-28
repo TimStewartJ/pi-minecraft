@@ -95,9 +95,37 @@ export async function keepCopy(ctx, [a, b]) {
   await ctx.cmd(`clone ${at(ctx, ...a)} ${at(ctx, ...b)} ${at(ctx, a[0], a[1] + COPY_DY, a[2])} strict`);
 }
 
-/** Whether a box (offsets) is block for block (states and contents) what it was when its copy was kept. */
+/**
+ * Whether a box (offsets) is block for block what it was when its copy was kept. Using things is not changing them: a
+ * door, gate or trapdoor opened or shut, a furnace lit or loaded, counts as the same block.
+ */
 export async function unchanged(ctx, [a, b]) {
-  return /test passed/i.test(await ctx.cmd(`execute if blocks ${at(ctx, ...a)} ${at(ctx, ...b)} ${at(ctx, a[0], a[1] + COPY_DY, a[2])} all`));
+  if (/test passed/i.test(await ctx.cmd(`execute if blocks ${at(ctx, ...a)} ${at(ctx, ...b)} ${at(ctx, a[0], a[1] + COPY_DY, a[2])} all`))) return true;
+  return (await differences(ctx, [a, b])).length === 0;
+}
+
+/** Kinds whose state changes by being used (opened, lit, loaded). */
+const IN_USE = ["#minecraft:doors", "#minecraft:trapdoors", "#minecraft:fence_gates", "minecraft:furnace", "minecraft:smoker", "minecraft:blast_furnace"];
+
+/** Whether the block at an offset and its copy are the same usable block in another use state. */
+async function sameButUsed(ctx, x, y, z) {
+  for (const kind of IN_USE) {
+    const here = /test passed/i.test(await ctx.cmd(`execute if block ${at(ctx, x, y, z)} ${kind}`));
+    if (!here) continue;
+    if (!/test passed/i.test(await ctx.cmd(`execute if block ${at(ctx, x, y + COPY_DY, z)} ${kind}`))) return false;
+    // the same block (not another kind of door): compare without the state
+    const id = kind.startsWith("#") ? undefined : kind;
+    if (id) return true;
+    for (const wood of ["oak", "spruce", "birch", "jungle", "acacia", "dark_oak", "mangrove", "cherry", "bamboo", "crimson", "warped", "pale_oak", "iron", "copper"]) {
+      const suffix = kind === "#minecraft:doors" ? "door" : kind === "#minecraft:trapdoors" ? "trapdoor" : "fence_gate";
+      const block = `minecraft:${wood}_${suffix}`;
+      if (/test passed/i.test(await ctx.cmd(`execute if block ${at(ctx, x, y, z)} ${block}`))) {
+        return /test passed/i.test(await ctx.cmd(`execute if block ${at(ctx, x, y + COPY_DY, z)} ${block}`));
+      }
+    }
+    return true;
+  }
+  return false;
 }
 
 /** The blocks of the box that differ from its copy: their offsets, as "x y z". */
@@ -108,7 +136,8 @@ export async function differences(ctx, [a, b]) {
     if (/test passed/i.test(await ctx.cmd(`execute if blocks ${at(ctx, x, a[1], a[2])} ${at(ctx, x, b[1], b[2])} ${at(ctx, x, a[1] + COPY_DY, a[2])} all`))) continue;
     for (let y = a[1]; y <= b[1]; y++) {
       for (let z = a[2]; z <= b[2]; z++) {
-        if (!/test passed/i.test(await ctx.cmd(`execute if blocks ${at(ctx, x, y, z)} ${at(ctx, x, y, z)} ${at(ctx, x, y + COPY_DY, z)} all`))) differing.push(`${x} ${y} ${z}`);
+        if (!/test passed/i.test(await ctx.cmd(`execute if blocks ${at(ctx, x, y, z)} ${at(ctx, x, y, z)} ${at(ctx, x, y + COPY_DY, z)} all`))
+          && !(await sameButUsed(ctx, x, y, z))) differing.push(`${x} ${y} ${z}`);
       }
     }
   }

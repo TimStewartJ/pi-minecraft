@@ -155,6 +155,7 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 			new Scenario("wide-roof-from-inside", Building::wideRoofFromInside),
 			new Scenario("closes-door-behind", Building::closesDoorBehind),
 			new Scenario("clear-ceiling-from-inside", Building::clearCeilingFromInside),
+			new Scenario("storey-on-house", Building::storeyOnHouse),
 			new Scenario("climb-out-of-own-shaft", Mess::climbOutOfOwnShaft),
 			new Scenario("drowning-in-flooded-cave", Hazards::drowningInFloodedCave),
 			new Scenario("drowning-under-ice", Hazards::drowningUnderIce),
