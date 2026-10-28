@@ -55,7 +55,7 @@ the last 500 events with increasing `seq` numbers and sets `dropped` when a call
 | Action | How it is done |
 | --- | --- |
 | `move_to`, `go_to_player`, `follow_player` | Baritone paths (walking only). `go_to_player` for a player out of sight (further than the client loads) heads for where the client last saw them (`Sightings`, up to 15 min old) and says so |
-| `dig_block` | walk into reach, pick the best carried tool, break it like holding the attack key, then walk over and pick up the drop (`pickup: false` leaves it). A crop still growing is refused |
+| `dig_block` | walk into reach (and sight), pick the best carried tool, break it like holding the attack key, then walk over and pick up the drop (`pickup: false` leaves it). It breaks an unripe crop or a block it has no tool for too, saying so in the message (an unripe plant's drops; nothing dropped) |
 | `collect_block` | `block` is a name, a `#tag` (`#logs`, `#iron_ores`; `#ores` is every `*_ore`) or a comma list (`find_block` too); a tag or list mines every kind it names and counts all their drops. Crops (wheat, carrots, potatoes, beetroots, nether wart; `carrot` and `potato` name them too) are harvested like a farmer (`CropTask`): only ripe plants, nearest first, drops picked up, each spot replanted from them. Otherwise Baritone's mine process, then picks up drops left nearby and mines again while blocks remain. Logs go a whole natural tree at a time (`TreeTask`): every connected log, so no top is left floating; lowest first, then from the trunk's spot; logs still out of reach by pillaring up that spot with dirt or cobblestone carried and taking the pillar down again; then the drops are picked up and a carried sapling is planted where the tree stood. It finishes every tree it starts, so it may bring more than `count`. Logs with no natural leaves around them (a log house) are never treated as a tree. |
 | `place_block` | hold the block, walk into reach, sneak and right-click a solid neighbour; done once the block stays |
 | `activate_block` | walk into reach and right-click the face the eyes can see (or `face`), holding `item` first if given: a hoe tills, seeds plant, bone meal grows, flint and steel lights. When the click does nothing with the block, the item is used as the use key would be (a bucket fills from water or empties onto the block). A container screen it opens is closed again |
@@ -90,8 +90,9 @@ player's hands do, and the agent plans around it (`Guardian.java`).
   the shield while one draws from afar). Melee mobs it cannot get closer to are left alone for a while.
 - **Creepers:** hit, then sprint away well past the fuse range; unarmed, keep away.
 - **Escape** when outmatched: at or below the agent's `reflex_policy` limits (defaults: health 6; 10 while shot at; a
-  pack of four of any kind), when two more hits as hard as the hardest taken in this fight would kill it (re-decided
-  the moment a hit lands: a drowned's trident takes 8), or unarmed against two: pillar 3 blocks up with dirt, cobblestone, planks or similar carried (jump and place underfoot, like a
+  pack of four of any kind; when two more hits as hard as the hardest taken in this fight would kill it, re-decided
+  the moment a hit lands: a drowned's trident takes 8; unarmed, against two or at health 11 or less; every one of these
+  is a setting), and the result's `gotAwayBecause` names the limit: pillar 3 blocks up with dirt, cobblestone, planks or similar carried (jump and place underfoot, like a
   player), else sprint away and keep going until every chaser is 20 blocks behind. With an archer or a trident-throwing
   drowned among them it never pillars (a pillar is no shelter from arrows), and one that hits it on a pillar sends it
   running. The pillar blocks go on the litter list; once the fight is over and nothing hostile is within 16 blocks it
@@ -129,9 +130,10 @@ reflex on or off.
 
 ## Judging places and leaving no mess
 
-`survey_area` (`radius` default 24, `height` 12; `Survey.java`) reports structures (placed blocks within two blocks of
-each other: corners, distance, materials, features, underground, covering areas), scattered placed blocks, villagers,
-golems, looked-after animals, players and natural resources. `area_policy` (`areas`: `{name, kind protect|mine, from,
+`survey_area` (`radius` default 24, `height` 12; `Survey.java`) reports structures (blocks other than terrain and wild
+plants within two blocks of each other, whoever or whatever put them there: corners, distance, materials, the kinds of
+block they contain, `underground` meaning no sky light above, covering areas), scattered single such blocks, villagers,
+golems, animals with a name/owner/lead, players and natural resources. Infested blocks count as terrain. `area_policy` (`areas`: `{name, kind protect|mine, from,
 to, note}`, replacing the list; `onlyMineInMineAreas`) sets the agent's areas; `/status` has `areas` (counts, the rule,
 `standingIn`). The guard refuses breaks inside protect areas except during deliberate actions (`dig_block`,
 `place_block`, `build`, `activate_block`, `use_item`, `smelt`, `interact_entity`, `trade`, `clean_up`), the guardian, and the
@@ -156,8 +158,11 @@ a player can only break what is under the crosshair: `dig_block` walks round to 
 naming what is in the way; `collect_block` walks round, else digs through what is in the way (never in a protected area).
 Drops are approached to within a block (an item can lie where a player cannot stand). `collect_block` takes `positions`
 (up to 64 blocks the agent chose, mined in that order) and reports `brokeWithoutPickingUp`. `reflex_policy`
-(`fleeAtHealth`, `fleeWhenShotAtHealth`, `fleeFromPackOf`, `escape` either/pillar/run, `reset`) sets when the guardian gets
-away (defaults 6, 10, 4, either; unarmed it never takes on two). Basins (`Terrain.holes`) report the water level, where
+(`fleeAtHealth`, `fleeWhenShotAtHealth`, `fleeFromPackOf`, `escape` either/pillar/run, `fleeWhenTwoHitsFromDeath`,
+`unarmedFleeFrom`, `unarmedFleeAtHealth`, `reset`) sets when the guardian gets away (defaults 6, 10, 4, either, true, 2,
+11), and the habits (`Habits.java`): `eatAtFood` (6; 0 never), `torches`, `replant`, `cleanUpWhenIdle` (all on). The
+TypeScript backend keeps two more habits from the same action: `replaceWornTools` and `carryOnAfterFights` (on).
+`/status` `guardian` has `limits` and `habits`. Basins (`Terrain.holes`) report the water level, where
 they would spill (`spillsAt`) and `spillsAtEdgeOfView`. Ledger and litter entries are keyed by server, dimension and the
 world's hashed seed (`BiomeManagerAccessor`). `build` takes `onlyEmpty`, `followGround` and `preview` (previews of build and undo answer at once without stopping
 the running action). `map` (`radius` 8-64, default 24; `mode` surface/ground/height; `MapImage.java`) draws a PNG (base64
@@ -224,7 +229,7 @@ and list, shearing (the wool picked up), breeding and milking cows, a bucket fil
 and steel on netherrack, tilling, planting, bone meal and harvesting wheat, fishing twice at a pond, listing a villager's
 trades and buying bread (and a trade it cannot pay for), smelting raw iron (and dirt, which comes back), and building:
 a plank hut with a doorway (a dirt block in a wall's spot replaced), floating glass on a scaffold column that comes down
-again, and an 8-high tower placed from a pillar beside it; stairs, logs, a top slab, a door, a bed and a furnace each the wanted way round; a box whose last block shuts the player in (it gets out and closes it from outside); smelting with a carried furnace that is taken back; harvesting a half-ripe wheat field (ripe plants only, replanted; digging a young one refused); and defending another player from a zombie; felling an oak on a forest floor of leaf litter (the litter is left alone); a hut planned the way the model plans it (raised floor, doorway, door); running rather than pillaring when low on health under a skeleton's arrows; and killing a creeper with only a pickaxe. Full pockets: tidying while felling a tree (litter and spare stone go; axe, food, planks and cobblestone stay), putting away at a double chest (keeping tools, food, dirt stock and the named planks; litter thrown, not stored), the agent's rule keeping andesite so collecting stops with `inventory is full` (and, after a reset, only a few stacks thrown), and crafting with no free slot.
+again, and an 8-high tower placed from a pillar beside it; stairs, logs, a top slab, a door, a bed and a furnace each the wanted way round; a box whose last block shuts the player in (it gets out and closes it from outside); smelting with a carried furnace that is taken back; harvesting a half-ripe wheat field (ripe plants only, replanted; with the replant habit off, not replanted; digging a young one goes ahead and says so); and defending another player from a zombie; felling an oak on a forest floor of leaf litter (the litter is left alone); a hut planned the way the model plans it (raised floor, doorway, door); running rather than pillaring when low on health under a skeleton's arrows; and killing a creeper with only a pickaxe. Full pockets: tidying while felling a tree (litter and spare stone go; axe, food, planks and cobblestone stay), putting away at a double chest (keeping tools, food, dirt stock and the named planks; litter thrown, not stored), the agent's rule keeping andesite so collecting stops with `inventory is full` (and, after a reset, only a few stacks thrown), and crafting with no free slot.
 The last two run at normal speed: a sprinting client keeps loading terrain and cannot keep up with a 5x server, which
 would make the server's zombies faster than the player. Each scenario passes only if the server agrees (blocks
 placed or gone, items in inventories and chests, chat seen). Results are written to

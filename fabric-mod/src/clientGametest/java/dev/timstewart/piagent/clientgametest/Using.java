@@ -25,6 +25,21 @@ final class Using {
 	}
 
 	/** Shears on a sheep (wool), wheat on two cows (breeding), a bucket on a cow (milk). */
+	/** A cow in a fenced pen two blocks across: fed from outside the fence, reaching over it as a player does. */
+	static void feedOverFence(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.WHEAT, 2));
+		BlockPos c = s.area.offset(5, 0, 0);
+		s.command("fill %d %d %d %d %d %d minecraft:oak_fence", c.getX() - 2, GROUND, c.getZ() - 2, c.getX() + 2, GROUND, c.getZ() + 2);
+		s.command("fill %d %d %d %d %d %d minecraft:air", c.getX() - 1, GROUND, c.getZ() - 1, c.getX() + 1, GROUND, c.getZ() + 1);
+		s.command("summon minecraft:cow %d %d %d {NoAI:1b,PersistenceRequired:1b}", c.getX(), GROUND, c.getZ());
+		List<Integer> cows = waitForClientEntities(s, EntityTypes.COW, 1);
+		Api.Response fed = s.api.act("{\"type\":\"interact_entity\",\"entityId\":%d,\"item\":\"wheat\",\"timeoutMs\":30000}", cows.get(0));
+		Check.that(fed.ok(), "feed the penned cow over the fence: %s", fed.json());
+		s.command("kill @e[type=minecraft:cow]");
+		s.command("fill %d %d %d %d %d %d minecraft:air", c.getX() - 2, GROUND, c.getZ() - 2, c.getX() + 2, GROUND, c.getZ() + 2);
+	}
+
 	static void animals(PiAgentClientGameTests.Scenarios s) {
 		s.goToArea();
 		s.giveOnly(new ItemStack(Items.SHEARS), new ItemStack(Items.WHEAT, 2), new ItemStack(Items.BUCKET));

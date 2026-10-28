@@ -91,6 +91,9 @@ final class InteractTask implements Task {
 		return action instanceof AgentAction.Trade;
 	}
 
+	/** Ticks of approaching a mob before saying it cannot be reached (it wanders, or a fence is in the way). */
+	private static final int APPROACH_LIMIT_TICKS = 400;
+
 	@Override
 	public ActionResult tick(Minecraft mc, LocalPlayer player) {
 		phaseTicks++;
@@ -128,15 +131,23 @@ final class InteractTask implements Task {
 					next(Phase.INTERACT);
 					return null;
 				}
+				if (phaseTicks > APPROACH_LIMIT_TICKS) {
+					stopNav();
+					ActionRunner.releaseMovement(mc);
+					return ActionResult.fail(action.type(), "could not get within reach of the " + targetName.replace("minecraft:", "") + ": it stays "
+						+ Math.round(distance * 10) / 10.0 + " blocks away (reach " + Math.round((player.entityInteractionRange() - 0.3) * 10) / 10.0 + ")");
+				}
 				Navigator nav = runner.navigator();
 				if (nav == null) {
 					ActionRunner.walkToward(mc, player, target.position(), 1.5);
-				} else if (!navStarted || navGoal.distSqr(target.blockPosition()) > 4 || nav.poll().phase() == Navigator.Phase.DONE) {
+				} else if (!navStarted || navGoal.distSqr(target.blockPosition()) > 4) {
 					navStarted = true;
 					navGoal = target.blockPosition();
-					nav.goTo(navGoal, 1);
-				} else if (nav.poll().phase() == Navigator.Phase.FAILED) {
-					return ActionResult.fail(action.type(), "could not get to the " + targetName + ": " + nav.poll().message());
+					// near enough to reach, as a player reaches over a fence; not into the pen
+					nav.goTo(navGoal, 2);
+				} else if (nav.poll().phase() != Navigator.Phase.RUNNING) {
+					// as near as walking gets: step straight at it (a fence stops the step) and wait for it to come in reach
+					ActionRunner.walkToward(mc, player, target.position(), 0.8);
 				}
 			}
 			case INTERACT -> {

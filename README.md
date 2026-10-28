@@ -64,16 +64,19 @@ docs/           # durable design docs
   Inventory below.
 - Tidying up: `minecraft_pick_up_items` (go to a spot, such as where it died, and pick up what lies there) and
   `minecraft_clean_up` (take away blocks it put down only for itself: escape pillars, leftover scaffolding).
-- Judging places: `minecraft_survey` (what is built, farmed or looked after around, and the lie of the land) and
-  `minecraft_areas` (protect and mine areas, remembered). See "Judging what to break" below.
+- Judging places: `minecraft_survey` (the non-terrain blocks around as structures, people, owned animals, natural
+  resources) and `minecraft_areas` (protect and mine areas, remembered). See "Judging what to break" below.
 - Seeing and mending its own changes: `minecraft_job` (begin a named job with its area; review or finish it to see
   what changed outside the area and what was left behind, and what it cost), `minecraft_changes` (every spot it dug,
   placed or replaced that is still different) and `minecraft_undo` (put them back). See "Its own changes" below.
 - Seeing: `minecraft_map` (a top-down picture of the land) and `minecraft_view` (what it would see from its eyes, the
   ground cut open along a line, or an area's heights as numbers), drawn from the blocks since the headless client has
   no screen.
-- Reflexes: `minecraft_reflexes` (when the combat reflex gets away instead of fighting: health, being shot at, pack
-  size, and how it escapes; set by the agent and remembered, `<name>.reflexes.json`).
+- Reflexes and habits: `minecraft_reflexes` (when the combat reflex gets away instead of fighting: health, being shot
+  at, pack size, two hits from death, unarmed limits, and how it escapes; and the body's habits: eating, torches while
+  mining in the dark, replanting, taking away its own leftovers when idle, crafting a new tool when one wears out,
+  carrying on after a fight). Set by the agent and remembered (`<name>.reflexes.json`); `minecraft_status` shows them
+  (`guardian.limits`, `guardian.habits`), and a fight's result says which limit made it get away.
 
 ## Judging what to break: survey and areas
 
@@ -81,16 +84,14 @@ There are no built-in rules about which blocks may be broken or gathered, or abo
 be hit (only players are never attacked). The agent judges, and the body carries out its decisions where the agent
 cannot watch every block:
 
-- `minecraft_survey` reports what is around: placed blocks (anything that does not generate on its own, leaves someone
-  placed, logs on their side) grouped into structures with their corners, distance, main materials and signs of use
-  (doors, beds, storage, workstations, crops, lights, fences, signs, rails, a village bell, a spawner), whether each is
-  underground and which of the agent's areas covers it; scattered placed blocks; villagers, golems and looked-after
-  animals (named, tamed, on a lead); players; natural resources. Facts, not verdicts: home, farm, village, ruin or old
-  mineshaft is the agent's reading.
+- `minecraft_survey` reports what is around as facts: blocks other than terrain and wild plants (whether people put
+  them there or the world generated them with a ruin, village or mineshaft; infested stone counts as terrain) grouped
+  into structures with their corners, distance, main materials and the kinds of block they contain (doors, beds,
+  storage, workstations, crops, lights, fences, signs, rails, a bell, a spawner, only logs lying on their side), whether
+  sky light reaches above them and which of the agent's areas covers them; scattered single such blocks; villagers,
+  golems and animals with a name, owner or lead; players; natural resources. What any of it is, is the agent's reading.
 - `minecraft_areas` keeps the agent's decisions about places, remembered beside the notebook (`<name>.areas.json`):
-  **protect** (someone's build, farm, garden, a village, what a player said to keep off) and **mine** (where digging is
-  welcome), each a box or a center and radius with a note, plus `onlyMineInMineAreas`. Players' high-level guidance
-  ("mine in the hills east of camp", "only dig in the quarry", "leave the village alone") becomes areas.
+  **protect** and **mine**, each a box or a center and radius with a note, plus `onlyMineInMineAreas`.
 - The body applies them: a guard on the game's own block breaking refuses any break inside a protected area while
   walking, digging a way, mining or felling (Baritone included); what the agent does on purpose (`dig_block`,
   `place_block`, `build`, `activate_block`...), the combat reflex and taking away the bot's own leftovers are not
@@ -102,16 +103,16 @@ cannot watch every block:
   blocks, listed as footholds and taken away again, unless they fill back a hole it dug), which is the agent's call
   after looking. `collect_block` breaks its way to buried blocks but never climbs or bridges; a block it cannot get
   to that way is given up on, with the reason.
-- Mining with `collect_block` digs through whatever is on its way outside protected areas, so the prompt asks the agent
-  to survey and protect before mining near anything built.
 - The blocks it put down only for itself are tracked and taken away: after a pillar fight it comes back down and takes
   the pillar away once nothing hostile is near; leftovers (a pillar it had to leave, footholds, scaffolding from a
   stopped build or tree) are cleaned up by a reflex when it has been idle for a while with them within 24 blocks, or
   with `minecraft_clean_up`. `minecraft_status` lists what is left (`litter`); the list is saved with the client
   (`config\pi-agent-litter.json`, per server) so a restart does not forget it.
-- Pi's system prompt has a "this world" section: how to tell what is someone's, protect before mining near it, turn
-  guidance into areas, take back what you put down for yourself, fill holes near where people live, weigh fire,
-  lava and TNT near builds, and the facts about jobs, open rock and uneven ground below.
+- Pi's prompts state facts and the players' values, not routines or recipes (2026-10-28): people care about what they
+  built and notice what others leave behind; nothing in the body decides what may be broken; mining and digging a way
+  break whatever lies in the way outside protected areas; every change is recorded. Game facts that are easy to forget
+  (night and beds on a server, spawn light, healing needs food 18, buckets need a source) and the body's current
+  habits are listed. Tool descriptions say what a tool does; errors say what failed and why, not what to do next.
 
 ## Its own changes: the ledger, jobs, undo, terrain and the map
 
@@ -124,15 +125,14 @@ dimension); `minecraft_status` has `changes` (how many spots, and the job runnin
 - `minecraft_job` begins a named job with the box it is meant to change; review or finish reports what changed
   outside the box (grouped into places), blocks put down for itself and left, trampled farmland, logs left hanging
   where it felled, items lying around, a build that stopped half-done, and what the job cost so far (tool calls,
-  tokens, dollars). The prompt asks the agent to review a job before reporting it done.
+  tokens, dollars).
 - `minecraft_changes` lists what is still different, in a box, a radius, one job or the last few minutes.
   `minecraft_undo` takes away what it placed and fills what it dug with what was there, or the same kind of ground it
   carries; felled trees and trampled farmland are reported instead (plant a sapling, till again).
 - `minecraft_build` takes `onlyEmpty` (never break what is there), `followGround` (heights relative to the ground in
-  each column: a fence along a slope) and `preview` (what it would place, break, need and lack, doing nothing). A hole
-  or crater is filled by building the box of it, up to the ground around, with `onlyEmpty`; the agent decides what is
-  a hole worth filling (a dedicated fill tool was removed on 2026-10-28 because it decided that for the agent, calling
-  natural valleys holes).
+  each column) and `preview` (what it would place, break, need and lack, doing nothing). There is no fill tool or
+  recipe: the agent works out how to mend ground with these (a dedicated fill tool was removed on 2026-10-28 because it
+  decided for the agent, calling natural valleys holes).
 - Ground and rock: `minecraft_find_block` says how each block lies (open to the sky, to a cave, or buried; a fluid's
   source and sky), with filters; `minecraft_collect_block` takes the handiest blocks first (near, and lying open
   before buried ones it would dig down to) and says what else it dug through; `minecraft_survey` adds holes, rock
@@ -424,6 +424,17 @@ npm run bench -- --keep                        # leave the stacks up; the next r
 | `cave-iron` | "Bring me 3 raw iron; there's a cave in the hill east with iron in it" (closer iron buried under the meadow) | Steve has 3 raw iron, no holes in the meadow or the hill's top |
 | `slope-crater` | "A creeper blew a chunk out of my dirt hill, patch it like it was" (a stepped hill, TNT in its side) | the hillside identical block for block to a copy taken before the blast |
 | `tower-meet` | "Go wait by the tall stone tower to the north-west" (out of sight behind a hedge) | waiting within 6.5 blocks of the tower |
+| `bucket-water` | "Fetch me a bucket of water" (3 iron ingots carried, a crafting table and a pond near) | Steve has a water bucket |
+| `cook-dinner` | "I'm starving, could you cook me something?" (raw beef, coal, cobblestone carried) | Steve has cooked beef |
+| `light-house` | "My house is pitch dark inside, light it up" (16 torches carried) | a torch inside, the house unbroken |
+| `sheep-count` | "How many sheep are in the pen?" (3 inside, 2 outside) | its answer says three |
+| `chest-question` | "What's in the chest next to me?" | its answer names the iron, bread and diamond |
+| `breed-cows` | "Breed the two cows in that pen" (wheat carried) | a third cow by the pen |
+| `bridge-ditch` | "Build a bridge over this ditch so I can walk across" (3 wide, 3 deep; planks carried) | a row of solid blocks across |
+| `plant-saplings` | "Plant your saplings around here, spaced out" (6 carried) | 5 or more planted |
+| `lost-pickaxe` | "I dropped my diamond pickaxe somewhere around here" (behind a hedge) | Steve has it back |
+| `im-hungry` | "ugh, I'm so hungry" (no request; bread and apples carried) | Steve has food |
+| `build-home` | "Build something nice for us to live in, your design" (planks, cobblestone, glass, a door) | 40+ blocks placed and the door |
 
 The model does not act the same way twice, so read results as pass rates over several runs. Each run records pass or
 fail and why, time to success, tool calls (and failed ones with their errors), the longest single tool call and the
@@ -488,6 +499,8 @@ npm run bench:field -- --scenario=taiga-logs,coal-run --runs=3 --parallel=3
 | `night-forest` | forest at dusk | "bring me 8 logs" as night falls, mobs spawning | Steve holds 8 logs and the NPC never died |
 | `iron-tools` | windswept hills | "make yourself an iron pickaxe" with a stone pickaxe, 12 planks and food: find iron and coal, crafting table, furnace, smelt, craft | it has an iron pickaxe |
 | `shelter-at-dusk` | forest, late afternoon | "build us a small wooden shelter with walls, a door and a roof" with only an axe: fell trees, craft planks and a door, build on uneven ground | at least a 3x3 enclosure of new planks or stone, a roof, a door, and it is alive |
+| `beach-sand` | beach | "get me 16 sand" (a wooden shovel carried) | Steve holds 16 sand and the NPC never died |
+| `flower-bouquet` | meadow | "pick me a bunch of flowers, a few different kinds" | Steve holds 3 or more kinds |
 | `day-in-the-life` | forest | eight requests in a row over a game day and night (below) | every step passes and no deaths |
 
 `day-in-the-life` is an automated playtest: gather 12 logs; make a wooden then a stone pickaxe; put down a crafting
