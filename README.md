@@ -533,4 +533,13 @@ and much faster: coal-run 81-99 s (was 244), stone-pickaxe 108-123 s (was 325-36
 day-in-the-life 3/4 over the night (the miss: cobblestone mined through a wall and left in a pocket, the cause of the
 sight rule), no deaths since the trident change.
 
+Second round the same night, from reading field runs: drops are reached the way a player reaches them (dropping into a
+one-wide hole, opening the one block sealing a pocket or capping a hole, `pick_up_items` with `dig`), the drowning
+escape swims the water's own way to the nearest air (it had swum at a dry pocket behind rock and drowned in a flooded
+cave), `clean_up` steps off a foothold over a drop or water instead of digging it out from under itself, footholds that
+fill back a hole it dug are not litter, and `collect_block` no longer climbs or bridges on its own (it had built a
+pillar up a cliff and stranded it) but says why it gave up. Full game tests green; flat suite 34/35 (the miss:
+mine-near-house, where it asked before mining a regular stone block beside the house and nobody answered); field
+suite 16/16 over two runs, no deaths, coal-run median 69 s (385 s at the start of the round).
+
 `npm run hooks:install` enables a pre-commit hook that runs `test:fast` (skip once with `git commit --no-verify`).
