@@ -141,7 +141,33 @@ function usageSince(start: Usage | undefined, now: Usage | undefined): Record<st
   return { toolCalls: now.toolCalls - start.toolCalls, tokens: now.tokens - start.tokens, cost: Math.round((now.cost - start.cost) * 1000) / 1000 };
 }
 
-export function createMinecraftTools(backend: MinecraftBackend, options: MinecraftToolOptions = {}): ToolDefinition[] {
+/**
+ * What the NPC's own notebook says about the spot an action was at, put beside what the action found there: its belief
+ * next to the world, for it to judge (a note can be out of date).
+ */
+function withNotesAbout(backend: MinecraftBackend, memory: NpcMemory | undefined): MinecraftBackend {
+  if (!memory) return backend;
+  return new Proxy(backend, {
+    get(target, property, receiver) {
+      if (property === "act") {
+        return async (action: MinecraftAction, signal?: AbortSignal) => {
+          const result = await target.act(action, signal);
+          const at = (action as { position?: { x: number; y: number; z: number } }).position;
+          if (!at || !Number.isFinite(at.x)) return result;
+          const notes = memory.near({ x: Math.floor(at.x), y: Math.floor(at.y), z: Math.floor(at.z) });
+          if (notes.length === 0) return result;
+          const about = notes.map((note) => `${note.key} (${note.updated.slice(0, 16).replace("T", " ")}): ${note.text}`).join("; ");
+          return { ...result, message: `${result.message ?? (result.ok ? "done" : "failed")}\n[your notebook about this spot: ${about}]` };
+        };
+      }
+      const value = Reflect.get(target, property, receiver);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+}
+
+export function createMinecraftTools(rawBackend: MinecraftBackend, options: MinecraftToolOptions = {}): ToolDefinition[] {
+  const backend = withNotesAbout(rawBackend, options.memory);
   const inventoryRules = options.inventory ?? new InventoryPolicyStore();
   const areaStore = options.areas ?? new AreaStore();
   const reflexStore = options.reflexes ?? new ReflexStore();

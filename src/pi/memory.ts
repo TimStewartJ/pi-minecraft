@@ -39,6 +39,17 @@ export class NpcMemory {
       .sort((a, b) => a.key.localeCompare(b.key));
   }
 
+  /** Notes that mention a position (three whole numbers, "x y z" or "x, y, z") within `radius` blocks of `at`. */
+  near(at: { x: number; y: number; z: number }, radius = 1): Array<{ key: string } & MemoryNote> {
+    return this.list().filter((note) => {
+      for (const match of note.text.matchAll(/(-?\d+)[ ,]+(-?\d+)[ ,]+(-?\d+)/g)) {
+        const [x, y, z] = [Number(match[1]), Number(match[2]), Number(match[3])];
+        if (Math.abs(x - at.x) <= radius && Math.abs(y - at.y) <= radius && Math.abs(z - at.z) <= radius) return true;
+      }
+      return false;
+    });
+  }
+
   /** Sets a note (an empty text deletes it). Throws with a reason the agent can act on. */
   set(rawKey: string, rawText: string): "saved" | "deleted" | "unchanged" {
     const key = normalizeKey(rawKey);

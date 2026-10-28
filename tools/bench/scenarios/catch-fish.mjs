@@ -1,4 +1,4 @@
-import { delivered, fill } from "../world.mjs";
+import { delivered, fill, setblock } from "../world.mjs";
 
 const FISH = ["minecraft:cod", "minecraft:salmon", "minecraft:tropical_fish", "minecraft:pufferfish"];
 
@@ -12,6 +12,7 @@ export default {
     await ctx.cmd(`give ${ctx.npc.name} minecraft:stick 3`);
     await ctx.cmd(`give ${ctx.npc.name} minecraft:string 2`);
     await fill(ctx, [-12, -3, 5], [-6, -1, 11], "minecraft:water");
+    await setblock(ctx, 4, 0, -3, "minecraft:crafting_table");
   },
   async start(ctx) {
     await ctx.player.say(`${ctx.npc.name}, could you catch me a fish?`);

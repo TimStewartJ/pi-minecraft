@@ -76,3 +76,22 @@ describe("personalities and the system prompt", () => {
     expect(JSON.parse(readFileSync(file, "utf8")).notes.home.text).toBe("bed at 1 64 2");
   });
 });
+
+describe("the notebook beside the world", () => {
+  it("finds notes mentioning a spot and shows them with an action's result there", async () => {
+    const memory = new NpcMemory(path.join(mkdtempSync(path.join(tmpdir(), "notes-")), "npc.json"), fixedNow);
+    memory.set("chest_storage", "storage chest at 12005 -60 2: 6 bread");
+    memory.set("home", "house at 100, 64, -5");
+    expect(memory.near({ x: 12005, y: -60, z: 2 }).map((note) => note.key)).toEqual(["chest_storage"]);
+    expect(memory.near({ x: 101, y: 64, z: -5 }).map((note) => note.key)).toEqual(["home"]);
+    expect(memory.near({ x: 0, y: 0, z: 0 })).toEqual([]);
+    const backend = {
+      act: async () => ({ ok: true, action: "deposit_item", message: "deposited 24 minecraft:cobblestone" }),
+    } as unknown as MinecraftBackend;
+    const deposit = createMinecraftTools(backend, { memory }).find((tool) => tool.name === "minecraft_deposit_item");
+    const result = await deposit!.execute("1", { x: 12005, y: -60, z: 2, item: "cobblestone", count: 24 } as never, undefined, undefined, undefined as never);
+    const text = JSON.stringify(result.content);
+    expect(text).toContain("deposited 24");
+    expect(text).toContain("your notebook about this spot: chest_storage");
+  });
+});
