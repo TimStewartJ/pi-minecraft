@@ -136,7 +136,7 @@ final class PlaceTask implements Task {
 			result = BlockUse.use(mc, player, reference, face);
 		}
 		if (result instanceof InteractionResult.Fail) {
-			return ActionResult.fail(action.type(), "placing was refused (the spot may be obstructed or protected)");
+			return ActionResult.fail(action.type(), "placing was refused" + refusedBecause(mc, target));
 		}
 		next(Phase.CONFIRM);
 		return null;
@@ -171,6 +171,26 @@ final class PlaceTask implements Task {
 
 	private static String name(BlockState state) {
 		return BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString();
+	}
+
+	/** What a refused placement at {@code target} most likely ran into, as a player would see it. */
+	private static String refusedBecause(Minecraft mc, BlockPos target) {
+		java.util.List<String> in = mc.level.getEntities((net.minecraft.world.entity.Entity)null, new net.minecraft.world.phys.AABB(target),
+				entity -> entity.isAlive() && entity.blocksBuilding).stream()
+			.map(entity -> entity instanceof net.minecraft.world.entity.player.Player player ? player.getGameProfile().name()
+				: net.minecraft.core.registries.BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType()).getPath())
+			.distinct().toList();
+		if (!in.isEmpty()) {
+			return ": " + String.join(", ", in) + " " + (in.size() == 1 ? "is" : "are") + " in the way at " + target.toShortString();
+		}
+		if (Areas.protecting(target) != null) {
+			return ": " + target.toShortString() + " is in a protected area";
+		}
+		net.minecraft.world.level.block.state.BlockState there = mc.level.getBlockState(target);
+		if (!there.canBeReplaced()) {
+			return ": " + net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(there.getBlock()).getPath() + " is already at " + target.toShortString();
+		}
+		return " (the server would not have it there; the block may need something to stand on, or room around it)";
 	}
 
 	@Override

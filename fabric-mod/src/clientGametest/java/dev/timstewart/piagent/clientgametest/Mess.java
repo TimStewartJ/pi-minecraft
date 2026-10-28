@@ -437,6 +437,19 @@ final class Mess {
 		s.command("fill %d %d %d %d %d %d minecraft:air", column.getX(), column.getY(), column.getZ(), column.getX(), column.getY() + 6, column.getZ());
 	}
 
+	/** Placing a block where a cow stands is refused, and the refusal names the cow. */
+	static void placeSaysWhy(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		freshGround(s);
+		s.giveOnly(new ItemStack(Items.DIRT, 4));
+		BlockPos spot = s.area.offset(2, 0, 0);
+		s.command("summon minecraft:cow %d %d %d {NoAI:1b}", spot.getX(), spot.getY(), spot.getZ());
+		s.ctx.waitFor(mc -> !mc.level.getEntitiesOfClass(net.minecraft.world.entity.animal.cow.Cow.class, new net.minecraft.world.phys.AABB(spot)).isEmpty(), 100);
+		Api.Response placed = s.api.act("{\"type\":\"place_block\",\"position\":%s,\"item\":\"dirt\",\"timeoutMs\":20000}", pos(spot));
+		Check.that(!placed.ok() && placed.message().contains("cow"), "the refusal names the cow: %s", placed.json());
+		s.command("kill @e[type=minecraft:cow]");
+	}
+
 	/** The agent picks the block: the far stone it named is mined, the nearer one left. */
 	static void chosenBlocks(PiAgentClientGameTests.Scenarios s) {
 		s.goToArea();
