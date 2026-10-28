@@ -884,6 +884,12 @@ function toModAction(action: MinecraftAction): Record<string, JsonValue> {
         "escape",
         action.escape,
       );
+      for (const key of ["fleeWhenTwoHitsFromDeath", "torches", "replant", "cleanUpWhenIdle"] as const) {
+        if (typeof action[key] === "boolean") body[key] = action[key];
+      }
+      for (const key of ["unarmedFleeFrom", "unarmedFleeAtHealth"] as const) {
+        if (typeof action[key] === "number") body[key] = action[key];
+      }
       if (action.reset) body.reset = true;
       return body;
     }

@@ -4,8 +4,9 @@ import type { MinecraftBackend } from "../backend/types.js";
 import type { ActionResult } from "../protocol/types.js";
 
 /**
- * When the NPC's combat reflex stops fighting and gets away, set by the NPC itself and kept across restarts: how much
- * risk to take is its call (armoured and armed, or weak and alone). The fighting itself stays a reflex in the mod.
+ * The body's reflexes and habits, set by the NPC itself and kept across restarts: when the combat reflex stops fighting
+ * and gets away (how much risk to take is its call), and what the body does on its own (torches, replanting, taking
+ * away its own leftovers when idle). The fighting and the motor skills stay in the mod.
  */
 export interface ReflexSettings {
   /** Get away at this health or less (20 is full). */
@@ -16,9 +17,32 @@ export interface ReflexSettings {
   fleeFromPackOf?: number | undefined;
   /** How it gets away: either (pillar up when it can, else run), pillar, or run. */
   escape?: "either" | "pillar" | "run" | undefined;
+  /** Get away when two more hits as hard as the hardest so far would kill. */
+  fleeWhenTwoHitsFromDeath?: boolean | undefined;
+  /** Without a weapon: get away from this many melee mobs at once. */
+  unarmedFleeFrom?: number | undefined;
+  /** Without a weapon: get away at this health or less. */
+  unarmedFleeAtHealth?: number | undefined;
+  /** Put down carried torches while mining in the dark. */
+  torches?: boolean | undefined;
+  /** Plant a sapling or seed back where a tree was felled or a crop harvested. */
+  replant?: boolean | undefined;
+  /** Take away its own leftover pillars and footholds nearby when idle. */
+  cleanUpWhenIdle?: boolean | undefined;
 }
 
-export const DEFAULT_REFLEXES: Required<ReflexSettings> = { fleeAtHealth: 6, fleeWhenShotAtHealth: 10, fleeFromPackOf: 4, escape: "either" };
+export const DEFAULT_REFLEXES: Required<ReflexSettings> = {
+  fleeAtHealth: 6,
+  fleeWhenShotAtHealth: 10,
+  fleeFromPackOf: 4,
+  escape: "either",
+  fleeWhenTwoHitsFromDeath: true,
+  unarmedFleeFrom: 2,
+  unarmedFleeAtHealth: 11,
+  torches: true,
+  replant: true,
+  cleanUpWhenIdle: true,
+};
 
 const clampInt = (value: number | undefined, min: number, max: number) =>
   value === undefined || !Number.isFinite(value) ? undefined : Math.max(min, Math.min(max, Math.round(value)));
@@ -32,6 +56,13 @@ export function cleanReflexes(raw: ReflexSettings): ReflexSettings {
   if (shot !== undefined) out.fleeWhenShotAtHealth = shot;
   if (pack !== undefined) out.fleeFromPackOf = pack;
   if (raw.escape === "either" || raw.escape === "pillar" || raw.escape === "run") out.escape = raw.escape;
+  const unarmedFrom = clampInt(raw.unarmedFleeFrom, 1, 99);
+  const unarmedHealth = clampInt(raw.unarmedFleeAtHealth, 0, 20);
+  if (unarmedFrom !== undefined) out.unarmedFleeFrom = unarmedFrom;
+  if (unarmedHealth !== undefined) out.unarmedFleeAtHealth = unarmedHealth;
+  for (const key of ["fleeWhenTwoHitsFromDeath", "torches", "replant", "cleanUpWhenIdle"] as const) {
+    if (typeof raw[key] === "boolean") out[key] = raw[key];
+  }
   return out;
 }
 
@@ -78,8 +109,10 @@ export class ReflexStore {
 }
 
 export function describeReflexes(settings: Required<ReflexSettings>): string {
+  const on = (value: boolean | undefined) => (value === false ? "off" : "on");
   return [
-    `Your combat reflex fights, and gets away instead when: health ${settings.fleeAtHealth} or less; ${settings.fleeWhenShotAtHealth} or less while shot at; ${settings.fleeFromPackOf} or more hostile mobs at once (unarmed, it never takes on two).`,
+    `Combat reflex: fights, and gets away instead at health ${settings.fleeAtHealth} or less; ${settings.fleeWhenShotAtHealth} or less while shot at; from ${settings.fleeFromPackOf} or more hostile mobs at once;${settings.fleeWhenTwoHitsFromDeath ? " when two more hits like the hardest so far would kill;" : ""} unarmed, from ${settings.unarmedFleeFrom} or more at once or at health ${settings.unarmedFleeAtHealth} or less.`,
     `It gets away by ${settings.escape === "either" ? "pillaring up when it can (not when shot at), else running" : settings.escape === "pillar" ? "pillaring up" : "running"}.`,
+    `Habits: torches while mining in the dark ${on(settings.torches)}; replanting saplings and seeds ${on(settings.replant)}; taking away its own leftovers when idle ${on(settings.cleanUpWhenIdle)}.`,
   ].join(" ");
 }

@@ -374,8 +374,13 @@ public sealed interface AgentAction {
 		}
 	}
 
-	/** When the combat reflex gets away instead of fighting on: health thresholds, pack size, and how it escapes. */
-	record ReflexPolicy(Integer fleeAtHealth, Integer fleeWhenShotAtHealth, Integer fleeFromPackOf, String escape, boolean reset) implements AgentAction {
+	/**
+	 * The body's reflexes and habits, the agent's settings: when the combat reflex gets away instead of fighting on
+	 * (health thresholds, pack size, unarmed limits, how it escapes), and what the body does by itself (torches while
+	 * mining in the dark, replanting, taking away its own leftovers when idle). Null leaves a setting as it is.
+	 */
+	record ReflexPolicy(Integer fleeAtHealth, Integer fleeWhenShotAtHealth, Integer fleeFromPackOf, String escape, Boolean fleeWhenTwoHitsFromDeath,
+			Integer unarmedFleeFrom, Integer unarmedFleeAtHealth, Boolean torches, Boolean replant, Boolean cleanUpWhenIdle, boolean reset) implements AgentAction {
 		@Override
 		public String type() {
 			return "reflex_policy";
@@ -668,7 +673,9 @@ public sealed interface AgentAction {
 					throw new IllegalArgumentException("escape must be either, pillar or run");
 				}
 				yield new ReflexPolicy(optionalInt(json, "fleeAtHealth", 0, 20), optionalInt(json, "fleeWhenShotAtHealth", 0, 20),
-					optionalInt(json, "fleeFromPackOf", 2, 99), escape, Boolean.TRUE.equals(optionalBoolean(json, "reset")));
+					optionalInt(json, "fleeFromPackOf", 2, 99), escape, optionalBoolean(json, "fleeWhenTwoHitsFromDeath"), optionalInt(json, "unarmedFleeFrom", 1, 99),
+					optionalInt(json, "unarmedFleeAtHealth", 0, 20), optionalBoolean(json, "torches"), optionalBoolean(json, "replant"),
+					optionalBoolean(json, "cleanUpWhenIdle"), Boolean.TRUE.equals(optionalBoolean(json, "reset")));
 			}
 			case "view" -> {
 				String mode = has(json, "mode") ? stringField(json, "mode").strip().toLowerCase(java.util.Locale.ROOT) : "look";

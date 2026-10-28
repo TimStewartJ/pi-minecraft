@@ -515,6 +515,25 @@ public final class ActionRunner {
 			case AgentAction.ReflexPolicy policy -> {
 				if (policy.reset()) {
 					Guardian.Policy.reset();
+					Habits.reset();
+				}
+				if (policy.fleeWhenTwoHitsFromDeath() != null) {
+					Guardian.Policy.fleeWhenTwoHitsFromDeath = policy.fleeWhenTwoHitsFromDeath();
+				}
+				if (policy.unarmedFleeFrom() != null) {
+					Guardian.Policy.unarmedFleeFrom = policy.unarmedFleeFrom();
+				}
+				if (policy.unarmedFleeAtHealth() != null) {
+					Guardian.Policy.unarmedFleeAtHealth = policy.unarmedFleeAtHealth();
+				}
+				if (policy.torches() != null) {
+					Habits.torches = policy.torches();
+				}
+				if (policy.replant() != null) {
+					Habits.replant = policy.replant();
+				}
+				if (policy.cleanUpWhenIdle() != null) {
+					Habits.cleanUpWhenIdle = policy.cleanUpWhenIdle();
 				}
 				if (policy.fleeAtHealth() != null) {
 					Guardian.Policy.fleeAtHealth = policy.fleeAtHealth();
@@ -528,7 +547,9 @@ public final class ActionRunner {
 				if (policy.escape() != null) {
 					Guardian.Policy.escape = policy.escape();
 				}
-				result.complete(ActionResult.ok(policy.type(), "reflexes: " + Guardian.Policy.toJson(), Guardian.Policy.toJson()));
+				JsonObject settings = Guardian.Policy.toJson();
+				Habits.toJson().entrySet().forEach(entry -> settings.add(entry.getKey(), entry.getValue()));
+				result.complete(ActionResult.ok(policy.type(), "reflexes and habits: " + settings, settings));
 			}
 			case AgentAction.AreaPolicy policy -> {
 				String problem = Areas.apply(policy.areas(), policy.onlyMineInMineAreas());
@@ -686,7 +707,7 @@ public final class ActionRunner {
 				return;
 			}
 		}
-		if (run.action instanceof AgentAction.CollectBlock && (run.task == null || run.task instanceof AreaMineTask) && run.tick % 10 == 5) {
+		if (Habits.torches && run.action instanceof AgentAction.CollectBlock && (run.task == null || run.task instanceof AreaMineTask) && run.tick % 10 == 5) {
 			Torches.lightUnderground(mc, player);
 		}
 		if (run.task != null) {
@@ -988,7 +1009,7 @@ public final class ActionRunner {
 			run.pickupData.addProperty("pickedUp", !left);
 			String message = "broke " + run.brokenBlock + (left ? "; its drop is still at " + nearest.blockPosition().toShortString() : "");
 			Block dug = resolveBlock(run.brokenBlock).orElse(null);
-			if (dug != null && CropTask.isCrop(dug)) {
+			if (dug != null && CropTask.isCrop(dug) && Habits.replant) {
 				boolean replanted = CropTask.replant(mc, player, pos, dug);
 				run.pickupData.addProperty("replanted", replanted);
 				message += replanted ? "; replanted it" : "; not replanted (no seed, or out of reach)";

@@ -45,6 +45,8 @@ final class Tidiness {
 		// a fallen tree: logs on their side, which is how one generates
 		s.command("fill %d %d %d %d %d %d minecraft:oak_log[axis=x]", s.area.getX() - 9, GROUND, s.area.getZ() - 8, s.area.getX() - 5, GROUND, s.area.getZ() - 8);
 		s.waitForBlock(s.area.offset(-5, 0, -8), Blocks.OAK_LOG);
+		// silverfish stone, as generated in mountain rock: terrain, not a structure
+		s.command("fill %d %d %d %d %d %d minecraft:infested_stone", s.area.getX() + 3, GROUND - 3, s.area.getZ() - 9, s.area.getX() + 4, GROUND - 2, s.area.getZ() - 8);
 
 		Api.Response survey = s.api.act("{\"type\":\"survey_area\",\"radius\":16,\"height\":8}");
 		Check.that(survey.ok() && survey.data().getAsJsonArray("structures").size() == 2, "survey: %s", survey.json());
@@ -59,7 +61,7 @@ final class Tidiness {
 			}
 		}
 		Check.notNull(house, "no structure where the house is: %s", survey.json());
-		Check.that(fallen != null && fallen.getAsJsonArray("features").toString().contains("fallen tree"), "the fallen tree is not told apart: %s", fallen);
+		Check.that(fallen != null && fallen.getAsJsonArray("features").toString().contains("lying on their side"), "the logs-on-their-side fact is not reported: %s", fallen);
 		JsonObject from = house.getAsJsonObject("from");
 		JsonObject to = house.getAsJsonObject("to");
 		Check.that(from.get("x").getAsInt() == a.getX() && to.get("x").getAsInt() == b.getX() && to.get("y").getAsInt() == b.getY(), "house extent: %s", house);

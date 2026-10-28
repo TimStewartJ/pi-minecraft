@@ -184,6 +184,16 @@ final class Using {
 			Api.Response refused = s.api.act("{\"type\":\"dig_block\",\"position\":{\"x\":%d,\"y\":%d,\"z\":%d}}", one.getX(), one.getY(), one.getZ());
 			Check.that(!refused.ok() && refused.message().contains("still growing"), "digging young wheat: %s", refused.json());
 
+			// with the replant habit off, one ripe plant harvested by hand is left unplanted
+			Check.that(s.api.act("{\"type\":\"reflex_policy\",\"replant\":false}").ok(), "habit off");
+			BlockPos unplanted = ripe.get(0);
+			Api.Response bare = s.api.act("{\"type\":\"dig_block\",\"position\":{\"x\":%d,\"y\":%d,\"z\":%d}}", unplanted.getX(), unplanted.getY(), unplanted.getZ());
+			Check.that(bare.ok() && !bare.data().has("replanted"), "dug without replanting: %s", bare.json());
+			s.ctx.waitTicks(5);
+			Check.that(s.server.computeOnServer(srv -> srv.overworld().getBlockState(unplanted).isAir()), "replanted though the habit is off");
+			Check.that(s.api.act("{\"type\":\"reflex_policy\",\"replant\":true}").ok(), "habit on");
+			s.server.runOnServer(srv -> srv.overworld().setBlockAndUpdate(unplanted, Blocks.WHEAT.defaultBlockState().setValue(CropBlock.AGE, 7)));
+			s.ctx.waitFor(mc -> mc.level.getBlockState(unplanted).is(Blocks.WHEAT) && mc.level.getBlockState(unplanted).getValue(CropBlock.AGE) == 7, 100);
 			Api.Response harvested = s.api.act("{\"type\":\"collect_block\",\"block\":\"wheat\",\"count\":10,\"radius\":12,\"timeoutMs\":60000}");
 			Check.that(harvested.ok() && harvested.data().get("harvested").getAsInt() == 2 && harvested.data().get("replanted").getAsInt() == 2,
 				"harvest the ripe wheat: %s", harvested.json());

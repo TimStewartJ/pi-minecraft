@@ -198,6 +198,10 @@ final class CropTask implements Task {
 				next(Phase.PLANT);
 			}
 			case PLANT -> {
+				if (!Habits.replant) {
+					next(Phase.NEXT);
+					return null;
+				}
 				BlockPos soil = current.below();
 				if (!mc.level.getBlockState(current).isAir()) {
 					// replanted (or something else grew there)

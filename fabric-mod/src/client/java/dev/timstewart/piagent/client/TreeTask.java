@@ -456,7 +456,7 @@ final class TreeTask implements Task {
 	private void tickReplant(Minecraft mc, LocalPlayer player) {
 		ClientLevel level = mc.level;
 		BlockPos ground = base.below();
-		boolean possible = sapling != null && Inventories.count(player, sapling) > 0 && sapling instanceof BlockItem item
+		boolean possible = Habits.replant && sapling != null && Inventories.count(player, sapling) > 0 && sapling instanceof BlockItem item
 			&& item.getBlock().defaultBlockState().canSurvive(level, base) && level.getBlockState(base).isAir() && level.getBlockState(base.above()).isAir();
 		if (!possible || phaseTicks > 200) {
 			nextTree();

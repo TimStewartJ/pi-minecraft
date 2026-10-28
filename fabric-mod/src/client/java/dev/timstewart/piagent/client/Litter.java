@@ -158,7 +158,7 @@ final class Litter {
 		boolean idle = runner.currentType() == null && runner.following() == null
 			&& (PiAgentClient.guardian() == null || !PiAgentClient.guardian().active());
 		idleTicks = idle ? idleTicks + 1 : 0;
-		if (idleTicks < IDLE_TICKS || clock % CHECK_TICKS != 0 || clock < retryAt || entries.isEmpty()) {
+		if (!Habits.cleanUpWhenIdle || idleTicks < IDLE_TICKS || clock % CHECK_TICKS != 0 || clock < retryAt || entries.isEmpty()) {
 			return;
 		}
 		List<Entry> near = here(mc.level, player).stream().filter(entry -> entry.pos.distSqr(player.blockPosition()) <= REFLEX_RADIUS * REFLEX_RADIUS).toList();

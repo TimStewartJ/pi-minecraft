@@ -33,11 +33,11 @@ import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.phys.AABB;
 
 /**
- * survey_area: what is around, for the agent to judge what may be dug, gathered or built on. It reports facts, not
- * verdicts: blocks that never generate on their own (planks, glass, bricks, fences, crops, torches, leaves someone
- * placed, logs lying on their side) grouped into structures with their extent, materials and signs of use; villagers,
- * golems and animals with a name, an owner or a lead; and what natural resources lie around. Whether a structure is a
- * home, a ruin, a village or a mineshaft, and what to leave alone, is the agent's call.
+ * survey_area: what is around, as facts. Blocks that are not terrain or wild plants (planks, glass, bricks, fences,
+ * crops, torches, leaves that never decay, logs lying on their side: whether people put them there or the world
+ * generated them as part of a ruin, a village or a mineshaft) grouped into structures with their extent, materials and
+ * the kinds of block they contain; villagers, golems and animals with a name, an owner or a lead; and the natural
+ * resources around. What any of it is, and what to leave alone, is the agent's call.
  */
 final class Survey {
 	/** Ground, stone, ores, plants and foliage: what a world generates by itself (logs are judged by how they lie). */
@@ -46,7 +46,7 @@ final class Survey {
 		"netherrack", "snow_block", "snow", "powder_snow", "ice", "packed_ice", "blue_ice", "mud", "moss_block", "pale_moss_block", "dripstone_block",
 		"pointed_dripstone", "sandstone", "red_sandstone", "soul_sand", "soul_soil", "basalt", "blackstone", "magma_block", "end_stone", "obsidian",
 		"smooth_basalt", "amethyst_block", "budding_amethyst", "small_amethyst_bud", "medium_amethyst_bud", "large_amethyst_bud", "amethyst_cluster",
-		"sculk", "sculk_vein", "glowstone", "raw_iron_block", "raw_copper_block", "ancient_debris", "crimson_nylium", "warped_nylium", "bedrock",
+		"sculk", "sculk_vein", "sculk_sensor", "sculk_shrieker", "sculk_catalyst", "glowstone", "raw_iron_block", "raw_copper_block", "ancient_debris", "crimson_nylium", "warped_nylium", "bedrock",
 		"short_grass", "tall_grass", "fern", "large_fern", "dead_bush", "seagrass", "tall_seagrass", "kelp", "kelp_plant", "sugar_cane", "cactus",
 		"bamboo", "vine", "glow_lichen", "hanging_roots", "moss_carpet", "pale_moss_carpet", "big_dripleaf", "big_dripleaf_stem", "small_dripleaf",
 		"spore_blossom", "sweet_berry_bush", "pumpkin", "melon", "brown_mushroom", "red_mushroom", "brown_mushroom_block", "red_mushroom_block",
@@ -259,7 +259,8 @@ final class Survey {
 			return path.startsWith("stripped_") || path.endsWith("_wood") || path.endsWith("_hyphae")
 				|| (state.getBlock() instanceof RotatedPillarBlock && state.getValue(RotatedPillarBlock.AXIS) != Direction.Axis.Y);
 		}
-		if (path.endsWith("_ore") || path.contains("coral") || path.endsWith("_tulip") || path.endsWith("_sapling")) {
+		// infested blocks (silverfish) generate in mountain rock and strongholds, looking just like stone
+		if (path.endsWith("_ore") || path.contains("coral") || path.endsWith("_tulip") || path.endsWith("_sapling") || path.startsWith("infested_")) {
 			return false;
 		}
 		return !NATURAL.contains(path) && state.getFluidState().isEmpty();
@@ -344,8 +345,7 @@ final class Survey {
 		JsonArray signs = new JsonArray();
 		features.forEach(signs::add);
 		if (materials.keySet().stream().allMatch(path -> isLog(path) || path.endsWith("_wood"))) {
-			// fallen trees (taiga, forests) generate as logs on their side, sometimes with moss or mushrooms on them
-			signs.add("only logs lying on their side: a fallen tree looks like this");
+			signs.add("only logs, all lying on their side");
 		}
 		json.add("features", signs);
 		BlockPos above = new BlockPos((minX + maxX) / 2, maxY + 1, (minZ + maxZ) / 2);
@@ -396,10 +396,10 @@ final class Survey {
 			return "rails";
 		}
 		if (path.equals("bell")) {
-			return "a bell (villages have one)";
+			return "a bell";
 		}
 		if (path.equals("spawner")) {
-			return "a mob spawner (dungeon)";
+			return "a mob spawner";
 		}
 		if (path.equals("dirt_path")) {
 			return "paths";
@@ -451,22 +451,24 @@ final class Survey {
 	private static String summary(List<JsonObject> structures, int scattered, JsonObject living, int r) {
 		StringBuilder text = new StringBuilder();
 		if (structures.isEmpty()) {
-			text.append("nothing built within ").append(r).append(" blocks");
+			text.append("no blocks other than terrain and wild plants within ").append(r).append(" blocks");
 		} else {
-			text.append(structures.size()).append(" built structure").append(structures.size() == 1 ? "" : "s").append(" within ").append(r).append(" blocks:");
+			text.append(structures.size()).append(" structure").append(structures.size() == 1 ? "" : "s")
+				.append(" (blocks other than terrain and wild plants, put there by people or generated with a ruin, village or mineshaft) within ")
+				.append(r).append(" blocks:");
 			for (JsonObject json : structures.subList(0, Math.min(8, structures.size()))) {
 				JsonObject from = json.getAsJsonObject("from");
 				JsonObject to = json.getAsJsonObject("to");
-				text.append("\n#").append(json.get("id").getAsInt()).append(": ").append(json.get("blocks").getAsInt()).append(" placed blocks from ")
+				text.append("\n#").append(json.get("id").getAsInt()).append(": ").append(json.get("blocks").getAsInt()).append(" blocks from ")
 					.append(from.get("x")).append(' ').append(from.get("y")).append(' ').append(from.get("z")).append(" to ")
 					.append(to.get("x")).append(' ').append(to.get("y")).append(' ').append(to.get("z")).append(", ")
 					.append(json.get("distance").getAsDouble()).append(" away");
 				if (json.get("underground").getAsBoolean()) {
-					text.append(", underground");
+					text.append(", no sky light above it");
 				}
 				text.append("; ").append(json.getAsJsonObject("materials").entrySet().stream().map(e -> e.getKey() + " " + e.getValue()).toList());
 				if (!json.getAsJsonArray("features").isEmpty()) {
-					text.append("; has ").append(json.getAsJsonArray("features").asList().stream().map(e -> e.getAsString()).toList());
+					text.append("; contains ").append(json.getAsJsonArray("features").asList().stream().map(e -> e.getAsString()).toList());
 				}
 				if (!json.getAsJsonArray("inAreas").isEmpty()) {
 					text.append("; in your areas ").append(json.getAsJsonArray("inAreas").asList().stream().map(e -> e.getAsString()).toList());
@@ -474,14 +476,14 @@ final class Survey {
 			}
 		}
 		if (scattered > 0) {
-			text.append("\n").append(scattered).append(" scattered placed blocks (torches, a lone block...)");
+			text.append("\n").append(scattered).append(" scattered single blocks of that kind (a torch, a lone block...)");
 		}
 		int villagers = living.get("villagers").getAsInt();
 		if (villagers > 0) {
 			text.append("\n").append(villagers).append(" villagers");
 		}
 		if (!living.getAsJsonArray("lookedAfterAnimals").isEmpty()) {
-			text.append("\nlooked-after animals: ").append(living.getAsJsonArray("lookedAfterAnimals").asList().stream().map(e -> e.getAsString()).toList());
+			text.append("\nanimals with a name, an owner or a lead: ").append(living.getAsJsonArray("lookedAfterAnimals").asList().stream().map(e -> e.getAsString()).toList());
 		}
 		return text.toString();
 	}

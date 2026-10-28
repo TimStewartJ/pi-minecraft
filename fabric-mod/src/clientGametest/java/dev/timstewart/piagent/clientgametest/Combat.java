@@ -175,9 +175,12 @@ final class Combat {
 			s.spawn(EntityTypes.ZOMBIE, 6, 3, null);
 			JsonObject ended = s.waitForGuardianEnd(after, 1200);
 			Check.equal("outcome", ended.get("outcome").getAsString(), "escaped");
+			Check.that(ended.has("gotAwayBecause") && ended.get("gotAwayBecause").getAsString().contains("your limit 2"), "says which limit: %s", ended);
 		});
+		JsonObject limits = s.api.get("/status").json().getAsJsonObject("guardian").getAsJsonObject("limits");
+		Check.that(limits != null && limits.get("fleeFromPackOf").getAsInt() == 2, "status shows the limits: %s", limits);
 		Api.Response reset = s.api.act("{\"type\":\"reflex_policy\",\"reset\":true}");
-		Check.that(reset.ok() && reset.data().get("fleeFromPackOf").getAsInt() == 4, "reset: %s", reset.json());
+		Check.that(reset.ok() && reset.data().get("fleeFromPackOf").getAsInt() == 4 && reset.data().get("replant").getAsBoolean(), "reset: %s", reset.json());
 	}
 
 	/**

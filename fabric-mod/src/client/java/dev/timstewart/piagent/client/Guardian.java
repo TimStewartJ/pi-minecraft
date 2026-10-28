@@ -78,12 +78,20 @@ final class Guardian {
 		static volatile int fleeFromPackOf = 4;
 		/** either (pillar up when it can, else run), pillar, run. */
 		static volatile String escape = "either";
+		/** Get away when two more hits as hard as the hardest so far would kill. */
+		static volatile boolean fleeWhenTwoHitsFromDeath = true;
+		/** Without a weapon: get away from this many melee mobs at once, and at this health or less. */
+		static volatile int unarmedFleeFrom = 2;
+		static volatile int unarmedFleeAtHealth = 11;
 
 		static void reset() {
 			fleeAtHealth = 6;
 			fleeWhenShotAtHealth = 10;
 			fleeFromPackOf = 4;
 			escape = "either";
+			fleeWhenTwoHitsFromDeath = true;
+			unarmedFleeFrom = 2;
+			unarmedFleeAtHealth = 11;
 		}
 
 		static JsonObject toJson() {
@@ -92,6 +100,9 @@ final class Guardian {
 			json.addProperty("fleeWhenShotAtHealth", fleeWhenShotAtHealth);
 			json.addProperty("fleeFromPackOf", fleeFromPackOf);
 			json.addProperty("escape", escape);
+			json.addProperty("fleeWhenTwoHitsFromDeath", fleeWhenTwoHitsFromDeath);
+			json.addProperty("unarmedFleeFrom", unarmedFleeFrom);
+			json.addProperty("unarmedFleeAtHealth", unarmedFleeAtHealth);
 			return json;
 		}
 	}
@@ -139,6 +150,8 @@ final class Guardian {
 	private String reason;
 	private long startedNanos;
 	private float startHealth;
+	/** Which of the agent's limits made it get away, this engagement. */
+	private String gotAwayBecause;
 	private int afloatTicks;
 	/** Health a tick ago, and the hardest single hit taken in this engagement: how hard this fight hits. */
 	private float lastHealth;
@@ -221,6 +234,9 @@ final class Guardian {
 		if (lastEnded != null) {
 			json.add("last", lastEnded.deepCopy());
 		}
+		// the agent's own settings (minecraft_reflexes), so they are a visible choice
+		json.add("limits", Policy.toJson());
+		json.add("habits", Habits.toJson());
 		return json;
 	}
 
@@ -474,6 +490,7 @@ final class Guardian {
 		mode = kind.equals("eat") ? Mode.EAT : kind.equals("escape") ? Mode.ESCAPE : Mode.FIGHT;
 		startedNanos = System.nanoTime();
 		startHealth = player.getHealth();
+		gotAwayBecause = null;
 		lastHealth = player.getHealth();
 		hardestHit = 0;
 		ticks = 0;
@@ -541,9 +558,18 @@ final class Guardian {
 		// an arrow or a trident takes up to 8: at 10 or less, being shot at is a reason to get away
 		// the agent's thresholds; an unarmed body cannot hold off two at once whatever the settings
 		// and two more hits as hard as the hardest so far would kill: get away while it still can
-		boolean twoHitsFromDeath = hardestHit >= 3 && health <= 2 * hardestHit;
-		boolean outmatched = health <= Policy.fleeAtHealth || (shotAt && health <= Policy.fleeWhenShotAtHealth) || pack >= Policy.fleeFromPackOf
-			|| twoHitsFromDeath || (!armed && (melee >= 2 || health < 12));
+		boolean twoHitsFromDeath = Policy.fleeWhenTwoHitsFromDeath && hardestHit >= 3 && health <= 2 * hardestHit;
+		String why = health <= Policy.fleeAtHealth ? "health " + Math.round(health) + " at or below your limit " + Policy.fleeAtHealth
+			: shotAt && health <= Policy.fleeWhenShotAtHealth ? "shot at with health " + Math.round(health) + " (your limit " + Policy.fleeWhenShotAtHealth + ")"
+			: pack >= Policy.fleeFromPackOf ? pack + " hostile mobs at once (your limit " + Policy.fleeFromPackOf + ")"
+			: twoHitsFromDeath ? "two more hits like the hardest so far (" + Math.round(hardestHit) + ") would kill (fleeWhenTwoHitsFromDeath)"
+			: !armed && melee >= Policy.unarmedFleeFrom ? "unarmed against " + melee + " (your limit " + Policy.unarmedFleeFrom + ")"
+			: !armed && health <= Policy.unarmedFleeAtHealth ? "unarmed with health " + Math.round(health) + " (your limit " + Policy.unarmedFleeAtHealth + ")"
+			: null;
+		boolean outmatched = why != null;
+		if (outmatched && gotAwayBecause == null) {
+			gotAwayBecause = why;
+		}
 		Threat first = pick(engaging);
 		if (outmatched) {
 			boolean pillar = !Policy.escape.equals("run") && !shotAt && canPillar(mc.level, player);
@@ -554,7 +580,7 @@ final class Guardian {
 			}
 			return;
 		}
-		if (mode == Mode.FLEE && (health < 12 || !armed)) {
+		if (mode == Mode.FLEE && (health <= Policy.unarmedFleeAtHealth || !armed)) {
 			// once running without a weapon, keep running until clear rather than turning to punch the nearest chaser
 			return;
 		}
@@ -1375,7 +1401,10 @@ final class Guardian {
 			json.add("position", ActionRunner.vec(player.position()));
 		}
 		json.addProperty("seconds", Math.round((System.nanoTime() - startedNanos) / 1e8) / 10.0);
-		json.addProperty("summary", summary(outcome, player, remaining, elevated));
+		if (gotAwayBecause != null) {
+			json.addProperty("gotAwayBecause", gotAwayBecause);
+		}
+		json.addProperty("summary", summary(outcome, player, remaining, elevated) + (gotAwayBecause == null ? "" : " (got away: " + gotAwayBecause + ")"));
 		lastEnded = json;
 		events.add("guardian_ended", json);
 		PiAgentClient.LOG.info("pi-agent guardian: {}", json.get("summary").getAsString());

@@ -235,16 +235,22 @@ export type MinecraftAction =
       /** Exactly these blocks, in this order (the agent's own choice). */
       positions?: Vec3Like[] | undefined;
     }
-  /** When the combat reflex gets away instead of fighting on (reset: back to the defaults first). */
+  /** The body's reflex limits and habits (reset: back to the defaults first). */
   | {
       type: "reflex_policy";
       fleeAtHealth?: number | undefined;
       fleeWhenShotAtHealth?: number | undefined;
       fleeFromPackOf?: number | undefined;
       escape?: "either" | "pillar" | "run" | undefined;
+      fleeWhenTwoHitsFromDeath?: boolean | undefined;
+      unarmedFleeFrom?: number | undefined;
+      unarmedFleeAtHealth?: number | undefined;
+      torches?: boolean | undefined;
+      replant?: boolean | undefined;
+      cleanUpWhenIdle?: boolean | undefined;
       reset?: boolean | undefined;
     }
-  /** What is around: built structures (extent, materials, signs of use), villagers and looked-after animals, natural resources. */
+  /** What is around: structures of non-terrain blocks (extent, materials, kinds of block), villagers and owned animals, natural resources. */
   | { type: "survey_area"; radius?: number | undefined; height?: number | undefined }
   /** The agent's areas (replacing the list when given) and whether mining keeps to mine areas. */
   | { type: "area_policy"; areas?: AreaSpec[] | undefined; onlyMineInMineAreas?: boolean | undefined }

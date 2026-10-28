@@ -442,7 +442,7 @@ export function createMinecraftTools(backend: MinecraftBackend, options: Minecra
       name: "minecraft_survey",
       label: "Minecraft Survey",
       description:
-        "Look around before digging, gathering or building somewhere: what is built (placed blocks grouped into structures, each with its corners, distance, main materials, and signs of use such as doors, beds, storage, workstations, crops, lights, fences; whether it is underground; which of your areas covers it), scattered placed blocks (torches, a lone block), villagers, golems and looked-after animals (named, tamed, on a lead), players, and natural resources around. Facts for your judgement: whether something is someone's home, a farm, a village, a ruin or an old mineshaft, and what to leave alone, is up to you.",
+        "What is around you, as facts: blocks other than terrain and wild plants (whether people put them there or the world generated them with a ruin, village or mineshaft) grouped into structures, each with its corners, distance, main materials, the kinds of block it contains (doors, beds, storage, workstations, crops, lights, fences...), whether sky light reaches above it, and which of your areas covers it; scattered single such blocks; villagers, golems and animals with a name, owner or lead; players; and natural resources (ores, stone, logs) with how they lie (open to the sky, to a cave, or buried).",
       promptSnippet: "minecraft_survey: see what is built, farmed or looked after around you before you dig or gather.",
       parameters: Type.Object({
         radius: Type.Optional(Type.Number({ description: "How far around to look. Default 24, at most 48." })),
@@ -1048,21 +1048,28 @@ export function createMinecraftTools(backend: MinecraftBackend, options: Minecra
       name: "minecraft_reflexes",
       label: "Minecraft Reflexes",
       description:
-        "See or change when your body's combat reflex stops fighting and gets away: at what health, at what health while something shoots at you (arrows and tridents hit hard), and from how many hostile mobs at once; and how it gets away (pillar up when it can, else run; or always pillar; or always run). How much risk to take is your call: armoured and armed you can stand against more; weak, alone or far from home, less. Remembered across restarts. With no parameters it shows the settings.",
-      promptSnippet: "minecraft_reflexes: set when your combat reflex flees (health, being shot at, pack size) and how (remembered).",
+        "See or change what your body does without being told. The combat reflex fights monsters that come for you and gets away past the limits set here: health, health while shot at, how many at once, two more hits like the hardest so far, and the limits when you hold no weapon; and how it gets away (pillar up when it can, else run; always pillar; always run). The habits: putting down carried torches while mining in the dark, planting a sapling or seed back where it felled a tree or harvested a crop, and taking away its own leftover pillars and footholds when idle. Every one is your setting; minecraft_status (guardian limits and habits) shows them, and a fight's result says which limit made it get away. Remembered across restarts. With no parameters it shows the settings.",
+      promptSnippet: "minecraft_reflexes: see or set your combat reflex's limits and your body's habits (torches, replanting, idle clean-up); remembered.",
       parameters: Type.Object({
         fleeAtHealth: Type.Optional(Type.Number({ description: "Get away at this health or less (20 is full). Default 6." })),
         fleeWhenShotAtHealth: Type.Optional(Type.Number({ description: "Get away at this health or less while shot at. Default 10." })),
         fleeFromPackOf: Type.Optional(Type.Number({ description: "Get away from this many hostile mobs at once. Default 4." })),
         escape: Type.Optional(Type.Union([Type.Literal("either"), Type.Literal("pillar"), Type.Literal("run")])),
+        fleeWhenTwoHitsFromDeath: Type.Optional(Type.Boolean({ description: "Get away when two more hits as hard as the hardest so far would kill. Default true." })),
+        unarmedFleeFrom: Type.Optional(Type.Number({ description: "Holding no weapon: get away from this many melee mobs at once. Default 2." })),
+        unarmedFleeAtHealth: Type.Optional(Type.Number({ description: "Holding no weapon: get away at this health or less. Default 11." })),
+        torches: Type.Optional(Type.Boolean({ description: "Put down carried torches while mining in the dark. Default true." })),
+        replant: Type.Optional(Type.Boolean({ description: "Plant a sapling or seed back after felling a tree or harvesting a crop. Default true." })),
+        cleanUpWhenIdle: Type.Optional(Type.Boolean({ description: "Take away your own leftover pillars and footholds nearby when idle. Default true." })),
         reset: Type.Optional(Type.Boolean({ description: "Back to the defaults (then apply any values given)." })),
       }),
       async execute(_toolCallId, params, signal) {
-        const changing = params.fleeAtHealth !== undefined || params.fleeWhenShotAtHealth !== undefined || params.fleeFromPackOf !== undefined || params.escape !== undefined || params.reset;
+        const current = reflexStore.get() as Record<string, unknown>;
+        const changing = params.reset || Object.entries(params).some(([key, value]) => key !== "reset" && value !== undefined && value !== current[key]);
         if (!changing) return textResult(describeReflexes(reflexStore.get()), reflexStore.get());
         const result = await reflexStore.change(backend, params, signal);
         if (!result.ok) throw new Error(result.message ?? "the reflex settings were not accepted");
-        return textResult(`Reflexes updated (remembered). ${describeReflexes(reflexStore.get())}`, reflexStore.get());
+        return textResult(`Updated (remembered). ${describeReflexes(reflexStore.get())}`, reflexStore.get());
       },
     }),
     defineTool({
