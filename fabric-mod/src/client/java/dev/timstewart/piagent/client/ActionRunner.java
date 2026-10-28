@@ -70,6 +70,7 @@ public final class ActionRunner {
 		List<Block> collectBlocks = List.of();
 		int collectBaseline;
 		boolean sightTried;
+		boolean triedNear;
 		Pocket pocket;
 		/** Something the agent should know about a dig that went ahead (an unripe crop, no tool that gets the drops). */
 		String note;
@@ -542,6 +543,9 @@ public final class ActionRunner {
 				if (policy.defendPlayers() != null) {
 					Habits.defendPlayers = policy.defendPlayers();
 				}
+				if (policy.closeDoors() != null) {
+					Habits.closeDoors = policy.closeDoors();
+				}
 				if (policy.fleeAtHealth() != null) {
 					Guardian.Policy.fleeAtHealth = policy.fleeAtHealth();
 				}
@@ -922,7 +926,11 @@ public final class ActionRunner {
 					return;
 				}
 				Navigator.State navState = nav.poll();
-				if (navState.phase() == Navigator.Phase.FAILED) {
+				if (navState.phase() == Navigator.Phase.FAILED && !run.triedNear) {
+					// nowhere to stand right next to it (a ceiling block): within arm's length will do
+					run.triedNear = true;
+					nav.goTo(pos, 4);
+				} else if (navState.phase() == Navigator.Phase.FAILED) {
 					end(mc, ActionResult.fail(dig.type(), "could not reach the block: " + navState.message()));
 				} else if (navState.phase() == Navigator.Phase.DONE) {
 					// arrived but still out of reach (the goal allows standing next to it): get closer on foot

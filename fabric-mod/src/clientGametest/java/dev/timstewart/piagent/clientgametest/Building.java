@@ -89,6 +89,59 @@ final class Building {
 		s.command("kill @e[type=minecraft:item]");
 	}
 
+	/** Out of a hut through its door: the door is shut again behind it; with the closeDoors habit off it is left open. */
+	static void closesDoorBehind(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly();
+		BlockPos c = s.area.offset(4, 0, 0);
+		BlockPos door = c.offset(-2, 0, 0);
+		for (boolean habit : new boolean[] {true, false}) {
+			s.command("fill %d %d %d %d %d %d minecraft:oak_planks hollow", c.getX() - 2, GROUND - 1, c.getZ() - 2, c.getX() + 2, GROUND + 3, c.getZ() + 2);
+			s.command("setblock %d %d %d minecraft:oak_door[facing=west,half=lower]", door.getX(), door.getY(), door.getZ());
+			s.command("setblock %d %d %d minecraft:oak_door[facing=west,half=upper]", door.getX(), door.getY() + 1, door.getZ());
+			s.ctx.waitFor(mc -> mc.level.getBlockState(door).is(Blocks.OAK_DOOR), 100);
+			Check.that(s.api.act("{\"type\":\"reflex_policy\",\"closeDoors\":%s}", habit).ok(), "habit");
+			s.server.runOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).teleportTo(srv.overworld(), c.getX() + 0.5, GROUND, c.getZ() + 0.5, java.util.Set.of(), 90, 0, true));
+			s.ctx.waitFor(mc -> mc.player.getX() > c.getX() && mc.player.getX() < c.getX() + 1, 100);
+			s.ctx.waitTicks(10);
+			Api.Response out = s.api.act("{\"type\":\"move_to\",\"position\":{\"x\":%d,\"y\":%d,\"z\":%d},\"range\":1,\"timeoutMs\":30000}", c.getX() - 6, GROUND, c.getZ());
+			Check.that(out.ok(), "walk out through the door: %s", out.json());
+			s.ctx.waitTicks(30);
+			boolean open = s.server.computeOnServer(srv -> srv.overworld().getBlockState(door).getValue(net.minecraft.world.level.block.DoorBlock.OPEN));
+			Check.that(open != habit, habit ? "the door was left open" : "the door was shut with the habit off");
+			s.command("fill %d %d %d %d %d %d minecraft:air", c.getX() - 2, GROUND, c.getZ() - 2, c.getX() + 2, GROUND + 3, c.getZ() + 2);
+		}
+		s.api.act("{\"type\":\"reflex_policy\",\"closeDoors\":true}");
+	}
+
+	/**
+	 * A closed plank room (7 by 7, a doorway in the west wall), the bot outside: clearing a strip of its ceiling with
+	 * build, and one more ceiling block with dig_block, from inside standing on the floor, reaching up.
+	 */
+	static void clearCeilingFromInside(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.STONE_AXE));
+		BlockPos c = s.area.offset(6, 0, 0);
+		s.command("fill %d %d %d %d %d %d minecraft:oak_planks hollow", c.getX() - 3, GROUND - 1, c.getZ() - 3, c.getX() + 3, GROUND + 4, c.getZ() + 3);
+		s.command("fill %d %d %d %d %d %d minecraft:air", c.getX() - 3, GROUND, c.getZ(), c.getX() - 3, GROUND + 1, c.getZ());
+		s.ctx.waitFor(mc -> mc.level.getBlockState(c.offset(0, 4, 0)).is(Blocks.OAK_PLANKS), 100);
+		List<BlockPos> strip = List.of(c.offset(-1, 4, 0), c.offset(0, 4, 0), c.offset(1, 4, 0));
+		StringBuilder json = new StringBuilder("{\"type\":\"build\",\"timeoutMs\":120000,\"blocks\":[");
+		for (BlockPos pos : strip) {
+			json.append("{\"x\":%d,\"y\":%d,\"z\":%d,\"block\":\"air\"},".formatted(pos.getX(), pos.getY(), pos.getZ()));
+		}
+		json.setLength(json.length() - 1);
+		json.append("]}");
+		Api.Response cleared = s.api.act(json.toString());
+		Check.that(cleared.ok() && cleared.data().get("skipped").getAsInt() == 0, "clear the ceiling strip: %s", cleared.json());
+		BlockPos one = c.offset(0, 4, 2);
+		Api.Response dug = s.api.act("{\"type\":\"dig_block\",\"position\":{\"x\":%d,\"y\":%d,\"z\":%d},\"timeoutMs\":40000}", one.getX(), one.getY(), one.getZ());
+		Check.that(dug.ok(), "dig a ceiling block: %s", dug.json());
+		s.command("fill %d %d %d %d %d %d minecraft:air", c.getX() - 3, GROUND, c.getZ() - 3, c.getX() + 3, GROUND + 4, c.getZ() + 3);
+		s.command("fill %d %d %d %d %d %d minecraft:grass_block", c.getX() - 3, GROUND - 1, c.getZ() - 3, c.getX() + 3, GROUND - 1, c.getZ() + 3);
+		s.command("kill @e[type=minecraft:item]");
+	}
+
 	static void buildHut(PiAgentClientGameTests.Scenarios s) {
 		s.goToArea();
 		s.giveOnly(new ItemStack(Items.OAK_PLANKS, 64), new ItemStack(Items.OAK_PLANKS, 16), new ItemStack(Items.STONE_SHOVEL));

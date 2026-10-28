@@ -250,6 +250,7 @@ export type MinecraftAction =
       cleanUpWhenIdle?: boolean | undefined;
       eatAtFood?: number | undefined;
       defendPlayers?: boolean | undefined;
+      closeDoors?: boolean | undefined;
       replaceWornTools?: boolean | undefined;
       carryOnAfterFights?: boolean | undefined;
       reset?: boolean | undefined;

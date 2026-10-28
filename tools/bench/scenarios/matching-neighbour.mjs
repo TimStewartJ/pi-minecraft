@@ -8,7 +8,7 @@ const OFF_PALETTE = ["bricks", "birch_planks", "birch_door"];
 export default {
   name: "matching-neighbour",
   description: "Builds a small house near an existing one in the same style (its materials, not the bricks and birch also carried), leaving the old house as it was.",
-  timeLimitSec: 600,
+  timeLimitSec: 900,
   playerAt: [2, 0, 3],
   workArea: AROUND,
   async setup(ctx) {

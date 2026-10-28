@@ -33,6 +33,7 @@ public final class PiAgentClient implements ClientModInitializer {
 			}
 			Deaths.tick(mc);
 			WorldEdits.tick(mc);
+		Doors.tick(mc);
 			Sightings.tick(mc);
 			RUNNER.tick(mc);
 			if (litter != null) {

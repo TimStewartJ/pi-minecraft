@@ -16,12 +16,16 @@ final class Reach {
 	private final BlockPos target;
 	private boolean navStarted;
 	private boolean navDone;
+	private boolean triedNear;
 	private String failure;
 
 	Reach(ActionRunner runner, BlockPos target) {
 		this.runner = runner;
 		this.target = target;
 	}
+
+	/** Feet within this distance of a block: from there a player's eyes are within reach of it (standing under a ceiling block four up). */
+	private static final double NEAR_RANGE = 4;
 
 	/** Eye-to-center distance a player can safely interact at (vanilla reach minus a margin). */
 	static double reach(LocalPlayer player) {
@@ -75,6 +79,13 @@ final class Reach {
 			}
 			Navigator.State state = nav.poll();
 			if (state.phase() == Navigator.Phase.FAILED) {
+				if (!triedNear) {
+					// nowhere to stand right next to it (a block in a ceiling, up a wall): somewhere within arm's length
+					// will do, as a player stands under a roof and reaches up
+					triedNear = true;
+					nav.goTo(target, NEAR_RANGE);
+					return Status.RUNNING;
+				}
 				failure = "could not reach " + target.toShortString() + ": " + state.message();
 				navStarted = false;
 				return Status.FAILED;

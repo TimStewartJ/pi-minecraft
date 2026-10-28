@@ -15,6 +15,8 @@ final class Habits {
 	static volatile int eatAtFood = 6;
 	/** The combat reflex fights a monster going for another player nearby as if it came for this one. */
 	static volatile boolean defendPlayers = true;
+	/** Shut the doors and gates it walks through. */
+	static volatile boolean closeDoors = true;
 
 	private Habits() {
 	}
@@ -25,6 +27,7 @@ final class Habits {
 		cleanUpWhenIdle = true;
 		eatAtFood = 6;
 		defendPlayers = true;
+		closeDoors = true;
 	}
 
 	static JsonObject toJson() {
@@ -34,6 +37,7 @@ final class Habits {
 		json.addProperty("cleanUpWhenIdle", cleanUpWhenIdle);
 		json.addProperty("eatAtFood", eatAtFood);
 		json.addProperty("defendPlayers", defendPlayers);
+		json.addProperty("closeDoors", closeDoors);
 		return json;
 	}
 }

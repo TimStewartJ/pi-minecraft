@@ -380,7 +380,7 @@ public sealed interface AgentAction {
 	 * mining in the dark, replanting, taking away its own leftovers when idle). Null leaves a setting as it is.
 	 */
 	record ReflexPolicy(Integer fleeAtHealth, Integer fleeWhenShotAtHealth, Integer fleeFromPackOf, String escape, Boolean fleeWhenTwoHitsFromDeath,
-			Integer unarmedFleeFrom, Integer unarmedFleeAtHealth, Boolean torches, Boolean replant, Boolean cleanUpWhenIdle, Integer eatAtFood, Boolean defendPlayers, boolean reset) implements AgentAction {
+			Integer unarmedFleeFrom, Integer unarmedFleeAtHealth, Boolean torches, Boolean replant, Boolean cleanUpWhenIdle, Integer eatAtFood, Boolean defendPlayers, Boolean closeDoors, boolean reset) implements AgentAction {
 		@Override
 		public String type() {
 			return "reflex_policy";
@@ -675,7 +675,7 @@ public sealed interface AgentAction {
 				yield new ReflexPolicy(optionalInt(json, "fleeAtHealth", 0, 20), optionalInt(json, "fleeWhenShotAtHealth", 0, 20),
 					optionalInt(json, "fleeFromPackOf", 2, 99), escape, optionalBoolean(json, "fleeWhenTwoHitsFromDeath"), optionalInt(json, "unarmedFleeFrom", 1, 99),
 					optionalInt(json, "unarmedFleeAtHealth", 0, 20), optionalBoolean(json, "torches"), optionalBoolean(json, "replant"),
-					optionalBoolean(json, "cleanUpWhenIdle"), optionalInt(json, "eatAtFood", 0, 19), optionalBoolean(json, "defendPlayers"), Boolean.TRUE.equals(optionalBoolean(json, "reset")));
+					optionalBoolean(json, "cleanUpWhenIdle"), optionalInt(json, "eatAtFood", 0, 19), optionalBoolean(json, "defendPlayers"), optionalBoolean(json, "closeDoors"), Boolean.TRUE.equals(optionalBoolean(json, "reset")));
 			}
 			case "view" -> {
 				String mode = has(json, "mode") ? stringField(json, "mode").strip().toLowerCase(java.util.Locale.ROOT) : "look";

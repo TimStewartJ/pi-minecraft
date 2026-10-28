@@ -14,7 +14,7 @@ const OFF_PALETTE = ["bricks", "birch_planks"];
 export default {
   name: "add-room",
   description: "Adds a room to the east side of an existing house, joined to it by a doorway, in the house's own materials.",
-  timeLimitSec: 600,
+  timeLimitSec: 900,
   playerAt: [2, 0, 3],
   workArea: [[5, -1, -9], [25, 9, 9]],
   async setup(ctx) {

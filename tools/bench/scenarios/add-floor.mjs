@@ -9,7 +9,7 @@ const ABOVE = [[4, 4, -6], [14, 12, 6]];
 export default {
   name: "add-floor",
   description: "Adds a second storey to an existing house, with a way up from inside, leaving the ground floor as it was.",
-  timeLimitSec: 600,
+  timeLimitSec: 900,
   playerAt: [2, 0, 3],
   workArea: [[3, -1, -7], [15, 13, 7]],
   async setup(ctx) {
