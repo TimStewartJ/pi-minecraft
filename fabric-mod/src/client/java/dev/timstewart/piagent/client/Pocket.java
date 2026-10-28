@@ -22,6 +22,9 @@ final class Pocket {
 	private boolean digStarted;
 	private boolean navStarted;
 	private int ticks;
+	private int item = -1;
+	/** Items it tried to open the way to and could not: never tried again (the caller's own time limits then apply). */
+	private final java.util.Set<Integer> gaveUp = new java.util.HashSet<>();
 
 	Pocket(ActionRunner runner) {
 		this.runner = runner;
@@ -92,31 +95,37 @@ final class Pocket {
 
 	/** Whether it is busy opening a pocket for {@code item} this tick (call while chasing an item that is not being picked up). */
 	boolean tick(Minecraft mc, LocalPlayer player, ItemEntity item) {
-		if (opening == null) {
-			opening = item == null ? null : openingFor(mc.level, item);
+		if (item == null || gaveUp.contains(item.getId())) {
+			return false;
+		}
+		if (opening == null || this.item != item.getId()) {
+			stop(mc);
+			this.item = item.getId();
+			opening = openingFor(mc.level, item);
 			ticks = 0;
 			if (opening == null) {
 				return false;
 			}
 		}
-		if (++ticks > 200 || free(mc.level, opening)) {
+		if (free(mc.level, opening)) {
 			stop(mc);
 			opening = null;
 			return false;
 		}
+		if (++ticks > 200) {
+			return giveUp(mc);
+		}
 		if (!Reach.inReach(player, opening) || Reach.blockingSight(mc.level, player, opening) != null) {
 			Navigator nav = runner.navigator();
 			if (nav == null) {
-				stop(mc);
-				opening = null;
-				return false;
+				return giveUp(mc);
 			}
-			if (!navStarted || nav.poll().phase() != Navigator.Phase.RUNNING) {
-				if (navStarted && nav.poll().phase() == Navigator.Phase.FAILED) {
-					stop(mc);
-					opening = null;
-					return false;
-				}
+			Navigator.Phase phase = navStarted ? nav.poll().phase() : null;
+			if (phase == Navigator.Phase.FAILED || phase == Navigator.Phase.DONE) {
+				// it got as near as walking goes and the block is still out of reach or out of sight
+				return giveUp(mc);
+			}
+			if (phase == null) {
 				navStarted = true;
 				nav.goToReach(opening);
 			}
@@ -142,6 +151,13 @@ final class Pocket {
 		}
 		player.swing(InteractionHand.MAIN_HAND, player.getMainHandItem().getAttackAnimation(), false);
 		return true;
+	}
+
+	private boolean giveUp(Minecraft mc) {
+		gaveUp.add(item);
+		stop(mc);
+		opening = null;
+		return false;
 	}
 
 	boolean busy() {
