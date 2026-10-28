@@ -571,6 +571,8 @@ open-ended home, a bed, fishing) and the field suite to 10 (beach sand, flowers)
 flat scenarios 26/26 at first try (two failures were scenario bugs); the old ones held, including fill-craters,
 slope-crater and fence-slope without the recipes; notes-chest now tests knowledge across a restart (3/3) rather than
 note keeping. New body fixes from the runs: reaching over a fence to a penned animal, breaking the ice when drowning
-under a frozen pond.
+under a frozen pond, stepping back aside after a throw on a slope, `look_at` with every parameter filled. Field suite:
+day-in-the-life 2/2 (8/8 steps, no deaths), flower-bouquet 2/2 and beach-sand 3/3 after the fixes. Known flaky:
+trident-drowned (about 2 in 3; fleeing across open ground from a trident thrower).
 
 `npm run hooks:install` enables a pre-commit hook that runs `test:fast` (skip once with `git commit --no-verify`).

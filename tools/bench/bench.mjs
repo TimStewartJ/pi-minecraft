@@ -413,7 +413,8 @@ const fmtPos = (p) => (p ? `${p.x.toFixed(1)} ${p.y.toFixed(1)} ${p.z.toFixed(1)
 
 /** The nearest column (spiralling out from x, z) whose top block is solid ground: not a log, leaves or water. */
 async function solidGround(ctx, x, z) {
-  for (let ring = 0; ring <= 6; ring++) {
+  // up to 24 blocks out: a beach or a river bank has water all round
+  for (let ring = 0; ring <= 12; ring++) {
     for (let dx = -ring; dx <= ring; dx++) {
       for (let dz = -ring; dz <= ring; dz++) {
         if (Math.max(Math.abs(dx), Math.abs(dz)) !== ring) continue;
