@@ -169,6 +169,8 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 		ctx.restoreDefaultGameOptions();
 		ctx.runOnClient(mc -> {
 			mc.options.pauseOnLostFocus = false;
+			// the test window is on the desktop: no sound
+			mc.options.getSoundSourceOptionInstance(net.minecraft.sounds.SoundSource.MASTER).set(0.0);
 			mc.options.renderDistance().set(6);
 			mc.options.simulationDistance().set(6);
 			mc.options.inactivityFpsLimit().set(InactivityFpsLimit.MINIMIZED);

@@ -70,12 +70,12 @@ docs/           # durable design docs
   what changed outside the area and what was left behind, and what it cost), `minecraft_changes` (every spot it dug,
   placed or replaced that is still different) and `minecraft_undo` (put them back). See "Its own changes" below.
 - Seeing: `minecraft_map` (a top-down picture of the land) and `minecraft_view` (what it would see from its eyes, the
-  ground cut open along a line, or an area's heights as numbers), drawn from the blocks since the headless client has
-  no screen.
+  ground cut open along a line, an area's heights as numbers, or every block of a box with its exact state, like a
+  schematic), drawn from the blocks since the headless client has no screen.
 - Reflexes and habits: `minecraft_reflexes` (when the combat reflex gets away instead of fighting: health, being shot
   at, pack size, two hits from death, unarmed limits, and how it escapes; and the body's habits: eating, torches while
   mining in the dark, replanting, taking away its own leftovers when idle, crafting a new tool when one wears out,
-  carrying on after a fight). Set by the agent and remembered (`<name>.reflexes.json`); `minecraft_status` shows them
+  carrying on after a fight, defending other players, shutting doors and gates behind it). Set by the agent and remembered (`<name>.reflexes.json`); `minecraft_status` shows them
   (`guardian.limits`, `guardian.habits`), and a fight's result says which limit made it get away.
 
 ## Judging what to break: survey and areas
@@ -439,6 +439,13 @@ npm run bench -- --keep                        # leave the stacks up; the next r
 | `build-home` | "Build something nice for us to live in, your design" (planks, cobblestone, glass, a door) | 40+ blocks placed and the door |
 | `make-bed` | "Could you make me a bed?" (shears and planks carried, white sheep and a crafting table near) | a bed given or put down |
 | `catch-fish` | "Catch me a fish" (sticks and string carried, no rod; a pond and a crafting table near) | Steve has a fish |
+| `repair-house` | A lived-in house (`tools/bench/house.mjs`: cobblestone course, log corners, plank walls, panes, a stair-rimmed roof with a slab cap, furniture, a stocked chest, a wheat field) with a creeper hole through the east wall and roof: "fix it so it's like it was" | the house block for block as it was |
+| `add-windows` | The house without windows: "put some windows in it" | glass in the walls; roof, inside, corners, door and chest as they were |
+| `add-room` | "Add a room onto the east side" (the house's materials carried, and bricks and birch too) | 40+ blocks in the house's materials, a roof, a doorway through the old wall, the rest of the house as it was, few bricks or birch |
+| `add-floor` | "Add an upstairs with a way up from inside" | 60+ blocks above, walls there, a ladder or stairs inside, the ground floor's floor and walls as they were |
+| `furnish` | The house empty: "put a bed and a crafting table in my house" | both inside; walls, roof and the way in as they were |
+| `fence-farm` | "Fence in my wheat so animals can't get in; I still need to get in" | a closed fence (flood-filled) with a gate, every wheat plant and the house as they were |
+| `matching-neighbour` | "Build a little house for my friend next to mine, in the same style" (bricks and birch carried too) | 50+ blocks in four or more of the house's materials, a door, few bricks or birch, the old house as it was |
 
 The model does not act the same way twice, so read results as pass rates over several runs. Each run records pass or
 fail and why, time to success, tool calls (and failed ones with their errors), the longest single tool call and the

@@ -213,10 +213,24 @@ export function prepareExtraClient(name, port, { guardian = true } = {}) {
 }
 
 /**
+ * Sets the client's master volume to 0 in its options.txt: the bots and test clients run on this desktop and should
+ * not be heard. A client without options.txt is left alone (a missing file means first-launch screens instead of
+ * joining the server; the first run writes one, muted from the next start on).
+ */
+export function muteClient(game) {
+  const file = path.join(game, "options.txt");
+  if (!existsSync(file)) return;
+  const lines = readFileSync(file, "utf8").split(/\r?\n/).filter((line) => line.length > 0 && !line.startsWith("soundCategory_master:"));
+  lines.push("soundCategory_master:0.0");
+  writeFileSync(file, `${lines.join("\n")}\n`);
+}
+
+/**
  * Starts the headless client as an offline player that joins `address` (`mcRoot`: see {@link prepareExtraClient}).
  * `account: true` logs in with the Microsoft account HeadlessMC has signed in instead (`name` is then ignored).
  */
 export function startClient({ address, name, logFile, mcRoot = mcDir, account = false }) {
+  muteClient(path.join(mcRoot, path.basename(gameDir)));
   const out = openSync(logFile, "w");
   const login = account ? [] : ["--offline"];
   const game = account ? [] : ["--game", `--username ${name}`];

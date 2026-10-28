@@ -94,10 +94,9 @@ final class Doors {
 			|| state.getValue(BlockStateProperties.DOUBLE_BLOCK_HALF) == net.minecraft.world.level.block.state.properties.DoubleBlockHalf.LOWER;
 	}
 
-	/** The agent's own use of the door (activate_block on it, building): its choice, left as it is. */
+	/** The agent's own use of a door (activate_block): its choice, left as it is. Walking through while building is not. */
 	private static boolean deliberate(BlockPos pos) {
-		String type = PiAgentClient.runner().currentType();
-		return "activate_block".equals(type) || "build".equals(type) || "place_block".equals(type);
+		return "activate_block".equals(PiAgentClient.runner().currentType());
 	}
 
 	private static boolean someoneElseAt(ClientLevel level, LocalPlayer self, Vec3 center) {

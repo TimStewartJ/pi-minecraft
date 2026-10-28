@@ -130,13 +130,13 @@ test {
 	useJUnitPlatform()
 }
 
-// Every run starts from defaults: Fabric's client GameTest takes its "default" options after options.txt is loaded, and
-// the agent config (port and token) is regenerated. The dedicated server the test hosts needs an accepted EULA.
+// Every run starts from defaults (Fabric's client GameTest takes its "default" options after options.txt is loaded),
+// except that it is silent from the first frame (no title music), and the agent config (port and token) is regenerated. The dedicated server the test hosts needs an accepted EULA.
 tasks.register('prepareClientGametestRun') {
 	doLast {
 		def runDir = file('build/client-gametest')
 		runDir.mkdirs()
-		new File(runDir, 'options.txt').delete()
+		new File(runDir, 'options.txt').setText('soundCategory_master:0.0\n', 'US-ASCII')
 		new File(runDir, 'config/pi-agent.json').delete()
 		new File(runDir, 'eula.txt').setText('eula=true\n', 'US-ASCII')
 	}

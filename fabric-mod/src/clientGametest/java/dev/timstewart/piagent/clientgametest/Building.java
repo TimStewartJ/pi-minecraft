@@ -112,6 +112,21 @@ final class Building {
 			s.command("fill %d %d %d %d %d %d minecraft:air", c.getX() - 2, GROUND, c.getZ() - 2, c.getX() + 2, GROUND + 3, c.getZ() + 2);
 		}
 		s.api.act("{\"type\":\"reflex_policy\",\"closeDoors\":true}");
+		// walking out while building something outside: shut behind it too
+		s.giveOnly(new ItemStack(Items.DIRT, 4));
+		s.command("fill %d %d %d %d %d %d minecraft:oak_planks hollow", c.getX() - 2, GROUND - 1, c.getZ() - 2, c.getX() + 2, GROUND + 3, c.getZ() + 2);
+		s.command("setblock %d %d %d minecraft:oak_door[facing=west,half=lower]", door.getX(), door.getY(), door.getZ());
+		s.command("setblock %d %d %d minecraft:oak_door[facing=west,half=upper]", door.getX(), door.getY() + 1, door.getZ());
+		s.ctx.waitFor(mc -> mc.level.getBlockState(door).is(Blocks.OAK_DOOR), 100);
+		s.server.runOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).teleportTo(srv.overworld(), c.getX() + 0.5, GROUND, c.getZ() + 0.5, java.util.Set.of(), 90, 0, true));
+		s.ctx.waitFor(mc -> mc.player.getX() > c.getX() && mc.player.getX() < c.getX() + 1, 100);
+		BlockPos outside = c.offset(-9, 0, 0);
+		Api.Response built = s.api.act("{\"type\":\"build\",\"timeoutMs\":60000,\"blocks\":[{\"x\":%d,\"y\":%d,\"z\":%d,\"block\":\"dirt\"}]}", outside.getX(), outside.getY(), outside.getZ());
+		Check.that(built.ok(), "build outside: %s", built.json());
+		s.ctx.waitTicks(30);
+		Check.that(!s.server.computeOnServer(srv -> srv.overworld().getBlockState(door).getValue(net.minecraft.world.level.block.DoorBlock.OPEN)), "the door was left open after building outside");
+		s.command("fill %d %d %d %d %d %d minecraft:air", c.getX() - 2, GROUND, c.getZ() - 2, c.getX() + 2, GROUND + 3, c.getZ() + 2);
+		s.command("setblock %d %d %d minecraft:air", outside.getX(), outside.getY(), outside.getZ());
 	}
 
 	/**

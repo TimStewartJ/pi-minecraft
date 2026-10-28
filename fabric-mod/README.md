@@ -160,7 +160,9 @@ Drops are approached to within a block (an item can lie where a player cannot st
 (up to 64 blocks the agent chose, mined in that order) and reports `brokeWithoutPickingUp`. `reflex_policy`
 (`fleeAtHealth`, `fleeWhenShotAtHealth`, `fleeFromPackOf`, `escape` either/pillar/run, `fleeWhenTwoHitsFromDeath`,
 `unarmedFleeFrom`, `unarmedFleeAtHealth`, `reset`) sets when the guardian gets away (defaults 6, 10, 4, either, true, 2,
-11), and the habits (`Habits.java`): `eatAtFood` (6; 0 never), `torches`, `replant`, `cleanUpWhenIdle` (all on). The
+11), and the habits (`Habits.java`): `eatAtFood` (6; 0 never), `torches`, `replant`, `cleanUpWhenIdle`, `defendPlayers`, `closeDoors` (`Doors.java`: a door
+or gate it saw shut and that opened as it walked through is shut again once it is past, unless another player is next
+to it) (all on). The
 TypeScript backend keeps two more habits from the same action: `replaceWornTools` and `carryOnAfterFights` (on).
 `/status` `guardian` has `limits` and `habits`. Basins (`Terrain.holes`) report the water level, where
 they would spill (`spillsAt`) and `spillsAtEdgeOfView`. Ledger and litter entries are keyed by server, dimension and the
@@ -171,7 +173,9 @@ default 70; `distance` 8-96, default 48) ray-casts a 384x216 first-person pictur
 (`data.points`) and visible players, mobs and items (`data.entities`); `mode` slice (`from`, `to`, optional
 `bottom`/`top`) draws a vertical cut up to 96x64 blocks with each column's top block (`data.columns`); `mode` heights
 (`from`, `to`, up to 32x32) gives `data.grid`, each column's top height above `data.baseY` with `*` where air lies within 4
-blocks under the top. `Canvas.java` holds
+blocks under the top; `mode` blocks (`from`, `to`, up to 4096 blocks) lists every block of the box with its full state as
+`data.legend` (a letter per state, `waterlogged=false` left out) and `data.grid` (layers top down, rows z, columns x;
+`.` air, `~` water), for reading a build exactly. `Canvas.java` holds
 the drawing helpers and PNG encoder. `/status` has `changes` (`spots`, `byKind`, `job`).
 
 `Litter.java` lists the blocks the bot put down only for itself and left standing: escape pillars, and the pillar or
