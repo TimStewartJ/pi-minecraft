@@ -28,6 +28,32 @@ final class Reach {
 		return player.blockInteractionRange() - ActionRunner.REACH_MARGIN;
 	}
 
+	/**
+	 * The block in the way of seeing {@code pos} from the eyes, or null when some part of it can be seen (its middle or
+	 * a face). A player can only break, place on or use the block under the crosshair, so the body keeps to that too.
+	 */
+	static BlockPos blockingSight(net.minecraft.client.multiplayer.ClientLevel level, LocalPlayer player, BlockPos pos) {
+		Vec3 eye = player.getEyePosition();
+		Vec3 center = Vec3.atCenterOf(pos);
+		BlockPos first = null;
+		java.util.List<Vec3> points = new java.util.ArrayList<>();
+		points.add(center);
+		for (net.minecraft.core.Direction direction : net.minecraft.core.Direction.values()) {
+			points.add(center.add(direction.getStepX() * 0.45, direction.getStepY() * 0.45, direction.getStepZ() * 0.45));
+		}
+		for (Vec3 point : points) {
+			net.minecraft.world.phys.BlockHitResult hit = level.clip(new net.minecraft.world.level.ClipContext(eye, point,
+				net.minecraft.world.level.ClipContext.Block.OUTLINE, net.minecraft.world.level.ClipContext.Fluid.NONE, player));
+			if (hit.getType() == net.minecraft.world.phys.HitResult.Type.MISS || hit.getBlockPos().equals(pos)) {
+				return null;
+			}
+			if (first == null) {
+				first = hit.getBlockPos().immutable();
+			}
+		}
+		return first;
+	}
+
 	static boolean inReach(LocalPlayer player, BlockPos pos) {
 		return player.getEyePosition().distanceTo(Vec3.atCenterOf(pos)) <= reach(player);
 	}

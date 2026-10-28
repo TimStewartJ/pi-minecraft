@@ -439,7 +439,7 @@ final class TreeTask implements Task {
 		Navigator nav = runner.navigator();
 		if (nav != null && (!navStarted || nav.poll().phase() != Navigator.Phase.RUNNING)) {
 			navStarted = true;
-			nav.goTo(nearest.blockPosition(), 0);
+			nav.goTo(nearest.blockPosition(), 1);
 		}
 	}
 

@@ -1062,7 +1062,7 @@ final class Guardian {
 		}
 		if (!lootNav || nav.poll().phase() != Navigator.Phase.RUNNING) {
 			lootNav = true;
-			nav.goTo(drop.blockPosition(), 0);
+			nav.goTo(drop.blockPosition(), 1);
 		}
 	}
 

@@ -69,6 +69,7 @@ public final class ActionRunner {
 		java.util.Set<Identifier> collectItems = java.util.Set.of();
 		List<Block> collectBlocks = List.of();
 		int collectBaseline;
+		boolean sightTried;
 		BlockPos goalTarget;
 		/** Breaks the areas guard had refused when this action started (a walk walled off by a protected area gives up). */
 		int refusalsAtStart = Areas.refusals();
@@ -889,6 +890,24 @@ public final class ActionRunner {
 			walkToward(mc, player, center, Math.sqrt(reach * reach - dy * dy));
 			return;
 		}
+		BlockPos blocking = run.digStarted ? null : Reach.blockingSight(mc.level, player, pos);
+		if (blocking != null) {
+			// in reach but behind something: a player has to see a block to break it, so go where it can be seen
+			Navigator nav = navigator();
+			if (nav != null && !run.sightTried) {
+				run.sightTried = true;
+				run.navStarted = true;
+				nav.goToReach(pos);
+				return;
+			}
+			if (nav != null && run.navStarted && nav.poll().phase() == Navigator.Phase.RUNNING) {
+				return;
+			}
+			end(mc, ActionResult.fail(dig.type(), "cannot see " + BuiltInRegistries.BLOCK.getKey(state.getBlock()).getPath() + " at " + pos.toShortString()
+				+ " from anywhere it can stand: " + BuiltInRegistries.BLOCK.getKey(mc.level.getBlockState(blocking).getBlock()).getPath() + " at "
+				+ blocking.toShortString() + " is in the way (dig that first, or collect_block, which digs its way)"));
+			return;
+		}
 		if (run.navStarted && navigator() != null) {
 			navigator().cancel();
 			run.navStarted = false;
@@ -973,7 +992,7 @@ public final class ActionRunner {
 		}
 		if (!run.pickupNav || nav.poll().phase() != Navigator.Phase.RUNNING) {
 			run.pickupNav = true;
-			nav.goTo(nearest.blockPosition(), 0);
+			nav.goTo(nearest.blockPosition(), 1);
 		}
 	}
 

@@ -119,7 +119,7 @@ final class PickUpTask implements Task {
 		}
 		if (!navStarted || nav.poll().phase() != Navigator.Phase.RUNNING) {
 			navStarted = true;
-			nav.goTo(chasing.blockPosition(), 0);
+			nav.goTo(chasing.blockPosition(), 1);
 		}
 		return null;
 	}

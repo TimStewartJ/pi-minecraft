@@ -298,6 +298,30 @@ final class Mess {
 		}
 	}
 
+	/**
+	 * A stone set in the far face of a dirt cube, the bot on the near side: in reach, but out of sight. Digging it (or
+	 * collecting it) walks round to where it can be seen, as a player must, rather than breaking it through the dirt,
+	 * and the cobblestone ends up carried with the cube untouched.
+	 */
+	static void digInSight(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		freshGround(s);
+		s.giveOnly(new ItemStack(Items.STONE_PICKAXE));
+		BlockPos a = s.area.offset(3, 0, -1);
+		BlockPos b = s.area.offset(5, 2, 1);
+		s.command("fill %d %d %d %d %d %d minecraft:dirt", a.getX(), a.getY(), a.getZ(), b.getX(), b.getY(), b.getZ());
+		BlockPos stone = s.area.offset(3, 1, 0);
+		s.setBlocks(Blocks.STONE, stone);
+		s.server.runOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).teleportTo(srv.overworld(), s.area.getX() + 7.5, GROUND, s.area.getZ() + 0.5, Set.of(), 90, 0, true));
+		s.ctx.waitFor(mc -> mc.player.getX() > s.area.getX() + 7, 100);
+		s.ctx.waitTicks(10);
+		Api.Response dug = s.api.act("{\"type\":\"dig_block\",\"position\":%s,\"timeoutMs\":40000}", pos(stone));
+		Check.that(dug.ok() && dug.data().get("pickedUp").getAsBoolean(), "dig the stone in sight: %s", dug.json());
+		long dirt = s.server.computeOnServer(srv -> BlockPos.betweenClosedStream(a, b).filter(p -> srv.overworld().getBlockState(p).is(Blocks.DIRT)).count());
+		Check.equal("the cube's dirt", dirt, 26L);
+		Check.equal("cobblestone carried", s.serverCount(Items.COBBLESTONE), 1);
+	}
+
 	/** The agent picks the block: the far stone it named is mined, the nearer one left. */
 	static void chosenBlocks(PiAgentClientGameTests.Scenarios s) {
 		s.goToArea();

@@ -144,6 +144,7 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 			new Scenario("map-and-views", Mess::mapImage),
 			new Scenario("fell-with-logs", Mess::fellWithLogs),
 			new Scenario("chosen-blocks", Mess::chosenBlocks),
+			new Scenario("dig-in-sight", Mess::digInSight),
 			new Scenario("disconnect", Scenarios::disconnect));
 	}
 

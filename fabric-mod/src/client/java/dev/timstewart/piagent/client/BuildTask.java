@@ -1105,7 +1105,7 @@ final class BuildTask implements Task {
 		}
 		Navigator nav = runner.navigator();
 		if (nav != null && (stepTicks == 1 || nav.poll().phase() != Navigator.Phase.RUNNING)) {
-			nav.goTo(nearest.blockPosition(), 0);
+			nav.goTo(nearest.blockPosition(), 1);
 		}
 		return null;
 	}

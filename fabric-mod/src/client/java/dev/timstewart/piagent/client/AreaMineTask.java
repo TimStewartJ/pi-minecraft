@@ -80,6 +80,8 @@ final class AreaMineTask implements Task {
 		switch (phase) {
 			case PICK -> {
 				target = next(mc, player);
+				sightTried = false;
+				obstacle = null;
 				if (target == null) {
 					return finish(have, have > 0 ? "no more within reach and allowed" : "none");
 				}
@@ -100,12 +102,31 @@ final class AreaMineTask implements Task {
 					go(Phase.SWEEP);
 					return null;
 				}
-				if (Reach.inReach(player, target)) {
-					stopNav();
-					go(Phase.DIG);
-					return null;
-				}
 				Navigator.State state = runner.navigator().poll();
+				if (Reach.inReach(player, target)) {
+					BlockPos blocking = Reach.blockingSight(mc.level, player, target);
+					if (blocking == null) {
+						stopNav();
+						go(Phase.DIG);
+						return null;
+					}
+					// in reach but behind something: walk round to a side it can be seen from, else dig through what is in the way
+					if (!sightTried) {
+						sightTried = true;
+						runner.navigator().goToReach(target);
+						return null;
+					}
+					if (state.phase() != Navigator.Phase.RUNNING) {
+						if (Areas.protecting(blocking) != null || !Terrain.empty(mc.level.getBlockState(blocking)) && mc.level.getBlockState(blocking).getDestroySpeed(mc.level, blocking) < 0) {
+							skip();
+							return null;
+						}
+						stopNav();
+						obstacle = blocking;
+						go(Phase.DIG);
+						return null;
+					}
+				}
 				boolean walled = Areas.refusals() - refusalsAtStart > REFUSALS_BEFORE_SKIP;
 				if (walking && (state.phase() == Navigator.Phase.FAILED || phaseTicks > GO_LIMIT_TICKS / 2)) {
 					walking = false;
@@ -122,6 +143,17 @@ final class AreaMineTask implements Task {
 				}
 			}
 			case DIG -> {
+				if (obstacle != null) {
+					// digging through what was in the way of seeing the target
+					if (mc.level.getBlockState(obstacle).isAir() || !Reach.inReach(player, obstacle) || phaseTicks > DIG_LIMIT_TICKS) {
+						stopDigging(mc);
+						obstacle = null;
+						go(Phase.GO);
+						return null;
+					}
+					dig(mc, player, obstacle);
+					return null;
+				}
 				if (!matches(mc, target)) {
 					stopDigging(mc);
 					go(Phase.SWEEP);
@@ -132,7 +164,7 @@ final class AreaMineTask implements Task {
 					skip();
 					return null;
 				}
-				dig(mc, player);
+				dig(mc, player, target);
 			}
 			case SWEEP -> {
 				ItemEntity drop = nearestDrop(mc, player);
@@ -154,7 +186,7 @@ final class AreaMineTask implements Task {
 					stopNav();
 					ActionRunner.walkToward(mc, player, to, 0.2);
 				} else if (!navStarted || runner.navigator().poll().phase() != Navigator.Phase.RUNNING) {
-					runner.navigator().goTo(drop.blockPosition(), 0);
+					runner.navigator().goTo(drop.blockPosition(), 1);
 					navStarted = true;
 				}
 			}
@@ -173,6 +205,9 @@ final class AreaMineTask implements Task {
 	/** Collected count when the latest block broke, and how many broke without their drop being picked up. */
 	private int beforeSweep;
 	private int lostDrops;
+
+	private BlockPos obstacle;
+	private boolean sightTried;
 
 	private void skip() {
 		skipped.add(target);
@@ -210,19 +245,19 @@ final class AreaMineTask implements Task {
 			.orElse(null);
 	}
 
-	private void dig(Minecraft mc, LocalPlayer player) {
-		Vec3 center = Vec3.atCenterOf(target);
+	private void dig(Minecraft mc, LocalPlayer player, BlockPos block) {
+		Vec3 center = Vec3.atCenterOf(block);
 		player.lookAt(EntityAnchorArgument.Anchor.EYES, center);
 		Direction face = ActionRunner.facing(player.getEyePosition().subtract(center));
 		if (!digStarted) {
-			int tool = Inventories.bestTool(player, mc.level.getBlockState(target));
+			int tool = Inventories.bestTool(player, mc.level.getBlockState(block));
 			if (tool >= 0) {
 				Inventories.holdInMainHand(mc, player, tool);
 			}
-			mc.gameMode.startDestroyBlock(target, face);
+			mc.gameMode.startDestroyBlock(block, face);
 			digStarted = true;
 		} else {
-			mc.gameMode.continueDestroyBlock(target, face);
+			mc.gameMode.continueDestroyBlock(block, face);
 		}
 		player.swing(InteractionHand.MAIN_HAND, player.getMainHandItem().getAttackAnimation(), false);
 	}
