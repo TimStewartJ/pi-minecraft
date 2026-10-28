@@ -44,6 +44,7 @@ final class CleanUpTask implements Task {
 	private int sweepTicks;
 	private boolean sweepNav;
 	private String why;
+	private BlockPos stepOff;
 
 	CleanUpTask(ActionRunner runner, Litter litter, AgentAction.CleanUp action) {
 		this.runner = runner;
@@ -84,6 +85,38 @@ final class CleanUpTask implements Task {
 			return null;
 		}
 		boolean underfoot = underfoot(player, target.pos());
+		if (underfoot && !safeDrop(mc.level, target.pos())) {
+			// standing on it over a drop (a foothold bridging a hole, water under it): step off onto solid ground first
+			// and take it away from the side, as a player would, rather than falling with it
+			if (stepOff == null) {
+				stepOff = standingNear(mc.level, player, target.pos());
+				if (stepOff == null) {
+					skipped.add(target.pos());
+					target = null;
+					return null;
+				}
+				Navigator nav = runner.navigator();
+				if (nav == null) {
+					ActionRunner.walkToward(mc, player, Vec3.atBottomCenterOf(stepOff), 0.2);
+				} else {
+					nav.goTo(stepOff, 0);
+				}
+				return null;
+			}
+			Navigator nav = runner.navigator();
+			if (nav == null) {
+				ActionRunner.walkToward(mc, player, Vec3.atBottomCenterOf(stepOff), 0.2);
+			} else if (nav.poll().phase() == Navigator.Phase.FAILED) {
+				skipped.add(target.pos());
+				stepOff = null;
+				target = null;
+			}
+			return null;
+		}
+		if (stepOff != null && runner.navigator() != null) {
+			runner.navigator().cancel();
+		}
+		stepOff = null;
 		if (!underfoot) {
 			switch (reach.tick(mc, player)) {
 				case RUNNING -> {
@@ -104,6 +137,45 @@ final class CleanUpTask implements Task {
 		ActionRunner.releaseMovement(mc);
 		dig(mc, player, target.pos());
 		return null;
+	}
+
+	/** Whether taking {@code pos} away from under the feet only drops the player onto solid ground (or more of its pillar), at most three blocks down. */
+	private static boolean safeDrop(net.minecraft.client.multiplayer.ClientLevel level, BlockPos pos) {
+		for (int down = 1; down <= 3; down++) {
+			BlockPos below = pos.below(down);
+			net.minecraft.world.level.block.state.BlockState state = level.getBlockState(below);
+			if (!state.getFluidState().isEmpty()) {
+				return false;
+			}
+			if (!state.getCollisionShape(level, below).isEmpty()) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/** The nearest spot to stand on solid ground (not {@code pos} itself) from which {@code pos} is in reach; null if none. */
+	private BlockPos standingNear(net.minecraft.client.multiplayer.ClientLevel level, LocalPlayer player, BlockPos pos) {
+		BlockPos best = null;
+		double bestDistance = Double.MAX_VALUE;
+		for (int dx = -2; dx <= 2; dx++) {
+			for (int dz = -2; dz <= 2; dz++) {
+				for (int dy = 0; dy <= 2; dy++) {
+					BlockPos spot = pos.offset(dx, dy, dz);
+					BlockPos floor = spot.below();
+					if ((dx == 0 && dz == 0) || !Pocket.canStand(level, spot) || floor.equals(pos) || !level.getBlockState(floor).getFluidState().isEmpty()) {
+						continue;
+					}
+					// prefer ground of the world's own to more of what it put down
+					double distance = spot.distSqr(player.blockPosition()) + (litter.isEntry(level, floor) ? 100 : 0);
+					if (distance < bestDistance) {
+						best = spot;
+						bestDistance = distance;
+					}
+				}
+			}
+		}
+		return best;
 	}
 
 	/** The block right under the player's feet column, below its feet. */
@@ -158,7 +230,9 @@ final class CleanUpTask implements Task {
 	private ActionResult tickSweep(Minecraft mc, LocalPlayer player) {
 		ItemEntity nearest = null;
 		for (Litter.Entry entry : removed) {
-			for (ItemEntity item : mc.level.getEntitiesOfClass(ItemEntity.class, new AABB(entry.pos()).inflate(SWEEP_RADIUS), ItemEntity::isAlive)) {
+			// what fell into water below is left there: diving after a block is not worth drowning for
+			for (ItemEntity item : mc.level.getEntitiesOfClass(ItemEntity.class, new AABB(entry.pos()).inflate(SWEEP_RADIUS),
+					item -> item.isAlive() && !(item.isInWater() && item.getY() < player.getY() - 1))) {
 				if (dropped.contains(item.getItem().getItem()) && (nearest == null || item.distanceToSqr(player) < nearest.distanceToSqr(player))) {
 					nearest = item;
 				}

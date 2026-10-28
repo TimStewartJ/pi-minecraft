@@ -91,6 +91,51 @@ final class Hazards {
 		s.command("fill %d %d %d %d %d %d minecraft:grass_block", a.getX(), b.getY(), a.getZ(), b.getX(), b.getY(), b.getZ());
 	}
 
+	/**
+	 * A cave full of water under a stone hill, its only way out the one-wide shaft straight up (the shaft it fell down),
+	 * and a dry pocket nearer as the crow flies but behind rock: low on air, it swims the way the water goes, up the
+	 * shaft, rather than at the pocket.
+	 */
+	static void drowningInFloodedCave(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly();
+		floodedCave(s);
+		int deaths = s.deaths();
+		s.atNormalSpeed(() -> {
+			long after = s.lastEventSeq();
+			s.server.runOnServer(srv -> {
+				ServerPlayer npc = PiAgentClientGameTests.Scenarios.npc(srv);
+				npc.teleportTo(srv.overworld(), s.area.getX() - 1.5, GROUND + 1, s.area.getZ() + 0.5, Set.of(), 0, 0, true);
+				npc.setAirSupply(90);
+			});
+			JsonObject ended = s.waitForGuardianEnd(after, 900);
+			Check.that(!ended.get("outcome").getAsString().equals("died"), "drowned in the cave: %s", ended);
+			Check.that(s.server.computeOnServer(srv -> !PiAgentClientGameTests.Scenarios.npc(srv).isUnderWater()), "still under water: %s", ended);
+		});
+		Check.equal("deaths", s.deaths(), deaths);
+		clearFloodedCave(s);
+	}
+
+	/**
+	 * A stone hill (offsets -7..4, 0..10, -4..4 from the area) with a cave full of water inside (-3..3, 1..5, -3..3), a
+	 * one-wide shaft from the cave's roof up through the top at 0, 6..10, 0, and a dry two-high pocket at -6, 1..2, 0
+	 * walled off from the cave.
+	 */
+	static void floodedCave(PiAgentClientGameTests.Scenarios s) {
+		BlockPos c = s.area;
+		s.command("fill %d %d %d %d %d %d minecraft:stone", c.getX() - 7, GROUND, c.getZ() - 4, c.getX() + 4, GROUND + 10, c.getZ() + 4);
+		s.command("fill %d %d %d %d %d %d minecraft:water", c.getX() - 3, GROUND + 1, c.getZ() - 3, c.getX() + 3, GROUND + 5, c.getZ() + 3);
+		s.command("fill %d %d %d %d %d %d minecraft:air", c.getX(), GROUND + 6, c.getZ(), c.getX(), GROUND + 10, c.getZ());
+		s.command("fill %d %d %d %d %d %d minecraft:air", c.getX() - 6, GROUND + 1, c.getZ(), c.getX() - 6, GROUND + 2, c.getZ());
+		s.ctx.waitFor(mc -> mc.level.getBlockState(c.offset(0, 5, 0)).is(Blocks.WATER) && mc.level.getBlockState(c.offset(0, 10, 0)).isAir(), 600);
+	}
+
+	static void clearFloodedCave(PiAgentClientGameTests.Scenarios s) {
+		BlockPos c = s.area;
+		s.command("fill %d %d %d %d %d %d minecraft:air", c.getX() - 7, GROUND, c.getZ() - 4, c.getX() + 4, GROUND + 12, c.getZ() + 4);
+		s.command("kill @e[type=minecraft:item]");
+	}
+
 	static void escapeDrowning(PiAgentClientGameTests.Scenarios s) {
 		s.goToArea();
 		s.giveOnly();

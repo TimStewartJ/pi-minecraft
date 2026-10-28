@@ -103,7 +103,8 @@ player's hands do, and the agent plans around it (`Guardian.java`).
   `follow_player` it stopped. Also eats on its own at food 6.
 - **Hazards** (`kind` escape), before anything else, a fight included: in lava, or under water with less than 40% air,
   it swims (jump held) to the nearest dry spot to stand on within 10 blocks and ends once it stands there safe (outcome
-  `safe`).
+  `safe`). With its head under water it first swims the way the water goes to the nearest air (a search through the
+  connected water, up first), so the shaft it fell down beats a dry pocket behind rock.
 - **Armor:** while no action runs and no screen is open, it puts on the best armor carried for each slot (by armor points
   and toughness), one piece every 2 seconds.
 - **The agent's actions:** the running action ends as failed with `data.interruptedBy: "guardian"`; while the
@@ -170,7 +171,9 @@ the drawing helpers and PNG encoder. `/status` has `changes` (`spots`, `byKind`,
 
 `Litter.java` lists the blocks the bot put down only for itself and left standing: escape pillars, and the pillar or
 scaffolding of a tree or build that stopped early. `clean_up` (`radius`, default 32) digs them away (from on top when
-it stands on them, top first otherwise) and picks up the drops; a reflex runs it when the bot has been
+it stands on them and the drop lands on solid ground within three blocks; over a deeper drop or water it steps off onto
+solid ground and takes them from the side; top first otherwise) and picks up the drops, except those that fell into
+water below it; a reflex runs it when the bot has been
 idle 200 ticks with leftovers within 24 blocks and nothing hostile within 16. `/status` has `litter` (`count`,
 `nearest`) while any are left. The list is kept per server and dimension and saved in `config/pi-agent-litter.json`, so
 a restarted client still cleans up what it left.

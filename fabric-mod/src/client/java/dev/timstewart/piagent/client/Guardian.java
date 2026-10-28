@@ -174,6 +174,7 @@ final class Guardian {
 	private String escapeReason;
 	private int escapeSafeTicks;
 	private BlockPos escapeTarget;
+	private List<BlockPos> airRoute;
 	private boolean shieldUp;
 	private final java.util.Set<Integer> itemsBefore = new java.util.HashSet<>();
 	private boolean looted;
@@ -268,6 +269,7 @@ final class Guardian {
 			afloatTicks = 0;
 			escapeSafeTicks = 0;
 			escapeTarget = null;
+			airRoute = null;
 			return;
 		}
 		List<Threat> threats = scan(mc.level, player);
@@ -1124,6 +1126,34 @@ final class Guardian {
 			}
 			return;
 		}
+		// head under water: swim the way the water actually goes to the nearest air, as a player would (straight at a
+		// dry spot can mean into a wall when the way out is the shaft it fell down)
+		if (!lava && player.isUnderWater()) {
+			if (airRoute == null || ticks % 5 == 0) {
+				airRoute = airRoute(mc.level, player);
+			}
+			if (airRoute != null) {
+				Vec3 eye = player.getEyePosition();
+				BlockPos next = airRoute.get(Math.min(1, airRoute.size() - 1));
+				if (airRoute.size() > 2 && eye.distanceToSqr(Vec3.atCenterOf(next)) < 0.25) {
+					next = airRoute.get(2);
+				}
+				Vec3 to = Vec3.atCenterOf(next);
+				double dx = to.x - player.getX();
+				double dz = to.z - player.getZ();
+				double horizontal = Math.sqrt(dx * dx + dz * dz);
+				float yaw = (float)(Mth.atan2(dz, dx) * Mth.RAD_TO_DEG) - 90.0F;
+				player.setYRot(yaw);
+				player.setYHeadRot(yaw);
+				player.setXRot((float)(-Mth.atan2(to.y - eye.y, Math.max(horizontal, 0.01)) * Mth.RAD_TO_DEG));
+				mc.options.keyJump.setDown(to.y > player.getY() + 0.2);
+				mc.options.keyUp.setDown(horizontal > 0.15 || to.y < player.getY());
+				mc.options.keySprint.setDown(horizontal > 0.15);
+				return;
+			}
+		} else {
+			airRoute = null;
+		}
 		mc.options.keyJump.setDown(true);
 		if (escapeTarget != null) {
 			Vec3 to = Vec3.atBottomCenterOf(escapeTarget);
@@ -1134,6 +1164,49 @@ final class Guardian {
 			mc.options.keyUp.setDown(true);
 			mc.options.keySprint.setDown(!lava);
 		}
+	}
+
+	private static final int AIR_ROUTE_NODES = 6_000;
+	private static final int AIR_ROUTE_RADIUS = 24;
+
+	/**
+	 * The way through the water from the player's head to the nearest air (a cell with no water and nothing solid), cell
+	 * by cell, starting where the head is; null if no air is within reach that way.
+	 */
+	static List<BlockPos> airRoute(ClientLevel level, LocalPlayer player) {
+		BlockPos start = BlockPos.containing(player.getEyePosition());
+		Map<BlockPos, BlockPos> from = new HashMap<>();
+		java.util.ArrayDeque<BlockPos> queue = new java.util.ArrayDeque<>();
+		from.put(start, start);
+		queue.add(start);
+		while (!queue.isEmpty() && from.size() < AIR_ROUTE_NODES) {
+			BlockPos at = queue.poll();
+			// up first: of equally near air, the way up is the one a swimmer takes
+			for (Direction direction : new Direction[] {Direction.UP, Direction.NORTH, Direction.SOUTH, Direction.EAST, Direction.WEST, Direction.DOWN}) {
+				BlockPos next = at.relative(direction);
+				if (from.containsKey(next) || Math.abs(next.getX() - start.getX()) > AIR_ROUTE_RADIUS || Math.abs(next.getY() - start.getY()) > AIR_ROUTE_RADIUS
+					|| Math.abs(next.getZ() - start.getZ()) > AIR_ROUTE_RADIUS) {
+					continue;
+				}
+				BlockState state = level.getBlockState(next);
+				if (!state.getCollisionShape(level, next).isEmpty() || hazard(level, next)) {
+					continue;
+				}
+				from.put(next, at);
+				if (state.getFluidState().isEmpty()) {
+					List<BlockPos> route = new ArrayList<>();
+					for (BlockPos step = next; !step.equals(start); step = from.get(step)) {
+						route.add(0, step);
+					}
+					route.add(0, start);
+					return route;
+				}
+				if (state.getFluidState().is(FluidTags.WATER)) {
+					queue.add(next);
+				}
+			}
+		}
+		return null;
 	}
 
 	/** The nearest spot within reach of a swim with solid ground under it and dry air for feet and head; null if none. */

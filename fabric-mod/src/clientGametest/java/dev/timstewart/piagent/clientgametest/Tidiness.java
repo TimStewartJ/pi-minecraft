@@ -224,6 +224,42 @@ final class Tidiness {
 		s.command("fill %d %d %d %d %d %d minecraft:grass_block", c.getX() - 4, GROUND - 1, c.getZ() - 4, c.getX() + 4, GROUND - 1, c.getZ() + 4);
 	}
 
+	/**
+	 * Standing on a foothold it put down over the shaft into a flooded cave: clean_up takes it away from solid ground
+	 * beside it rather than digging it out from under its feet and falling into the water, and leaves the dirt that
+	 * fell down the shaft where it is.
+	 */
+	static void cleanUpOverFloodedShaft(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.STONE_SHOVEL));
+		Hazards.floodedCave(s);
+		BlockPos plug = s.area.offset(0, 10, 0);
+		s.setBlocks(Blocks.DIRT, plug);
+		s.server.runOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).teleportTo(srv.overworld(), plug.getX() + 0.5, plug.getY() + 1, plug.getZ() + 0.5, java.util.Set.of(), 0, 0, true));
+		s.ctx.waitFor(mc -> mc.player.blockPosition().equals(plug.above()) && mc.level.getBlockState(plug).is(Blocks.DIRT), 200);
+		s.ctx.runOnClient(mc -> {
+			try {
+				java.lang.reflect.Method get = Class.forName("dev.timstewart.piagent.client.PiAgentClient").getDeclaredMethod("litter");
+				get.setAccessible(true);
+				Object litter = get.invoke(null);
+				java.lang.reflect.Method add = litter.getClass().getDeclaredMethod("add", net.minecraft.client.multiplayer.ClientLevel.class, BlockPos.class,
+					net.minecraft.world.level.block.Block.class, String.class);
+				add.setAccessible(true);
+				add.invoke(litter, mc.level, plug, Blocks.DIRT, "pathfinding foothold");
+			} catch (ReflectiveOperationException e) {
+				throw new IllegalStateException(e);
+			}
+		});
+		int deaths = s.deaths();
+		Api.Response cleaned = s.api.act("{\"type\":\"clean_up\",\"radius\":8,\"timeoutMs\":40000}");
+		Check.that(cleaned.ok(), "clean up the foothold: %s", cleaned.json());
+		Check.that(s.server.computeOnServer(srv -> srv.overworld().getBlockState(plug).isAir()), "the foothold is still there");
+		double y = s.server.computeOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).getY());
+		Check.that(y > plug.getY() + 0.5, "fell down the shaft: y %.2f", y);
+		Check.equal("deaths", s.deaths(), deaths);
+		Hazards.clearFloodedCave(s);
+	}
+
 	/** A torch on the floor and one on a wall; a bed put down and taken back up. */
 	static void torchAndBed(PiAgentClientGameTests.Scenarios s) {
 		s.goToArea();
