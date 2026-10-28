@@ -132,8 +132,66 @@ final class BaritoneNavigator implements Navigator {
 		return digOut;
 	}
 
+	/** No real movement for this many ticks while a path is being walked. */
+	private static final int STUCK_TICKS = 80;
+	private static final int UNSTICK_TICKS = 20;
+	private static final int MAX_UNSTICKS = 2;
+	private net.minecraft.world.phys.Vec3 progressAt;
+	private int progressTicks;
+	private long progressSince;
+	private int unsticks;
+	private int unstickTicks;
+	private net.minecraft.world.phys.Vec3 unstickTo;
+
+	private void resetProgress() {
+		progressAt = null;
+		progressTicks = 0;
+	}
+
+	/** Whether the player has moved less than a third of a block over the last {@link #STUCK_TICKS} ticks. */
+	private boolean noProgress() {
+		Minecraft mc = Minecraft.getInstance();
+		if (mc.player == null) {
+			return false;
+		}
+		net.minecraft.world.phys.Vec3 now = mc.player.position();
+		// working out a path, or digging a way through, stands still on purpose
+		boolean busyStill = digOut || baritone.getPathingBehavior().getInProgress().isPresent();
+		if (busyStill || progressAt == null || now.distanceTo(progressAt) > 0.35) {
+			progressAt = now;
+			progressTicks = 0;
+			progressSince = System.nanoTime();
+			return false;
+		}
+		return ++progressTicks > STUCK_TICKS && System.nanoTime() - progressSince > 5_000_000_000L;
+	}
+
+	/** The nearest cell next to the player with room for feet and head and ground under it (not where it stands). */
+	private static BlockPos openSpotNear(Minecraft mc, Player player) {
+		BlockPos feet = player.blockPosition();
+		BlockPos best = null;
+		double bestDistance = Double.MAX_VALUE;
+		for (BlockPos pos : BlockPos.betweenClosed(feet.offset(-1, -1, -1), feet.offset(1, 1, 1))) {
+			if (pos.getX() == feet.getX() && pos.getZ() == feet.getZ()) {
+				continue;
+			}
+			boolean room = mc.level.getBlockState(pos).getCollisionShape(mc.level, pos).isEmpty()
+				&& mc.level.getBlockState(pos.above()).getCollisionShape(mc.level, pos.above()).isEmpty();
+			boolean ground = !mc.level.getBlockState(pos.below()).getCollisionShape(mc.level, pos.below()).isEmpty();
+			double distance = player.position().distanceToSqr(net.minecraft.world.phys.Vec3.atBottomCenterOf(pos));
+			if (room && ground && distance < bestDistance) {
+				best = pos.immutable();
+				bestDistance = distance;
+			}
+		}
+		return best;
+	}
+
 	private void startGoal(Goal newGoal) {
 		cancel();
+		resetProgress();
+		unsticks = 0;
+		unstickTicks = 0;
 		setBreaking(false);
 		BaritoneAPI.getSettings().allowParkour.value = gapJumpsNext;
 		gapJumpsNext = false;
@@ -182,6 +240,32 @@ final class BaritoneNavigator implements Navigator {
 		if (goal.isInGoal(feet) && (!active || lastEvent == PathEvent.AT_GOAL)) {
 			finish();
 			return State.done("arrived");
+		}
+		if (unstickTicks > 0) {
+			// stepping by hand into the open, then pathing again from there
+			Minecraft mc = Minecraft.getInstance();
+			if (--unstickTicks == 0 || mc.player == null || ActionRunner.walkToward(mc, mc.player, unstickTo, 0.15)) {
+				unstickTicks = 0;
+				ActionRunner.releaseMovement(mc);
+				resetProgress();
+				baritone.getCustomGoalProcess().setGoalAndPath(goal);
+			}
+			return State.running();
+		}
+		if (active && noProgress()) {
+			// walking but going nowhere (wedged in a gap, half inside a wall): a player wiggles free into the open
+			Minecraft mc = Minecraft.getInstance();
+			BlockPos open = mc.player == null || mc.level == null ? null : openSpotNear(mc, mc.player);
+			if (++unsticks > MAX_UNSTICKS || open == null) {
+				String where = feet.toShortString();
+				finish();
+				return State.failed("stuck at " + where + ": walking made no progress");
+			}
+			PiAgentClient.LOG.info("pi-agent: no progress walking to {}; stepping to {} first", goal, open.toShortString());
+			baritone.getPathingBehavior().cancelEverything();
+			unstickTo = net.minecraft.world.phys.Vec3.atBottomCenterOf(open);
+			unstickTicks = UNSTICK_TICKS;
+			return State.running();
 		}
 		if (active) {
 			return State.running();

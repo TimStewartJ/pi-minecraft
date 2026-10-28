@@ -201,6 +201,31 @@ final class Building {
 		s.command("kill @e[type=minecraft:item]");
 	}
 
+	/** Standing on a bed in a corner of a room, it walks out of the door like anyone would (stepping off the bed first). */
+	static void walkOffBed(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly();
+		BlockPos c = s.area.offset(5, 0, 0);
+		s.command("fill %d %d %d %d %d %d minecraft:oak_planks hollow", c.getX() - 3, GROUND - 1, c.getZ() - 3, c.getX() + 3, GROUND + 3, c.getZ() + 3);
+		s.command("fill %d %d %d %d %d %d minecraft:air", c.getX() - 3, GROUND, c.getZ(), c.getX() - 3, GROUND + 1, c.getZ());
+		s.command("setblock %d %d %d minecraft:red_bed[facing=north,part=foot]", c.getX() + 2, GROUND, c.getZ() - 1);
+		s.command("setblock %d %d %d minecraft:red_bed[facing=north,part=head]", c.getX() + 2, GROUND, c.getZ() - 2);
+		s.ctx.waitFor(mc -> mc.level.getBlockState(c.offset(2, 0, -2)).is(net.minecraft.tags.BlockTags.BEDS), 100);
+		s.server.runOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).teleportTo(srv.overworld(), c.getX() + 2.5, GROUND + 0.5625, c.getZ() - 1.5, java.util.Set.of(), 0, 0, true));
+		s.ctx.waitFor(mc -> Math.abs(mc.player.getX() - (c.getX() + 2.5)) < 0.2 && mc.player.onGround(), 100);
+		Api.Response out = s.api.act("{\"type\":\"move_to\",\"position\":{\"x\":%d,\"y\":%d,\"z\":%d},\"range\":1,\"timeoutMs\":30000}", c.getX() - 7, GROUND, c.getZ());
+		Check.that(out.ok(), "walk out from on the bed: %s", out.json());
+		// wedged half into a window hole cut in the wall above the bed's head (as it was after putting windows in)
+		s.command("fill %d %d %d %d %d %d minecraft:air", c.getX() + 2, GROUND + 1, c.getZ() - 3, c.getX() + 2, GROUND + 2, c.getZ() - 3);
+		s.server.runOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).teleportTo(srv.overworld(), c.getX() + 2.49, GROUND + 0.5625, c.getZ() - 2.137, java.util.Set.of(), 0, 0, true));
+		s.ctx.waitTicks(20);
+		Api.Response wedged = s.api.act("{\"type\":\"move_to\",\"position\":{\"x\":%d,\"y\":%d,\"z\":%d},\"range\":1,\"timeoutMs\":40000}", c.getX() - 7, GROUND, c.getZ());
+		Check.that(wedged.ok(), "walk out from wedged in the window: %s", wedged.json());
+		s.command("fill %d %d %d %d %d %d minecraft:air", c.getX() - 3, GROUND, c.getZ() - 3, c.getX() + 3, GROUND + 3, c.getZ() + 3);
+		s.command("fill %d %d %d %d %d %d minecraft:grass_block", c.getX() - 3, GROUND - 1, c.getZ() - 3, c.getX() + 3, GROUND - 1, c.getZ() + 3);
+		s.command("kill @e[type=minecraft:item]");
+	}
+
 	static void buildHut(PiAgentClientGameTests.Scenarios s) {
 		s.goToArea();
 		s.giveOnly(new ItemStack(Items.OAK_PLANKS, 64), new ItemStack(Items.OAK_PLANKS, 16), new ItemStack(Items.STONE_SHOVEL));

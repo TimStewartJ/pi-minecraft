@@ -582,4 +582,17 @@ under a frozen pond, stepping back aside after a throw on a slope, `look_at` wit
 day-in-the-life 2/2 (8/8 steps, no deaths), flower-bouquet 2/2 and beach-sand 3/3 after the fixes. Known flaky:
 trident-drowned (about 2 in 3; fleeing across open ground from a trident thrower).
 
+2026-10-28 afternoon, working on what is already there: seven scenarios on one lived-in house fixture
+(`tools/bench/house.mjs`), checked region by region against a copy kept before the request (using a door or a furnace
+does not count as changing it), with before and after pictures saved in each run's folder. The first round showed one
+missing sense and several body gaps. The agent could not read a build exactly (the survey gives counts, the views
+pictures), so `minecraft_view` got a `blocks` mode: every block of a box with its full state, layer by layer like a
+schematic. The agent used it at once to read the house, repair it and check its own work (repair-house went from two
+blocks off to exact). Body fixes: building stands on a floor it laid on the ground, a block with nowhere to stand
+beside it is reached from within arm's length (a ceiling from the floor), up high build pillars from an open column out
+from under the eaves and steps off onto the roof to work from there (a storey on a house: 15 of 121 blocks in 287 s
+before, all 121 in 34 s after), doors and gates walked through are shut again (a habit), and the runner cancels a
+model request that has not answered for three minutes. Final round: repair-house, add-windows, add-room, add-floor,
+furnish, fence-farm and matching-neighbour all 2/2; the in-game tests all pass.
+
 `npm run hooks:install` enables a pre-commit hook that runs `test:fast` (skip once with `git commit --no-verify`).
