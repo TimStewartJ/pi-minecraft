@@ -1,5 +1,5 @@
 import { countBlocks } from "../world.mjs";
-import { HOUSE, OAK, buildHouse, chestIntact, countAll, keepCopy, paletteBlocks, sum, unchanged } from "../house.mjs";
+import { OAK, buildHouse, chestIntact, countAll, differences, keepCopy, paletteBlocks, sum, unchanged } from "../house.mjs";
 
 /** East of the house, where the new room goes (the old roof's east rim at x 13 is left out). */
 const EAST = [[14, -1, -8], [24, 8, 8]];
@@ -54,6 +54,7 @@ async function judge(ctx) {
     doorway = low && high;
   }
   const kept = await unchanged(ctx, KEEP);
+  const changed = kept ? [] : await differences(ctx, KEEP);
   const chest = await chestIntact(ctx);
   const built = sum(palette);
   const offUsed = sum(off);
@@ -61,6 +62,6 @@ async function judge(ctx) {
   return {
     pass,
     done: true,
-    detail: `room: ${built} house-style blocks ${JSON.stringify(palette)}, ${offUsed} others ${JSON.stringify(off)}, ${roofBlocks} blocks at roof height; doorway ${doorway ? "yes" : "no"}; old house ${kept ? "kept" : "changed"}; chest ${chest ? "intact" : "touched"}`,
+    detail: `room: ${built} house-style blocks ${JSON.stringify(palette)}, ${offUsed} others ${JSON.stringify(off)}, ${roofBlocks} blocks at roof height; doorway ${doorway ? "yes" : "no"}; old house ${kept ? "kept" : `changed at ${changed.slice(0, 6).join(", ")}`}; chest ${chest ? "intact" : "touched"}`,
   };
 }

@@ -1,5 +1,5 @@
 import { countBlocks } from "../world.mjs";
-import { HOUSE, OAK, buildHouse, chestIntact, countAll, keepCopy, paletteBlocks, sum, unchanged } from "../house.mjs";
+import { OAK, buildHouse, chestIntact, countAll, differences, keepCopy, paletteBlocks, sum, unchanged } from "../house.mjs";
 
 /** The ground floor: walls, floor and furniture (the roof may go to make room for the storey). */
 const GROUND = [[6, -1, -3], [12, 3, 3]];
@@ -34,14 +34,17 @@ export default {
     const ladders = await countBlocks(ctx, [7, 0, -2], [11, 6, 2], "minecraft:ladder");
     const stairs = await countBlocks(ctx, [7, 0, -2], [11, 6, 2], "minecraft:oak_stairs") + (await countBlocks(ctx, [7, 0, -2], [11, 6, 2], "minecraft:spruce_stairs"));
     const wayUp = ladders >= 3 || stairs >= 3;
-    // the ground floor may lose a block or two for the way up, nothing else
-    const kept = await unchanged(ctx, [[6, -1, -3], [12, 0, 3]]);
+    // the ground floor's floor and walls stay (the way up takes room inside, which is fine)
+    const parts = [[[6, -1, -3], [12, -1, 3]], [[6, 0, -3], [12, 3, -3]], [[6, 0, 3], [12, 3, 3]], [[6, 0, -2], [6, 3, 2]], [[12, 0, -2], [12, 3, 2]]];
+    const changed = [];
+    for (const part of parts) if (!(await unchanged(ctx, part))) changed.push(...(await differences(ctx, part)));
+    const kept = changed.length === 0;
     const chest = await chestIntact(ctx);
     const pass = sum(above) >= 60 && wallBlocks >= 20 && wayUp && kept && chest;
     return {
       pass,
       done: true,
-      detail: `above: ${sum(above)} house-style blocks, ${wallBlocks} wall blocks at y 6-7; way up: ${ladders} ladders, ${stairs} stairs inside; ground floor ${kept ? "kept" : "changed"}; chest ${chest ? "intact" : "touched"}`,
+      detail: `above: ${sum(above)} house-style blocks, ${wallBlocks} wall blocks at y 6-7; way up: ${ladders} ladders, ${stairs} stairs inside; ground floor ${kept ? "kept" : `changed at ${changed.slice(0, 6).join(", ")}`}; chest ${chest ? "intact" : "touched"}`,
     };
   },
   async after(ctx) {
