@@ -139,6 +139,7 @@ final class Guardian {
 	private String reason;
 	private long startedNanos;
 	private float startHealth;
+	private int afloatTicks;
 	/** Health a tick ago, and the hardest single hit taken in this engagement: how hard this fight hits. */
 	private float lastHealth;
 	private float hardestHit;
@@ -264,6 +265,7 @@ final class Guardian {
 			}
 			mode = Mode.ESCAPE;
 			escapeReason = hazard;
+			afloatTicks = 0;
 			escapeSafeTicks = 0;
 			escapeTarget = null;
 			return;
@@ -1104,7 +1106,23 @@ final class Guardian {
 		}
 		escapeSafeTicks = 0;
 		if (escapeTarget == null || ticks % 10 == 0) {
-			escapeTarget = drySpot(mc.level, player);
+			escapeTarget = drySpot(mc.level, player, SAFE_SPOT_RADIUS);
+			if (escapeTarget == null) {
+				escapeTarget = drySpot(mc.level, player, 2 * SAFE_SPOT_RADIUS);
+			}
+		}
+		// afloat with its head out and its breath back, and no shore in reach: out of danger; the agent decides where to swim
+		boolean afloat = wet && !lava && !player.isUnderWater() && player.getAirSupply() >= player.getMaxAirSupply();
+		afloatTicks = afloat && escapeTarget == null ? afloatTicks + 1 : 0;
+		if (afloatTicks >= 40) {
+			release(mc);
+			escapeReason = "afloat with its breath back, no shore within " + 2 * SAFE_SPOT_RADIUS + " blocks";
+			if (kind.equals("escape")) {
+				finish(mc, player, null);
+			} else {
+				mode = Mode.FIGHT;
+			}
+			return;
 		}
 		mc.options.keyJump.setDown(true);
 		if (escapeTarget != null) {
@@ -1119,12 +1137,12 @@ final class Guardian {
 	}
 
 	/** The nearest spot within reach of a swim with solid ground under it and dry air for feet and head; null if none. */
-	private static BlockPos drySpot(ClientLevel level, LocalPlayer player) {
+	private static BlockPos drySpot(ClientLevel level, LocalPlayer player, int radius) {
 		BlockPos feet = player.blockPosition();
 		BlockPos best = null;
 		double bestDistance = Double.MAX_VALUE;
-		for (int dx = -SAFE_SPOT_RADIUS; dx <= SAFE_SPOT_RADIUS; dx++) {
-			for (int dz = -SAFE_SPOT_RADIUS; dz <= SAFE_SPOT_RADIUS; dz++) {
+		for (int dx = -radius; dx <= radius; dx++) {
+			for (int dz = -radius; dz <= radius; dz++) {
 				for (int dy = -2; dy <= 4; dy++) {
 					BlockPos pos = feet.offset(dx, dy, dz);
 					double distance = pos.distSqr(feet);

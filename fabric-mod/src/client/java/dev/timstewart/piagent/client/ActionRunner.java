@@ -642,8 +642,19 @@ public final class ActionRunner {
 		if (System.nanoTime() - run.deadlineNanos > 0) {
 			if (run.action instanceof AgentAction.CollectBlock collect) {
 				int collected = collectCount(player, run) - run.collectBaseline;
+				JsonObject data = collected(run, collected);
+				String where = "";
+				if (run.task instanceof AreaMineTask mining) {
+					JsonObject progress = mining.progress(mc);
+					data.add("progress", progress);
+					where = progress.has("workingOn") ? "; it was " + (progress.get("phase").getAsString().equals("go") ? "still getting to" : "at")
+						+ " the block at " + progress.get("workingOn").toString() + " (" + progress.get("distanceToIt") + " blocks away)" : "";
+					if (progress.get("skippedUnreachable").getAsInt() > 0) {
+						where += ", after giving up on " + progress.get("skippedUnreachable") + " it could not get to";
+					}
+				}
 				end(mc, ActionResult.fail(collect.type(), "timed out after " + collect.timeoutMs() + " ms with " + collected + " of "
-					+ collect.count() + " " + run.collectItem + " collected", collected(run, collected)));
+					+ collect.count() + " " + run.collectItem + " collected" + where, data));
 				return;
 			}
 			end(mc, ActionResult.fail(run.action.type(), "timed out after " + run.action.timeoutMs() + " ms"));

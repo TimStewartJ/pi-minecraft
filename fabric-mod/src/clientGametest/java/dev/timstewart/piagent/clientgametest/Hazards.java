@@ -63,6 +63,34 @@ final class Hazards {
 	}
 
 	/** At the bottom of a pond, nearly out of air: up and out before drowning. */
+	/**
+	 * Short of breath in the middle of a wide lake, no shore within reach of a swim: it comes up for air, and once its
+	 * breath is back it hands the body back instead of treading water until the reflex gives up.
+	 */
+	static void afloatFarFromShore(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly();
+		BlockPos a = s.area.offset(-26, -3, -26);
+		BlockPos b = s.area.offset(26, -1, 26);
+		s.command("fill %d %d %d %d %d %d minecraft:water", a.getX(), a.getY(), a.getZ(), b.getX(), b.getY(), b.getZ());
+		s.waitForBlock(s.area.offset(0, -3, 0), Blocks.WATER);
+		int deaths = s.deaths();
+		s.atNormalSpeed(() -> {
+			long after = s.lastEventSeq();
+			s.server.runOnServer(srv -> {
+				ServerPlayer npc = PiAgentClientGameTests.Scenarios.npc(srv);
+				npc.teleportTo(srv.overworld(), s.area.getX() + 0.5, GROUND - 3, s.area.getZ() + 0.5, Set.of(), 0, 0, true);
+				npc.setAirSupply(90);
+			});
+			JsonObject ended = s.waitForGuardianEnd(after, 900);
+			Check.equal("outcome", ended.get("outcome").getAsString(), "safe");
+			Check.that(Double.parseDouble(ended.get("seconds").toString()) < 30, "took %s s", ended.get("seconds"));
+		});
+		Check.equal("deaths", s.deaths(), deaths);
+		s.command("fill %d %d %d %d %d %d minecraft:dirt", a.getX(), a.getY(), a.getZ(), b.getX(), b.getY() - 1, b.getZ());
+		s.command("fill %d %d %d %d %d %d minecraft:grass_block", a.getX(), b.getY(), a.getZ(), b.getX(), b.getY(), b.getZ());
+	}
+
 	static void escapeDrowning(PiAgentClientGameTests.Scenarios s) {
 		s.goToArea();
 		s.giveOnly();

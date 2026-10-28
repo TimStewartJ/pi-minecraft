@@ -149,7 +149,11 @@ world) starts afresh. Saved in
 runs as a `BuildTask` (`Restore.java`; a bot standing in a hole it fills climbs out on the blocks). `Terrain.java` finds ground heights, holes (priority flood: what
 water would fill) and how exposed a block is; `find_block` takes `exposed` and `source` and reports `exposed`
 (sky/cave/buried) or `source`/`openToSky`; `survey_area` adds `terrain` (holes, exposed rock with ores, open water).
-`collect_block` takes `positions` (up to 64 blocks the agent chose, mined in that order). `reflex_policy`
+A block is broken only when it can be seen from the eyes (`Reach.blockingSight`: its middle or a face in a clear line), as
+a player can only break what is under the crosshair: `dig_block` walks round to a side it can be seen from, else fails
+naming what is in the way; `collect_block` walks round, else digs through what is in the way (never in a protected area).
+Drops are approached to within a block (an item can lie where a player cannot stand). `collect_block` takes `positions`
+(up to 64 blocks the agent chose, mined in that order) and reports `brokeWithoutPickingUp`. `reflex_policy`
 (`fleeAtHealth`, `fleeWhenShotAtHealth`, `fleeFromPackOf`, `escape` either/pillar/run, `reset`) sets when the guardian gets
 away (defaults 6, 10, 4, either; unarmed it never takes on two). Basins (`Terrain.holes`) report the water level, where
 they would spill (`spillsAt`) and `spillsAtEdgeOfView`. Ledger and litter entries are keyed by server, dimension and the

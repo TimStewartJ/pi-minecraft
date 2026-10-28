@@ -105,6 +105,7 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 			new Scenario("wear-armor", Hazards::wearArmor),
 			new Scenario("escape-lava", Hazards::escapeLava),
 			new Scenario("escape-drowning", Hazards::escapeDrowning),
+			new Scenario("afloat-far-from-shore", Hazards::afloatFarFromShore),
 			new Scenario("fight-on-ledge", Hazards::fightOnLedge),
 			new Scenario("defend-player", Combat::defendPlayer),
 			new Scenario("find-by-tag", Building::findByTag),

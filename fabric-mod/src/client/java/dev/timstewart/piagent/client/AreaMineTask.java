@@ -326,6 +326,23 @@ final class AreaMineTask implements Task {
 		return ActionResult.fail(action.type(), "could not collect any " + action.block() + where + " within " + action.radius() + " blocks" + walled, data);
 	}
 
+	/** Where the collection stands, for a report when it runs out of time. */
+	JsonObject progress(Minecraft mc) {
+		JsonObject json = new JsonObject();
+		json.addProperty("phase", phase.name().toLowerCase(java.util.Locale.ROOT));
+		if (target != null) {
+			json.add("workingOn", Terrain.json(target));
+			if (mc.player != null) {
+				json.addProperty("distanceToIt", Math.round(Math.sqrt(mc.player.blockPosition().distSqr(target))));
+			}
+		}
+		json.addProperty("skippedUnreachable", skipped.size());
+		if (lostDrops > 0) {
+			json.addProperty("brokeWithoutPickingUp", lostDrops);
+		}
+		return json;
+	}
+
 	/** Blocks other than the ones collected that this collection broke (the way in), by kind. */
 	private JsonObject alsoBroke() {
 		JsonObject json = new JsonObject();
