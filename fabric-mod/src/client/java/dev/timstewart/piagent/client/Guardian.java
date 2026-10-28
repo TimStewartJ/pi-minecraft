@@ -188,6 +188,7 @@ final class Guardian {
 	private int escapeSafeTicks;
 	private BlockPos escapeTarget;
 	private List<BlockPos> airRoute;
+	private BlockPos lidDigging;
 	private boolean shieldUp;
 	private final java.util.Set<Integer> itemsBefore = new java.util.HashSet<>();
 	private boolean looted;
@@ -1158,6 +1159,30 @@ final class Guardian {
 			if (airRoute == null || ticks % 5 == 0) {
 				airRoute = airRoute(mc.level, player);
 			}
+			if (airRoute == null) {
+				// no water way to air (under ice, or a flooded room with a lid): break the block capping the water overhead
+				BlockPos lid = lidAbove(mc.level, player);
+				if (lid != null) {
+					Vec3 center = Vec3.atCenterOf(lid);
+					player.lookAt(EntityAnchorArgument.Anchor.EYES, center);
+					mc.options.keyJump.setDown(true);
+					mc.options.keyUp.setDown(false);
+					if (Reach.inReach(player, lid)) {
+						if (!lid.equals(lidDigging)) {
+							int tool = Inventories.bestTool(player, mc.level.getBlockState(lid));
+							if (tool >= 0) {
+								Inventories.holdInMainHand(mc, player, tool);
+							}
+							mc.gameMode.startDestroyBlock(lid, Direction.DOWN);
+							lidDigging = lid;
+						} else {
+							mc.gameMode.continueDestroyBlock(lid, Direction.DOWN);
+						}
+						player.swing(InteractionHand.MAIN_HAND, player.getMainHandItem().getAttackAnimation(), false);
+					}
+					return;
+				}
+			}
 			if (airRoute != null) {
 				Vec3 eye = player.getEyePosition();
 				BlockPos next = airRoute.get(Math.min(1, airRoute.size() - 1));
@@ -1231,6 +1256,22 @@ final class Guardian {
 					queue.add(next);
 				}
 			}
+		}
+		return null;
+	}
+
+	/** The first solid block above the water over the player's head, if it can be broken (not protected, not bedrock). */
+	private static BlockPos lidAbove(ClientLevel level, LocalPlayer player) {
+		BlockPos at = BlockPos.containing(player.getEyePosition());
+		for (int up = 0; up <= 6; up++, at = at.above()) {
+			BlockState state = level.getBlockState(at);
+			if (!state.getFluidState().isEmpty() && state.getCollisionShape(level, at).isEmpty()) {
+				continue;
+			}
+			if (state.getCollisionShape(level, at).isEmpty() || state.getDestroySpeed(level, at) < 0 || Areas.protecting(at) != null || hazard(level, at)) {
+				return null;
+			}
+			return at.immutable();
 		}
 		return null;
 	}
@@ -1349,6 +1390,10 @@ final class Guardian {
 
 	private void finish(Minecraft mc, LocalPlayer player, String forced) {
 		release(mc);
+		if (lidDigging != null && mc.gameMode != null) {
+			mc.gameMode.stopDestroyBlock();
+		}
+		lidDigging = null;
 		stopDescendDig(mc);
 		if (player != null) {
 			lowerShield(mc, player);

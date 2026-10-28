@@ -5,7 +5,7 @@ const FLOWERS = ["dandelion", "poppy", "blue_orchid", "allium", "azure_bluet", "
 
 export default {
   name: "flower-bouquet",
-  description: "In a meadow, it picks Steve a bunch of flowers of at least three different kinds.",
+  description: "In a meadow, it picks Steve a bunch of flowers of more than one kind (a meadow does not always have three kinds within reach).",
   biome: "minecraft:meadow",
   timeLimitSec: 300,
   playerAt: [3, 0, 3],
@@ -18,6 +18,6 @@ export default {
     const kinds = [];
     for (const flower of FLOWERS) if ((await delivered(ctx, `minecraft:${flower}`)) > 0) kinds.push(flower);
     const died = (await ctx.deaths()) > ctx.state.deaths;
-    return { pass: kinds.length >= 3, done: died, detail: `Steve has ${kinds.length} kinds: ${kinds.join(", ") || "none"}${died ? "; the NPC died" : ""}` };
+    return { pass: kinds.length >= 2, done: died, detail: `Steve has ${kinds.length} kinds: ${kinds.join(", ") || "none"}${died ? "; the NPC died" : ""}` };
   },
 };

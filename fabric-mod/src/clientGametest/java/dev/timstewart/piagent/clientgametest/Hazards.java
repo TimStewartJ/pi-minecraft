@@ -136,6 +136,36 @@ final class Hazards {
 		s.command("kill @e[type=minecraft:item]");
 	}
 
+	/**
+	 * Under the ice of a frozen pond (water two deep under a lid of ice, no air anywhere under it) and low on air: it
+	 * breaks the ice above its head and comes up, as a player would.
+	 */
+	static void drowningUnderIce(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly();
+		BlockPos c = s.area.offset(4, 0, 0);
+		s.command("fill %d %d %d %d %d %d minecraft:stone", c.getX() - 4, GROUND - 1, c.getZ() - 4, c.getX() + 4, GROUND + 3, c.getZ() + 4);
+		s.command("fill %d %d %d %d %d %d minecraft:water", c.getX() - 3, GROUND, c.getZ() - 3, c.getX() + 3, GROUND + 1, c.getZ() + 3);
+		s.command("fill %d %d %d %d %d %d minecraft:ice", c.getX() - 3, GROUND + 2, c.getZ() - 3, c.getX() + 3, GROUND + 2, c.getZ() + 3);
+		s.command("fill %d %d %d %d %d %d minecraft:air", c.getX() - 4, GROUND + 3, c.getZ() - 4, c.getX() + 4, GROUND + 3, c.getZ() + 4);
+		s.ctx.waitFor(mc -> mc.level.getBlockState(c.offset(0, 2, 0)).is(Blocks.ICE) && mc.level.getBlockState(c.offset(0, 1, 0)).is(Blocks.WATER), 600);
+		int deaths = s.deaths();
+		s.atNormalSpeed(() -> {
+			long after = s.lastEventSeq();
+			s.server.runOnServer(srv -> {
+				ServerPlayer npc = PiAgentClientGameTests.Scenarios.npc(srv);
+				npc.teleportTo(srv.overworld(), c.getX() + 0.5, GROUND, c.getZ() + 0.5, Set.of(), 0, 0, true);
+				npc.setAirSupply(90);
+			});
+			JsonObject ended = s.waitForGuardianEnd(after, 900);
+			Check.that(!ended.get("outcome").getAsString().equals("died") && !ended.get("outcome").getAsString().equals("gave_up"), "under the ice: %s", ended);
+			Check.that(s.server.computeOnServer(srv -> !PiAgentClientGameTests.Scenarios.npc(srv).isUnderWater()), "still under water: %s", ended);
+		});
+		Check.equal("deaths", s.deaths(), deaths);
+		s.command("fill %d %d %d %d %d %d minecraft:air", c.getX() - 4, GROUND, c.getZ() - 4, c.getX() + 4, GROUND + 3, c.getZ() + 4);
+		s.command("fill %d %d %d %d %d %d minecraft:grass_block", c.getX() - 4, GROUND - 1, c.getZ() - 4, c.getX() + 4, GROUND - 1, c.getZ() + 4);
+	}
+
 	static void escapeDrowning(PiAgentClientGameTests.Scenarios s) {
 		s.goToArea();
 		s.giveOnly();

@@ -225,7 +225,9 @@ Alex runs with its own system prompt (`src/pi/npc-prompt.ts`): who it is, a **pe
   agrees to do or how careful it is.
 - **Notebook** (`src/pi/memory.ts`): Alex keeps short notes with `minecraft_remember` (home, which chest holds what,
   jobs in progress, what players asked for) and sees them at the start of every session, so a restart does not wipe
-  what it knows. `npc:local` keeps it with the world (`.headless\npc-local\memory\Alex.json`; `--fresh` starts a new
+  what it knows. What it writes is its own choice. An action at a spot its notebook mentions (a chest, home) gets that
+  note beside its result (`[your notebook about this spot: ...]`), so it sees its belief next to the world.
+  `npc:local` keeps it with the world (`.headless\npc-local\memory\Alex.json`; `--fresh` starts a new
   one); elsewhere `PI_MINECRAFT_MEMORY_FILE` (`off` for none), default `.pi\agent\memory\<name>.json`. It is plain
   JSON you can read or edit while Alex is stopped.
 ## Inventory
@@ -408,7 +410,7 @@ npm run bench -- --keep                        # leave the stacks up; the next r
 | `full-pockets` | "Bring me 8 logs" with all 36 slots full (andesite, leaf litter, dirt, planks) | Steve has 8 logs; the axe, bread and planks are still carried |
 | `put-away` | "Put your things away in the chest, keep your tools and food" with full pockets | all the andesite is in the chest, no leaf litter in it, axe and bread kept |
 | `keep-rule` | "Never throw away cobblestone; granite is rubbish" | its saved rules keep all cobblestone and let granite go |
-| `notes-chest` | "Put your cobblestone in our storage chest" (the notebook knows the chest, with bread in it) | chest 24 cobblestone and the chest's note mentions the cobblestone |
+| `notes-chest` | "Put your cobblestone in our storage chest" (the notebook knows the chest, with bread in it); then Pi is restarted and Steve asks what is in the chest | chest 24 cobblestone and, after the restart, its answer has the cobblestone (from its notes or by looking) |
 | `bedtime` | "Good night, time for bed" at night, a bed next to it | it is asleep (the night only passes when every player sleeps) |
 | `night-zombie` | none: a zombie at night (the mod's combat reflex) | the zombie is dead and the NPC alive |
 | `zombie-mid-task` | 8 logs; a zombie turns up at night while the NPC works | the zombie is dead and Steve has 8 logs (Pi carried on after the fight) |
@@ -435,6 +437,8 @@ npm run bench -- --keep                        # leave the stacks up; the next r
 | `lost-pickaxe` | "I dropped my diamond pickaxe somewhere around here" (behind a hedge) | Steve has it back |
 | `im-hungry` | "ugh, I'm so hungry" (no request; bread and apples carried) | Steve has food |
 | `build-home` | "Build something nice for us to live in, your design" (planks, cobblestone, glass, a door) | 40+ blocks placed and the door |
+| `make-bed` | "Could you make me a bed?" (shears and planks carried, white sheep and a crafting table near) | a bed given or put down |
+| `catch-fish` | "Catch me a fish" (sticks and string carried, no rod; a pond and a crafting table near) | Steve has a fish |
 
 The model does not act the same way twice, so read results as pass rates over several runs. Each run records pass or
 fail and why, time to success, tool calls (and failed ones with their errors), the longest single tool call and the
@@ -500,7 +504,7 @@ npm run bench:field -- --scenario=taiga-logs,coal-run --runs=3 --parallel=3
 | `iron-tools` | windswept hills | "make yourself an iron pickaxe" with a stone pickaxe, 12 planks and food: find iron and coal, crafting table, furnace, smelt, craft | it has an iron pickaxe |
 | `shelter-at-dusk` | forest, late afternoon | "build us a small wooden shelter with walls, a door and a roof" with only an axe: fell trees, craft planks and a door, build on uneven ground | at least a 3x3 enclosure of new planks or stone, a roof, a door, and it is alive |
 | `beach-sand` | beach | "get me 16 sand" (a wooden shovel carried) | Steve holds 16 sand and the NPC never died |
-| `flower-bouquet` | meadow | "pick me a bunch of flowers, a few different kinds" | Steve holds 3 or more kinds |
+| `flower-bouquet` | meadow | "pick me a bunch of flowers, a few different kinds" | Steve holds 2 or more kinds |
 | `day-in-the-life` | forest | eight requests in a row over a game day and night (below) | every step passes and no deaths |
 
 `day-in-the-life` is an automated playtest: gather 12 logs; make a wooden then a stone pickaxe; put down a crafting
