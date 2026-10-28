@@ -93,12 +93,21 @@ export async function delivered(ctx, item, radius = 4) {
  * `scratchDy`), counted there by swapping the blocks for air (fill reports only blocks it changes), and cleared. All three are
  * strict (no block updates): otherwise a cloned plant losing its ground breaks and its drop falls on the players below.
  */
-export async function countBlocks(ctx, [x1, y1, z1], [x2, y2, z2], block, scratchDy = 120) {
+export async function countBlocks(ctx, from, to, block, scratchDy = 120) {
+  // one count at a time per run: counts share the scratch space in the sky
+  const counted = (ctx.counting ?? Promise.resolve()).then(() => countOnce(ctx, from, to, block, scratchDy));
+  ctx.counting = counted.catch(() => {});
+  return await counted;
+}
+
+async function countOnce(ctx, [x1, y1, z1], [x2, y2, z2], block, scratchDy) {
   const id = block.includes(":") ? block : `minecraft:${block}`;
+  // air is counted by turning it into something (filling air with air changes nothing, so reports nothing)
+  const swap = id === "minecraft:air" ? "minecraft:barrier replace minecraft:air" : `minecraft:air replace ${id}`;
   const [lo, hi] = [[Math.min(x1, x2), Math.min(y1, y2), Math.min(z1, z2)], [Math.max(x1, x2), Math.max(y1, y2), Math.max(z1, z2)]];
   const scratch = [[lo[0], lo[1] + scratchDy, lo[2]], [hi[0], hi[1] + scratchDy, hi[2]]];
   await ctx.cmd(`clone ${at(ctx, ...lo)} ${at(ctx, ...hi)} ${at(ctx, ...scratch[0])} strict`);
-  const out = await ctx.cmd(`fill ${at(ctx, ...scratch[0])} ${at(ctx, ...scratch[1])} minecraft:air replace ${id} strict`);
+  const out = await ctx.cmd(`fill ${at(ctx, ...scratch[0])} ${at(ctx, ...scratch[1])} ${swap} strict`);
   await ctx.cmd(`fill ${at(ctx, ...scratch[0])} ${at(ctx, ...scratch[1])} minecraft:air strict`);
   return Number(/filled (\d+)/i.exec(out)?.[1] ?? 0);
 }

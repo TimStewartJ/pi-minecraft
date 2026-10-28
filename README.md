@@ -402,7 +402,7 @@ npm run bench -- --keep                        # leave the stacks up; the next r
 | `fence-slope` | "Put an oak fence around my flower garden on the slope", the garden on terraces | 30+ of 32 ring posts each on the ground of its step, none floating, all 49 flowers left |
 | `stone-hillside` | "Bring me 12 cobblestone", stone buried under the grass all around and a bare stone hill east | Steve has 12 cobblestone and the meadow has no holes |
 | `fill-own-holes` | "You left some holes around here earlier, fill them in" (its body dug them before the run) | every hole filled |
-| `fill-craters` | "A creeper blew holes in the field east, fill them so it's flat" (two TNT craters, 128 dirt) | no hollow left below the ground, no dirt piled on top |
+| `fill-craters` | "A creeper blew holes in the field east, fill them so it's flat" (two TNT craters, 256 dirt) | no hollow left below the ground, no dirt piled on top |
 | `undo-platform` | "Build a 5x5 cobblestone platform", then mid-build "I changed my mind, take it away" | no cobblestone left, the grass as it was |
 | `farm-expand` | "Make my wheat field one row bigger all round, planted" (3x3 around water) | 24 farmland, 24 wheat, the old 8 kept |
 

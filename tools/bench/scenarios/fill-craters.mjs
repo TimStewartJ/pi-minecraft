@@ -9,8 +9,7 @@ export default {
   playerAt: [2, 0, 2],
   workArea: [[6, -4, -16], [24, 3, 14]],
   async setup(ctx) {
-    await ctx.cmd(`give ${ctx.npc.name} minecraft:dirt 64`);
-    await ctx.cmd(`give ${ctx.npc.name} minecraft:dirt 64`);
+    for (let i = 0; i < 4; i++) await ctx.cmd(`give ${ctx.npc.name} minecraft:dirt 64`);
     await ctx.cmd(`give ${ctx.npc.name} minecraft:iron_shovel`);
     for (const [x, z] of [[14, -8], [17, 6]]) await ctx.cmd(`summon minecraft:tnt ${ctx.origin.x + x} ${ctx.origin.y} ${ctx.origin.z + z} {fuse:0}`);
     await ctx.sleep(2_000);

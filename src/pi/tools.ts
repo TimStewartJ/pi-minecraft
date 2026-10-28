@@ -981,7 +981,7 @@ export function createMinecraftTools(backend: MinecraftBackend, options: Minecra
         to: point("The opposite corner."),
         block: Type.Optional(Type.String({ description: "Fill with this. Default dirt." })),
         top: Type.Optional(Type.String({ description: "The top layer, if different (grass_block needs silk touch; dirt greens over by itself)." })),
-        minBlocks: Type.Optional(Type.Number({ description: "Leave holes missing fewer blocks than this. Default 1." })),
+        minBlocks: Type.Optional(Type.Number({ description: "Leave holes missing fewer blocks than this (the result lists the ones left). Default 1." })),
         preview: Type.Optional(Type.Boolean({ description: "Only report the holes and what filling them needs." })),
         timeoutMs: Type.Optional(Type.Number({ description: "Timeout in milliseconds. Default 180000." })),
       }),

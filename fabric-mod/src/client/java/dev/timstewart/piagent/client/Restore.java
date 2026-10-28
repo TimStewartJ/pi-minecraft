@@ -188,7 +188,10 @@ final class Restore {
 		int cz = (int) Math.floor((box.minZ + box.maxZ) / 2);
 		int cy = (int) Math.floor(box.maxY);
 		int radius = (int) Math.min(48, Math.ceil(Math.max(box.maxX - box.minX, box.maxZ - box.minZ) / 2) + 4);
-		List<Terrain.Hole> holes = Terrain.holes(level, cx, cy, cz, radius, fill.minBlocks());
+		List<Terrain.Hole> all = Terrain.holes(level, cx, cy, cz, radius, 1);
+		List<Terrain.Hole> holes = all.stream().filter(hole -> hole.volume() >= fill.minBlocks()).toList();
+		List<Terrain.Hole> small = all.stream().filter(hole -> hole.volume() < fill.minBlocks() && hole.columns().stream()
+			.anyMatch(column -> column[0] >= box.minX && column[0] < box.maxX && column[1] >= box.minZ && column[1] < box.maxZ)).toList();
 		List<AgentAction.BuildEntry> entries = new ArrayList<>();
 		Map<String, Integer> occupied = new LinkedHashMap<>();
 		int over = 0;
@@ -226,14 +229,22 @@ final class Restore {
 		JsonObject extra = new JsonObject();
 		extra.addProperty("holes", filledHoles);
 		extra.add("found", list);
-		String note = "";
+		List<String> notes = new ArrayList<>();
 		if (over > 0) {
 			extra.addProperty("more", over);
-			note = over + " more blocks beyond " + MAX_BLOCKS + " (fill again after)";
+			notes.add(over + " more blocks beyond " + MAX_BLOCKS + " (fill again after)");
 		}
+		if (!small.isEmpty()) {
+			com.google.gson.JsonArray dips = new com.google.gson.JsonArray();
+			small.stream().limit(8).forEach(hole -> dips.add(hole.toJson()));
+			extra.add("smallerLeft", dips);
+			notes.add(small.size() + " smaller dips left as they are (" + small.stream().mapToInt(Terrain.Hole::volume).sum()
+				+ " blocks; under minBlocks " + fill.minBlocks() + ")");
+		}
+		String note = String.join("; ", notes);
 		if (entries.isEmpty()) {
 			return ActionResult.ok(fill.type(), "no holes " + (holes.isEmpty() ? "" : "with empty space ") + "in that area"
-				+ (fill.minBlocks() > 1 ? " (holes of at least " + fill.minBlocks() + " blocks)" : ""), extra);
+				+ (fill.minBlocks() > 1 ? " (holes of at least " + fill.minBlocks() + " blocks)" : "") + (note.isEmpty() ? "" : "; " + note), extra);
 		}
 		return new Plan(entries, Set.of(), extra, note);
 	}
