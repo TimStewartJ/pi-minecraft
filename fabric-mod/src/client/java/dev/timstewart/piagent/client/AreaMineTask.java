@@ -32,6 +32,7 @@ final class AreaMineTask implements Task {
 	private static final int GO_LIMIT_TICKS = 600;
 	private static final int DIG_LIMIT_TICKS = 300;
 	private static final int SWEEP_TICKS = 60;
+	private static final int DROP_APPEAR_TICKS = 8;
 	/** Refused breaks while heading for one block before it counts as walled off by a protected area. */
 	private static final int REFUSALS_BEFORE_SKIP = 20;
 	private static final int CANDIDATES = 256;
@@ -135,10 +136,14 @@ final class AreaMineTask implements Task {
 			}
 			case SWEEP -> {
 				ItemEntity drop = nearestDrop(mc, player);
-				if (drop == null || phaseTicks > SWEEP_TICKS) {
+				// a drop shows up a few ticks after the block breaks: wait for it before moving on
+				if ((drop == null && phaseTicks > DROP_APPEAR_TICKS) || phaseTicks > SWEEP_TICKS) {
 					stopNav();
 					ActionRunner.releaseMovement(mc);
 					go(Phase.PICK);
+					return null;
+				}
+				if (drop == null) {
 					return null;
 				}
 				Vec3 to = drop.position();
@@ -178,6 +183,16 @@ final class AreaMineTask implements Task {
 	}
 
 	private BlockPos next(Minecraft mc, LocalPlayer player) {
+		if (!action.positions().isEmpty()) {
+			// the agent's own choice, in its order
+			for (AgentAction.IntPos at : action.positions()) {
+				BlockPos pos = new BlockPos(at.x(), at.y(), at.z());
+				if (allowed(pos) && matches(mc, pos)) {
+					return pos;
+				}
+			}
+			return null;
+		}
 		List<BlockPos> candidates = Observer.nearest(mc.level, player, state -> blocks.contains(state.getBlock()), action.radius(), CANDIDATES);
 		Vec3 eye = player.getEyePosition();
 		return candidates.stream().filter(this::allowed)

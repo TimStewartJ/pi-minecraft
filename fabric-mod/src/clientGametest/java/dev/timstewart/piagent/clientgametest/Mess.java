@@ -249,7 +249,9 @@ final class Mess {
 		s.command("fill %d %d %d %d %d %d minecraft:air", s.area.getX() + 3, GROUND - 1, s.area.getZ() + 3, s.area.getX() + 5, GROUND - 2, s.area.getZ() + 5);
 		s.waitForBlock(s.area.offset(5, -2, 5), Blocks.AIR);
 		Api.Response map = s.api.act("{\"type\":\"map\",\"radius\":16}");
-		Check.that(map.ok() && map.data().getAsJsonArray("holes").size() == 1, "map: %s", map.message());
+		Check.that(map.ok() && map.data().getAsJsonArray("basins").size() == 1, "map: %s", map.message());
+		JsonObject basin = map.data().getAsJsonArray("basins").get(0).getAsJsonObject();
+		Check.that(basin.get("waterLevelY").getAsInt() == GROUND - 1 && basin.has("spillsAt") && !basin.has("spillsAtEdgeOfView"), "the pit as a basin: %s", basin);
 		byte[] png = Base64.getDecoder().decode(map.data().get("image").getAsString());
 		Check.that(png[1] == 'P' && png[2] == 'N' && png[3] == 'G', "not a PNG");
 		int width = ((png[16] & 0xFF) << 24) | ((png[17] & 0xFF) << 16) | ((png[18] & 0xFF) << 8) | (png[19] & 0xFF);
@@ -288,6 +290,22 @@ final class Mess {
 		} catch (java.io.IOException e) {
 			throw new AssertionError("the picture does not decode", e);
 		}
+	}
+
+	/** The agent picks the block: the far stone it named is mined, the nearer one left. */
+	static void chosenBlocks(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		freshGround(s);
+		s.giveOnly(new ItemStack(Items.STONE_PICKAXE));
+		BlockPos near = s.area.offset(2, 0, 0);
+		BlockPos far = s.area.offset(7, 0, 3);
+		s.setBlocks(Blocks.STONE, near, far);
+		Api.Response wrong = s.api.act("{\"type\":\"collect_block\",\"block\":\"stone\",\"positions\":[%s]}", pos(s.area.offset(5, 0, 5)));
+		Check.that(!wrong.ok() && wrong.message().contains("stone at"), "a position without that block: %s", wrong.json());
+		Api.Response got = s.api.act("{\"type\":\"collect_block\",\"block\":\"stone\",\"positions\":[%s],\"timeoutMs\":60000}", pos(far));
+		Check.that(got.ok() && got.data().get("collected").getAsInt() == 1, "collect the chosen stone: %s", got.json());
+		Check.equal("the chosen stone", serverBlock(s, far), Blocks.AIR);
+		Check.equal("the other stone", serverBlock(s, near), Blocks.STONE);
 	}
 
 	/** A tall birch felled with nothing to climb on but the birch logs it cuts: the whole tree comes down, the pillar too. */

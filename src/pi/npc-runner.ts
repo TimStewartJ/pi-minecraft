@@ -11,6 +11,7 @@ import { createNpcLogger, type NpcLogger } from "./logger.js";
 import { NpcMemory } from "./memory.js";
 import { InventoryPolicyStore } from "./inventory-policy.js";
 import { AreaStore } from "./areas.js";
+import { ReflexStore } from "./reflexes.js";
 import { buildNpcSystemPrompt } from "./npc-prompt.js";
 import { personalityVoice, resolvePersonality } from "./personalities.js";
 import { SurvivalWatchdog } from "./survival-watchdog.js";
@@ -191,6 +192,14 @@ async function main(): Promise<void> {
     logger.info("areas_applied", { file: areasFile ?? null, areas: areas.get().areas.length, ok: applied.ok, message: applied.ok ? null : (applied.message ?? null) });
   };
   await applyAreas();
+  // when the combat reflex gets away instead of fighting: the NPC's own settings, re-sent after a rejoin too
+  const reflexesFile = process.env.PI_MINECRAFT_REFLEXES_FILE?.trim() || (memory ? memory.file.replace(/\.json$/i, "") + ".reflexes.json" : undefined);
+  const reflexes = new ReflexStore(reflexesFile);
+  const applyReflexes = async () => {
+    const applied = await reflexes.apply(backend).catch((error: unknown) => ({ ok: false, message: error instanceof Error ? error.message : String(error) }));
+    logger.info("reflexes_applied", { file: reflexesFile ?? null, ok: applied.ok, message: applied.ok ? null : (applied.message ?? null) });
+  };
+  await applyReflexes();
   logger.info("npc_identity", { name, personality: personality.id, memoryFile: memory?.file ?? null, notes: memory?.list().length ?? 0, areas: areas.get().areas.length });
   // the NPC's own standing instructions, not a coding agent's, and none of the repository's developer files
   const resourceLoader = new DefaultResourceLoader({
@@ -213,7 +222,7 @@ async function main(): Promise<void> {
   const { session } = await createAgentSession({
     agentDir: piRuntime.agentDir,
     noTools: "builtin",
-    customTools: createMinecraftTools(backend, { memory, inventory, areas, usage, disabled }),
+    customTools: createMinecraftTools(backend, { memory, inventory, areas, reflexes, usage, disabled }),
     resourceLoader,
     sessionManager: SessionManager.create(process.cwd(), piRuntime.sessionDir),
   });
@@ -297,6 +306,7 @@ async function main(): Promise<void> {
     if (event.type === "spawned") {
       void applyInventory();
       void applyAreas();
+      void applyReflexes();
     }
     if (event.type !== "chat" || !backend.shouldForwardChat(event) || watchdog.isOwnDeathMessage(event)) continue;
     // not awaited: triage takes a moment, and events (and other chat) keep flowing meanwhile

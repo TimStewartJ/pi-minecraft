@@ -141,6 +141,27 @@ final class Combat {
 	}
 
 	/**
+	 * The agent decides how much risk to take: with an iron sword two zombies are a fight by default; told to get away
+	 * from packs of two by running, it runs.
+	 */
+	static void reflexPolicy(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.IRON_SWORD), new ItemStack(Items.DIRT, 16));
+		Api.Response set = s.api.act("{\"type\":\"reflex_policy\",\"fleeFromPackOf\":2,\"escape\":\"run\"}");
+		Check.that(set.ok() && set.data().get("fleeFromPackOf").getAsInt() == 2 && set.data().get("escape").getAsString().equals("run"), "set: %s", set.json());
+		s.combatNight();
+		s.atNormalSpeed(() -> {
+			long after = s.lastEventSeq();
+			s.spawn(EntityTypes.ZOMBIE, 6, 0, null);
+			s.spawn(EntityTypes.ZOMBIE, 6, 3, null);
+			JsonObject ended = s.waitForGuardianEnd(after, 1200);
+			Check.equal("outcome", ended.get("outcome").getAsString(), "escaped");
+		});
+		Api.Response reset = s.api.act("{\"type\":\"reflex_policy\",\"reset\":true}");
+		Check.that(reset.ok() && reset.data().get("fleeFromPackOf").getAsInt() == 4, "reset: %s", reset.json());
+	}
+
+	/**
 	 * Armed, but a pack of five drowned comes for it, one with a trident: it gets away (or shelters) instead of fighting
 	 * on to the death (a trident hit takes 8 of an unarmoured player's 20 health). Whether it survives the pack's next
 	 * approach is down to luck without armour, so only the choice is checked.

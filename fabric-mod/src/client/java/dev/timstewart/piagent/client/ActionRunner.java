@@ -193,7 +193,7 @@ public final class ActionRunner {
 	private static boolean allowedDuringFight(AgentAction action) {
 		return action instanceof AgentAction.Chat || action instanceof AgentAction.FindBlock || action instanceof AgentAction.FindContainer
 			|| action instanceof AgentAction.InventoryPolicy || action instanceof AgentAction.Disconnect || action instanceof AgentAction.Connect
-			|| action instanceof AgentAction.SurveyArea || action instanceof AgentAction.AreaPolicy || action instanceof AgentAction.Job
+			|| action instanceof AgentAction.SurveyArea || action instanceof AgentAction.AreaPolicy || action instanceof AgentAction.ReflexPolicy || action instanceof AgentAction.Job
 			|| action instanceof AgentAction.ListChanges || action instanceof AgentAction.MapImage || action instanceof AgentAction.View || preview(action);
 	}
 
@@ -345,7 +345,20 @@ public final class ActionRunner {
 					result.complete(ActionResult.fail(collect.type(), "no " + collect.block() + " within " + collect.radius() + " blocks"));
 					return;
 				}
-				if (CropTask.isCrop(block.get())) {
+				boolean chosen = !collect.positions().isEmpty();
+				if (chosen) {
+					// the agent chose the blocks: they must be what it named
+					for (AgentAction.IntPos at : collect.positions()) {
+						BlockPos pos = toBlockPos(at);
+						if (!level.isLoaded(pos) || !matcher.get().test(level.getBlockState(pos))) {
+							result.complete(ActionResult.fail(collect.type(), "there is no " + collect.block() + " at " + pos.toShortString() + " (it is "
+								+ BuiltInRegistries.BLOCK.getKey(level.getBlockState(pos).getBlock()).getPath() + ")"));
+							return;
+						}
+					}
+					block = Optional.of(level.getBlockState(toBlockPos(collect.positions().get(0))).getBlock());
+				}
+				if (!chosen && CropTask.isCrop(block.get())) {
 					// ripe plants only, replanted: the field stays a field
 					Running run = new Running(action, result, player.position());
 					CropTask crops = new CropTask(this, collect, block.get());
@@ -355,7 +368,7 @@ public final class ActionRunner {
 					current = run;
 					return;
 				}
-				if (TreeTask.isLog(block.get()) && TreeTask.treeNearby(level, player, block.get(), collect.radius())) {
+				if (!chosen && TreeTask.isLog(block.get()) && TreeTask.treeNearby(level, player, block.get(), collect.radius())) {
 					// whole trees, the way a player fells them
 					Running run = new Running(action, result, player.position());
 					run.task = new TreeTask(this, collect, block.get(), player);
@@ -372,7 +385,7 @@ public final class ActionRunner {
 					result.complete(ActionResult.fail(collect.type(), collect.block() + " has no item form to collect"));
 					return;
 				}
-				if (Observer.findBlocks(level, player, block.get(), collect.radius(), 1).isEmpty()) {
+				if (!chosen && Observer.findBlocks(level, player, block.get(), collect.radius(), 1).isEmpty()) {
 					result.complete(ActionResult.fail(collect.type(), "no " + BuiltInRegistries.BLOCK.getKey(block.get()) + " within " + collect.radius() + " blocks"));
 					return;
 				}
@@ -422,7 +435,7 @@ public final class ActionRunner {
 
 	private static boolean instant(AgentAction action) {
 		return action instanceof AgentAction.Chat || action instanceof AgentAction.InventoryPolicy || action instanceof AgentAction.FindBlock || action instanceof AgentAction.FindContainer
-			|| action instanceof AgentAction.SurveyArea || action instanceof AgentAction.AreaPolicy || action instanceof AgentAction.Job
+			|| action instanceof AgentAction.SurveyArea || action instanceof AgentAction.AreaPolicy || action instanceof AgentAction.ReflexPolicy || action instanceof AgentAction.Job
 			|| action instanceof AgentAction.ListChanges || action instanceof AgentAction.MapImage || action instanceof AgentAction.View || preview(action);
 	}
 
@@ -491,6 +504,24 @@ public final class ActionRunner {
 			case AgentAction.ListChanges list -> result.complete(changes(level, player, list));
 			case AgentAction.MapImage map -> result.complete(MapImage.render(level, player, map));
 			case AgentAction.View view -> result.complete(Views.render(level, player, view));
+			case AgentAction.ReflexPolicy policy -> {
+				if (policy.reset()) {
+					Guardian.Policy.reset();
+				}
+				if (policy.fleeAtHealth() != null) {
+					Guardian.Policy.fleeAtHealth = policy.fleeAtHealth();
+				}
+				if (policy.fleeWhenShotAtHealth() != null) {
+					Guardian.Policy.fleeWhenShotAtHealth = policy.fleeWhenShotAtHealth();
+				}
+				if (policy.fleeFromPackOf() != null) {
+					Guardian.Policy.fleeFromPackOf = policy.fleeFromPackOf();
+				}
+				if (policy.escape() != null) {
+					Guardian.Policy.escape = policy.escape();
+				}
+				result.complete(ActionResult.ok(policy.type(), "reflexes: " + Guardian.Policy.toJson(), Guardian.Policy.toJson()));
+			}
 			case AgentAction.AreaPolicy policy -> {
 				String problem = Areas.apply(policy.areas(), policy.onlyMineInMineAreas());
 				JsonObject data = new JsonObject();

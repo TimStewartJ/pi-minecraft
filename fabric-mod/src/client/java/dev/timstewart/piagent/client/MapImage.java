@@ -17,7 +17,7 @@ import net.minecraft.world.level.material.MapColor;
 /**
  * {@code map}: a top-down picture of the surroundings, the way a map item draws them (each column's top block in its
  * map colour, shaded darker where the land falls away to the north and lighter where it rises), north up, with a
- * coordinate grid and the agent's own marks: protected and mine areas, spots the bot changed, holes, its leftovers,
+ * coordinate grid and the agent's own marks: protected and mine areas, spots the bot changed, basins, its leftovers,
  * players and itself. Mode {@code height} colours the land by height instead. Exact facts come with it as text: the
  * picture is for the shape of things, the numbers for coordinates.
  */
@@ -134,7 +134,8 @@ final class MapImage {
 		JsonArray holeList = new JsonArray();
 		for (Terrain.Hole hole : holes) {
 			for (int[] column : hole.columns()) {
-				map.tint(column[0], column[1], HOLE);
+				// faint where the basin may drain beyond the view (a valley rather than a pit)
+				map.tint(column[0], column[1], hole.spillAtEdge() ? (HOLE & 0xFFFFFF) | 0x40000000 : HOLE);
 			}
 			if (holeList.size() < 10) {
 				holeList.add(hole.toJson());
@@ -174,7 +175,7 @@ final class MapImage {
 		legend.addProperty("yellow outline", "mine areas");
 		legend.addProperty("orange dots", "spots you dug or replaced that are still different");
 		legend.addProperty("cyan dots", "blocks you placed that are still there");
-		legend.addProperty("magenta tint", "holes and craters (what water would fill)");
+		legend.addProperty("magenta tint", "basins: low ground water would pool in (a crater, pit, hollow; faint where it may drain beyond the view)");
 		legend.addProperty("red crosses", "blocks you put down for yourself and left");
 		legend.addProperty("black", "not loaded");
 		if (ground) {
@@ -189,14 +190,14 @@ final class MapImage {
 			heights.addProperty("you", center.getY());
 			data.add("heights", heights);
 		}
-		data.add("holes", holeList);
+		data.add("basins", holeList);
 		data.addProperty("changedSpots", changedHere);
 		data.add("players", players);
 		data.add("marks", marks);
 		data.addProperty("mimeType", "image/png");
 		data.addProperty("image", Base64.getEncoder().encodeToString(map.png()));
 		return ActionResult.ok(action.type(), "map of " + size + "x" + size + " blocks around " + center.toShortString() + " (" + action.mode() + ", north up, "
-			+ scale + " px per block): " + holes.size() + " holes, " + changedHere + " changed spots, " + players.size() + " players", data);
+			+ scale + " px per block): " + holes.size() + " basins, " + changedHere + " changed spots, " + players.size() + " players", data);
 	}
 
 	private static JsonObject xz(int x, int z) {
@@ -309,7 +310,7 @@ final class MapImage {
 		}
 		for (int a = 0; a < scale; a++) {
 			for (int b = 0; b < scale; b++) {
-				set(px(x) + a, pz(z) + b, (color & 0xFFFFFF) | 0x70000000);
+				set(px(x) + a, pz(z) + b, (color >>> 24) == 0xFF ? (color & 0xFFFFFF) | 0x70000000 : color);
 			}
 		}
 	}

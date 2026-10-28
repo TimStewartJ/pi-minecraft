@@ -1,5 +1,6 @@
 package dev.timstewart.piagent;
 
+import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 
@@ -124,7 +125,11 @@ public sealed interface AgentAction {
 	 * Mine {@code count} blocks of one type (pathfinding to them and picking up the drops), never inside the agent's
 	 * protected areas; with {@code area}, only inside that mine area.
 	 */
-	record CollectBlock(String block, int count, int radius, long timeoutMs, String area) implements AgentAction {
+	record CollectBlock(String block, int count, int radius, long timeoutMs, String area, java.util.List<IntPos> positions) implements AgentAction {
+		CollectBlock(String block, int count, int radius, long timeoutMs, String area) {
+			this(block, count, radius, timeoutMs, area, java.util.List.of());
+		}
+
 		@Override
 		public String type() {
 			return "collect_block";
@@ -369,6 +374,19 @@ public sealed interface AgentAction {
 		}
 	}
 
+	/** When the combat reflex gets away instead of fighting on: health thresholds, pack size, and how it escapes. */
+	record ReflexPolicy(Integer fleeAtHealth, Integer fleeWhenShotAtHealth, Integer fleeFromPackOf, String escape, boolean reset) implements AgentAction {
+		@Override
+		public String type() {
+			return "reflex_policy";
+		}
+
+		@Override
+		public long timeoutMs() {
+			return 5_000;
+		}
+	}
+
 	/** A top-down picture of the surroundings (PNG): the ground coloured and shaded by height, with a coordinate grid and marks. */
 	record MapImage(int radius, String mode) implements AgentAction {
 		@Override
@@ -572,8 +590,26 @@ public sealed interface AgentAction {
 			case "follow_player" -> new FollowPlayer(username(json), range(json, 2.0));
 			case "find_block" -> new FindBlock(blockName(json), intField(json, "radius", 32, 1, 128), intField(json, "count", 1, 1, 64),
 				Boolean.TRUE.equals(optionalBoolean(json, "exposed")), Boolean.TRUE.equals(optionalBoolean(json, "source")));
-			case "collect_block" -> new CollectBlock(blockName(json), intField(json, "count", 1, 1, 64), intField(json, "radius", 32, 1, 128), timeout(json, 120_000),
-				has(json, "area") ? stringField(json, "area").strip() : null);
+			case "collect_block" -> {
+				java.util.List<IntPos> positions = new java.util.ArrayList<>();
+				if (has(json, "positions")) {
+					if (!json.get("positions").isJsonArray()) {
+						throw new IllegalArgumentException("positions must be an array of {x, y, z}");
+					}
+					JsonArray list = json.getAsJsonArray("positions");
+					if (list.size() > 64) {
+						throw new IllegalArgumentException("at most 64 positions");
+					}
+					for (int i = 0; i < list.size(); i++) {
+						JsonObject wrapper = new JsonObject();
+						wrapper.add("p", list.get(i));
+						positions.add(IntPos.parse(wrapper, "p"));
+					}
+				}
+				int count = intField(json, "count", positions.isEmpty() ? 1 : positions.size(), 1, 64);
+				yield new CollectBlock(blockName(json), count, intField(json, "radius", 32, 1, 128), timeout(json, 120_000),
+					has(json, "area") ? stringField(json, "area").strip() : null, java.util.List.copyOf(positions));
+			}
 			case "survey_area" -> new SurveyArea(intField(json, "radius", 24, 4, 48), intField(json, "height", 12, 4, 32));
 			case "area_policy" -> new AreaPolicy(has(json, "areas") && json.get("areas").isJsonArray() ? json.getAsJsonArray("areas") : null, optionalBoolean(json, "onlyMineInMineAreas"));
 			case "look_at" -> lookAt(json);
@@ -625,6 +661,14 @@ public sealed interface AgentAction {
 				yield new Undo(has(json, "from") ? IntPos.parse(json, "from") : null, has(json, "to") ? IntPos.parse(json, "to") : null,
 					intField(json, "radius", 0, 0, 128), has(json, "job") ? stringField(json, "job").strip() : null, what,
 					Boolean.TRUE.equals(optionalBoolean(json, "preview")), timeout(json, 180_000));
+			}
+			case "reflex_policy" -> {
+				String escape = has(json, "escape") ? stringField(json, "escape").strip().toLowerCase(java.util.Locale.ROOT) : null;
+				if (escape != null && !java.util.Set.of("either", "pillar", "run").contains(escape)) {
+					throw new IllegalArgumentException("escape must be either, pillar or run");
+				}
+				yield new ReflexPolicy(optionalInt(json, "fleeAtHealth", 0, 20), optionalInt(json, "fleeWhenShotAtHealth", 0, 20),
+					optionalInt(json, "fleeFromPackOf", 2, 99), escape, Boolean.TRUE.equals(optionalBoolean(json, "reset")));
 			}
 			case "view" -> {
 				String mode = has(json, "mode") ? stringField(json, "mode").strip().toLowerCase(java.util.Locale.ROOT) : "look";

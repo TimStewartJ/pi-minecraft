@@ -225,7 +225,25 @@ export type MinecraftAction =
   | { type: "find_block"; block: string; radius?: number | undefined; count?: number | undefined; exposed?: boolean | undefined; source?: boolean | undefined }
   | { type: "dig_block"; position: Vec3Like; timeoutMs?: number | undefined; pickup?: boolean | undefined }
   /** Mine blocks (never in protected areas; with area, only inside that mine area). */
-  | { type: "collect_block"; block: string; count?: number | undefined; radius?: number | undefined; timeoutMs?: number | undefined; area?: string | undefined }
+  | {
+      type: "collect_block";
+      block: string;
+      count?: number | undefined;
+      radius?: number | undefined;
+      timeoutMs?: number | undefined;
+      area?: string | undefined;
+      /** Exactly these blocks, in this order (the agent's own choice). */
+      positions?: Vec3Like[] | undefined;
+    }
+  /** When the combat reflex gets away instead of fighting on (reset: back to the defaults first). */
+  | {
+      type: "reflex_policy";
+      fleeAtHealth?: number | undefined;
+      fleeWhenShotAtHealth?: number | undefined;
+      fleeFromPackOf?: number | undefined;
+      escape?: "either" | "pillar" | "run" | undefined;
+      reset?: boolean | undefined;
+    }
   /** What is around: built structures (extent, materials, signs of use), villagers and looked-after animals, natural resources. */
   | { type: "survey_area"; radius?: number | undefined; height?: number | undefined }
   /** The agent's areas (replacing the list when given) and whether mining keeps to mine areas. */

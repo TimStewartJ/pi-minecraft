@@ -33,6 +33,7 @@ const READ_ONLY_ACTIONS: ReadonlySet<MinecraftActionType> = new Set<MinecraftAct
   "changes",
   "map",
   "view",
+  "reflex_policy",
 ]);
 
 const DEFAULT_ACTION_TIMEOUT_MS = 30_000;
@@ -868,12 +869,24 @@ function toModAction(action: MinecraftAction): Record<string, JsonValue> {
       return action.pickup === false
         ? { type: "dig_block", position: { ...action.position }, timeoutMs: actionTimeout(action), pickup: false }
         : { type: "dig_block", position: { ...action.position }, timeoutMs: actionTimeout(action) };
-    case "collect_block":
-      return withOptional(
+    case "collect_block": {
+      const body = withOptional(
         withOptional(withOptional({ type: "collect_block", block: action.block, timeoutMs: actionTimeout(action) }, "count", action.count), "radius", clamp(action.radius, 1, 128)),
         "area",
         action.area,
       );
+      if (action.positions?.length) body.positions = action.positions.slice(0, 64).map((position) => blockOf(position));
+      return body;
+    }
+    case "reflex_policy": {
+      const body = withOptional(
+        withOptional(withOptional(withOptional({ type: "reflex_policy" }, "fleeAtHealth", action.fleeAtHealth), "fleeWhenShotAtHealth", action.fleeWhenShotAtHealth), "fleeFromPackOf", action.fleeFromPackOf),
+        "escape",
+        action.escape,
+      );
+      if (action.reset) body.reset = true;
+      return body;
+    }
     case "survey_area":
       return withOptional(withOptional({ type: "survey_area" }, "radius", clamp(action.radius, 4, 48)), "height", clamp(action.height, 4, 32));
     case "area_policy": {

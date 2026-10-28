@@ -92,8 +92,13 @@ final class Terrain {
 		return best;
 	}
 
-	/** A hole or crater: columns where the ground lies below the level water would fill it to. */
-	record Hole(List<int[]> columns, int minX, int minZ, int maxX, int maxZ, int bottom, int rim, int volume, int deepest) {
+	/**
+	 * A basin: columns where the ground lies below the level water would pool to (a crater, a pit, a natural hollow or a
+	 * valley; which it is, is for whoever looks). {@code spill} is where the water would run out, and {@code spillAtEdge}
+	 * says that spot is at the edge of the area looked at, so the ground may well drain further out (a valley, not a pit).
+	 */
+	record Hole(List<int[]> columns, int minX, int minZ, int maxX, int maxZ, int bottom, int rim, int volume, int deepest, int spillX, int spillZ,
+		int spillY, boolean spillAtEdge) {
 		/** Each column: x, z, ground y, level to fill to. */
 		JsonObject toJson() {
 			JsonObject json = new JsonObject();
@@ -101,8 +106,12 @@ final class Terrain {
 			json.add("to", json(new BlockPos(maxX, rim, maxZ)));
 			json.addProperty("columns", columns.size());
 			json.addProperty("deepest", deepest);
-			json.addProperty("missingBlocks", volume);
-			json.addProperty("rimY", rim);
+			json.addProperty("blocksBelowWaterLevel", volume);
+			json.addProperty("waterLevelY", rim);
+			json.add("spillsAt", json(new BlockPos(spillX, spillY, spillZ)));
+			if (spillAtEdge) {
+				json.addProperty("spillsAtEdgeOfView", true);
+			}
 			return json;
 		}
 	}
@@ -177,6 +186,7 @@ final class Terrain {
 			seen[start] = true;
 			int minX = Integer.MAX_VALUE, minZ = Integer.MAX_VALUE, maxX = Integer.MIN_VALUE, maxZ = Integer.MIN_VALUE;
 			int bottom = Integer.MAX_VALUE, rim = Integer.MIN_VALUE, volume = 0, deepest = 0;
+			int spill = -1;
 			while (!stack.isEmpty()) {
 				int i = stack.poll();
 				int dx = i / size;
@@ -199,14 +209,27 @@ final class Terrain {
 						continue;
 					}
 					int n = nx * size + nz;
-					if (!seen[n] && known[n] && filled[n] > height[n]) {
-						seen[n] = true;
-						stack.add(n);
+					if (!known[n]) {
+						continue;
+					}
+					if (filled[n] > height[n]) {
+						if (!seen[n]) {
+							seen[n] = true;
+							stack.add(n);
+						}
+					} else if (spill < 0 || height[n] < height[spill]) {
+						// the lowest ground around the basin: where it would overflow
+						spill = n;
 					}
 				}
 			}
 			if (volume >= minBlocks) {
-				holes.add(new Hole(columns, minX, minZ, maxX, maxZ, bottom, rim, volume, deepest));
+				int sx = spill < 0 ? minX : centerX - radius + spill / size;
+				int sz = spill < 0 ? minZ : centerZ - radius + spill % size;
+				int sy = spill < 0 ? rim : height[spill];
+				boolean edge = spill < 0 || spill / size <= 1 || spill % size <= 1 || spill / size >= size - 2 || spill % size >= size - 2
+					|| hasUnknownNeighbour(known, spill / size, spill % size, size);
+				holes.add(new Hole(columns, minX, minZ, maxX, maxZ, bottom, rim, volume, deepest, sx, sz, sy, edge));
 			}
 		}
 		holes.sort((a, b) -> Integer.compare(b.volume(), a.volume()));

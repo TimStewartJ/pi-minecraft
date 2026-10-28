@@ -6,6 +6,7 @@ import type { ActionResult, MinecraftAction } from "../protocol/types.js";
 import { materials, planBuild } from "./build-plan.js";
 import { AreaStore, describeAreas } from "./areas.js";
 import { describePolicy, InventoryPolicyStore } from "./inventory-policy.js";
+import { describeReflexes, ReflexStore } from "./reflexes.js";
 import type { NpcMemory } from "./memory.js";
 
 function textResult(text: string, details: unknown = {}) {
@@ -34,6 +35,7 @@ export function toolActionType(toolName: string): MinecraftActionType | null {
   if (name === "inventory_rules") return "inventory_policy";
   if (name === "survey") return "survey_area";
   if (name === "areas") return "area_policy";
+  if (name === "reflexes") return "reflex_policy";
   return name as MinecraftActionType;
 }
 
@@ -111,6 +113,8 @@ export interface MinecraftToolOptions {
   inventory?: InventoryPolicyStore | undefined;
   /** Where the NPC's areas are kept (default: in memory only). */
   areas?: AreaStore | undefined;
+  /** Where the NPC's reflex settings are kept (default: in memory only). */
+  reflexes?: ReflexStore | undefined;
   /** What the agent has used so far (tool calls, tokens, cost), for what a job cost. */
   usage?: (() => Usage | undefined) | undefined;
   /** Tool names (with or without the minecraft_ prefix) to leave out, for comparisons such as map on and off. */
@@ -130,6 +134,7 @@ function usageSince(start: Usage | undefined, now: Usage | undefined): Record<st
 export function createMinecraftTools(backend: MinecraftBackend, options: MinecraftToolOptions = {}): ToolDefinition[] {
   const inventoryRules = options.inventory ?? new InventoryPolicyStore();
   const areaStore = options.areas ?? new AreaStore();
+  const reflexStore = options.reflexes ?? new ReflexStore();
   let job: { name: string; usage: Usage | undefined } | undefined;
   const tools: ToolDefinition[] = [
     defineTool({
@@ -393,12 +398,17 @@ export function createMinecraftTools(backend: MinecraftBackend, options: Minecra
       name: "minecraft_collect_block",
       label: "Minecraft Collect Block",
       description:
-        "Find and dig nearby blocks by registry name, picking up the drops; it digs its way to blocks inside the ground, so it is the way to mine ore. It takes the handiest blocks first: near, and lying open (in a cliff, on a slope, in a cave) before buried ones it would have to dig down to; the result says what else it dug through on the way (minecraft_changes shows where). It never digs in your protected areas (minecraft_areas), and with area it mines only inside that mine area. It digs through whatever else is on the way, so near anything people built, look first (minecraft_survey) and protect what should stay. A tag (#logs: any tree; #ores; #iron_ores) or comma list takes every matching kind. Crops (wheat, carrots, potatoes, beetroots, nether_wart) are harvested like a farmer: only ripe plants, drops picked up, each spot replanted from them. Logs are taken a whole tree at a time (climbing tall ones on dirt, cobblestone, planks or the logs themselves, and replanting a sapling), so the result can be more than count. When the tool wears out, a new one is crafted from what you carry and the job carries on; so does a job a fight interrupted.",
+        "Find and dig nearby blocks by registry name, picking up the drops; it digs its way to blocks inside the ground, so it is the way to mine ore. Left to itself it takes the handiest blocks first: near, and lying open (in a cliff, on a slope, in a cave) before buried ones it would have to dig down to; give positions (from minecraft_find_block or a view) to mine exactly the blocks you chose, in your order. The result says what else it dug through on the way (minecraft_changes shows where). It never digs in your protected areas (minecraft_areas), and with area it mines only inside that mine area. It digs through whatever else is on the way, so near anything people built, look first (minecraft_survey) and protect what should stay. A tag (#logs: any tree; #ores; #iron_ores) or comma list takes every matching kind. Crops (wheat, carrots, potatoes, beetroots, nether_wart) are harvested like a farmer: only ripe plants, drops picked up, each spot replanted from them. Logs are taken a whole tree at a time (climbing tall ones on dirt, cobblestone, planks or the logs themselves, and replanting a sapling), so the result can be more than count. When the tool wears out, a new one is crafted from what you carry and the job carries on; so does a job a fight interrupted.",
       parameters: Type.Object({
         block: Type.String({ description: "Block name, #tag or comma list, for example oak_log, #logs or #iron_ores." }),
         count: Type.Optional(Type.Number({ description: "Number of blocks to dig. Default 1." })),
         radius: Type.Optional(Type.Number({ description: "Search radius. Default 32." })),
         area: Type.Optional(Type.String({ description: "Name of one of your mine areas to mine in (and nowhere else)." })),
+        positions: Type.Optional(
+          Type.Array(Type.Object({ x: Type.Number(), y: Type.Number(), z: Type.Number() }), {
+            description: "Exactly these blocks, in this order (up to 64); count defaults to how many.",
+          }),
+        ),
         timeoutMs: Type.Optional(Type.Number({ description: "Timeout for the whole collection in milliseconds. Default 120000, and at least 6000 per block requested (up to 300000)." })),
       }),
       executionMode: "sequential",
@@ -411,6 +421,7 @@ export function createMinecraftTools(backend: MinecraftBackend, options: Minecra
             radius: params.radius,
             timeoutMs: params.timeoutMs,
             area: given(params.area),
+            positions: params.positions?.length ? params.positions : undefined,
           },
           signal,
         );
@@ -974,8 +985,8 @@ export function createMinecraftTools(backend: MinecraftBackend, options: Minecra
       name: "minecraft_map",
       label: "Minecraft Map",
       description:
-        "A picture of the land around you from above, like a map item: north up, each block its map colour, shaded by slope, with a coordinate grid (lines every 8 blocks, labelled every 16), your areas outlined (protect blue, mine yellow), spots you changed (dug orange, placed cyan), holes tinted magenta, blocks you left for yourself as red crosses, players white, you red. mode ground leaves out trees, plants and snow layers to show the ground under them; mode height colours the land by height instead (blue low, red high). The exact numbers (bounds, holes, players) come with it: use the picture for shape and layout, the numbers for coordinates.",
-      promptSnippet: "minecraft_map: see a top-down picture of the land around you (layout, holes, your changes).",
+        "A picture of the land around you from above, like a map item: north up, each block its map colour, shaded by slope, with a coordinate grid (lines every 8 blocks, labelled every 16), your areas outlined (protect blue, mine yellow), spots you changed (dug orange, placed cyan), basins (low ground water would pool in: a crater, a pit, a hollow; faint where it may drain beyond the view) tinted magenta, blocks you left for yourself as red crosses, players white, you red. mode ground leaves out trees, plants and snow layers to show the ground under them; mode height colours the land by height instead (blue low, red high). The exact numbers (bounds, basins with where each would spill over, players) come with it: use the picture for shape and layout, the numbers for coordinates.",
+      promptSnippet: "minecraft_map: see a top-down picture of the land around you (layout, low ground, your changes).",
       parameters: Type.Object({
         radius: Type.Optional(Type.Number({ description: "Blocks around you. Default 24, at most 64." })),
         mode: Type.Optional(Type.Union([Type.Literal("surface"), Type.Literal("ground"), Type.Literal("height")])),
@@ -1020,6 +1031,27 @@ export function createMinecraftTools(backend: MinecraftBackend, options: Minecra
           signal,
         );
         return imageResult(result, "View");
+      },
+    }),
+    defineTool({
+      name: "minecraft_reflexes",
+      label: "Minecraft Reflexes",
+      description:
+        "See or change when your body's combat reflex stops fighting and gets away: at what health, at what health while something shoots at you (arrows and tridents hit hard), and from how many hostile mobs at once; and how it gets away (pillar up when it can, else run; or always pillar; or always run). How much risk to take is your call: armoured and armed you can stand against more; weak, alone or far from home, less. Remembered across restarts. With no parameters it shows the settings.",
+      promptSnippet: "minecraft_reflexes: set when your combat reflex flees (health, being shot at, pack size) and how (remembered).",
+      parameters: Type.Object({
+        fleeAtHealth: Type.Optional(Type.Number({ description: "Get away at this health or less (20 is full). Default 6." })),
+        fleeWhenShotAtHealth: Type.Optional(Type.Number({ description: "Get away at this health or less while shot at. Default 10." })),
+        fleeFromPackOf: Type.Optional(Type.Number({ description: "Get away from this many hostile mobs at once. Default 4." })),
+        escape: Type.Optional(Type.Union([Type.Literal("either"), Type.Literal("pillar"), Type.Literal("run")])),
+        reset: Type.Optional(Type.Boolean({ description: "Back to the defaults (then apply any values given)." })),
+      }),
+      async execute(_toolCallId, params, signal) {
+        const changing = params.fleeAtHealth !== undefined || params.fleeWhenShotAtHealth !== undefined || params.fleeFromPackOf !== undefined || params.escape !== undefined || params.reset;
+        if (!changing) return textResult(describeReflexes(reflexStore.get()), reflexStore.get());
+        const result = await reflexStore.change(backend, params, signal);
+        if (!result.ok) throw new Error(result.message ?? "the reflex settings were not accepted");
+        return textResult(`Reflexes updated (remembered). ${describeReflexes(reflexStore.get())}`, reflexStore.get());
       },
     }),
     defineTool({

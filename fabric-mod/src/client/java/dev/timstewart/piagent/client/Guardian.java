@@ -67,6 +67,34 @@ final class Guardian {
 	enum Mode { IDLE, FIGHT, CREEPER, PILLAR, FLEE, LOOT, EAT, ESCAPE, DESCEND }
 
 	private static final double SCAN_RADIUS = 24;
+
+	/**
+	 * When the reflex stops fighting and gets away: the agent's own settings ({@code reflex_policy}), since how much risk
+	 * to take is its call (armoured and armed, or weak and alone). Fighting itself stays a reflex: it needs tick speed.
+	 */
+	static final class Policy {
+		static volatile int fleeAtHealth = 6;
+		static volatile int fleeWhenShotAtHealth = 10;
+		static volatile int fleeFromPackOf = 4;
+		/** either (pillar up when it can, else run), pillar, run. */
+		static volatile String escape = "either";
+
+		static void reset() {
+			fleeAtHealth = 6;
+			fleeWhenShotAtHealth = 10;
+			fleeFromPackOf = 4;
+			escape = "either";
+		}
+
+		static JsonObject toJson() {
+			JsonObject json = new JsonObject();
+			json.addProperty("fleeAtHealth", fleeAtHealth);
+			json.addProperty("fleeWhenShotAtHealth", fleeWhenShotAtHealth);
+			json.addProperty("fleeFromPackOf", fleeFromPackOf);
+			json.addProperty("escape", escape);
+			return json;
+		}
+	}
 	/** A melee mob that is chasing the player engages within this distance; any hostile right next to it does. */
 	private static final double CHASE_RADIUS = 10;
 	private static final double CONTACT_RADIUS = 3.5;
@@ -488,10 +516,13 @@ final class Guardian {
 		float health = player.getHealth();
 		// a pack counts archers and trident throwers too: five drowned are a pack whatever they hold
 		// an arrow or a trident takes up to 8: at 10 or less, being shot at is a reason to get away
-		boolean outmatched = health <= 6 || (shotAt && health <= 10) || pack >= 4 || (pack >= 3 && (!armed || health < 16)) || (!armed && (melee >= 2 || health < 12));
+		// the agent's thresholds; an unarmed body cannot hold off two at once whatever the settings
+		boolean outmatched = health <= Policy.fleeAtHealth || (shotAt && health <= Policy.fleeWhenShotAtHealth) || pack >= Policy.fleeFromPackOf
+			|| (!armed && (melee >= 2 || health < 12));
 		Threat first = pick(engaging);
 		if (outmatched) {
-			if (mode != Mode.FLEE && !shotAt && canPillar(mc.level, player)) {
+			boolean pillar = !Policy.escape.equals("run") && !shotAt && canPillar(mc.level, player);
+			if (mode != Mode.FLEE && (pillar || Policy.escape.equals("pillar") && canPillar(mc.level, player))) {
 				startPillar(mc, player);
 			} else if (mode != Mode.FLEE) {
 				startFlee();

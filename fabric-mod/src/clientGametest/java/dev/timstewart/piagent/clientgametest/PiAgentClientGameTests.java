@@ -98,6 +98,7 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 			new Scenario("zombies-pillar-up", Combat::zombiesPillarUp),
 			new Scenario("zombies-run-away", Combat::zombiesRunAway),
 			new Scenario("drowned-pack-survives", Combat::drownedPackSurvives),
+			new Scenario("reflex-policy", Combat::reflexPolicy),
 			new Scenario("low-health-archer-runs", Combat::lowHealthArcherRuns),
 			new Scenario("fight-interrupts-actions", Combat::fightInterruptsActions),
 			new Scenario("wear-armor", Hazards::wearArmor),
@@ -140,6 +141,7 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 			new Scenario("trampled-farmland", Mess::trampledFarmland),
 			new Scenario("map-and-views", Mess::mapImage),
 			new Scenario("fell-with-logs", Mess::fellWithLogs),
+			new Scenario("chosen-blocks", Mess::chosenBlocks),
 			new Scenario("disconnect", Scenarios::disconnect));
 	}
 
@@ -790,6 +792,7 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 					api.act("{\"type\":\"inventory_policy\",\"reset\":true}");
 					api.act("{\"type\":\"area_policy\",\"areas\":[],\"onlyMineInMineAreas\":false}");
 					api.act("{\"type\":\"job\",\"mode\":\"finish\"}");
+					api.act("{\"type\":\"reflex_policy\",\"reset\":true}");
 				}
 				server.runOnServer(srv -> FakePlayers.remove(srv, "Buddy"));
 				command("kill @e[type=!minecraft:player]");

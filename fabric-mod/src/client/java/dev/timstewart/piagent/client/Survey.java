@@ -190,18 +190,19 @@ final class Survey {
 	private static final int MAX_STRUCTURES = 12;
 
 	/**
-	 * The lie of the land: holes and craters, rock showing in cliffs and caves (where stone and ore can be had without
+	 * The lie of the land: basins (where water would pool: craters, pits, hollows, valleys), rock showing in cliffs and caves (where stone and ore can be had without
 	 * digging down), and open water.
 	 */
 	private static JsonObject terrain(ClientLevel level, LocalPlayer player, BlockPos center, int r, Map<Long, int[]> faces,
 		Map<Long, Map<String, Integer>> faceOres, List<BlockPos> water) {
 		JsonObject json = new JsonObject();
 		JsonArray holes = new JsonArray();
+		// measurements, not verdicts: whether a basin is a crater to fill or a natural hollow is for the agent
 		List<Terrain.Hole> found = Terrain.holes(level, center.getX(), center.getY(), center.getZ(), Math.min(r, 48), 4);
 		found.stream().limit(8).forEach(hole -> holes.add(hole.toJson()));
-		json.add("holes", holes);
+		json.add("basins", holes);
 		if (found.size() > 8) {
-			json.addProperty("moreHoles", found.size() - 8);
+			json.addProperty("moreBasins", found.size() - 8);
 		}
 		List<JsonObject> rock = new ArrayList<>();
 		faces.forEach((cell, face) -> {
