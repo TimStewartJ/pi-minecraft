@@ -85,7 +85,8 @@ const STACK_BASE = FIELD ? 4 : 0;
 const FIELD_ORDER = ["forest-come-here", "taiga-logs", "stone-pickaxe", "coal-run", "night-forest", "iron-tools", "shelter-at-dusk", "beach-sand", "flower-bouquet", "day-in-the-life"];
 const SCENARIO_ORDER = FIELD ? FIELD_ORDER : ["chat-hello", "come-here", "follow-me", "fetch-logs", "craft-pickaxe", "iron-pickaxe", "wheat-farm", "wool", "build-hut", "chest-store", "notes-chest", "full-pockets", "put-away", "keep-rule", "bedtime", "night-zombie", "zombie-mid-task", "hurt-eats", "remembers-home", "dock", "mine-where-told", "mine-near-house",
   "interrupt-stop", "interrupt-redirect", "side-question", "ignore-chatter", "fence-slope", "stone-hillside", "fill-own-holes", "fill-craters", "undo-platform", "farm-expand", "cave-iron", "slope-crater", "tower-meet",
-  "bucket-water", "cook-dinner", "light-house", "sheep-count", "chest-question", "breed-cows", "bridge-ditch", "plant-saplings", "lost-pickaxe", "im-hungry", "build-home", "make-bed", "catch-fish"];
+  "bucket-water", "cook-dinner", "light-house", "sheep-count", "chest-question", "breed-cows", "bridge-ditch", "plant-saplings", "lost-pickaxe", "im-hungry", "build-home", "make-bed", "catch-fish",
+  "repair-house", "add-windows", "add-room", "add-floor", "furnish", "fence-farm", "matching-neighbour"];
 
 const benchDir = path.join(headless, "bench");
 const stateFile = path.join(benchDir, FIELD ? "state-field.json" : "state.json");
@@ -468,6 +469,25 @@ async function runOnce(scenario, run, area, sessionDir, stack, model, prefix) {
     deaths: async (name = NPC) => Number(/has (\d+)/.exec(await stack.rcon.command(`scoreboard players get ${name} deaths`))?.[1] ?? 0),
     /** Whether Pi is working on something, and for how long it has been quiet. */
     piState: () => ({ busy: piRef?.busy ?? false, idleSec: piRef ? (Date.now() - piRef.lastActivity) / 1000 : 0 }),
+    /**
+     * Saves pictures of a spot as the player sees it (a first-person view towards `at`, offsets) and a map around the
+     * player: <name>-look.png and <name>-map.png in the run's folder, for a person to judge what was built.
+     */
+    picture: async (name, at, { fov = 70, radius = 20, from } = {}) => {
+      const target = { x: origin.x + at[0], y: origin.y + at[1], z: origin.z + at[2] };
+      const save = (suffix, answer) => {
+        if (answer?.ok && typeof answer.data?.image === "string") writeFileSync(path.join(runDir, `${name}-${suffix}.png`), Buffer.from(answer.data.image, "base64"));
+      };
+      // from a viewpoint on the ground (offsets; default a little way off to the south-west), then the player goes back
+      const [vx, vy, vz] = from ?? [at[0] - 9, 0, at[2] + 11];
+      const home = (await agentStatus(stack.player.configFile).catch(() => undefined))?.position;
+      await stack.rcon.command(`tp ${PLAYER} ${origin.x + vx + 0.5} ${origin.y + vy} ${origin.z + vz + 0.5}`);
+      await sleep(1_500);
+      save("look", await agentAct({ type: "view", mode: "look", at: target, fov, distance: 64 }, stack.player.configFile, 30_000).catch(() => undefined));
+      save("map", await agentAct({ type: "map", radius, mode: "surface" }, stack.player.configFile, 30_000).catch(() => undefined));
+      if (home) await stack.rcon.command(`tp ${PLAYER} ${home.x} ${home.y} ${home.z}`);
+      await sleep(500);
+    },
     /** Teleports a player onto solid ground near x, z (field suite). */
     placeOnGround: async (name, x, z) => {
       // the spot may be beyond what anyone has loaded: load it while looking for ground
@@ -572,6 +592,9 @@ async function runOnce(scenario, run, area, sessionDir, stack, model, prefix) {
     }
     Object.assign(result, metrics([...finished, pi], started, started + result.seconds * 1000), { npcChat: ctx.npcChat() });
     result.mess = await mess(ctx, scenario, started).catch((error) => ({ error: error.message }));
+    // the scenario's own report at the end (pictures, a fuller check), whatever the outcome
+    const after = await scenario.after?.(ctx, result).catch((error) => ({ error: error.message }));
+    if (after) result.after = after;
   } catch (error) {
     result.reason = `error: ${error.message}`;
   } finally {

@@ -201,4 +201,20 @@ describe("createMinecraftTools", () => {
       { type: "look_at", entityId: 269 },
     ]);
   });
+
+  it("shows a blocks view as a readable schematic: legend, then the layers", async () => {
+    const backend = fakeBackend({
+      act: async () => ({
+        ok: true,
+        action: "view",
+        message: "blocks from 0, 0, 0 to 2, 0, 0: 1 kinds of block state",
+        data: { legend: { A: "spruce_stairs[facing=west,half=bottom,shape=straight]" }, reading: "layers from the top", grid: "\ny 0:\n    012\n  z0 .A." },
+      }),
+    });
+    const view = createMinecraftTools(backend).find((tool) => tool.name === "minecraft_view")!;
+    const result = await view.execute("1", { mode: "blocks", from: { x: 0, y: 0, z: 0 }, to: { x: 2, y: 0, z: 0 } } as never, undefined, undefined, undefined as never);
+    const text = (result.content[0] as { text: string }).text;
+    expect(text).toContain("A = spruce_stairs[facing=west,half=bottom,shape=straight]");
+    expect(text).toContain("  z0 .A.");
+  });
 });

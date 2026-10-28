@@ -64,7 +64,7 @@ final class Api {
 	}
 
 	private HttpRequest.Builder request(String path, String bearer) {
-		return HttpRequest.newBuilder(URI.create(baseUrl + path)).timeout(Duration.ofSeconds(150)).header("Authorization", "Bearer " + bearer);
+		return HttpRequest.newBuilder(URI.create(baseUrl + path)).timeout(Duration.ofSeconds(400)).header("Authorization", "Bearer " + bearer);
 	}
 
 	private Response call(HttpRequest request) {
@@ -73,9 +73,9 @@ final class Api {
 
 	Response await(CompletableFuture<HttpResponse<String>> pending) {
 		// real time, not ticks: the test may run the game faster than normal
-		long deadline = System.nanoTime() + 150_000_000_000L;
+		long deadline = System.nanoTime() + 400_000_000_000L;
 		while (!pending.isDone()) {
-			Check.that(System.nanoTime() - deadline < 0, "no HTTP answer within 150 s");
+			Check.that(System.nanoTime() - deadline < 0, "no HTTP answer within 400 s");
 			ctx.waitTick();
 		}
 		HttpResponse<String> response = pending.join();

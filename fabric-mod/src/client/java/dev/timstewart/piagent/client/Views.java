@@ -55,6 +55,7 @@ final class Views {
 		return switch (view.mode()) {
 			case "slice" -> slice(level, player, view);
 			case "heights" -> heights(level, player, view);
+			case "blocks" -> blocks(level, view);
 			default -> look(level, player, view);
 		};
 	}
@@ -581,6 +582,97 @@ final class Views {
 		data.addProperty("image", Base64.getEncoder().encodeToString(canvas.png()));
 		return ActionResult.ok(view.type(), "heights of " + w + "x" + d + " columns from " + x0 + ", " + z0 + " to " + x1 + ", " + z1
 			+ (lowest == Integer.MAX_VALUE ? "" : ": y " + lowest + " to " + highest), data);
+	}
+
+	/** At most this many blocks in a blocks view (16 x 16 x 16). */
+	private static final int MAX_BLOCKS = 4096;
+	private static final String SYMBOLS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789#$%&@+=<>";
+
+	/**
+	 * Every block in a box with its exact state, layer by layer, like a schematic: a letter per block, the letters'
+	 * states in a legend ({@code .} air, {@code ~} water). Nothing is left out or judged.
+	 */
+	private static ActionResult blocks(ClientLevel level, AgentAction.View view) {
+		int x0 = Math.min(view.from().x(), view.to().x());
+		int x1 = Math.max(view.from().x(), view.to().x());
+		int y0 = Math.min(view.from().y(), view.to().y());
+		int y1 = Math.max(view.from().y(), view.to().y());
+		int z0 = Math.min(view.from().z(), view.to().z());
+		int z1 = Math.max(view.from().z(), view.to().z());
+		long volume = (long) (x1 - x0 + 1) * (y1 - y0 + 1) * (z1 - z0 + 1);
+		if (volume > MAX_BLOCKS) {
+			return ActionResult.fail(view.type(), "a blocks view is at most " + MAX_BLOCKS + " blocks (16x16x16); that box has " + volume);
+		}
+		java.util.Map<String, Character> symbols = new java.util.LinkedHashMap<>();
+		java.util.Map<String, Integer> counts = new java.util.LinkedHashMap<>();
+		StringBuilder grid = new StringBuilder();
+		StringBuilder ruler = new StringBuilder();
+		for (int x = x0; x <= x1; x++) {
+			ruler.append(Math.floorMod(x, 10));
+		}
+		int labelWidth = Math.max(Integer.toString(z0).length(), Integer.toString(z1).length()) + 2;
+		boolean overflow = false;
+		boolean unloaded = false;
+		BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+		for (int y = y1; y >= y0; y--) {
+			StringBuilder layer = new StringBuilder();
+			boolean empty = true;
+			for (int z = z0; z <= z1; z++) {
+				layer.append('\n').append(String.format("%" + labelWidth + "s ", "z" + z));
+				for (int x = x0; x <= x1; x++) {
+					pos.set(x, y, z);
+					if (!level.isLoaded(pos)) {
+						unloaded = true;
+						layer.append('?');
+						continue;
+					}
+					BlockState state = level.getBlockState(pos);
+					char c;
+					if (state.isAir()) {
+						c = '.';
+					} else if (state.is(net.minecraft.world.level.block.Blocks.WATER)) {
+						c = '~';
+						empty = false;
+					} else {
+						empty = false;
+						String name = Changes.stateString(state).replace("minecraft:", "").replace(",waterlogged=false", "").replace("[waterlogged=false]", "")
+							.replace("waterlogged=false,", "");
+						counts.merge(name.contains("[") ? name.substring(0, name.indexOf('[')) : name, 1, Integer::sum);
+						Character known = symbols.get(name);
+						if (known == null && symbols.size() < SYMBOLS.length()) {
+							known = SYMBOLS.charAt(symbols.size());
+							symbols.put(name, known);
+						}
+						if (known == null) {
+							overflow = true;
+							c = '?';
+						} else {
+							c = known;
+						}
+					}
+					layer.append(c);
+				}
+			}
+			grid.append("\ny ").append(y).append(empty ? ": only air" + (unloaded ? " (or not loaded)" : "") : ":");
+			if (!empty) {
+				grid.append('\n').append(" ".repeat(labelWidth + 1)).append(ruler).append(layer);
+			}
+		}
+		JsonObject legend = new JsonObject();
+		symbols.forEach((name, c) -> legend.addProperty(String.valueOf(c), name));
+		JsonObject kinds = new JsonObject();
+		counts.forEach(kinds::addProperty);
+		JsonObject data = new JsonObject();
+		data.add("from", Terrain.json(new BlockPos(x0, y0, z0)));
+		data.add("to", Terrain.json(new BlockPos(x1, y1, z1)));
+		data.add("legend", legend);
+		data.add("counts", kinds);
+		data.addProperty("reading", "layers from the top (y " + y1 + ") down; in each, rows are z (north to south) and columns x from " + x0 + " to " + x1
+			+ " (west to east; the ruler gives x's last digit). Each letter is the block whose full state the legend gives; . is air, ~ water"
+			+ (overflow ? ", ? a kind beyond the legend's room (ask for a smaller box)" : "") + (unloaded ? ", ? not loaded" : "") + ".");
+		data.addProperty("grid", grid.toString());
+		return ActionResult.ok(view.type(), "blocks from " + x0 + ", " + y0 + ", " + z0 + " to " + x1 + ", " + y1 + ", " + z1 + ": " + symbols.size()
+			+ " kinds of block state" + (overflow ? " (more than the legend holds)" : ""), data);
 	}
 
 	private static int nearestColumn(List<int[]> columns, double x, double z) {

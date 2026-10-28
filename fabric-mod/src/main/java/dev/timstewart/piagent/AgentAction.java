@@ -679,8 +679,8 @@ public sealed interface AgentAction {
 			}
 			case "view" -> {
 				String mode = has(json, "mode") ? stringField(json, "mode").strip().toLowerCase(java.util.Locale.ROOT) : "look";
-				if (!java.util.Set.of("look", "slice", "heights").contains(mode)) {
-					throw new IllegalArgumentException("mode must be look, slice or heights");
+				if (!java.util.Set.of("look", "slice", "heights", "blocks").contains(mode)) {
+					throw new IllegalArgumentException("mode must be look, slice, heights or blocks");
 				}
 				if (!mode.equals("look") && (!has(json, "from") || !has(json, "to"))) {
 					throw new IllegalArgumentException("a " + mode + " view needs from and to");

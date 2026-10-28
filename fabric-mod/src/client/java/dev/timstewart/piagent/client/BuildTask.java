@@ -804,6 +804,8 @@ final class BuildTask implements Task {
 		Navigator nav = runner.navigator();
 		Navigator.Phase phase = nav == null || !climbNav ? null : nav.poll().phase();
 		if (stepTicks > GO_CLIMB_LIMIT_TICKS || phase == Navigator.Phase.FAILED) {
+			PiAgentClient.LOG.info("pi-agent build: could not get to {} to place {} ({}); placing the ordinary way", climbSpot.toShortString(), current.pos().toShortString(),
+				phase == Navigator.Phase.FAILED ? nav.poll().message() : "too long");
 			ActionRunner.releaseMovement(mc);
 			if (nav != null) {
 				nav.cancel();
@@ -829,8 +831,9 @@ final class BuildTask implements Task {
 			for (int dz = -4; dz <= 4; dz++) {
 				for (int dy = 1; dy >= -16; dy--) {
 					BlockPos stand = pos.offset(dx, dy, dz);
-					if (!free(level, stand) || !free(level, stand.above()) || free(level, stand.below()) || targetSpots.contains(stand.below())) {
-						// not standable, or on top of the build itself (getting up there means climbing): look lower
+					if (!free(level, stand) || !free(level, stand.above()) || free(level, stand.below()) || (targetSpots.contains(stand.below()) && !onGround(level, stand.below()))) {
+						// not standable, or up on the build itself (getting up there means climbing): look lower. A floor the
+						// build laid on the ground is walked on like the ground
 						continue;
 					}
 					if (!targetSpots.contains(stand) && !targetSpots.contains(stand.above()) && !stand.equals(pos) && !stand.above().equals(pos)
@@ -872,6 +875,11 @@ final class BuildTask implements Task {
 			}
 		}
 		return null;
+	}
+
+	/** Whether a block of the build rests on the ground (something solid under it that is not the build), so standing on it needs no climbing. */
+	private boolean onGround(ClientLevel level, BlockPos pos) {
+		return !free(level, pos.below()) && !targetSpots.contains(pos.below());
 	}
 
 	/** Nearer is better, and a spot outside the build's footprint far better: building from inside can shut the player in. */

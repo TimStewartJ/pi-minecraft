@@ -1045,17 +1045,17 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
       name: "minecraft_view",
       label: "Minecraft View",
       description:
-        "A picture of part of the world, drawn from the blocks around you (your body has no screen), with nothing interpreted for you. look: what you would see from your eyes, towards a block (at) or a direction (yaw: 0 south, 90 west, 180 north, 270 east; pitch: positive looks down), without turning your head; blocks in their map colours, shaded by face and light, water seen through, players and mobs as boxes, and points 1-15 marked with the block under each. slice: the ground cut open along a line from one spot to another and seen from the side, up to 96 blocks long and 64 high (y range from bottom/top, else around the ground there): what is above and below the surface, a hole's real shape, a cave under a field, the ground under trees, how high each column is. heights: the height of every column over an area (from/to corners, up to 32x32) as a grid of numbers, with a mark where open air lies just under the top (an overhang or hollow). The exact facts come with the picture.",
-      promptSnippet: "minecraft_view: see from your eyes (look), the ground cut open along a line (slice), or the heights of an area as numbers (heights).",
+        "A picture of part of the world, drawn from the blocks around you (your body has no screen), with nothing interpreted for you. look: what you would see from your eyes, towards a block (at) or a direction (yaw: 0 south, 90 west, 180 north, 270 east; pitch: positive looks down), without turning your head; blocks in their map colours, shaded by face and light, water seen through, players and mobs as boxes, and points 1-15 marked with the block under each. slice: the ground cut open along a line from one spot to another and seen from the side, up to 96 blocks long and 64 high (y range from bottom/top, else around the ground there): what is above and below the surface, a hole's real shape, a cave under a field, the ground under trees, how high each column is. heights: the height of every column over an area (from/to corners, up to 32x32) as a grid of numbers, with a mark where open air lies just under the top (an overhang or hollow). blocks: every block in a box (from/to corners, up to 16x16x16) with its exact state (which way stairs, doors, logs and beds face, slab halves, what panes connect to), layer by layer like a schematic, as text. The exact facts come with the picture.",
+      promptSnippet: "minecraft_view: see from your eyes (look), the ground cut open along a line (slice), the heights of an area as numbers (heights), or every block of a box with its exact state (blocks).",
       parameters: Type.Object({
-        mode: Type.Optional(Type.Union([Type.Literal("look"), Type.Literal("slice"), Type.Literal("heights")], { description: "look (default), slice or heights." })),
+        mode: Type.Optional(Type.Union([Type.Literal("look"), Type.Literal("slice"), Type.Literal("heights"), Type.Literal("blocks")], { description: "look (default), slice, heights or blocks." })),
         at: Type.Optional(point("look: the block to look towards.")),
         yaw: Type.Optional(Type.Number({ description: "look: direction in degrees (0 south, 90 west, 180 north, 270 east). Default: where you face." })),
         pitch: Type.Optional(Type.Number({ description: "look: degrees down (negative up). Default: as you look now." })),
         fov: Type.Optional(Type.Number({ description: "look: field of view in degrees, 30 to 110. Default 70." })),
         distance: Type.Optional(Type.Number({ description: "look: how far, 8 to 96 blocks. Default 48." })),
-        from: Type.Optional(point("slice: one end of the cut; heights: one corner (y is not used).")),
-        to: Type.Optional(point("slice: the other end; heights: the opposite corner.")),
+        from: Type.Optional(point("slice: one end of the cut; heights: one corner (y is not used); blocks: one corner.")),
+        to: Type.Optional(point("slice: the other end; heights and blocks: the opposite corner.")),
         bottom: Type.Optional(Type.Number({ description: "slice: lowest y shown." })),
         top: Type.Optional(Type.Number({ description: "slice: highest y shown; heights: look for the top from this y down." })),
       }),
@@ -1076,6 +1076,11 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
           },
           signal,
         );
+        if (params.mode === "blocks" && result.ok && isObject(result.data)) {
+          const data = result.data as Record<string, unknown>;
+          const legend = isObject(data.legend) ? Object.entries(data.legend).map(([symbol, state]) => `${symbol} = ${String(state)}`).join("\n") : "";
+          return textResult(`${result.message ?? "blocks"}\n${String(data.reading ?? "")}\nlegend:\n${legend}\n${String(data.grid ?? "")}`, data);
+        }
         return imageResult(result, "View");
       },
     }),

@@ -40,6 +40,55 @@ final class Building {
 	}
 
 	/** A hut in one action: plank walls with a doorway, a roof, a dirt block in a wall's spot replaced, all from the ground. */
+	/**
+	 * A room too wide to roof from outside (9 by 9), its floor part of the same build, a doorway in one wall: the middle
+	 * of the roof is placed from inside, standing on the new floor, as a player would.
+	 */
+	static void wideRoofFromInside(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.OAK_PLANKS, 64), new ItemStack(Items.OAK_PLANKS, 64), new ItemStack(Items.OAK_PLANKS, 64), new ItemStack(Items.OAK_PLANKS, 64),
+			new ItemStack(Items.COBBLESTONE, 64), new ItemStack(Items.COBBLESTONE, 64), new ItemStack(Items.DIRT, 32));
+		BlockPos corner = s.area.offset(3, 0, -4);
+		int size = 9;
+		s.command("fill %d %d %d %d %d %d minecraft:air", corner.getX(), GROUND, corner.getZ(), corner.getX() + size - 1, GROUND + 6, corner.getZ() + size - 1);
+		// as the backend sends a plan of boxes: floor, walls, roof, then the doorway cut in
+		StringBuilder json = new StringBuilder("{\"type\":\"build\",\"timeoutMs\":300000,\"blocks\":[");
+		java.util.function.BiConsumer<BlockPos, String> add = (pos, block) -> json.append("{\"x\":%d,\"y\":%d,\"z\":%d,\"block\":\"%s\"},".formatted(pos.getX(), pos.getY(), pos.getZ(), block));
+		for (int x = 0; x < size; x++) {
+			for (int z = 0; z < size; z++) {
+				add.accept(corner.offset(x, -1, z), "cobblestone");
+			}
+		}
+		for (int y = 0; y <= 3; y++) {
+			for (int x = 0; x < size; x++) {
+				for (int z = 0; z < size; z++) {
+					if ((x == 0 || x == size - 1 || z == 0 || z == size - 1) && !(x == 0 && z == 4 && y <= 1)) {
+						add.accept(corner.offset(x, y, z), "oak_planks");
+					}
+				}
+			}
+		}
+		for (int x = 0; x < size; x++) {
+			for (int z = 0; z < size; z++) {
+				add.accept(corner.offset(x, 4, z), "oak_planks");
+			}
+		}
+		json.setLength(json.length() - 1);
+		json.append("]}");
+		Api.Response built = s.api.act(json.toString());
+		Check.that(built.ok() && built.data().get("skipped").getAsInt() == 0, "build the wide room: %s", built.json());
+		List<BlockPos> roof = new ArrayList<>();
+		for (int x = 0; x < size; x++) {
+			for (int z = 0; z < size; z++) {
+				roof.add(corner.offset(x, 4, z));
+			}
+		}
+		Check.equal("roof placed", missing(s, roof, Blocks.OAK_PLANKS), List.of());
+		s.command("fill %d %d %d %d %d %d minecraft:air", corner.getX(), GROUND, corner.getZ(), corner.getX() + size - 1, GROUND + 6, corner.getZ() + size - 1);
+		s.command("fill %d %d %d %d %d %d minecraft:grass_block", corner.getX(), GROUND - 1, corner.getZ(), corner.getX() + size - 1, GROUND - 1, corner.getZ() + size - 1);
+		s.command("kill @e[type=minecraft:item]");
+	}
+
 	static void buildHut(PiAgentClientGameTests.Scenarios s) {
 		s.goToArea();
 		s.giveOnly(new ItemStack(Items.OAK_PLANKS, 64), new ItemStack(Items.OAK_PLANKS, 16), new ItemStack(Items.STONE_SHOVEL));

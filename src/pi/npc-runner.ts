@@ -242,7 +242,14 @@ async function main(): Promise<void> {
   let router: ChatRouter | undefined;
 
   let streamedText = false;
+  // a model request that never answers would leave the NPC standing there for good: notice it and carry on
+  let lastSessionEvent = Date.now();
+  let toolsRunning = 0;
   session.subscribe((event) => {
+    lastSessionEvent = Date.now();
+    if (event.type === "tool_execution_start") toolsRunning++;
+    if (event.type === "tool_execution_end") toolsRunning = Math.max(0, toolsRunning - 1);
+    if (event.type === "agent_end") toolsRunning = 0;
     if (event.type === "message_update" && event.assistantMessageEvent.type === "text_delta") {
       process.stdout.write(event.assistantMessageEvent.delta);
       streamedText = true;
@@ -290,6 +297,17 @@ async function main(): Promise<void> {
     npcName: () => backend.status().username ?? "npc",
   });
   const chat = router;
+  const stallMs = Number(process.env.PI_MINECRAFT_STALL_MS ?? 180_000);
+  const stallTimer = setInterval(() => {
+    if (!session.isStreaming || toolsRunning > 0 || Date.now() - lastSessionEvent < stallMs) return;
+    logger.info("model_stalled", { quietSec: Math.round((Date.now() - lastSessionEvent) / 1000) });
+    lastSessionEvent = Date.now();
+    void session
+      .abort()
+      .then(() => queue.enqueue("(Your last request to the model got no answer for several minutes and was cancelled. Nothing else changed: carry on from where you were.)"))
+      .catch((error: unknown) => logger.error("stall_abort_failed", { message: error instanceof Error ? error.message : String(error) }));
+  }, 10_000);
+  stallTimer.unref();
   const controlServer = createControlServer(loadControlServerOptionsFromEnv(), { backend, session, queue, logger });
   const watchdog = new SurvivalWatchdog(backend, session, logger, {
     suspendPrompts: () => queue.suspend("survival_watchdog"),
@@ -313,6 +331,7 @@ async function main(): Promise<void> {
     void chat.handle(event).catch((error: unknown) => logger.error("chat_route_failed", { message: error instanceof Error ? error.message : String(error) }));
   }
   watchdog.stop();
+  clearInterval(stallTimer);
   controlServer?.close();
 }
 

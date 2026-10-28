@@ -287,6 +287,17 @@ final class Mess {
 		String[] rows = heights.data().get("grid").getAsString().split("\n");
 		Check.that(rows.length == 6 && rows[3].trim().split("\\s+")[3].equals("0") && rows[1].trim().split("\\s+")[3].equals("2")
 			&& !heights.data().get("grid").getAsString().contains("*"), "grid: %s", heights.data().get("grid").getAsString());
+		// every block of a box with its exact state: a stair facing west on a top slab
+		BlockPos stair = s.area.offset(-3, 1, -3);
+		s.command("setblock %d %d %d minecraft:spruce_slab[type=top]", stair.getX(), stair.getY() - 1, stair.getZ());
+		s.command("setblock %d %d %d minecraft:spruce_stairs[facing=west]", stair.getX(), stair.getY(), stair.getZ());
+		s.ctx.waitFor(mc -> mc.level.getBlockState(stair).is(Blocks.SPRUCE_STAIRS), 100);
+		Api.Response blocks = s.api.act("{\"type\":\"view\",\"mode\":\"blocks\",\"from\":%s,\"to\":%s}", pos(stair.offset(-1, -1, -1)), pos(stair.offset(1, 0, 1)));
+		String legend = blocks.ok() ? blocks.data().getAsJsonObject("legend").toString() : "";
+		Check.that(legend.contains("spruce_stairs[facing=west,half=bottom,shape=straight]") && legend.contains("spruce_slab[type=top]"), "blocks: %s", blocks.json());
+		String grid = blocks.data().get("grid").getAsString();
+		Check.that(grid.indexOf("y " + stair.getY()) < grid.indexOf("y " + (stair.getY() - 1)) && grid.contains(".A."), "blocks grid: %s", grid);
+		s.command("fill %d %d %d %d %d %d minecraft:air", stair.getX(), stair.getY() - 1, stair.getZ(), stair.getX(), stair.getY(), stair.getZ());
 	}
 
 	private static void decodes(Api.Response response, int width, int height) {
