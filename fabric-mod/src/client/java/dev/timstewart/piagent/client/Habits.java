@@ -13,6 +13,8 @@ final class Habits {
 	static volatile boolean cleanUpWhenIdle = true;
 	/** Eat by itself at this food level or less (0: never); below 7 a player can no longer sprint. */
 	static volatile int eatAtFood = 6;
+	/** The combat reflex fights a monster going for another player nearby as if it came for this one. */
+	static volatile boolean defendPlayers = true;
 
 	private Habits() {
 	}
@@ -22,6 +24,7 @@ final class Habits {
 		replant = true;
 		cleanUpWhenIdle = true;
 		eatAtFood = 6;
+		defendPlayers = true;
 	}
 
 	static JsonObject toJson() {
@@ -30,6 +33,7 @@ final class Habits {
 		json.addProperty("replant", replant);
 		json.addProperty("cleanUpWhenIdle", cleanUpWhenIdle);
 		json.addProperty("eatAtFood", eatAtFood);
+		json.addProperty("defendPlayers", defendPlayers);
 		return json;
 	}
 }

@@ -29,6 +29,8 @@ export interface ReflexSettings {
   replant?: boolean | undefined;
   /** Take away its own leftover pillars and footholds nearby when idle. */
   cleanUpWhenIdle?: boolean | undefined;
+  /** The combat reflex fights a monster going for another player nearby too. */
+  defendPlayers?: boolean | undefined;
   /** Eat by itself at this food level or less (0: never). */
   eatAtFood?: number | undefined;
   /** When a gathering tool wears out mid-job, craft a new one from what is carried and carry on. */
@@ -49,6 +51,7 @@ export const DEFAULT_REFLEXES: Required<ReflexSettings> = {
   replant: true,
   cleanUpWhenIdle: true,
   eatAtFood: 6,
+  defendPlayers: true,
   replaceWornTools: true,
   carryOnAfterFights: true,
 };
@@ -71,7 +74,7 @@ export function cleanReflexes(raw: ReflexSettings): ReflexSettings {
   if (unarmedHealth !== undefined) out.unarmedFleeAtHealth = unarmedHealth;
   const eat = clampInt(raw.eatAtFood, 0, 19);
   if (eat !== undefined) out.eatAtFood = eat;
-  for (const key of ["fleeWhenTwoHitsFromDeath", "torches", "replant", "cleanUpWhenIdle", "replaceWornTools", "carryOnAfterFights"] as const) {
+  for (const key of ["fleeWhenTwoHitsFromDeath", "torches", "replant", "cleanUpWhenIdle", "replaceWornTools", "carryOnAfterFights", "defendPlayers"] as const) {
     if (typeof raw[key] === "boolean") out[key] = raw[key];
   }
   return out;
@@ -122,7 +125,7 @@ export class ReflexStore {
 export function describeReflexes(settings: Required<ReflexSettings>): string {
   const on = (value: boolean | undefined) => (value === false ? "off" : "on");
   return [
-    `Combat reflex: fights, and gets away instead at health ${settings.fleeAtHealth} or less; ${settings.fleeWhenShotAtHealth} or less while shot at; from ${settings.fleeFromPackOf} or more hostile mobs at once;${settings.fleeWhenTwoHitsFromDeath ? " when two more hits like the hardest so far would kill;" : ""} unarmed, from ${settings.unarmedFleeFrom} or more at once or at health ${settings.unarmedFleeAtHealth} or less.`,
+    `Combat reflex: fights, and gets away instead at health ${settings.fleeAtHealth} or less; ${settings.fleeWhenShotAtHealth} or less while shot at; from ${settings.fleeFromPackOf} or more hostile mobs at once;${settings.fleeWhenTwoHitsFromDeath ? " when two more hits like the hardest so far would kill;" : ""} unarmed, from ${settings.unarmedFleeFrom} or more at once or at health ${settings.unarmedFleeAtHealth} or less.${settings.defendPlayers === false ? " It leaves monsters going for other players alone." : " It also fights monsters going for other players nearby."}`,
     `It gets away by ${settings.escape === "either" ? "pillaring up when it can (not when shot at), else running" : settings.escape === "pillar" ? "pillaring up" : "running"}.`,
     `Habits: eats by itself at food ${settings.eatAtFood} or less${settings.eatAtFood === 0 ? " (never)" : ""}; torches while mining in the dark ${on(settings.torches)}; replanting saplings and seeds ${on(settings.replant)}; taking away its own leftovers when idle ${on(settings.cleanUpWhenIdle)}; crafting a new tool when one wears out mid-job ${on(settings.replaceWornTools)}; carrying on with an action after a fight that went well ${on(settings.carryOnAfterFights)}.`,
   ].join(" ");

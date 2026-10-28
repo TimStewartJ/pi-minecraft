@@ -395,7 +395,7 @@ final class Guardian {
 		Entity attacker = attacker(player);
 		List<Player> friends = new ArrayList<>();
 		for (Player other : level.players()) {
-			if (other != player && other.isAlive() && !other.isSpectator() && !other.isCreative() && other.distanceTo(player) <= FRIEND_RADIUS) {
+			if (Habits.defendPlayers && other != player && other.isAlive() && !other.isSpectator() && !other.isCreative() && other.distanceTo(player) <= FRIEND_RADIUS) {
 				friends.add(other);
 			}
 		}

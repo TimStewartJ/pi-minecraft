@@ -85,7 +85,7 @@ const STACK_BASE = FIELD ? 4 : 0;
 const FIELD_ORDER = ["forest-come-here", "taiga-logs", "stone-pickaxe", "coal-run", "night-forest", "iron-tools", "shelter-at-dusk", "beach-sand", "flower-bouquet", "day-in-the-life"];
 const SCENARIO_ORDER = FIELD ? FIELD_ORDER : ["chat-hello", "come-here", "follow-me", "fetch-logs", "craft-pickaxe", "iron-pickaxe", "wheat-farm", "wool", "build-hut", "chest-store", "notes-chest", "full-pockets", "put-away", "keep-rule", "bedtime", "night-zombie", "zombie-mid-task", "hurt-eats", "remembers-home", "dock", "mine-where-told", "mine-near-house",
   "interrupt-stop", "interrupt-redirect", "side-question", "ignore-chatter", "fence-slope", "stone-hillside", "fill-own-holes", "fill-craters", "undo-platform", "farm-expand", "cave-iron", "slope-crater", "tower-meet",
-  "bucket-water", "cook-dinner", "light-house", "sheep-count", "chest-question", "breed-cows", "bridge-ditch", "plant-saplings", "lost-pickaxe", "im-hungry", "build-home"];
+  "bucket-water", "cook-dinner", "light-house", "sheep-count", "chest-question", "breed-cows", "bridge-ditch", "plant-saplings", "lost-pickaxe", "im-hungry", "build-home", "make-bed", "catch-fish"];
 
 const benchDir = path.join(headless, "bench");
 const stateFile = path.join(benchDir, FIELD ? "state-field.json" : "state.json");

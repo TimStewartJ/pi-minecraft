@@ -539,6 +539,9 @@ public final class ActionRunner {
 				if (policy.eatAtFood() != null) {
 					Habits.eatAtFood = policy.eatAtFood();
 				}
+				if (policy.defendPlayers() != null) {
+					Habits.defendPlayers = policy.defendPlayers();
+				}
 				if (policy.fleeAtHealth() != null) {
 					Guardian.Policy.fleeAtHealth = policy.fleeAtHealth();
 				}

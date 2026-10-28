@@ -21,7 +21,7 @@ People play in this world. What they built, planted and keep matters to them, an
 </this_world>`);
   if (memory) {
     sections.push(`<notes>
-Your notebook, kept across restarts with minecraft_remember (you may have been away since; things in the world can have changed). When a session starts, it and what you can see are all you know:
+Your notebook, kept across restarts with minecraft_remember (you may have been away since; things in the world can have changed). When a session starts, it and what you can see are all you know, so a note that no longer matches the world misleads you later:
 ${memory.render()}
 </notes>`);
   }

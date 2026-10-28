@@ -249,6 +249,7 @@ export type MinecraftAction =
       replant?: boolean | undefined;
       cleanUpWhenIdle?: boolean | undefined;
       eatAtFood?: number | undefined;
+      defendPlayers?: boolean | undefined;
       replaceWornTools?: boolean | undefined;
       carryOnAfterFights?: boolean | undefined;
       reset?: boolean | undefined;
