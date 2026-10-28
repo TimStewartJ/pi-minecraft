@@ -11,6 +11,8 @@ final class Habits {
 	static volatile boolean torches = true;
 	static volatile boolean replant = true;
 	static volatile boolean cleanUpWhenIdle = true;
+	/** Eat by itself at this food level or less (0: never); below 7 a player can no longer sprint. */
+	static volatile int eatAtFood = 6;
 
 	private Habits() {
 	}
@@ -19,6 +21,7 @@ final class Habits {
 		torches = true;
 		replant = true;
 		cleanUpWhenIdle = true;
+		eatAtFood = 6;
 	}
 
 	static JsonObject toJson() {
@@ -26,6 +29,7 @@ final class Habits {
 		json.addProperty("torches", torches);
 		json.addProperty("replant", replant);
 		json.addProperty("cleanUpWhenIdle", cleanUpWhenIdle);
+		json.addProperty("eatAtFood", eatAtFood);
 		return json;
 	}
 }

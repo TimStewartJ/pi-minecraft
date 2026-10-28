@@ -387,7 +387,7 @@ final class Changes {
 				JsonArray list = new JsonArray();
 				left.stream().limit(8).forEach(entry -> list.add(entry.toJson(Minecraft.getInstance().player)));
 				json.add("leftForItself", list);
-				problems.add(left.size() + " blocks it put down only for itself are still standing (minecraft_clean_up)");
+				problems.add(left.size() + " blocks it put down only for itself are still standing");
 			}
 		}
 		List<Entry> trampled = mine.stream().filter(entry -> entry.trampled).toList();
@@ -413,7 +413,7 @@ final class Changes {
 			problems.add("a build stopped before it was done (its blocks stand half-built: finish it or minecraft_undo them)");
 		}
 		if (dugOutside > 0) {
-			json.addProperty("hint", "holes outside the area can be filled back exactly with minecraft_undo (it puts back what was there)");
+			json.addProperty("note", "minecraft_undo can put back exactly what was there");
 		}
 		JsonArray list = new JsonArray();
 		problems.forEach(list::add);

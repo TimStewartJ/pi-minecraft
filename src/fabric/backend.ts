@@ -285,17 +285,30 @@ export class FabricBackend implements MinecraftBackend {
     return observation;
   }
 
+  /** The NPC's habits that live here rather than in the mod (set with reflex_policy like the rest). */
+  private habits = { replaceWornTools: true, carryOnAfterFights: true };
+
   async act(action: MinecraftAction, signal?: AbortSignal): Promise<ActionResult> {
     if (action.type === "wait") return await this.waitLocally(action, signal);
+    if (action.type === "reflex_policy") {
+      const result = await this.runJob(action, signal);
+      if (result.ok) {
+        if (action.reset) this.habits = { replaceWornTools: true, carryOnAfterFights: true };
+        if (typeof action.replaceWornTools === "boolean") this.habits.replaceWornTools = action.replaceWornTools;
+        if (typeof action.carryOnAfterFights === "boolean") this.habits.carryOnAfterFights = action.carryOnAfterFights;
+        if (isRecord(result.data)) Object.assign(result.data, this.habits);
+      }
+      return result;
+    }
     if (action.type === "inventory" || action.type === "count_item") return await this.inventoryAction(action);
     if (action.type === "give_player_item") return await this.givePlayerItem(action, signal);
     const result = await this.runJob(action, signal);
     // status() is a polled snapshot; refresh it so the caller sees where the action left the bot
     if (this.running && !READ_ONLY_ACTIONS.has(action.type)) await this.refreshStatus();
-    // nearly full pockets are worth knowing whatever the action was: say so, with what to do about it
+    // nearly full pockets are worth knowing whatever the action was
     const free = this.last?.inventory?.freeSlots;
     if (free !== undefined && free <= 1 && !READ_ONLY_ACTIONS.has(action.type) && action.type !== "tidy_inventory") {
-      result.message = `${result.message ?? (result.ok ? "done" : "failed")} [inventory: ${free === 0 ? "full" : "1 free slot"}; the body throws away only what the inventory rules let go: put things in a chest with minecraft_tidy_inventory, or change the rules]`;
+      result.message = `${result.message ?? (result.ok ? "done" : "failed")} [inventory: ${free === 0 ? "full" : "1 free slot"}; the body throws away only what the inventory rules let go]`;
     }
     // the mod answers find_block and find_container with {blocks: [...]}; Pi's tools get the list itself
     if ((action.type === "find_block" || action.type === "find_container") && result.ok && isRecord(result.data) && Array.isArray(result.data.blocks)) {
@@ -305,9 +318,10 @@ export class FabricBackend implements MinecraftBackend {
   }
 
   /**
-   * One job, seen through to the end the way a player would: when a fight interrupts it and goes well (the threat is
-   * gone, the NPC back on its feet), it carries on with the rest; when the tool for a gathering job wears out, a new
-   * one is crafted from what is carried and the job carries on. Everything that happened along the way is in the result.
+   * One job, seen through to the end the way a player would, as far as the NPC's habits say: when a fight interrupts it
+   * and goes well (the threat is gone, the NPC back on its feet), it carries on with the rest (carryOnAfterFights); when
+   * the tool for a gathering job wears out, a new one is crafted from what is carried and the job carries on
+   * (replaceWornTools). Everything that happened along the way is in the result.
    */
   private async runJob(action: MinecraftAction, signal?: AbortSignal): Promise<ActionResult> {
     const started = Date.now();
@@ -325,10 +339,15 @@ export class FabricBackend implements MinecraftBackend {
       if (result.ok || signal?.aborted || Date.now() - started > CARRY_ON_LIMIT_MS) return finish(result);
       const report = data && isRecord(data.guardian) ? data.guardian : undefined;
       const fightWentWell = data?.interruptedBy === "guardian" && typeof report?.outcome === "string" && RESUME_AFTER.has(report.outcome);
-      if (fightWentWell && RESUMABLE.has(current.type) && resumes < MAX_RESUMES) {
+      if (fightWentWell && this.habits.carryOnAfterFights && RESUMABLE.has(current.type) && resumes < MAX_RESUMES) {
         resumes++;
         notes.push(`a fight interrupted it (${typeof report?.summary === "string" ? report.summary : "won"}), then it carried on`);
-      } else if (typeof data?.needTool === "string" && (current.type === "collect_block" || current.type === "dig_block") && replaced < MAX_TOOL_REPLACEMENTS) {
+      } else if (
+        typeof data?.needTool === "string" &&
+        this.habits.replaceWornTools &&
+        (current.type === "collect_block" || current.type === "dig_block") &&
+        replaced < MAX_TOOL_REPLACEMENTS
+      ) {
         const tool = await this.replaceTool(data, signal);
         if (!tool.ok) return finish({ ...result, message: `${result.message ?? "no tool"}; making a new one failed: ${tool.message}` });
         replaced++;
@@ -887,7 +906,7 @@ function toModAction(action: MinecraftAction): Record<string, JsonValue> {
       for (const key of ["fleeWhenTwoHitsFromDeath", "torches", "replant", "cleanUpWhenIdle"] as const) {
         if (typeof action[key] === "boolean") body[key] = action[key];
       }
-      for (const key of ["unarmedFleeFrom", "unarmedFleeAtHealth"] as const) {
+      for (const key of ["unarmedFleeFrom", "unarmedFleeAtHealth", "eatAtFood"] as const) {
         if (typeof action[key] === "number") body[key] = action[key];
       }
       if (action.reset) body.reset = true;

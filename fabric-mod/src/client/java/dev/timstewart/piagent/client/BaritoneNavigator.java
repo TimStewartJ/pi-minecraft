@@ -197,7 +197,7 @@ final class BaritoneNavigator implements Navigator {
 		boolean failed = lastEvent == PathEvent.CALC_FAILED || lastEvent == PathEvent.NEXT_CALC_FAILED || lastEvent == PathEvent.CANCELED;
 		String why = !failed ? "pathfinding stopped before arriving" + (lastEvent == null ? "" : " (" + lastEvent.name().toLowerCase() + ")")
 			: digOut ? "no path found, even digging through (protected areas are never dug through)"
-			: "no walkable path (walking only pushes through leaves); look at what is in the way and, if it may be dug through, move again with dig";
+			: "no walkable path (walking only pushes through leaves; dig: true lets it break a way and climb on carried blocks)";
 		finish();
 		return State.failed(why);
 	}

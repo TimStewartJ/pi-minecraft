@@ -139,7 +139,7 @@ final class AreaMineTask implements Task {
 				if (state.phase() == Navigator.Phase.FAILED || phaseTicks > GO_LIMIT_TICKS || walled) {
 					walledOff += walled ? 1 : 0;
 					skip(walled ? "only through a protected area" : state.phase() == Navigator.Phase.FAILED
-						? "no way there, walking or breaking through (it climbs and bridges only with minecraft_move_to dig)" : "took too long getting there");
+						? "no way there, walking or breaking through (it does not climb or bridge)" : "took too long getting there");
 				} else if (state.phase() == Navigator.Phase.DONE) {
 					// next to it but not quite in reach: step closer
 					ActionRunner.walkToward(mc, player, Vec3.atCenterOf(target), Reach.reach(player) - 1);

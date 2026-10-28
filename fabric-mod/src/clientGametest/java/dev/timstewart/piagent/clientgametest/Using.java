@@ -180,9 +180,6 @@ final class Using {
 				young.forEach(pos -> level.setBlockAndUpdate(pos, Blocks.WHEAT.defaultBlockState().setValue(CropBlock.AGE, 2)));
 			});
 			young.forEach(pos -> s.waitForBlock(pos, Blocks.WHEAT));
-			BlockPos one = young.get(0);
-			Api.Response refused = s.api.act("{\"type\":\"dig_block\",\"position\":{\"x\":%d,\"y\":%d,\"z\":%d}}", one.getX(), one.getY(), one.getZ());
-			Check.that(!refused.ok() && refused.message().contains("still growing"), "digging young wheat: %s", refused.json());
 
 			// with the replant habit off, one ripe plant harvested by hand is left unplanted
 			Check.that(s.api.act("{\"type\":\"reflex_policy\",\"replant\":false}").ok(), "habit off");
@@ -214,6 +211,10 @@ final class Using {
 			Check.that(dug.ok() && dug.data().get("replanted").getAsBoolean(), "dig ripe wheat and replant: %s", dug.json());
 			s.ctx.waitTicks(5);
 			Check.that(s.server.computeOnServer(srv -> srv.overworld().getBlockState(byHand).is(Blocks.WHEAT)), "not replanted after dig_block");
+			// breaking an unripe crop is the agent's call: it goes ahead and says so
+			BlockPos unripe = young.get(0);
+			Api.Response early = s.api.act("{\"type\":\"dig_block\",\"position\":{\"x\":%d,\"y\":%d,\"z\":%d},\"pickup\":false}", unripe.getX(), unripe.getY(), unripe.getZ());
+			Check.that(early.ok() && early.message().contains("still growing"), "digging young wheat: %s", early.json());
 		} finally {
 			s.command("gamerule random_tick_speed 3");
 		}

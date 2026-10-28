@@ -14,11 +14,10 @@ describe("createChatPrompt", () => {
 
     expect(prompt).toContain("From: Steve");
     expect(prompt).toContain("Agent, follow me");
-    expect(prompt).toContain("clearly addresses the NPC");
-    expect(prompt).toContain("minecraft_say");
-    expect(prompt).toContain("Do not silently complete direct requests");
+    expect(prompt).toContain("addresses you");
+    expect(prompt).toContain("a direct request gets a reply");
     expect(prompt).toContain("cannot run slash commands");
-    expect(prompt).toContain("Never claim a task is done");
+    expect(prompt).toContain("never claim something the tools did not confirm");
     expect(prompt).not.toContain("build_dock");
   });
 
@@ -33,6 +32,6 @@ describe("createChatPrompt", () => {
     });
 
     expect(prompt).toContain("Relevance: ambient global");
-    expect(prompt).toContain("not as an automatic command");
+    expect(prompt).toContain("not an automatic command");
   });
 });

@@ -71,6 +71,8 @@ public final class ActionRunner {
 		int collectBaseline;
 		boolean sightTried;
 		Pocket pocket;
+		/** Something the agent should know about a dig that went ahead (an unripe crop, no tool that gets the drops). */
+		String note;
 		BlockPos goalTarget;
 		/** Breaks the areas guard had refused when this action started (a walk walled off by a protected area gives up). */
 		int refusalsAtStart = Areas.refusals();
@@ -421,8 +423,7 @@ public final class ActionRunner {
 					.filter(candidate -> matcher.get().test(candidate.defaultBlockState()) && Drops.of(candidate) != Items.AIR).toList();
 				JsonObject missing = Inventories.missingTool(player, block.get().defaultBlockState(), Inventories.WORN_USES);
 				if (missing != null) {
-					result.complete(ActionResult.fail(collect.type(), Inventories.describeMissingTool(missing)
-						+ ": craft one (minecraft_craft_item) and collect again", missing));
+					result.complete(ActionResult.fail(collect.type(), Inventories.describeMissingTool(missing) + ": nothing would drop", missing));
 					return;
 				}
 				// what mining it yields: coal for coal ore, cobblestone for stone
@@ -534,6 +535,9 @@ public final class ActionRunner {
 				}
 				if (policy.cleanUpWhenIdle() != null) {
 					Habits.cleanUpWhenIdle = policy.cleanUpWhenIdle();
+				}
+				if (policy.eatAtFood() != null) {
+					Habits.eatAtFood = policy.eatAtFood();
 				}
 				if (policy.fleeAtHealth() != null) {
 					Guardian.Policy.fleeAtHealth = policy.fleeAtHealth();
@@ -703,7 +707,7 @@ public final class ActionRunner {
 				JsonObject data = collected(run, collected);
 				missing.entrySet().forEach(entry -> data.add(entry.getKey(), entry.getValue()));
 				end(mc, ActionResult.fail(collecting.type(), Inventories.describeMissingTool(missing) + ": stopped with " + collected + " of "
-					+ collecting.count() + " " + run.collectItem + "; craft a new one (minecraft_craft_item) and collect the rest", data));
+					+ collecting.count() + " " + run.collectItem, data));
 				return;
 			}
 		}
@@ -877,10 +881,8 @@ public final class ActionRunner {
 			end(mc, ActionResult.fail(dig.type(), BuiltInRegistries.BLOCK.getKey(state.getBlock()) + " at " + pos.toShortString() + " cannot be broken"));
 			return;
 		}
-		if (run.brokenBlock == null && CropTask.isCrop(state.getBlock()) && !CropTask.ripe(state)) {
-			end(mc, ActionResult.fail(dig.type(), BuiltInRegistries.BLOCK.getKey(state.getBlock()) + " at " + pos.toShortString() + " is still growing ("
-				+ CropTask.growth(state) + "): breaking it now wastes it. Bone meal it or wait; collect_block harvests only the ripe ones and replants"));
-			return;
+		if (run.brokenBlock == null && run.note == null && CropTask.isCrop(state.getBlock()) && !CropTask.ripe(state)) {
+			run.note = "; it was still growing (" + CropTask.growth(state) + "), so it dropped only what an unripe plant drops";
 		}
 		if (state.isAir()) {
 			if (run.brokenBlock == null) {
@@ -896,7 +898,7 @@ public final class ActionRunner {
 					run.pickupFrom = run.tick;
 					return;
 				}
-				end(mc, ActionResult.ok(dig.type(), "broke " + run.brokenBlock, data));
+				end(mc, ActionResult.ok(dig.type(), "broke " + run.brokenBlock + (run.note == null ? "" : run.note), data));
 			}
 			return;
 		}
@@ -948,7 +950,7 @@ public final class ActionRunner {
 			}
 			end(mc, ActionResult.fail(dig.type(), "cannot see " + BuiltInRegistries.BLOCK.getKey(state.getBlock()).getPath() + " at " + pos.toShortString()
 				+ " from anywhere it can stand: " + BuiltInRegistries.BLOCK.getKey(mc.level.getBlockState(blocking).getBlock()).getPath() + " at "
-				+ blocking.toShortString() + " is in the way (dig that first, or collect_block, which digs its way)"));
+				+ blocking.toShortString() + " is in the way"));
 			return;
 		}
 		if (run.navStarted && navigator() != null) {
@@ -962,9 +964,8 @@ public final class ActionRunner {
 			run.toolChosen = true;
 			JsonObject missing = Inventories.missingTool(player, state, 2);
 			if (missing != null) {
-				end(mc, ActionResult.fail(dig.type(), Inventories.describeMissingTool(missing) + ": by hand it would take long and drop nothing;"
-					+ " craft one (minecraft_craft_item) and dig again", missing));
-				return;
+				// breaking it anyway is a player's choice (clearing the way): slow, and nothing drops
+				run.note = "; " + Inventories.describeMissingTool(missing) + ", so it dropped nothing";
 			}
 			int tool = Inventories.bestTool(player, state);
 			if (tool >= 0) {
@@ -1007,7 +1008,7 @@ public final class ActionRunner {
 		if (nearest == null || waited > PICKUP_LIMIT_TICKS) {
 			boolean left = nearest != null;
 			run.pickupData.addProperty("pickedUp", !left);
-			String message = "broke " + run.brokenBlock + (left ? "; its drop is still at " + nearest.blockPosition().toShortString() : "");
+			String message = "broke " + run.brokenBlock + (run.note == null ? "" : run.note) + (left ? "; its drop is still at " + nearest.blockPosition().toShortString() : "");
 			Block dug = resolveBlock(run.brokenBlock).orElse(null);
 			if (dug != null && CropTask.isCrop(dug) && Habits.replant) {
 				boolean replanted = CropTask.replant(mc, player, pos, dug);

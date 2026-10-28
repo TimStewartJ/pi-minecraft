@@ -69,7 +69,7 @@ describe("createMinecraftTools", () => {
       ].sort(),
     );
     const moveTo = createMinecraftTools(fakeBackend()).find((tool) => tool.name === "minecraft_move_to");
-    expect(moveTo?.description).toContain("Baritone pathfinding");
+    expect(moveTo?.description).toContain("pathfinding");
     for (const tool of createMinecraftTools(fakeBackend())) {
       expect(`${tool.description} ${tool.promptSnippet ?? ""}`).not.toMatch(/mineflayer/i);
     }

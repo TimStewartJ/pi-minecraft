@@ -128,7 +128,7 @@ final class Guardian {
 	/** Sprint this long away from a creeper after hitting it: well past its 7-block fuse range. */
 	private static final int CREEPER_RUN_TICKS = 14;
 	/** Eat on its own at this food level: below 7 a player can no longer sprint away. */
-	private static final int HUNGRY = 6;
+
 	private static final int ARMOR_CHECK_TICKS = 40;
 	/** Running out of air below this share of the air bar is a hazard. */
 	private static final double AIR_HAZARD = 0.4;
@@ -296,7 +296,7 @@ final class Guardian {
 			List<Threat> engaging = engaging(threats, player);
 			if (!engaging.isEmpty()) {
 				begin(mc, player, "fight", describeThreat(engaging.get(0)), engaging);
-			} else if (player.getFoodData().getFoodLevel() <= HUNGRY && Inventories.bestFood(player) >= 0 && nearest(threats) > CHASE_RADIUS) {
+			} else if (player.getFoodData().getFoodLevel() <= Habits.eatAtFood && Inventories.bestFood(player) >= 0 && nearest(threats) > CHASE_RADIUS) {
 				begin(mc, player, "eat", "hungry (food " + player.getFoodData().getFoodLevel() + "/20)", List.of());
 				startEating(mc);
 			}

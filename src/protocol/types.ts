@@ -248,6 +248,9 @@ export type MinecraftAction =
       torches?: boolean | undefined;
       replant?: boolean | undefined;
       cleanUpWhenIdle?: boolean | undefined;
+      eatAtFood?: number | undefined;
+      replaceWornTools?: boolean | undefined;
+      carryOnAfterFights?: boolean | undefined;
       reset?: boolean | undefined;
     }
   /** What is around: structures of non-terrain blocks (extent, materials, kinds of block), villagers and owned animals, natural resources. */

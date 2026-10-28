@@ -204,7 +204,7 @@ export function createMinecraftTools(backend: MinecraftBackend, options: Minecra
       name: "minecraft_inventory",
       label: "Minecraft Inventory",
       description: "List the NPC's inventory: item names, display names, counts and slots.",
-      promptSnippet: "minecraft_inventory: inspect exactly what items the NPC has before dropping, giving, equipping, or crafting.",
+      promptSnippet: "minecraft_inventory: list exactly what items you carry.",
       parameters: Type.Object({}),
       async execute() {
         const result = await backend.act({ type: "inventory" });
@@ -287,7 +287,7 @@ export function createMinecraftTools(backend: MinecraftBackend, options: Minecra
       name: "minecraft_look_at",
       label: "Minecraft Look At",
       description: "Look at coordinates, a block center, a visible player, or a visible entity.",
-      promptSnippet: "minecraft_look_at: aim the NPC at a player/entity/block/position before interacting or speaking.",
+      promptSnippet: "minecraft_look_at: turn to face a player, entity, block or position.",
       parameters: Type.Object({
         x: Type.Optional(Type.Number({ description: "Target x coordinate." })),
         y: Type.Optional(Type.Number({ description: "Target y coordinate." })),
@@ -315,7 +315,7 @@ export function createMinecraftTools(backend: MinecraftBackend, options: Minecra
       name: "minecraft_move_to",
       label: "Minecraft Move To",
       description:
-        "Walk the NPC to a block position with Baritone pathfinding: it walks around obstacles and avoids hazards, pushing through leaves but breaking and placing nothing else. Fails if there is no walkable path; then, if what is in the way may be dug through (your judgement: natural ground, not someone's wall), move again with dig: true to dig a way (and climb on carried blocks, taken away again later). Protected areas are never dug through.",
+        "Walk to a block position with pathfinding: around obstacles and hazards, pushing through leaves but breaking and placing nothing else, and failing when there is no walkable path. With dig: true it may also break what is in the way and climb on carried blocks (listed as your leftovers); never inside your protected areas.",
       parameters: Type.Object({
         x: Type.Number(),
         y: Type.Number(),
@@ -387,7 +387,7 @@ export function createMinecraftTools(backend: MinecraftBackend, options: Minecra
     defineTool({
       name: "minecraft_dig_block",
       label: "Minecraft Dig Block",
-      description: "Dig a loaded block at the given coordinates, walking into reach first if needed, then pick up what it dropped. Walking does not dig, so a block buried in the ground (ore in rock) needs minecraft_collect_block instead. A crop that is still growing is refused (harvest ripe ones with minecraft_collect_block).",
+      description: "Break one block at the given coordinates, walking (not digging) to where it can be seen and reached, then pick up what it dropped (pickup: false leaves it). A block that cannot be seen from anywhere walkable fails, naming what is in the way. It breaks the block whatever you hold: the result says when nothing dropped (no tool that gets the drops) or a crop was not yet ripe.",
       parameters: Type.Object({
         x: Type.Number(),
         y: Type.Number(),
@@ -408,7 +408,7 @@ export function createMinecraftTools(backend: MinecraftBackend, options: Minecra
       name: "minecraft_collect_block",
       label: "Minecraft Collect Block",
       description:
-        "Find and dig nearby blocks by registry name, picking up the drops; it digs its way to blocks inside the ground, so it is the way to mine ore. Left to itself it takes the handiest blocks first: near, and lying open (in a cliff, on a slope, in a cave) before buried ones it would have to dig down to; give positions (from minecraft_find_block or a view) to mine exactly the blocks you chose, in your order. The result says what else it dug through on the way (minecraft_changes shows where). It never digs in your protected areas (minecraft_areas), and with area it mines only inside that mine area. It digs through whatever else is on the way, so near anything people built, look first (minecraft_survey) and protect what should stay. A tag (#logs: any tree; #ores; #iron_ores) or comma list takes every matching kind. Crops (wheat, carrots, potatoes, beetroots, nether_wart) are harvested like a farmer: only ripe plants, drops picked up, each spot replanted from them. Logs are taken a whole tree at a time (climbing tall ones on dirt, cobblestone, planks or the logs themselves, and replanting a sapling), so the result can be more than count. When the tool wears out, a new one is crafted from what you carry and the job carries on; so does a job a fight interrupted.",
+        "Gather blocks by registry name, tag (#logs, #ores, #iron_ores) or comma list until count of their drops are carried: walking to each, breaking its way through other blocks to buried ones (never climbing or bridging, never inside your protected areas, only inside the mine area given with area), breaking it and picking up the drops. positions gives exactly which blocks, in your order; without them it takes the nearest, those open to the air before buried ones. The result lists what else it broke on the way and what it gave up on and why. Crops (wheat, carrots, potatoes, beetroots, nether_wart) are taken only when ripe; logs a whole tree at a time (climbing tall ones on carried blocks or the logs), so the result can be more than count. What happens after (replanting, a new tool when one wears out, carrying on after a fight) follows your habits (minecraft_reflexes).",
       parameters: Type.Object({
         block: Type.String({ description: "Block name, #tag or comma list, for example oak_log, #logs or #iron_ores." }),
         count: Type.Optional(Type.Number({ description: "Number of blocks to dig. Default 1." })),
@@ -443,7 +443,7 @@ export function createMinecraftTools(backend: MinecraftBackend, options: Minecra
       label: "Minecraft Survey",
       description:
         "What is around you, as facts: blocks other than terrain and wild plants (whether people put them there or the world generated them with a ruin, village or mineshaft) grouped into structures, each with its corners, distance, main materials, the kinds of block it contains (doors, beds, storage, workstations, crops, lights, fences...), whether sky light reaches above it, and which of your areas covers it; scattered single such blocks; villagers, golems and animals with a name, owner or lead; players; and natural resources (ores, stone, logs) with how they lie (open to the sky, to a cave, or buried).",
-      promptSnippet: "minecraft_survey: see what is built, farmed or looked after around you before you dig or gather.",
+      promptSnippet: "minecraft_survey: list the non-terrain blocks (as structures), people, owned animals and natural resources around you.",
       parameters: Type.Object({
         radius: Type.Optional(Type.Number({ description: "How far around to look. Default 24, at most 48." })),
         height: Type.Optional(Type.Number({ description: "How far above and below. Default 12, at most 32." })),
@@ -457,8 +457,8 @@ export function createMinecraftTools(backend: MinecraftBackend, options: Minecra
       name: "minecraft_areas",
       label: "Minecraft Areas",
       description:
-        "See or change the places you have decided about; they are remembered. protect: leave it as it is (someone's house, farm, pen or garden, a village, what a player told you to keep off); your body then never breaks anything there while walking, digging a way, mining or felling (what you do on purpose with dig_block, place_block or build is still up to you). mine: a place where digging is welcome (a quarry, the hills a player pointed you to); collect_block with area mines only there, and onlyMineInMineAreas keeps all mining to mine areas. Give an area as two corners (from, to; a survey gives a structure's corners: add a block or two around them) or as a center and radius. Turn players' guidance into areas: \"mine in the hills east of camp\" -> a mine area there; \"don't dig near the village\" -> protect it. With no parameters it lists them.",
-      promptSnippet: "minecraft_areas: protect places (builds, farms, what players said to leave alone) or mark where mining is welcome (remembered).",
+        "See or change named areas, remembered across restarts. protect: your body never breaks anything there while walking, digging a way, mining or felling (dig_block, place_block and build still do what you ask). mine: collect_block with area mines only inside it, and onlyMineInMineAreas keeps all collect_block mining inside mine areas. An area is two corners (from, to) or a center and radius, with a note. With no parameters it lists them.",
+      promptSnippet: "minecraft_areas: see or set protect and mine areas that your body's digging respects (remembered).",
       parameters: Type.Object({
         set: Type.Optional(
           Type.Array(
@@ -490,7 +490,7 @@ export function createMinecraftTools(backend: MinecraftBackend, options: Minecra
       name: "minecraft_find_container",
       label: "Minecraft Find Container",
       description: "Find nearby loaded storage containers such as chests, barrels, shulker boxes, dispensers, droppers, and hoppers.",
-      promptSnippet: "minecraft_find_container: find nearby storage containers before listing/depositing/withdrawing items.",
+      promptSnippet: "minecraft_find_container: find nearby storage containers.",
       parameters: Type.Object({
         container: Type.Optional(Type.String({ description: "Optional container block name, such as chest or barrel." })),
         radius: Type.Optional(Type.Number({ description: "Search radius. Default 32." })),
@@ -581,7 +581,7 @@ export function createMinecraftTools(backend: MinecraftBackend, options: Minecra
       name: "minecraft_equip_item",
       label: "Minecraft Equip Item",
       description: "Equip an inventory item by name to hand, off-hand, head, torso, legs, or feet.",
-      promptSnippet: "minecraft_equip_item: equip a named item before placing, using, combat, or wearing armor.",
+      promptSnippet: "minecraft_equip_item: hold or wear a named item.",
       parameters: Type.Object({
         item: Type.String({ description: "Minecraft item registry name or display name." }),
         destination: Type.Optional(Type.String({ description: "Equipment destination: hand, off-hand, head, torso, legs, or feet. Default hand." })),
@@ -753,8 +753,8 @@ export function createMinecraftTools(backend: MinecraftBackend, options: Minecra
       name: "minecraft_build",
       label: "Minecraft Build",
       description:
-        "Build a structure in one action: up to 512 blocks given as boxes (two corners; fill solid, hollow or walls) and single blocks, later entries winning (a single air block cuts a door or window). Checks the materials first, clears what is in the way, places bottom-up from the inventory, scaffolds and pillars for high or floating blocks and takes the scaffolding down again; it works from outside the structure and never leaves itself shut in. A block can carry its state in Minecraft syntax, placed the right way round: oak_stairs[facing=north,half=bottom], oak_log[axis=x], oak_slab[type=top], oak_door[facing=south] (one entry for a door, at its lower half), red_bed[facing=east] (at its foot), furnace[facing=west], glass_pane, torch. Example hut: floor box, walls box (fill walls), roof box, air for the doorway, then a door. onlyEmpty places only where nothing is (air, water, plants) and never breaks anything (filling, adding to what stands). followGround makes heights relative to the ground: the lowest y of the plan goes right on top of the ground in each column (a fence or wall along a slope: give it at one y). preview reports what it would place, what it would break, what it needs and lacks, doing nothing.",
-      promptSnippet: "minecraft_build: build walls, floors, roofs or a whole hut from boxes and blocks.",
+        "Build a structure in one action: up to 512 blocks given as boxes (two corners; fill solid, hollow or walls) and single blocks, later entries winning (a single air block cuts a door or window). Checks the materials first, clears what is in the way, places bottom-up from the inventory, scaffolds and pillars for high or floating blocks and takes the scaffolding down again; it works from outside the structure and never leaves itself shut in. A block can carry its state in Minecraft syntax, placed the right way round: oak_stairs[facing=north,half=bottom], oak_log[axis=x], oak_slab[type=top], oak_door[facing=south] (one entry for a door, at its lower half), red_bed[facing=east] (at its foot), furnace[facing=west], glass_pane, torch. onlyEmpty places only where nothing is (air, water, plants) and never breaks anything (filling, adding to what stands). followGround makes heights relative to the ground: the lowest y of the plan goes right on top of the ground in each column. preview reports what it would place, what it would break, what it needs and lacks, doing nothing.",
+      promptSnippet: "minecraft_build: place (or clear) many blocks in one action, from boxes and single blocks.",
       parameters: Type.Object({
         boxes: Type.Optional(
           Type.Array(
@@ -853,7 +853,7 @@ export function createMinecraftTools(backend: MinecraftBackend, options: Minecra
       label: "Minecraft Tidy Inventory",
       description:
         "Sort out the inventory like a player. Without chest: merge part stacks and throw away everything the inventory rules let go (worthless things such as leaf litter and rotten flesh, and spare dirt, stone and seeds beyond the working stock) to make room now. With chest: walk to that chest and put away everything beyond what the rules keep carried (tools, armor, food, torches, a stock of dirt, cobblestone, saplings and seeds stay; materials, ores, loot go in), throwing worthless things away instead. keep names more things to keep carried this time (item names, #tags, @tools/@armor/@food/@blocks). The body also tidies on its own when nearly full.",
-      promptSnippet: "minecraft_tidy_inventory: make room (throw away junk) or put things away in a chest, keeping tools and food.",
+      promptSnippet: "minecraft_tidy_inventory: throw away what your inventory rules let go, or put things away in a chest, by those rules.",
       parameters: Type.Object({
         chest: Type.Optional(Type.Object({ x: Type.Number(), y: Type.Number(), z: Type.Number() }, { description: "Chest (or barrel) to put things away in." })),
         keep: Type.Optional(Type.Array(Type.String(), { description: "More to keep carried this time, for example oak_planks, #logs, @blocks." })),
@@ -870,7 +870,7 @@ export function createMinecraftTools(backend: MinecraftBackend, options: Minecra
       label: "Minecraft Pick Up Items",
       description:
         "Walk to a spot (or stay where you are) and pick up the items lying on the ground within radius blocks of it: everything, or only the named items (names, #tags, @tools/@armor/@food/@blocks). For example your things where you died (minecraft_status lastDeath has the spot), or something a player dropped for you. Items you just threw away are left lying. Walking only unless dig: true (as for minecraft_move_to), for things lying where no walkable path goes, such as a ledge or hole you dug.",
-      promptSnippet: "minecraft_pick_up_items: go to a spot and pick up the items lying there (e.g. where you died).",
+      promptSnippet: "minecraft_pick_up_items: go to a spot and pick up the items lying there.",
       parameters: Type.Object({
         x: Type.Optional(Type.Number({ description: "Where to go; leave out x, y and z to pick up around where you stand." })),
         y: Type.Optional(Type.Number()),
@@ -908,7 +908,7 @@ export function createMinecraftTools(backend: MinecraftBackend, options: Minecra
       name: "minecraft_job",
       label: "Minecraft Job",
       description:
-        "Mark a piece of work as a job: begin it with a name and, if it has one, the box it is meant to change (a farm, a house plot, a quarry). Everything you change meanwhile is noted with the job. review (or finish, which ends it) tells you what changed outside the box, holes and blocks left behind, blocks you put down only for yourself and left, farmland trampled, logs left hanging, items lying around, an unfinished build, and what the job cost so far. Beginning a new job finishes the last one.",
+        "Name a piece of work and, optionally, the box it is meant to change. Everything you change meanwhile is noted with the job. review (or finish, which ends it) reports what changed inside and outside the box, blocks you put down only for yourself and left, farmland trampled, logs left hanging, items lying around, an unfinished build, and what the job used. Beginning a new job finishes the last one.",
       promptSnippet: "minecraft_job: begin a named job (with its area), then review or finish it to see what it changed and left behind.",
       parameters: Type.Object({
         mode: Type.Union([Type.Literal("begin"), Type.Literal("review"), Type.Literal("finish")]),
@@ -942,8 +942,8 @@ export function createMinecraftTools(backend: MinecraftBackend, options: Minecra
       name: "minecraft_changes",
       label: "Minecraft Changes",
       description:
-        "What you have changed in the world that is still different: every spot you dug, placed or replaced (by your own actions, pathfinding, felling, fights), what was there and what is there now, grouped into places. In a box, within a radius, or of one job; with nothing given, everywhere. Fill your holes and take away what you left with minecraft_undo.",
-      promptSnippet: "minecraft_changes: list the holes you dug and blocks you placed that are still there.",
+        "What you have changed in the world that is still different: every spot you dug, placed or replaced (by your own actions, pathfinding, felling, fights), what was there and what is there now, grouped into places. In a box, within a radius, or of one job; with nothing given, everywhere.",
+      promptSnippet: "minecraft_changes: list the blocks you changed that are still different (dug, placed, replaced).",
       parameters: Type.Object({
         from: Type.Optional(point("One corner.")),
         to: Type.Optional(point("The opposite corner.")),
@@ -964,7 +964,7 @@ export function createMinecraftTools(backend: MinecraftBackend, options: Minecra
       label: "Minecraft Undo",
       description:
         "Put back what you changed in a box, within a radius (default 16) or in one job: blocks you placed are taken away, holes you dug are filled with what was there, or with the same kind of ground you carry (dirt where grass was, cobblestone where stone was). Trees you felled stay felled (plant a sapling), and trampled farmland needs a hoe. what: dug (fill only), placed (take away only) or all. preview reports what it would do and need.",
-      promptSnippet: "minecraft_undo: fill the holes you dug and take away blocks you placed, in a box, radius or job.",
+      promptSnippet: "minecraft_undo: put back what you changed, in a box, radius or job.",
       parameters: Type.Object({
         from: Type.Optional(point("One corner.")),
         to: Type.Optional(point("The opposite corner.")),
@@ -1010,7 +1010,7 @@ export function createMinecraftTools(backend: MinecraftBackend, options: Minecra
       name: "minecraft_view",
       label: "Minecraft View",
       description:
-        "A picture of part of the world, drawn from the blocks around you (your body has no screen), with nothing interpreted for you. look: what you would see from your eyes, towards a block (at) or a direction (yaw: 0 south, 90 west, 180 north, 270 east; pitch: positive looks down), without turning your head; blocks in their map colours, shaded by face and light, water seen through, players and mobs as boxes, and points 1-15 marked with the block under each. slice: the ground cut open along a line from one spot to another and seen from the side, up to 96 blocks long and 64 high (y range from bottom/top, else around the ground there): what is above and below the surface, a hole's real shape, a cave under a field, the ground under trees, how high each column is. heights: the height of every column over an area (from/to corners, up to 32x32) as a grid of numbers, with a mark where open air lies just under the top (an overhang or hollow): the way to check a patch of ground all at once, say after mending it. The exact facts come with the picture.",
+        "A picture of part of the world, drawn from the blocks around you (your body has no screen), with nothing interpreted for you. look: what you would see from your eyes, towards a block (at) or a direction (yaw: 0 south, 90 west, 180 north, 270 east; pitch: positive looks down), without turning your head; blocks in their map colours, shaded by face and light, water seen through, players and mobs as boxes, and points 1-15 marked with the block under each. slice: the ground cut open along a line from one spot to another and seen from the side, up to 96 blocks long and 64 high (y range from bottom/top, else around the ground there): what is above and below the surface, a hole's real shape, a cave under a field, the ground under trees, how high each column is. heights: the height of every column over an area (from/to corners, up to 32x32) as a grid of numbers, with a mark where open air lies just under the top (an overhang or hollow). The exact facts come with the picture.",
       promptSnippet: "minecraft_view: see from your eyes (look), the ground cut open along a line (slice), or the heights of an area as numbers (heights).",
       parameters: Type.Object({
         mode: Type.Optional(Type.Union([Type.Literal("look"), Type.Literal("slice"), Type.Literal("heights")], { description: "look (default), slice or heights." })),
@@ -1048,8 +1048,8 @@ export function createMinecraftTools(backend: MinecraftBackend, options: Minecra
       name: "minecraft_reflexes",
       label: "Minecraft Reflexes",
       description:
-        "See or change what your body does without being told. The combat reflex fights monsters that come for you and gets away past the limits set here: health, health while shot at, how many at once, two more hits like the hardest so far, and the limits when you hold no weapon; and how it gets away (pillar up when it can, else run; always pillar; always run). The habits: putting down carried torches while mining in the dark, planting a sapling or seed back where it felled a tree or harvested a crop, and taking away its own leftover pillars and footholds when idle. Every one is your setting; minecraft_status (guardian limits and habits) shows them, and a fight's result says which limit made it get away. Remembered across restarts. With no parameters it shows the settings.",
-      promptSnippet: "minecraft_reflexes: see or set your combat reflex's limits and your body's habits (torches, replanting, idle clean-up); remembered.",
+        "See or change what your body does without being told. The combat reflex fights monsters that come for you and gets away past the limits set here: health, health while shot at, how many at once, two more hits like the hardest so far, and the limits when you hold no weapon; and how it gets away (pillar up when it can, else run; always pillar; always run). The habits: eating by itself when food runs low, putting down carried torches while mining in the dark, planting a sapling or seed back where it felled a tree or harvested a crop, taking away its own leftover pillars and footholds when idle, crafting a new tool when one wears out mid-job, and carrying on with an action after a fight that went well. Every one is your setting; minecraft_status (guardian limits and habits) shows them, and a fight's result says which limit made it get away. Remembered across restarts. With no parameters it shows the settings.",
+      promptSnippet: "minecraft_reflexes: see or set your combat reflex's limits and your body's habits (eating, torches, replanting, idle clean-up, tool replacing, carrying on after fights); remembered.",
       parameters: Type.Object({
         fleeAtHealth: Type.Optional(Type.Number({ description: "Get away at this health or less (20 is full). Default 6." })),
         fleeWhenShotAtHealth: Type.Optional(Type.Number({ description: "Get away at this health or less while shot at. Default 10." })),
@@ -1061,6 +1061,9 @@ export function createMinecraftTools(backend: MinecraftBackend, options: Minecra
         torches: Type.Optional(Type.Boolean({ description: "Put down carried torches while mining in the dark. Default true." })),
         replant: Type.Optional(Type.Boolean({ description: "Plant a sapling or seed back after felling a tree or harvesting a crop. Default true." })),
         cleanUpWhenIdle: Type.Optional(Type.Boolean({ description: "Take away your own leftover pillars and footholds nearby when idle. Default true." })),
+        eatAtFood: Type.Optional(Type.Number({ description: "Eat by yourself at this food level or less (20 is full; 0 never). Default 6." })),
+        replaceWornTools: Type.Optional(Type.Boolean({ description: "When a gathering tool wears out mid-job, craft a new one from what you carry and carry on. Default true." })),
+        carryOnAfterFights: Type.Optional(Type.Boolean({ description: "When a fight interrupts an action and goes well, carry on with it. Default true." })),
         reset: Type.Optional(Type.Boolean({ description: "Back to the defaults (then apply any values given)." })),
       }),
       async execute(_toolCallId, params, signal) {
@@ -1076,7 +1079,7 @@ export function createMinecraftTools(backend: MinecraftBackend, options: Minecra
       name: "minecraft_inventory_rules",
       label: "Minecraft Inventory Rules",
       description:
-        "See or change what you carry and what your body may throw away. A rule matches items (names, #tags, @tools/@armor/@food/@blocks, comma-separated) and says how many to carry (a number or all) and what may happen to the rest: never thrown away (put in a chest), if_full (thrown when room is needed), always (worthless). Your rules come first, then the built-in ones; they are remembered across restarts. Use it when a player says what to keep (\"don't throw away my cobblestone\" -> {match: cobblestone, carry: all}) or what is junk (\"granite is rubbish\" -> {match: granite, carry: 0, discard: always}). With no parameters it shows the rules and free slots.",
+        "See or change what you carry and what your body may throw away. A rule matches items (names, #tags, @tools/@armor/@food/@blocks, comma-separated) and says how many to carry (a number or all) and what may happen to the rest: never thrown away (put in a chest), if_full (thrown when room is needed), always (worthless). Your rules come first, then the built-in ones; they are remembered across restarts. For example {match: cobblestone, carry: all} or {match: granite, carry: 0, discard: always}. With no parameters it shows the rules and free slots.",
       promptSnippet: "minecraft_inventory_rules: show or change what to carry and what may be thrown away (remembered).",
       parameters: Type.Object({
         set: Type.Optional(
@@ -1124,8 +1127,8 @@ export function createMinecraftTools(backend: MinecraftBackend, options: Minecra
         name: "minecraft_remember",
         label: "Minecraft Remember",
         description:
-          "Write a note in your notebook, which survives restarts (you see it at the start of every session): home and bed coordinates, what each chest holds, jobs in progress or promised, players' wishes, landmarks. Same key replaces the note; an empty note deletes it. Returns the whole notebook.",
-        promptSnippet: "minecraft_remember: keep a short note (home, chests, jobs, promises) that survives restarts.",
+          "Write a note in your notebook, which survives restarts (you see it at the start of every session; it is all you know of the past then). Same key replaces the note; an empty note deletes it. Returns the whole notebook.",
+        promptSnippet: "minecraft_remember: keep a note that survives restarts.",
         parameters: Type.Object({
           key: Type.String({ description: "Short name, for example home, chest_kitchen, job_wall, steve_likes." }),
           note: Type.String({ description: "The fact to keep, with coordinates where useful. Empty to delete the note." }),

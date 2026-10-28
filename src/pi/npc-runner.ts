@@ -11,7 +11,7 @@ import { createNpcLogger, type NpcLogger } from "./logger.js";
 import { NpcMemory } from "./memory.js";
 import { InventoryPolicyStore } from "./inventory-policy.js";
 import { AreaStore } from "./areas.js";
-import { ReflexStore } from "./reflexes.js";
+import { ReflexStore, describeReflexes } from "./reflexes.js";
 import { buildNpcSystemPrompt } from "./npc-prompt.js";
 import { personalityVoice, resolvePersonality } from "./personalities.js";
 import { SurvivalWatchdog } from "./survival-watchdog.js";
@@ -205,7 +205,7 @@ async function main(): Promise<void> {
   const resourceLoader = new DefaultResourceLoader({
     cwd: process.cwd(),
     agentDir: piRuntime.agentDir,
-    systemPrompt: buildNpcSystemPrompt({ name, personality, memory }),
+    systemPrompt: buildNpcSystemPrompt({ name, personality, memory, reflexes: describeReflexes(reflexes.get()) }),
     noContextFiles: true,
     noSkills: true,
     noPromptTemplates: true,

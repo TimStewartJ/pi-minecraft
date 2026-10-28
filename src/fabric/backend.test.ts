@@ -245,7 +245,7 @@ describe("FabricBackend", () => {
     await backend.connect();
     (mod.status as Record<string, unknown>).inventory = { freeSlots: 0, slots: 36, autoTidy: true, tidyAt: 2, full: true };
     const dug = await backend.act({ type: "dig_block", position: { x: 1, y: 64, z: 2 } });
-    expect(dug.message).toMatch(/^done \[inventory: full; .*minecraft_tidy_inventory/);
+    expect(dug.message).toMatch(/^done \[inventory: full; the body throws away only what the inventory rules let go\]/);
     const looked = await backend.act({ type: "inventory_policy" });
     expect(looked.message).toBe("done");
     (mod.status as Record<string, unknown>).inventory = { freeSlots: 9, slots: 36, autoTidy: true, tidyAt: 2 };
@@ -542,6 +542,21 @@ describe("FabricBackend", () => {
     expect(mod.acts.at(-1)).toMatchObject({ count: 6 });
     expect(result).toMatchObject({ ok: true, data: { collected: 10 } });
     expect(result.message).toContain("the stone_pickaxe wore out, so it crafted a stone pickaxe (planks, sticks, put a crafting table down and took it back)");
+  });
+
+  it("leaves a worn-out tool to the agent when its replaceWornTools habit is off", async () => {
+    const mod = await fakeMod();
+    mod.observation = { inventory: [{ name: "minecraft:cobblestone", count: 20, type: 0 }, { name: "minecraft:oak_log", count: 2, type: 0 }] };
+    mod.actHandler = (body) =>
+      body.type === "collect_block"
+        ? { status: 200, body: { ok: false, action: "collect_block", message: "no pickaxe left", data: { needTool: "pickaxe", minTier: "wooden", block: "minecraft:stone", collected: 2 } } }
+        : { status: 200, body: { ok: true, action: body.type, message: "done", data: {} } };
+    const backend = backendFor(mod);
+    const set = await backend.act({ type: "reflex_policy", replaceWornTools: false });
+    expect(set.data).toMatchObject({ replaceWornTools: false, carryOnAfterFights: true });
+    const result = await backend.act({ type: "collect_block", block: "stone", count: 10 });
+    expect(result.ok).toBe(false);
+    expect(mod.acts.filter((act) => act.type === "craft_item")).toEqual([]);
   });
 
   it("turns the guardian's events into Minecraft events", async () => {
