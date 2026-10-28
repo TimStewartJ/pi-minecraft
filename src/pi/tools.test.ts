@@ -184,4 +184,21 @@ describe("createMinecraftTools", () => {
       activate?.execute("call", { x: 0, y: 0, z: 0, to: { x: 10, y: 0, z: 10 } }, undefined, undefined, undefined as never),
     ).rejects.toThrow(/at most 64/);
   });
+
+  it("looks at one target even when the model fills every parameter", async () => {
+    const sent: unknown[] = [];
+    const backend = fakeBackend({ act: async (action) => (sent.push(action), { ok: true, action: "look_at" }) });
+    const look = createMinecraftTools(backend).find((tool) => tool.name === "minecraft_look_at")!;
+    const run = (params: Record<string, unknown>) => look.execute("1", params as never, undefined, undefined, undefined as never);
+    await run({ x: 0, y: 0, z: 0, targetType: "", username: "Steve", entityId: 0 });
+    await run({ x: 3143.4, y: 94.3, z: -2081.4, targetType: "position", username: "", entityId: 0 });
+    await run({ x: 3143.4, y: 94.3, z: -2081.4, targetType: "position", username: "Steve", entityId: 269 });
+    await run({ x: 0, y: 0, z: 0, targetType: "entity", username: "", entityId: 269 });
+    expect(sent).toEqual([
+      { type: "look_at", username: "Steve" },
+      { type: "look_at", position: { x: 3143.4, y: 94.3, z: -2081.4 } },
+      { type: "look_at", position: { x: 3143.4, y: 94.3, z: -2081.4 } },
+      { type: "look_at", entityId: 269 },
+    ]);
+  });
 });

@@ -318,21 +318,30 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
         x: Type.Optional(Type.Number({ description: "Target x coordinate." })),
         y: Type.Optional(Type.Number({ description: "Target y coordinate." })),
         z: Type.Optional(Type.Number({ description: "Target z coordinate." })),
-        targetType: Type.Optional(Type.String({ description: "Use 'block' to look at the center of the block at x/y/z; otherwise coordinates are exact." })),
+        targetType: Type.Optional(Type.String({ description: "position (x/y/z exactly), block (the center of the block at x/y/z), player (username) or entity (entityId). Default: whichever is given." })),
         username: Type.Optional(Type.String({ description: "Visible player username to look at." })),
         entityId: Type.Optional(Type.Number({ description: "Visible entity id to look at." })),
       }),
       executionMode: "sequential",
       async execute(_toolCallId, params, signal) {
-        const coordinates =
-          spot(params);
-        const action: MinecraftAction = {
-          type: "look_at",
-          username: params.username,
-          entityId: params.entityId,
-        };
-        if (coordinates && params.targetType === "block") action.block = coordinates;
-        else if (coordinates) action.position = coordinates;
+        // one target: the kind named, else the first given (blank names, id 0 and 0,0,0 count as not given)
+        const coordinates = spot(params);
+        const username = given(params.username);
+        const entityId = params.entityId !== undefined && params.entityId > 0 ? params.entityId : undefined;
+        const kind = (params.targetType ?? "").toLowerCase();
+        const pick =
+          kind === "player" || kind === "username" ? "player"
+          : kind === "entity" ? "entity"
+          : (kind === "block" || kind === "position") && coordinates ? kind
+          : coordinates ? "position"
+          : username ? "player"
+          : entityId !== undefined ? "entity"
+          : "none";
+        const action: MinecraftAction = { type: "look_at" };
+        if (pick === "player") action.username = username;
+        else if (pick === "entity") action.entityId = entityId;
+        else if (pick === "block") action.block = coordinates;
+        else if (pick === "position") action.position = coordinates;
         const result = await backend.act(action, signal);
         return actionResult(result, "Looked at target");
       },

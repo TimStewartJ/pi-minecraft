@@ -559,4 +559,18 @@ pillar up a cliff and stranded it) but says why it gave up. Full game tests gree
 mine-near-house, where it asked before mining a regular stone block beside the house and nobody answered); field
 suite 16/16 over two runs, no deaths, coal-run median 69 s (385 s at the start of the round).
 
+2026-10-28 day, the de-steering round (an audit of how the harness led the agent): the prompts keep only game facts
+and the players' values (no survey-first routine, ownership rules of thumb, crater recipe or job procedure); tool
+descriptions and errors say what a tool does and why something failed, not what to do next; every body habit is an
+agent setting shown in the status (combat limits including the two-hit and unarmed rules, eating, torches, replanting,
+idle clean-up, defending other players, crafting a new tool, carrying on after a fight); the survey reports non-terrain
+blocks as facts (infested stone is terrain); `dig_block` no longer refuses unripe crops or a missing tool; results show
+what the notebook says about the spot. The flat suite grew to 48 with tasks it was never tuned for (water, cooking,
+lighting a house, counting, a chest question, breeding, a bridge, saplings, a lost pickaxe, an unspoken hunger, an
+open-ended home, a bed, fishing) and the field suite to 10 (beach sand, flowers). Results without the steering: the new
+flat scenarios 26/26 at first try (two failures were scenario bugs); the old ones held, including fill-craters,
+slope-crater and fence-slope without the recipes; notes-chest now tests knowledge across a restart (3/3) rather than
+note keeping. New body fixes from the runs: reaching over a fence to a penned animal, breaking the ice when drowning
+under a frozen pond.
+
 `npm run hooks:install` enables a pre-commit hook that runs `test:fast` (skip once with `git commit --no-verify`).

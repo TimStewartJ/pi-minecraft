@@ -524,11 +524,13 @@ export class FabricBackend implements MinecraftBackend {
     // thrown items wait 2 s before anyone can pick them up; by then step back, so they go to the player, not back to the bot
     const me = this.status().position;
     if (feet && me) {
-      const dx = me.x - feet.x;
-      const dz = me.z - feet.z;
-      const length = Math.hypot(dx, dz) || 1;
-      const back = { x: Math.floor(me.x + (dx / length) * 2.5), y: Math.floor(me.y), z: Math.floor(me.z + (dz / length) * 2.5) };
-      await this.sendAction({ type: "move_to", position: back, range: 0.5, timeoutMs: 3_000 }, "move_to", 3_000, signal);
+      // straight back from the player first; on a slope or a ledge that spot may not be walkable, so then aside
+      const away = Math.atan2(me.z - feet.z, me.x - feet.x);
+      for (const turn of [0, Math.PI / 3, -Math.PI / 3, (2 * Math.PI) / 3, (-2 * Math.PI) / 3]) {
+        const back = { x: Math.floor(me.x + Math.cos(away + turn) * 2.5), y: Math.floor(me.y), z: Math.floor(me.z + Math.sin(away + turn) * 2.5) };
+        const stepped = await this.sendAction({ type: "move_to", position: back, range: 0.5, timeoutMs: 3_000 }, "move_to", 3_000, signal);
+        if (stepped.ok) break;
+      }
     }
 
     const landed = await this.watchThrow(thrownId, before, signal).catch(() => undefined);
