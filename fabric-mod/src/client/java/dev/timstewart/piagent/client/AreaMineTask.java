@@ -63,6 +63,7 @@ final class AreaMineTask implements Task {
 		IntSupplier collected) {
 		this.item = item;
 		this.runner = runner;
+		this.pocket = new Pocket(runner);
 		this.action = action;
 		this.blocks = blocks;
 		this.scope = scope;
@@ -181,12 +182,16 @@ final class AreaMineTask implements Task {
 				if (drop == null) {
 					return null;
 				}
+				if ((pocket.busy() || Pocket.openingFor(mc.level, drop) != null) && pocket.tick(mc, player, drop)) {
+					phaseTicks = Math.max(0, phaseTicks - 1);
+					return null;
+				}
 				Vec3 to = drop.position();
-				if (Math.abs(to.y - player.getY()) < 1.2 && Guardian.safeToward(mc.level, player, to.subtract(player.position()))) {
+				if (Math.abs(to.y - player.getY()) < 1.2 && !Pocket.dropInto(mc.level, player, drop) && Guardian.safeToward(mc.level, player, to.subtract(player.position()))) {
 					stopNav();
 					ActionRunner.walkToward(mc, player, to, 0.2);
 				} else if (!navStarted || runner.navigator().poll().phase() != Navigator.Phase.RUNNING) {
-					runner.navigator().goTo(drop.blockPosition(), 1);
+					runner.navigator().goTo(drop.blockPosition(), Pocket.range(mc.level, player, drop));
 					navStarted = true;
 				}
 			}
@@ -207,6 +212,7 @@ final class AreaMineTask implements Task {
 	private int lostDrops;
 
 	private BlockPos obstacle;
+	private Pocket pocket;
 	private boolean sightTried;
 
 	private void skip() {
@@ -363,6 +369,7 @@ final class AreaMineTask implements Task {
 
 	@Override
 	public void stop(Minecraft mc) {
+		pocket.stop(mc);
 		stopDigging(mc);
 		stopNav();
 		ActionRunner.releaseMovement(mc);

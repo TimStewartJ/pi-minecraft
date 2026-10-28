@@ -322,6 +322,52 @@ final class Mess {
 		Check.equal("cobblestone carried", s.serverCount(Items.COBBLESTONE), 1);
 	}
 
+	/**
+	 * Coal lying at the bottom of a one-wide shaft two deep, the bot on the rim a block above it (out of pickup range):
+	 * picking it up drops into the shaft as a player would and climbs out again.
+	 */
+	static void dropInShaft(PiAgentClientGameTests.Scenarios s) {
+		dropBelow(s, "shaft");
+	}
+
+	/**
+	 * Coal sealed in a one-block pocket under the ground, or at the bottom of a hole capped by a block at head height
+	 * (as it dug in the field): nowhere to stand near it, so it opens the one block in the way and gets it.
+	 */
+	static void dropInPocket(PiAgentClientGameTests.Scenarios s) {
+		dropBelow(s, "pocket");
+		dropBelow(s, "capped");
+	}
+
+	private static void dropBelow(PiAgentClientGameTests.Scenarios s, String shape) {
+		boolean sealed = !shape.equals("shaft");
+		s.goToArea();
+		freshGround(s);
+		s.giveOnly(new ItemStack(Items.STONE_PICKAXE));
+		BlockPos a = s.area.offset(0, -4, -3);
+		BlockPos b = s.area.offset(6, -1, 3);
+		s.command("fill %d %d %d %d %d %d minecraft:stone", a.getX(), a.getY(), a.getZ(), b.getX(), b.getY(), b.getZ());
+		BlockPos bottom = s.area.offset(3, shape.equals("capped") ? -1 : -2, 0);
+		BlockPos lid = shape.equals("capped") ? bottom.above(2) : bottom.above();
+		s.setBlocks(Blocks.AIR, shape.equals("pocket") ? new BlockPos[] {bottom} : new BlockPos[] {bottom, bottom.above()});
+		if (shape.equals("capped")) {
+			s.setBlocks(Blocks.STONE, lid);
+		}
+		s.command("summon minecraft:item %.2f %d %.2f {Item:{id:\"minecraft:coal\",count:1},Motion:[0.0,0.0,0.0]}", bottom.getX() + 0.3, bottom.getY(), bottom.getZ() + 0.7);
+		s.server.runOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).teleportTo(srv.overworld(), s.area.getX() + 4.3, GROUND, s.area.getZ() + 1.3, Set.of(), 90, 0, true));
+		s.ctx.waitFor(mc -> mc.player.getX() > s.area.getX() + 4, 100);
+		s.ctx.waitTicks(20);
+		Api.Response picked = s.api.act("{\"type\":\"pick_up_items\",\"position\":%s,\"radius\":4,\"items\":[\"coal\"],\"timeoutMs\":40000}", pos(bottom));
+		Check.that(picked.ok() && picked.data().get("left").getAsInt() == 0, "pick up the coal below: %s", picked.json());
+		Check.equal("coal carried", s.serverCount(Items.COAL), 1);
+		if (sealed) {
+			Check.equal("the block in the way opened", serverBlock(s, lid), Blocks.AIR);
+			long dug = s.server.computeOnServer(srv -> BlockPos.betweenClosedStream(a, b.above(2)).filter(p -> p.getY() < GROUND && srv.overworld().getBlockState(p).isAir()).count());
+			// the pocket and its lid; the capped hole's cap is above the ground
+			Check.equal("blocks open below the ground", dug, shape.equals("pocket") ? 2L : 1L);
+		}
+	}
+
 	/** The agent picks the block: the far stone it named is mined, the nearer one left. */
 	static void chosenBlocks(PiAgentClientGameTests.Scenarios s) {
 		s.goToArea();

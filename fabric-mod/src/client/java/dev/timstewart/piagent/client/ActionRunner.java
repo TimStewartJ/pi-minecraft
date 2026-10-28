@@ -70,6 +70,7 @@ public final class ActionRunner {
 		List<Block> collectBlocks = List.of();
 		int collectBaseline;
 		boolean sightTried;
+		Pocket pocket;
 		BlockPos goalTarget;
 		/** Breaks the areas guard had refused when this action started (a walk walled off by a protected area gives up). */
 		int refusalsAtStart = Areas.refusals();
@@ -985,8 +986,16 @@ public final class ActionRunner {
 			end(mc, ActionResult.ok(dig.type(), message, run.pickupData));
 			return;
 		}
+		// lying in a pocket a player cannot stand in: open it from above first (the time this takes is not held against it)
+		if (run.pocket == null) {
+			run.pocket = new Pocket(this);
+		}
+		if ((run.pocket.busy() || Pocket.openingFor(mc.level, nearest) != null) && run.pocket.tick(mc, player, nearest)) {
+			run.pickupFrom++;
+			return;
+		}
 		Vec3 to = nearest.position();
-		boolean level = Math.abs(to.y - player.getY()) < 1.2;
+		boolean level = Math.abs(to.y - player.getY()) < 1.2 && !Pocket.dropInto(mc.level, player, nearest);
 		if (level && Guardian.safeToward(mc.level, player, to.subtract(player.position()))) {
 			if (run.pickupNav && navigator() != null) {
 				navigator().cancel();
@@ -1003,7 +1012,7 @@ public final class ActionRunner {
 		}
 		if (!run.pickupNav || nav.poll().phase() != Navigator.Phase.RUNNING) {
 			run.pickupNav = true;
-			nav.goTo(nearest.blockPosition(), 1);
+			nav.goTo(nearest.blockPosition(), Pocket.range(mc.level, player, nearest));
 		}
 	}
 

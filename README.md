@@ -521,4 +521,14 @@ from shooters at 10 health or less). Reruns: stone-pickaxe in 190 s (365 s befor
 instead of dug to), day-in-the-life 7/8 with no deaths (it put the coal in the camp chest when a throw to Steve
 missed).
 
+2026-10-28 night, the generic-perception round (no hardcoded verdicts: basins with spill points instead of "holes",
+`collect_block` positions the agent chooses, reflex limits the agent sets, the `heights` view; and body fixes found
+by reading runs: blocks are broken only when seen, drops are approached to within a block, an air escape ends once
+afloat with breath back, the reflex flees when two more hits as hard as the hardest would kill, `smelt` puts a carried
+furnace down where it is told). Flat suite 34/35 twice (the miss both times slope-crater, one block off; 2/3 and 1/3
+on its own); the perception scenarios cave-iron and tower-meet pass. Field mining scenarios 8/8 after the sight rule,
+and much faster: coal-run 81-99 s (was 244), stone-pickaxe 108-123 s (was 325-365), iron-tools 148 s (was 265);
+day-in-the-life 3/4 over the night (the miss: cobblestone mined through a wall and left in a pocket, the cause of the
+sight rule), no deaths since the trident change.
+
 `npm run hooks:install` enables a pre-commit hook that runs `test:fast` (skip once with `git commit --no-verify`).

@@ -40,12 +40,14 @@ final class PickUpTask implements Task {
 	private BlockPos center;
 	private boolean arrived;
 	private boolean navStarted;
+	private Pocket pocket;
 	private ItemEntity chasing;
 	private int chaseTicks;
 	private int emptyTicks;
 
 	PickUpTask(ActionRunner runner, AgentAction.PickUpItems action) {
 		this.runner = runner;
+		this.pocket = new Pocket(runner);
 		this.action = action;
 		this.wanted = action.items().isEmpty() ? stack -> true : Housekeeping.matcher(String.join(",", action.items()), unknown);
 	}
@@ -105,8 +107,13 @@ final class PickUpTask implements Task {
 			return null;
 		}
 		emptyTicks = 0;
+		if ((pocket.busy() || Pocket.openingFor(mc.level, chasing) != null) && pocket.tick(mc, player, chasing)) {
+			// opening the pocket it lies in: not counted against the item
+			chaseTicks = Math.max(0, chaseTicks - 1);
+			return null;
+		}
 		Vec3 to = chasing.position();
-		if (Math.abs(to.y - player.getY()) < 1.2 && Guardian.safeToward(mc.level, player, to.subtract(player.position()))) {
+		if (Math.abs(to.y - player.getY()) < 1.2 && !Pocket.dropInto(mc.level, player, chasing) && Guardian.safeToward(mc.level, player, to.subtract(player.position()))) {
 			stopNav();
 			ActionRunner.walkToward(mc, player, to, 0.2);
 			return null;
@@ -119,7 +126,7 @@ final class PickUpTask implements Task {
 		}
 		if (!navStarted || nav.poll().phase() != Navigator.Phase.RUNNING) {
 			navStarted = true;
-			nav.goTo(chasing.blockPosition(), 1);
+			nav.goTo(chasing.blockPosition(), Pocket.range(mc.level, player, chasing));
 		}
 		return null;
 	}
@@ -192,6 +199,7 @@ final class PickUpTask implements Task {
 
 	@Override
 	public void stop(Minecraft mc) {
+		pocket.stop(mc);
 		stopNav();
 		ActionRunner.releaseMovement(mc);
 	}
