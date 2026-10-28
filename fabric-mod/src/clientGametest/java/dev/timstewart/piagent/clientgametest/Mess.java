@@ -92,8 +92,9 @@ final class Mess {
 	}
 
 	/**
-	 * Two holes (a 3x3 pit three deep, a shallow ragged one) and a pond: fill_holes finds the two holes, not the pond,
-	 * previews what filling needs, then fills them level with the ground and puts nothing above it.
+	 * Two holes (a 3x3 pit three deep, a shallow ragged one) and a pond: building the holes' boxes with onlyEmpty
+	 * (the agent's own way to fill a hole) previews what it needs, then fills them level with the ground, leaving the pond
+	 * and putting nothing above the ground.
 	 */
 	static void fillHoles(PiAgentClientGameTests.Scenarios s) {
 		s.goToArea();
@@ -108,13 +109,15 @@ final class Mess {
 		BlockPos pond = s.area.offset(-5, -1, -4);
 		s.setBlocks(Blocks.WATER, pond, s.area.offset(-4, -1, -4));
 		s.waitForBlock(b, Blocks.AIR);
-		String box = "\"from\":%s,\"to\":%s".formatted(pos(s.area.offset(-8, -4, -8)), pos(s.area.offset(8, 2, 8)));
+		// the agent's way to fill a hole: build the box of it, up to the ground's height, only where nothing is
+		String boxes = "[{\"from\":%s,\"to\":%s,\"block\":\"dirt\"},{\"from\":%s,\"to\":%s,\"block\":\"dirt\"}]".formatted(
+			pos(s.area.offset(3, -3, -2)), pos(s.area.offset(7, -1, 2)), pos(s.area.offset(-6, -2, 2)), pos(s.area.offset(-3, -1, 6)));
+		String blocks = boxBlocks(boxes);
 
-		Api.Response preview = s.api.act("{\"type\":\"fill_holes\",%s,\"preview\":true}", box);
-		Check.that(preview.ok() && preview.data().get("holes").getAsInt() == 2, "preview finds two holes: %s", preview.json());
-		Check.equal("blocks to place", preview.data().getAsJsonObject("place").get("dirt").getAsInt(), 27 + 6 + 1);
+		Api.Response preview = s.api.act("{\"type\":\"build\",\"onlyEmpty\":true,\"preview\":true,\"blocks\":%s}", blocks);
+		Check.that(preview.ok() && preview.data().getAsJsonObject("place").get("dirt").getAsInt() == 27 + 6 + 1, "preview: %s", preview.json());
 
-		Api.Response filled = s.api.act("{\"type\":\"fill_holes\",%s,\"timeoutMs\":150000}", box);
+		Api.Response filled = s.api.act("{\"type\":\"build\",\"onlyEmpty\":true,\"timeoutMs\":150000,\"blocks\":%s}", blocks);
 		Check.that(filled.ok(), "fill: %s", filled.json());
 		List<BlockPos> holes = new ArrayList<>();
 		BlockPos.betweenClosed(a, b).forEach(p -> holes.add(p.immutable()));
@@ -126,8 +129,24 @@ final class Mess {
 		long above = s.server.computeOnServer(srv -> BlockPos.betweenClosedStream(s.area.offset(-8, 0, -8), s.area.offset(8, 0, 8))
 			.filter(p -> !srv.overworld().getBlockState(p).isAir()).count());
 		Check.equal("blocks put above the ground", above, 0L);
-		Api.Response again = s.api.act("{\"type\":\"fill_holes\",%s,\"preview\":true}", box);
-		Check.that(again.ok() && again.message().startsWith("no holes"), "nothing left to fill: %s", again.json());
+	}
+
+	/** Every block of the boxes, as the build tool's planner expands them (solid fill). */
+	private static String boxBlocks(String boxes) {
+		StringBuilder out = new StringBuilder("[");
+		for (var element : com.google.gson.JsonParser.parseString(boxes).getAsJsonArray()) {
+			JsonObject box = element.getAsJsonObject();
+			JsonObject from = box.getAsJsonObject("from");
+			JsonObject to = box.getAsJsonObject("to");
+			for (int x = from.get("x").getAsInt(); x <= to.get("x").getAsInt(); x++) {
+				for (int y = from.get("y").getAsInt(); y <= to.get("y").getAsInt(); y++) {
+					for (int z = from.get("z").getAsInt(); z <= to.get("z").getAsInt(); z++) {
+						out.append(out.length() > 1 ? "," : "").append("{\"x\":%d,\"y\":%d,\"z\":%d,\"block\":\"%s\"}".formatted(x, y, z, box.get("block").getAsString()));
+					}
+				}
+			}
+		}
+		return out.append("]").toString();
 	}
 
 	/**
@@ -243,6 +262,32 @@ final class Mess {
 		}
 		Api.Response height = s.api.act("{\"type\":\"map\",\"radius\":24,\"mode\":\"height\"}");
 		Check.that(height.ok() && height.data().has("heights"), "height map: %s", height.message());
+
+		// looking at a gold block: the point in the middle of the picture is on it
+		BlockPos gold = s.area.offset(-6, 1, -2);
+		s.setBlocks(Blocks.GOLD_BLOCK, gold);
+		Api.Response look = s.api.act("{\"type\":\"view\",\"mode\":\"look\",\"at\":%s}", pos(gold));
+		Check.that(look.ok() && look.data().getAsJsonArray("points").size() == 15, "look: %s", look.message());
+		JsonObject middle = look.data().getAsJsonArray("points").get(7).getAsJsonObject();
+		Check.that(middle.get("sees").getAsString().equals("gold_block"), "the middle of the view is not the gold block: %s", middle);
+		Check.equal("looking", look.data().getAsJsonObject("facing").get("towards").getAsString(), "west");
+		decodes(look, 384, 216);
+		// cut through the pit along x: its columns are two lower than the grass around
+		Api.Response slice = s.api.act("{\"type\":\"view\",\"mode\":\"slice\",\"from\":%s,\"to\":%s}", pos(s.area.offset(0, 0, 4)), pos(s.area.offset(8, 0, 4)));
+		Check.that(slice.ok() && slice.data().getAsJsonArray("columns").size() == 9, "slice: %s", slice.message());
+		var columns = slice.data().getAsJsonArray("columns");
+		Check.equal("grass beside the pit", columns.get(1).getAsJsonObject().get("topBlockY").getAsInt(), GROUND - 1);
+		Check.equal("the pit's floor", columns.get(4).getAsJsonObject().get("topBlockY").getAsInt(), GROUND - 3);
+		Check.equal("seen from", slice.data().get("seenFromThe").getAsString(), "south");
+	}
+
+	private static void decodes(Api.Response response, int width, int height) {
+		try {
+			java.awt.image.BufferedImage image = javax.imageio.ImageIO.read(new java.io.ByteArrayInputStream(Base64.getDecoder().decode(response.data().get("image").getAsString())));
+			Check.that(image != null && image.getWidth() == width && image.getHeight() == height, "the picture is %s", image);
+		} catch (java.io.IOException e) {
+			throw new AssertionError("the picture does not decode", e);
+		}
 	}
 
 	/** A tall birch felled with nothing to climb on but the birch logs it cuts: the whole tree comes down, the pillar too. */

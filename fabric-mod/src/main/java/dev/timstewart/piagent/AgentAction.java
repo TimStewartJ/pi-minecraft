@@ -351,13 +351,21 @@ public sealed interface AgentAction {
 	}
 
 	/**
-	 * Fill the holes and craters in a box (or around a spot) up to the level of the ground around them, with
-	 * {@code block} (and {@code top} for the top layer), placing only where nothing is.
+	 * A picture of part of the world from the blocks the client has, no verdicts drawn in: {@code look}, what the player
+	 * would see from its eyes ({@code yaw}/{@code pitch} in degrees, or towards {@code at}; {@code fov}, {@code distance});
+	 * {@code slice}, a vertical cut through the ground along the line {@code from} to {@code to} (their y, or
+	 * {@code bottom}/{@code top}, bound the height), showing what is above and below the surface.
 	 */
-	record FillHoles(IntPos from, IntPos to, String block, String top, int minBlocks, boolean preview, long timeoutMs) implements AgentAction {
+	record View(String mode, Double yaw, Double pitch, IntPos at, IntPos from, IntPos to, int fov, int distance, Integer bottom, Integer top)
+		implements AgentAction {
 		@Override
 		public String type() {
-			return "fill_holes";
+			return "view";
+		}
+
+		@Override
+		public long timeoutMs() {
+			return 20_000;
 		}
 	}
 
@@ -618,13 +626,22 @@ public sealed interface AgentAction {
 					intField(json, "radius", 0, 0, 128), has(json, "job") ? stringField(json, "job").strip() : null, what,
 					Boolean.TRUE.equals(optionalBoolean(json, "preview")), timeout(json, 180_000));
 			}
-			case "fill_holes" -> new FillHoles(IntPos.parse(json, "from"), IntPos.parse(json, "to"), has(json, "block") ? blockStateName(stringField(json, "block")) : "minecraft:dirt",
-				has(json, "top") ? blockStateName(stringField(json, "top")) : null, intField(json, "minBlocks", 1, 1, 512),
-				Boolean.TRUE.equals(optionalBoolean(json, "preview")), timeout(json, 180_000));
+			case "view" -> {
+				String mode = has(json, "mode") ? stringField(json, "mode").strip().toLowerCase(java.util.Locale.ROOT) : "look";
+				if (!java.util.Set.of("look", "slice").contains(mode)) {
+					throw new IllegalArgumentException("mode must be look or slice");
+				}
+				if (mode.equals("slice") && (!has(json, "from") || !has(json, "to"))) {
+					throw new IllegalArgumentException("a slice needs from and to");
+				}
+				yield new View(mode, optionalDouble(json, "yaw"), optionalDouble(json, "pitch"), has(json, "at") ? IntPos.parse(json, "at") : null,
+					has(json, "from") ? IntPos.parse(json, "from") : null, has(json, "to") ? IntPos.parse(json, "to") : null,
+					intField(json, "fov", 70, 30, 110), intField(json, "distance", 48, 8, 96), optionalInt(json, "bottom", -64, 320), optionalInt(json, "top", -64, 320));
+			}
 			case "map" -> {
 				String mode = has(json, "mode") ? stringField(json, "mode").strip().toLowerCase(java.util.Locale.ROOT) : "surface";
-				if (!java.util.Set.of("surface", "height").contains(mode)) {
-					throw new IllegalArgumentException("mode must be surface or height");
+				if (!java.util.Set.of("surface", "ground", "height").contains(mode)) {
+					throw new IllegalArgumentException("mode must be surface, ground or height");
 				}
 				yield new MapImage(intField(json, "radius", 24, 8, 64), mode);
 			}
@@ -820,6 +837,17 @@ public sealed interface AgentAction {
 
 	private static Integer optionalInt(JsonObject json, String field, int min, int max) {
 		return has(json, field) ? intField(json, field, min, min, max) : null;
+	}
+
+	private static Double optionalDouble(JsonObject json, String field) {
+		if (!has(json, field)) {
+			return null;
+		}
+		JsonElement element = json.get(field);
+		if (!element.isJsonPrimitive() || !element.getAsJsonPrimitive().isNumber() || !Double.isFinite(element.getAsDouble())) {
+			throw new IllegalArgumentException(field + " must be a number");
+		}
+		return element.getAsDouble();
 	}
 
 	private static Boolean optionalBoolean(JsonObject json, String field) {

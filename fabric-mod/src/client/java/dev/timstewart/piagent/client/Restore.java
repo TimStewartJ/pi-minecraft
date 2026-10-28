@@ -25,8 +25,7 @@ import net.minecraft.world.phys.AABB;
 /**
  * Putting the world back: {@code undo} turns the change ledger into a build that takes away what the bot put down and
  * fills what it dug with what was there (or, when it does not carry that, the same kind of ground: dirt where grass
- * was, cobblestone where stone was); {@code fill_holes} turns the shape of the land into a build that fills holes and
- * craters up to the ground around them. Both run as a {@link BuildTask}, so they climb, order blocks for support and
+ * was, cobblestone where stone was). It runs as a {@link BuildTask}, so they climb, order blocks for support and
  * report like a build.
  */
 final class Restore {
@@ -178,75 +177,6 @@ final class Restore {
 		if (item instanceof BlockItem && item != Items.AIR && !items.contains(item)) {
 			items.add(item);
 		}
-	}
-
-	// ---- fill holes -------------------------------------------------------------------------------------------------
-
-	static Object fillHoles(ClientLevel level, LocalPlayer player, AgentAction.FillHoles fill) {
-		AABB box = box(fill.from(), fill.to(), 0, player, false);
-		int cx = (int) Math.floor((box.minX + box.maxX) / 2);
-		int cz = (int) Math.floor((box.minZ + box.maxZ) / 2);
-		int cy = (int) Math.floor(box.maxY);
-		int radius = (int) Math.min(48, Math.ceil(Math.max(box.maxX - box.minX, box.maxZ - box.minZ) / 2) + 4);
-		List<Terrain.Hole> all = Terrain.holes(level, cx, cy, cz, radius, 1);
-		List<Terrain.Hole> holes = all.stream().filter(hole -> hole.volume() >= fill.minBlocks()).toList();
-		List<Terrain.Hole> small = all.stream().filter(hole -> hole.volume() < fill.minBlocks() && hole.columns().stream()
-			.anyMatch(column -> column[0] >= box.minX && column[0] < box.maxX && column[1] >= box.minZ && column[1] < box.maxZ)).toList();
-		List<AgentAction.BuildEntry> entries = new ArrayList<>();
-		Map<String, Integer> occupied = new LinkedHashMap<>();
-		int over = 0;
-		int filledHoles = 0;
-		com.google.gson.JsonArray list = new com.google.gson.JsonArray();
-		for (Terrain.Hole hole : holes) {
-			boolean touched = false;
-			for (int[] column : hole.columns()) {
-				int x = column[0];
-				int z = column[1];
-				if (x < box.minX || x >= box.maxX || z < box.minZ || z >= box.maxZ) {
-					continue;
-				}
-				for (int y = column[2] + 1; y <= column[3]; y++) {
-					BlockPos pos = new BlockPos(x, y, z);
-					if (!Terrain.empty(level.getBlockState(pos))) {
-						continue;
-					}
-					if (entries.size() >= MAX_BLOCKS) {
-						over++;
-						continue;
-					}
-					touched = true;
-					String block = fill.top() != null && y == column[3] ? fill.top() : fill.block();
-					entries.add(new AgentAction.BuildEntry(new AgentAction.IntPos(x, y, z), block));
-				}
-			}
-			if (touched) {
-				filledHoles++;
-				if (list.size() < 12) {
-					list.add(hole.toJson());
-				}
-			}
-		}
-		JsonObject extra = new JsonObject();
-		extra.addProperty("holes", filledHoles);
-		extra.add("found", list);
-		List<String> notes = new ArrayList<>();
-		if (over > 0) {
-			extra.addProperty("more", over);
-			notes.add(over + " more blocks beyond " + MAX_BLOCKS + " (fill again after)");
-		}
-		if (!small.isEmpty()) {
-			com.google.gson.JsonArray dips = new com.google.gson.JsonArray();
-			small.stream().limit(8).forEach(hole -> dips.add(hole.toJson()));
-			extra.add("smallerLeft", dips);
-			notes.add(small.size() + " smaller dips left as they are (" + small.stream().mapToInt(Terrain.Hole::volume).sum()
-				+ " blocks; under minBlocks " + fill.minBlocks() + ")");
-		}
-		String note = String.join("; ", notes);
-		if (entries.isEmpty()) {
-			return ActionResult.ok(fill.type(), "no holes " + (holes.isEmpty() ? "" : "with empty space ") + "in that area"
-				+ (fill.minBlocks() > 1 ? " (holes of at least " + fill.minBlocks() + " blocks)" : "") + (note.isEmpty() ? "" : "; " + note), extra);
-		}
-		return new Plan(entries, Set.of(), extra, note);
 	}
 
 	/** Runs a plan's build under another action's name, adding the plan's report to the build's. */

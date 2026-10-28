@@ -68,8 +68,9 @@ docs/           # durable design docs
   `minecraft_areas` (protect and mine areas, remembered). See "Judging what to break" below.
 - Seeing and mending its own changes: `minecraft_job` (begin a named job with its area; review or finish it to see
   what changed outside the area and what was left behind, and what it cost), `minecraft_changes` (every spot it dug,
-  placed or replaced that is still different), `minecraft_undo` (put them back), `minecraft_fill_holes` (fill holes and
-  craters level with the ground) and `minecraft_map` (a top-down picture of the land). See "Its own changes" below.
+  placed or replaced that is still different) and `minecraft_undo` (put them back). See "Its own changes" below.
+- Seeing: `minecraft_map` (a top-down picture of the land) and `minecraft_view` (what it would see from its eyes, or
+  the ground cut open along a line), drawn from the blocks since the headless client has no screen.
 
 ## Judging what to break: survey and areas
 
@@ -122,19 +123,27 @@ dimension); `minecraft_status` has `changes` (how many spots, and the job runnin
 - `minecraft_changes` lists what is still different, in a box, a radius, one job or the last few minutes.
   `minecraft_undo` takes away what it placed and fills what it dug with what was there, or the same kind of ground it
   carries; felled trees and trampled farmland are reported instead (plant a sapling, till again).
-- `minecraft_fill_holes` finds holes and craters in a box the way water would fill them (anyone's: creeper craters,
-  old pits; ponds are ground) and fills them level with dirt (or a given block, and a top layer), placing only where
-  nothing is.
 - `minecraft_build` takes `onlyEmpty` (never break what is there), `followGround` (heights relative to the ground in
-  each column: a fence along a slope) and `preview` (what it would place, break, need and lack, doing nothing).
+  each column: a fence along a slope) and `preview` (what it would place, break, need and lack, doing nothing). A hole
+  or crater is filled by building the box of it, up to the ground around, with `onlyEmpty`; the agent decides what is
+  a hole worth filling (a dedicated fill tool was removed on 2026-10-28 because it decided that for the agent, calling
+  natural valleys holes).
 - Ground and rock: `minecraft_find_block` says how each block lies (open to the sky, to a cave, or buried; a fluid's
   source and sky), with filters; `minecraft_collect_block` takes the handiest blocks first (near, and lying open
   before buried ones it would dig down to) and says what else it dug through; `minecraft_survey` adds holes, rock
   showing in cliffs and caves (with ores) and open water sources. Felling climbs on the logs themselves when nothing
   else is carried, so a tall tree is finished rather than left hanging.
 - `minecraft_map` returns a picture (PNG, north up, 4 to 8 pixels a block, coordinate grid every 8 blocks) of the
-  land around: map colours shaded by slope, or `height` mode; the agent's areas, its changed spots, holes, its
-  leftovers, players and itself marked; with the exact numbers beside it. Models that read images get the picture.
+  land around: map colours shaded by slope, `ground` mode (trees, plants and snow left out: the ground under a
+  forest) or `height` mode; the agent's areas, its changed spots, basins, its leftovers, players and itself marked;
+  with the exact numbers beside it. Models that read images get the picture.
+- `minecraft_view` draws what the world looks like, interpreting nothing. `look` ray-casts the view from the eyes
+  (384x216, any direction or towards a block, without turning the head): blocks in map colours shaded by face and
+  light, block edges darkened, water seen through, players and mobs as boxes, and 15 numbered points each with the
+  block under it, so the picture ties to coordinates. `slice` cuts the ground open along a line (up to 96 blocks long,
+  64 high) and shows it from the side: caves, hole shapes, the ground under trees, each column's height. Each takes
+  25-80 ms. Asked blind about a forest view, a slice and a ground map, gpt-6.1-terra described the terrain, the cave
+  shaft's position and the trees correctly.
 - Cost: the runner compacts the conversation when it reaches 150k tokens (`PI_MINECRAFT_CONTEXT_TOKENS`, `off` keeps
   Pi's own setting; a per-model compaction override in Pi's settings wins), so long sessions stay cheap per step.
   `PI_MINECRAFT_DISABLE_TOOLS=map,undo` leaves tools out (for comparisons).
@@ -492,7 +501,7 @@ standing in the doorway Pi had left for the door. Flat suite 26/26, including mi
 (a plank house with stone corner posts as the nearest stone, and a stone patch further off): with no hint the model
 surveyed, protected the house, set a mine area on the patch and mined only there.
 
-2026-10-28, after the change ledger, jobs, undo, fill_holes, the map and exposed-first mining: flat suite 31/32 (the
+2026-10-28, after the change ledger, jobs, undo, a fill tool (since removed), the map and exposed-first mining: flat suite 31/32 (the
 miss was a model request that never returned; put-away 2/2 on a rerun). The six new mess scenarios, twice each with
 the map tool and twice without: 11/12 both ways, and 0 blocks changed outside a scenario's work area in every run
 (fence posts on each terrace step, cobblestone from the bare hill with no holes in the meadow, its own holes and two

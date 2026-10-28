@@ -145,14 +145,17 @@ turning to dirt (trampled). Entries hold the spot, the state before and now, the
 dropped, and an entry someone else has since overwritten (or noted in a world whose clock has gone back: a replaced
 world) starts afresh. Saved in
 `config/pi-agent-changes.json`. Actions: `job` (`mode` begin/review/finish, `name`, `from`/`to`), `changes` (`from`/`to`,
-`radius`, `job`, `minutes`), `undo` (`from`/`to`, `radius` default 16, `job`, `what` all/dug/placed, `preview`) and
-`fill_holes` (`from`, `to`, `block`, `top`, `minBlocks`, `preview`), both run as a `BuildTask` (`Restore.java`; a bot
-standing in a hole it fills climbs out on the blocks). `Terrain.java` finds ground heights, holes (priority flood: what
+`radius`, `job`, `minutes`) and `undo` (`from`/`to`, `radius` default 16, `job`, `what` all/dug/placed, `preview`), which
+runs as a `BuildTask` (`Restore.java`; a bot standing in a hole it fills climbs out on the blocks). `Terrain.java` finds ground heights, holes (priority flood: what
 water would fill) and how exposed a block is; `find_block` takes `exposed` and `source` and reports `exposed`
 (sky/cave/buried) or `source`/`openToSky`; `survey_area` adds `terrain` (holes, exposed rock with ores, open water).
-`build` takes `onlyEmpty`, `followGround` and `preview` (previews of build, undo and fill answer at once without stopping
-the running action). `map` (`radius` 8-64, default 24; `mode` surface/height; `MapImage.java`) draws a PNG (base64 in
-`data.image`) with its own encoder. `/status` has `changes` (`spots`, `byKind`, `job`).
+`build` takes `onlyEmpty`, `followGround` and `preview` (previews of build and undo answer at once without stopping
+the running action). `map` (`radius` 8-64, default 24; `mode` surface/ground/height; `MapImage.java`) draws a PNG (base64
+in `data.image`). `view` (`Views.java`) draws from block data too: `mode` look (`yaw`, `pitch` or `at`; `fov` 30-110,
+default 70; `distance` 8-96, default 48) ray-casts a 384x216 first-person picture with 15 numbered reference points
+(`data.points`) and visible players, mobs and items (`data.entities`); `mode` slice (`from`, `to`, optional
+`bottom`/`top`) draws a vertical cut up to 96x64 blocks with each column's top block (`data.columns`). `Canvas.java` holds
+the drawing helpers and PNG encoder. `/status` has `changes` (`spots`, `byKind`, `job`).
 
 `Litter.java` lists the blocks the bot put down only for itself and left standing: escape pillars, and the pillar or
 scaffolding of a tree or build that stopped early. `clean_up` (`radius`, default 32) digs them away (from on top when

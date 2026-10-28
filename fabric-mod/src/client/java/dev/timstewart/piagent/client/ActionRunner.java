@@ -194,7 +194,7 @@ public final class ActionRunner {
 		return action instanceof AgentAction.Chat || action instanceof AgentAction.FindBlock || action instanceof AgentAction.FindContainer
 			|| action instanceof AgentAction.InventoryPolicy || action instanceof AgentAction.Disconnect || action instanceof AgentAction.Connect
 			|| action instanceof AgentAction.SurveyArea || action instanceof AgentAction.AreaPolicy || action instanceof AgentAction.Job
-			|| action instanceof AgentAction.ListChanges || action instanceof AgentAction.MapImage || preview(action);
+			|| action instanceof AgentAction.ListChanges || action instanceof AgentAction.MapImage || action instanceof AgentAction.View || preview(action);
 	}
 
 	/** The player being followed, or null. Client thread only. */
@@ -313,13 +313,6 @@ public final class ActionRunner {
 					result.complete(refused);
 				}
 			}
-			case AgentAction.FillHoles fill -> {
-				ActionResult refused = Restore.start(this, fill.type(), Restore.fillHoles(level, player, fill), fill.timeoutMs(), true, false,
-					task -> startTask(action, result, player, task));
-				if (refused != null) {
-					result.complete(refused);
-				}
-			}
 			case AgentAction.TidyInventory tidy -> startTask(action, result, player, new TidyTask(this, housekeeping, tidy));
 			case AgentAction.PickUpItems pick -> startTask(action, result, player, new PickUpTask(this, pick));
 			case AgentAction.CleanUp clean -> startTask(action, result, player, new CleanUpTask(this, PiAgentClient.litter(), clean));
@@ -430,13 +423,12 @@ public final class ActionRunner {
 	private static boolean instant(AgentAction action) {
 		return action instanceof AgentAction.Chat || action instanceof AgentAction.InventoryPolicy || action instanceof AgentAction.FindBlock || action instanceof AgentAction.FindContainer
 			|| action instanceof AgentAction.SurveyArea || action instanceof AgentAction.AreaPolicy || action instanceof AgentAction.Job
-			|| action instanceof AgentAction.ListChanges || action instanceof AgentAction.MapImage || preview(action);
+			|| action instanceof AgentAction.ListChanges || action instanceof AgentAction.MapImage || action instanceof AgentAction.View || preview(action);
 	}
 
 	/** A build, undo or fill that only reports what it would do: answered at once, without stopping the running action. */
 	private static boolean preview(AgentAction action) {
-		return (action instanceof AgentAction.Build build && build.preview()) || (action instanceof AgentAction.Undo undo && undo.preview())
-			|| (action instanceof AgentAction.FillHoles fill && fill.preview());
+		return (action instanceof AgentAction.Build build && build.preview()) || (action instanceof AgentAction.Undo undo && undo.preview());
 	}
 
 	/** Chat and lookups: answered at once, alongside whatever action is running. */
@@ -495,15 +487,10 @@ public final class ActionRunner {
 					task -> preview[0] = previewNow(mc, player, task));
 				result.complete(refused != null ? refused : preview[0]);
 			}
-			case AgentAction.FillHoles fill -> {
-				ActionResult[] preview = new ActionResult[1];
-				ActionResult refused = Restore.start(this, fill.type(), Restore.fillHoles(level, player, fill), fill.timeoutMs(), true, true,
-					task -> preview[0] = previewNow(mc, player, task));
-				result.complete(refused != null ? refused : preview[0]);
-			}
 			case AgentAction.Job job -> result.complete(job(level, job));
 			case AgentAction.ListChanges list -> result.complete(changes(level, player, list));
 			case AgentAction.MapImage map -> result.complete(MapImage.render(level, player, map));
+			case AgentAction.View view -> result.complete(Views.render(level, player, view));
 			case AgentAction.AreaPolicy policy -> {
 				String problem = Areas.apply(policy.areas(), policy.onlyMineInMineAreas());
 				JsonObject data = new JsonObject();

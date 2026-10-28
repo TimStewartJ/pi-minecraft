@@ -39,7 +39,6 @@ describe("createMinecraftTools", () => {
         "minecraft_eat",
         "minecraft_equip_item",
         "minecraft_find_block",
-        "minecraft_fill_holes",
         "minecraft_find_container",
         "minecraft_fish",
         "minecraft_follow_player",
@@ -63,6 +62,7 @@ describe("createMinecraftTools", () => {
         "minecraft_trade",
         "minecraft_undo",
         "minecraft_use_item",
+        "minecraft_view",
         "minecraft_wait",
         "minecraft_withdraw_item",
       ].sort(),
@@ -80,7 +80,7 @@ describe("createMinecraftTools", () => {
       "go_to_player", "follow_player", "find_block", "dig_block", "collect_block", "find_container", "container_contents",
       "deposit_item", "withdraw_item", "equip_item", "place_block", "activate_block", "craft_item", "eat", "attack_entity",
       "cancel", "use_item", "interact_entity", "trade", "fish", "smelt", "build", "inventory_policy", "tidy_inventory",
-      "pick_up_items", "clean_up", "survey_area", "area_policy", "job", "changes", "undo", "fill_holes", "map",
+      "pick_up_items", "clean_up", "survey_area", "area_policy", "job", "changes", "undo", "map", "view",
     ];
     for (const tool of createMinecraftTools(fakeBackend())) {
       const action = toolActionType(tool.name);

@@ -300,19 +300,22 @@ export type MinecraftAction =
       preview?: boolean | undefined;
       timeoutMs?: number | undefined;
     }
-  /** Fill holes and craters in a box up to the ground around them, only where nothing is. */
-  | {
-      type: "fill_holes";
-      from: Vec3Like;
-      to: Vec3Like;
-      block?: string | undefined;
-      top?: string | undefined;
-      minBlocks?: number | undefined;
-      preview?: boolean | undefined;
-      timeoutMs?: number | undefined;
-    }
   /** A top-down picture of the surroundings (PNG, in data.image) with exact facts alongside. */
-  | { type: "map"; radius?: number | undefined; mode?: "surface" | "height" | undefined }
+  | { type: "map"; radius?: number | undefined; mode?: "surface" | "ground" | "height" | undefined }
+  /** A picture drawn from the blocks: look (first person from the eyes) or slice (a vertical cut along a line). */
+  | {
+      type: "view";
+      mode?: "look" | "slice" | undefined;
+      yaw?: number | undefined;
+      pitch?: number | undefined;
+      at?: Vec3Like | undefined;
+      from?: Vec3Like | undefined;
+      to?: Vec3Like | undefined;
+      fov?: number | undefined;
+      distance?: number | undefined;
+      bottom?: number | undefined;
+      top?: number | undefined;
+    }
   | {
       type: "craft_item";
       item: string;

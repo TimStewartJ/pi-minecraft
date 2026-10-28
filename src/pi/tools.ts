@@ -971,60 +971,55 @@ export function createMinecraftTools(backend: MinecraftBackend, options: Minecra
       },
     }),
     defineTool({
-      name: "minecraft_fill_holes",
-      label: "Minecraft Fill Holes",
-      description:
-        "Fill the holes and craters in a box (creeper craters, old pits, anyone's) up to the level of the ground around them, as water would fill them, placing only where nothing is. block is what to fill with (default dirt); top is the top layer if different. minBlocks skips small dips. preview reports the holes found and what it needs.",
-      promptSnippet: "minecraft_fill_holes: fill holes and craters in an area level with the ground around them.",
-      parameters: Type.Object({
-        from: point("One corner of the area."),
-        to: point("The opposite corner."),
-        block: Type.Optional(Type.String({ description: "Fill with this. Default dirt." })),
-        top: Type.Optional(Type.String({ description: "The top layer, if different (grass_block needs silk touch; dirt greens over by itself)." })),
-        minBlocks: Type.Optional(Type.Number({ description: "Leave holes missing fewer blocks than this (the result lists the ones left). Default 1." })),
-        preview: Type.Optional(Type.Boolean({ description: "Only report the holes and what filling them needs." })),
-        timeoutMs: Type.Optional(Type.Number({ description: "Timeout in milliseconds. Default 180000." })),
-      }),
-      executionMode: "sequential",
-      async execute(_toolCallId, params, signal) {
-        const result = await backend.act(
-          {
-            type: "fill_holes",
-            from: params.from,
-            to: params.to,
-            block: given(params.block),
-            top: given(params.top),
-            minBlocks: params.minBlocks,
-            preview: params.preview,
-            timeoutMs: params.timeoutMs,
-          },
-          signal,
-        );
-        return actionResult(result, "Filled");
-      },
-    }),
-    defineTool({
       name: "minecraft_map",
       label: "Minecraft Map",
       description:
-        "A picture of the land around you from above, like a map item: north up, each block its map colour, shaded by slope, with a coordinate grid (lines every 8 blocks, labelled every 16), your areas outlined (protect blue, mine yellow), spots you changed (dug orange, placed cyan), holes tinted magenta, blocks you left for yourself as red crosses, players white, you red. mode height colours the land by height instead (blue low, red high). The exact numbers (bounds, holes, players) come with it: use the picture for shape and layout, the numbers for coordinates.",
+        "A picture of the land around you from above, like a map item: north up, each block its map colour, shaded by slope, with a coordinate grid (lines every 8 blocks, labelled every 16), your areas outlined (protect blue, mine yellow), spots you changed (dug orange, placed cyan), holes tinted magenta, blocks you left for yourself as red crosses, players white, you red. mode ground leaves out trees, plants and snow layers to show the ground under them; mode height colours the land by height instead (blue low, red high). The exact numbers (bounds, holes, players) come with it: use the picture for shape and layout, the numbers for coordinates.",
       promptSnippet: "minecraft_map: see a top-down picture of the land around you (layout, holes, your changes).",
       parameters: Type.Object({
         radius: Type.Optional(Type.Number({ description: "Blocks around you. Default 24, at most 64." })),
-        mode: Type.Optional(Type.Union([Type.Literal("surface"), Type.Literal("height")])),
+        mode: Type.Optional(Type.Union([Type.Literal("surface"), Type.Literal("ground"), Type.Literal("height")])),
       }),
       async execute(_toolCallId, params, signal) {
-        const result = await backend.act({ type: "map", radius: params.radius, mode: params.mode }, signal);
-        if (!result.ok) return actionResult(result, "Map");
-        const data = isObject(result.data) ? { ...(result.data as Record<string, unknown>) } : {};
-        const image = typeof data.image === "string" ? data.image : undefined;
-        const mimeType = typeof data.mimeType === "string" ? data.mimeType : "image/png";
-        delete data.image;
-        delete data.mimeType;
-        const text = `${result.message ?? "Map"}\n${JSON.stringify(data)}`;
-        const content: ({ type: "text"; text: string } | { type: "image"; data: string; mimeType: string })[] = [{ type: "text", text }];
-        if (image) content.push({ type: "image", data: image, mimeType });
-        return { content, details: { ...result, data } };
+        return imageResult(await backend.act({ type: "map", radius: params.radius, mode: params.mode }, signal), "Map");
+      },
+    }),
+    defineTool({
+      name: "minecraft_view",
+      label: "Minecraft View",
+      description:
+        "A picture of part of the world, drawn from the blocks around you (your body has no screen), with nothing interpreted for you. look: what you would see from your eyes, towards a block (at) or a direction (yaw: 0 south, 90 west, 180 north, 270 east; pitch: positive looks down), without turning your head; blocks in their map colours, shaded by face and light, water seen through, players and mobs as boxes, and points 1-15 marked with the block under each. slice: the ground cut open along a line from one spot to another and seen from the side, up to 96 blocks long and 64 high (y range from bottom/top, else around the ground there): what is above and below the surface, a hole's real shape, a cave under a field, the ground under trees, how high each column is. The exact facts come with the picture.",
+      promptSnippet: "minecraft_view: see what you would see from your eyes (look), or the ground cut open along a line (slice).",
+      parameters: Type.Object({
+        mode: Type.Optional(Type.Union([Type.Literal("look"), Type.Literal("slice")], { description: "look (default) or slice." })),
+        at: Type.Optional(point("look: the block to look towards.")),
+        yaw: Type.Optional(Type.Number({ description: "look: direction in degrees (0 south, 90 west, 180 north, 270 east). Default: where you face." })),
+        pitch: Type.Optional(Type.Number({ description: "look: degrees down (negative up). Default: as you look now." })),
+        fov: Type.Optional(Type.Number({ description: "look: field of view in degrees, 30 to 110. Default 70." })),
+        distance: Type.Optional(Type.Number({ description: "look: how far, 8 to 96 blocks. Default 48." })),
+        from: Type.Optional(point("slice: one end of the cut (its y is not used).")),
+        to: Type.Optional(point("slice: the other end.")),
+        bottom: Type.Optional(Type.Number({ description: "slice: lowest y shown." })),
+        top: Type.Optional(Type.Number({ description: "slice: highest y shown." })),
+      }),
+      async execute(_toolCallId, params, signal) {
+        const result = await backend.act(
+          {
+            type: "view",
+            mode: params.mode,
+            at: params.at,
+            yaw: params.yaw,
+            pitch: params.pitch,
+            fov: params.fov,
+            distance: params.distance,
+            from: params.from,
+            to: params.to,
+            bottom: params.bottom,
+            top: params.top,
+          },
+          signal,
+        );
+        return imageResult(result, "View");
       },
     }),
     defineTool({
@@ -1094,6 +1089,20 @@ export function createMinecraftTools(backend: MinecraftBackend, options: Minecra
   }
   const disabled = new Set((options.disabled ?? []).map((name) => (name.startsWith("minecraft_") ? name : `minecraft_${name}`)));
   return disabled.size === 0 ? tools : tools.filter((tool) => !disabled.has(tool.name));
+}
+
+/** An action's picture as an image beside its facts (the picture is left out of the text). */
+function imageResult(result: ActionResult, fallback: string) {
+  if (!result.ok) return actionResult(result, fallback);
+  const data = isObject(result.data) ? { ...(result.data as Record<string, unknown>) } : {};
+  const image = typeof data.image === "string" ? data.image : undefined;
+  const mimeType = typeof data.mimeType === "string" ? data.mimeType : "image/png";
+  delete data.image;
+  delete data.mimeType;
+  const text = `${result.message ?? fallback}\n${JSON.stringify(data)}`;
+  const content: ({ type: "text"; text: string } | { type: "image"; data: string; mimeType: string })[] = [{ type: "text", text }];
+  if (image) content.push({ type: "image", data: image, mimeType });
+  return { content, details: { ...result, data } };
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {

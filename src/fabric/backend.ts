@@ -32,6 +32,7 @@ const READ_ONLY_ACTIONS: ReadonlySet<MinecraftActionType> = new Set<MinecraftAct
   "job",
   "changes",
   "map",
+  "view",
 ]);
 
 const DEFAULT_ACTION_TIMEOUT_MS = 30_000;
@@ -56,7 +57,6 @@ const DEFAULT_TIMEOUTS: Partial<Record<MinecraftActionType, number>> = {
   pick_up_items: 60_000,
   clean_up: 60_000,
   undo: 180_000,
-  fill_holes: 180_000,
 };
 const MAX_ACTION_TIMEOUT_MS = 300_000;
 const ACTION_GRACE_MS = 10_000;
@@ -86,7 +86,6 @@ const RESUMABLE: ReadonlySet<MinecraftActionType> = new Set<MinecraftActionType>
   "clean_up",
   "tidy_inventory",
   "undo",
-  "fill_holes",
 ]);
 /** How a fight ended for the interrupted job to carry on by itself: the threat is gone and the NPC is back on the ground. */
 const RESUME_AFTER: ReadonlySet<string> = new Set(["won", "clear", "ate", "safe"]);
@@ -965,17 +964,18 @@ function toModAction(action: MinecraftAction): Record<string, JsonValue> {
       if (action.preview) body.preview = true;
       return body;
     }
-    case "fill_holes": {
-      const body = withOptional(
-        withOptional(
-          withOptional({ type: "fill_holes", from: blockOf(action.from), to: blockOf(action.to), timeoutMs: actionTimeout(action) }, "block", action.block),
-          "top",
-          action.top,
-        ),
-        "minBlocks",
-        clamp(action.minBlocks, 1, 512),
-      );
-      if (action.preview) body.preview = true;
+    case "view": {
+      const body: Record<string, JsonValue> = { type: "view" };
+      if (action.mode) body.mode = action.mode;
+      if (action.yaw !== undefined) body.yaw = action.yaw;
+      if (action.pitch !== undefined) body.pitch = Math.max(-90, Math.min(90, action.pitch));
+      if (action.at) body.at = blockOf(action.at);
+      if (action.from) body.from = blockOf(action.from);
+      if (action.to) body.to = blockOf(action.to);
+      if (action.fov !== undefined) body.fov = clamp(action.fov, 30, 110) ?? 70;
+      if (action.distance !== undefined) body.distance = clamp(action.distance, 8, 96) ?? 48;
+      if (action.bottom !== undefined) body.bottom = Math.floor(action.bottom);
+      if (action.top !== undefined) body.top = Math.floor(action.top);
       return body;
     }
     case "map":

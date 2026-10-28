@@ -4,13 +4,8 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import dev.timstewart.piagent.ActionResult;
 import dev.timstewart.piagent.AgentAction;
-import java.io.ByteArrayOutputStream;
-import java.io.IOException;
 import java.util.Base64;
 import java.util.List;
-import java.util.zip.CRC32;
-import java.util.zip.Deflater;
-import java.util.zip.DeflaterOutputStream;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.player.AbstractClientPlayer;
@@ -45,7 +40,7 @@ final class MapImage {
 	private static final int PLAYER = 0xFFFFFFFF;
 	private static final int SELF = 0xFFFF2020;
 
-	private final int[] pixels;
+	private final Canvas canvas;
 	private final int width;
 	private final int height;
 	private final int scale;
@@ -60,8 +55,7 @@ final class MapImage {
 		this.scale = scale;
 		this.width = MARGIN_LEFT + size * scale;
 		this.height = MARGIN_TOP + size * scale;
-		this.pixels = new int[width * height];
-		java.util.Arrays.fill(pixels, BACKGROUND);
+		this.canvas = new Canvas(width, height, BACKGROUND);
 	}
 
 	static ActionResult render(ClientLevel level, LocalPlayer player, AgentAction.MapImage action) {
@@ -73,6 +67,8 @@ final class MapImage {
 		int[] top = new int[size * size];
 		BlockState[] states = new BlockState[size * size];
 		BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+		// ground: what lies under trees, plants and snow layers
+		boolean ground = action.mode().equals("ground");
 		int lowest = Integer.MAX_VALUE;
 		int highest = Integer.MIN_VALUE;
 		for (int dx = 0; dx < size; dx++) {
@@ -87,7 +83,7 @@ final class MapImage {
 				for (int y = center.getY() + ABOVE; y >= center.getY() - BELOW; y--) {
 					pos.set(x, y, z);
 					BlockState state = level.getBlockState(pos);
-					if (!state.isAir() && state.getMapColor(level, pos) != MapColor.NONE) {
+					if (!state.isAir() && state.getMapColor(level, pos) != MapColor.NONE && (!ground || (Terrain.standsOn(state) && !state.is(net.minecraft.tags.BlockTags.LOGS)))) {
 						top[i] = y;
 						states[i] = state;
 						lowest = Math.min(lowest, y);
@@ -181,6 +177,9 @@ final class MapImage {
 		legend.addProperty("magenta tint", "holes and craters (what water would fill)");
 		legend.addProperty("red crosses", "blocks you put down for yourself and left");
 		legend.addProperty("black", "not loaded");
+		if (ground) {
+			legend.addProperty("ground mode", "trees, plants and snow layers left out: the ground under them");
+		}
 		data.add("legend", legend);
 		data.addProperty("mode", action.mode());
 		if (lowest != Integer.MAX_VALUE) {
@@ -231,19 +230,7 @@ final class MapImage {
 	}
 
 	private void set(int x, int y, int color) {
-		if (x < 0 || y < 0 || x >= width || y >= height) {
-			return;
-		}
-		int alpha = color >>> 24;
-		if (alpha == 0xFF) {
-			pixels[y * width + x] = color;
-			return;
-		}
-		int under = pixels[y * width + x];
-		int r = (((color >> 16) & 0xFF) * alpha + ((under >> 16) & 0xFF) * (255 - alpha)) / 255;
-		int g = (((color >> 8) & 0xFF) * alpha + ((under >> 8) & 0xFF) * (255 - alpha)) / 255;
-		int b = ((color & 0xFF) * alpha + (under & 0xFF) * (255 - alpha)) / 255;
-		pixels[y * width + x] = 0xFF000000 | (r << 16) | (g << 8) | b;
+		canvas.set(x, y, color);
 	}
 
 	private void fillBlock(int dx, int dz, int color) {
@@ -344,79 +331,10 @@ final class MapImage {
 		}
 	}
 
-	// ---- a 3x5 font for coordinates ---------------------------------------------------------------------------------
-
-	private static final String[] DIGITS = {
-		"111101101101111", "010110010010111", "111001111100111", "111001111001111", "101101111001001",
-		"111100111001111", "111100111101111", "111001001001001", "111101111101111", "111101111001111"};
-	private static final String MINUS = "000000111000000";
-
 	private void text(String text, int x, int y) {
-		for (char c : text.toCharArray()) {
-			String glyph = c == '-' ? MINUS : Character.isDigit(c) ? DIGITS[c - '0'] : null;
-			if (glyph != null) {
-				for (int i = 0; i < 15; i++) {
-					if (glyph.charAt(i) == '1') {
-						set(x + i % 3, y + i / 3, LABEL);
-					}
-				}
-			}
-			x += 4;
-		}
+		canvas.text(text, x, y, LABEL);
 	}
-
-	// ---- PNG ----------------------------------------------------------------------------------------------------------
-
 	private byte[] png() {
-		try {
-			ByteArrayOutputStream raw = new ByteArrayOutputStream();
-			try (DeflaterOutputStream deflate = new DeflaterOutputStream(raw, new Deflater(Deflater.BEST_COMPRESSION))) {
-				byte[] row = new byte[1 + width * 3];
-				for (int y = 0; y < height; y++) {
-					row[0] = 0;
-					for (int x = 0; x < width; x++) {
-						int color = pixels[y * width + x];
-						row[1 + x * 3] = (byte) (color >> 16);
-						row[2 + x * 3] = (byte) (color >> 8);
-						row[3 + x * 3] = (byte) color;
-					}
-					deflate.write(row);
-				}
-			}
-			ByteArrayOutputStream out = new ByteArrayOutputStream();
-			out.write(new byte[] {(byte) 0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n'});
-			ByteArrayOutputStream header = new ByteArrayOutputStream();
-			writeInt(header, width);
-			writeInt(header, height);
-			header.write(new byte[] {8, 2, 0, 0, 0});
-			chunk(out, "IHDR", header.toByteArray());
-			chunk(out, "IDAT", raw.toByteArray());
-			chunk(out, "IEND", new byte[0]);
-			return out.toByteArray();
-		} catch (IOException e) {
-			throw new IllegalStateException(e);
-		}
-	}
-
-	private static void chunk(ByteArrayOutputStream out, String type, byte[] data) throws IOException {
-		writeInt(out, data.length);
-		byte[] name = type.getBytes(java.nio.charset.StandardCharsets.US_ASCII);
-		out.write(name);
-		out.write(data);
-		CRC32 crc = new CRC32();
-		crc.update(name);
-		crc.update(data);
-		writeInt(out, (int) crc.getValue());
-	}
-
-	private static void writeInt(ByteArrayOutputStream out, int value) {
-		out.write(value >>> 24);
-		out.write(value >>> 16);
-		out.write(value >>> 8);
-		out.write(value);
-	}
-
-	static Minecraft mc() {
-		return Minecraft.getInstance();
+		return canvas.png();
 	}
 }
