@@ -138,6 +138,9 @@ final class AreaMineTask implements Task {
 				ItemEntity drop = nearestDrop(mc, player);
 				// a drop shows up a few ticks after the block breaks: wait for it before moving on
 				if ((drop == null && phaseTicks > DROP_APPEAR_TICKS) || phaseTicks > SWEEP_TICKS) {
+					if (collected.getAsInt() <= beforeSweep) {
+						lostDrops++;
+					}
 					stopNav();
 					ActionRunner.releaseMovement(mc);
 					go(Phase.PICK);
@@ -160,9 +163,16 @@ final class AreaMineTask implements Task {
 	}
 
 	private void go(Phase next) {
+		if (next == Phase.SWEEP) {
+			beforeSweep = collected.getAsInt();
+		}
 		phase = next;
 		phaseTicks = 0;
 	}
+
+	/** Collected count when the latest block broke, and how many broke without their drop being picked up. */
+	private int beforeSweep;
+	private int lostDrops;
 
 	private void skip() {
 		skipped.add(target);
@@ -229,7 +239,8 @@ final class AreaMineTask implements Task {
 			return null;
 		}
 		ItemEntity best = null;
-		for (ItemEntity item : mc.level.getEntitiesOfClass(ItemEntity.class, new AABB(target).inflate(4), ItemEntity::isAlive)) {
+		// drops fall: from a log high in a tree, down a cliff
+		for (ItemEntity item : mc.level.getEntitiesOfClass(ItemEntity.class, new AABB(target).inflate(5).expandTowards(0, -24, 0), ItemEntity::isAlive)) {
 			if (drops.contains(BuiltInRegistries.ITEM.getKey(item.getItem().getItem())) && (best == null || item.distanceToSqr(player) < best.distanceToSqr(player))) {
 				best = item;
 			}
@@ -261,6 +272,10 @@ final class AreaMineTask implements Task {
 			: Areas.all().stream().anyMatch(area -> area.kind() == Areas.Kind.PROTECT) ? " outside protected areas" : "";
 		String what = " " + String.join("/", drops.stream().map(id -> id.getPath()).sorted().toList());
 		String walled = walledOff > 0 ? "; " + walledOff + " could only be reached through a protected area (" + Areas.lastRefusal() + ")" : "";
+		if (lostDrops > 0) {
+			data.addProperty("brokeWithoutPickingUp", lostDrops);
+			walled += "; " + lostDrops + " broke but what they dropped was not picked up (out of reach, fallen somewhere, or nothing dropped: the wrong tool)";
+		}
 		JsonObject alsoBroke = alsoBroke();
 		if (alsoBroke.size() > 0) {
 			data.add("alsoBrokeOnTheWay", alsoBroke);

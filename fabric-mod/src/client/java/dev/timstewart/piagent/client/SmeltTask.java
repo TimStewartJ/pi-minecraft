@@ -100,7 +100,17 @@ final class SmeltTask implements Task {
 				if (action.position() != null) {
 					furnace = new BlockPos(action.position().x(), action.position().y(), action.position().z());
 					if (!(mc.level.getBlockState(furnace).getBlock() instanceof AbstractFurnaceBlock)) {
-						return ActionResult.fail(action.type(), "there is no furnace, smoker or blast furnace at " + furnace.toShortString());
+						// no furnace there yet: put the carried one down there, as a player would (it stays where it was put)
+						Item carried = FURNACE_ITEMS.stream().filter(kind -> Inventories.count(player, kind) > 0).findFirst().orElse(null);
+						if (carried == null || !mc.level.getBlockState(furnace).canBeReplaced()) {
+							return ActionResult.fail(action.type(), "there is no furnace, smoker or blast furnace at " + furnace.toShortString()
+								+ (carried == null ? " and none carried" : " and the spot is taken by "
+									+ net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(mc.level.getBlockState(furnace).getBlock()).getPath()
+									+ " (name an empty spot to put the carried one there, or leave out the position)"));
+						}
+						placeTask = new PlaceTask(runner, new AgentAction.PlaceBlock(new AgentAction.IntPos(furnace.getX(), furnace.getY(), furnace.getZ()), Inventories.id(carried), 20_000));
+						next(Phase.PLACE);
+						return null;
 					}
 				} else {
 					List<BlockPos> found = Observer.nearest(mc.level, player, state -> state.getBlock() instanceof AbstractFurnaceBlock, action.radius(), 1);

@@ -260,6 +260,18 @@ final class Building {
 		});
 		Check.equal("furnaces left standing", furnaces, 0);
 	}
+	/** Smelting at a spot where there is no furnace yet, carrying one: it is put down there and stays (the agent chose the spot). */
+	static void smeltAtSpot(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.RAW_IRON, 1), new ItemStack(Items.COAL, 1), new ItemStack(Items.FURNACE), new ItemStack(Items.STONE_PICKAXE));
+		BlockPos spot = s.area.offset(2, 0, 2);
+		Api.Response smelted = s.api.act("{\"type\":\"smelt\",\"item\":\"raw_iron\",\"count\":1,\"position\":{\"x\":%d,\"y\":%d,\"z\":%d},\"timeoutMs\":60000}",
+			spot.getX(), spot.getY(), spot.getZ());
+		Check.that(smelted.ok(), "smelt at a chosen spot: %s", smelted.json());
+		Check.equal("iron ingots", s.serverCount(Items.IRON_INGOT), 1);
+		Check.that(s.server.computeOnServer(srv -> srv.overworld().getBlockState(spot).is(Blocks.FURNACE)), "no furnace at the chosen spot");
+	}
+
 	/** The hut as the model plans it: a raised dirt floor, two-high plank walls, a roof, a doorway of air and a door in it. */
 	static void buildHutWithDoor(PiAgentClientGameTests.Scenarios s) {
 		s.goToArea();

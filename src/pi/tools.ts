@@ -45,6 +45,16 @@ function given<T extends string>(value: T | undefined): T | undefined {
   return /^\s*(|air|minecraft:air|none|nothing|null|hand|empty|empty_hand|bare_hand)\s*$/i.test(value) ? undefined : value;
 }
 
+/**
+ * A position the model gave, or undefined: models fill every optional field, and a position left at 0, 0, 0 means
+ * "not given" (a real spot at exactly 0, 0, 0 is not where a player sends anyone).
+ */
+function spot(p: { x?: number | undefined; y?: number | undefined; z?: number | undefined } | undefined): { x: number; y: number; z: number } | undefined {
+  if (!p || p.x === undefined || p.y === undefined || p.z === undefined) return undefined;
+  if (p.x === 0 && p.y === 0 && p.z === 0) return undefined;
+  return { x: p.x, y: p.y, z: p.z };
+}
+
 /** A count of 0 or less (models write -1 for "all") means all of them. */
 function allIfNotPositive(count: number | undefined): number | undefined {
   return count === undefined || count <= 0 ? undefined : count;
@@ -289,7 +299,7 @@ export function createMinecraftTools(backend: MinecraftBackend, options: Minecra
       executionMode: "sequential",
       async execute(_toolCallId, params, signal) {
         const coordinates =
-          params.x !== undefined && params.y !== undefined && params.z !== undefined ? { x: params.x, y: params.y, z: params.z } : undefined;
+          spot(params);
         const action: MinecraftAction = {
           type: "look_at",
           username: params.username,
@@ -652,7 +662,7 @@ export function createMinecraftTools(backend: MinecraftBackend, options: Minecra
       executionMode: "sequential",
       async execute(_toolCallId, params, signal) {
         const result = await backend.act(
-          { type: "use_item", item: given(params.item), lookAt: params.lookAt, entityId: params.entityId, holdTicks: params.holdTicks, timeoutMs: params.timeoutMs },
+          { type: "use_item", item: given(params.item), lookAt: spot(params.lookAt), entityId: params.entityId, holdTicks: params.holdTicks, timeoutMs: params.timeoutMs },
           signal,
         );
         return actionResult(result, "Done");
@@ -731,7 +741,7 @@ export function createMinecraftTools(backend: MinecraftBackend, options: Minecra
       }),
       executionMode: "sequential",
       async execute(_toolCallId, params, signal) {
-        const position = params.x !== undefined && params.y !== undefined && params.z !== undefined ? { x: params.x, y: params.y, z: params.z } : undefined;
+        const position = spot(params);
         const result = await backend.act(
           { type: "smelt", item: params.item, count: params.count, fuel: given(params.fuel), position, wait: params.wait, timeoutMs: params.timeoutMs },
           signal,
@@ -851,7 +861,7 @@ export function createMinecraftTools(backend: MinecraftBackend, options: Minecra
       }),
       executionMode: "sequential",
       async execute(_toolCallId, params, signal) {
-        const result = await backend.act({ type: "tidy_inventory", chest: params.chest, keep: params.keep, timeoutMs: params.timeoutMs }, signal);
+        const result = await backend.act({ type: "tidy_inventory", chest: spot(params.chest), keep: params.keep, timeoutMs: params.timeoutMs }, signal);
         return actionResult(result, "Tidied");
       },
     }),
@@ -871,7 +881,7 @@ export function createMinecraftTools(backend: MinecraftBackend, options: Minecra
       }),
       executionMode: "sequential",
       async execute(_toolCallId, params, signal) {
-        const position = params.x !== undefined && params.y !== undefined && params.z !== undefined ? { x: params.x, y: params.y, z: params.z } : undefined;
+        const position = spot(params);
         const items = params.items?.map((item) => given(item)).filter((item): item is string => item !== undefined);
         const result = await backend.act({ type: "pick_up_items", position, radius: params.radius, items: items?.length ? items : undefined, timeoutMs: params.timeoutMs }, signal);
         return actionResult(result, "Picked up");
@@ -906,7 +916,7 @@ export function createMinecraftTools(backend: MinecraftBackend, options: Minecra
         to: Type.Optional(point("The opposite corner.")),
       }),
       async execute(_toolCallId, params, signal) {
-        const result = await backend.act({ type: "job", mode: params.mode, name: params.name, from: params.from, to: params.to }, signal);
+        const result = await backend.act({ type: "job", mode: params.mode, name: params.name, from: spot(params.from), to: spot(params.to) }, signal);
         const now = options.usage?.();
         if (result.ok && isObject(result.data)) {
           const data = result.data as Record<string, unknown>;
@@ -942,7 +952,7 @@ export function createMinecraftTools(backend: MinecraftBackend, options: Minecra
       }),
       async execute(_toolCallId, params, signal) {
         const result = await backend.act(
-          { type: "changes", from: params.from, to: params.to, radius: params.radius, job: given(params.job), minutes: params.minutes },
+          { type: "changes", from: spot(params.from), to: spot(params.to), radius: params.radius, job: given(params.job), minutes: params.minutes },
           signal,
         );
         return actionResult(result, "Changes");
@@ -968,8 +978,8 @@ export function createMinecraftTools(backend: MinecraftBackend, options: Minecra
         const result = await backend.act(
           {
             type: "undo",
-            from: params.from,
-            to: params.to,
+            from: spot(params.from),
+            to: spot(params.to),
             radius: params.radius,
             job: given(params.job),
             what: params.what,
@@ -1018,13 +1028,13 @@ export function createMinecraftTools(backend: MinecraftBackend, options: Minecra
           {
             type: "view",
             mode: params.mode,
-            at: params.at,
+            at: spot(params.at),
             yaw: params.yaw,
             pitch: params.pitch,
             fov: params.fov,
             distance: params.distance,
-            from: params.from,
-            to: params.to,
+            from: spot(params.from),
+            to: spot(params.to),
             bottom: params.bottom,
             top: params.top,
           },
