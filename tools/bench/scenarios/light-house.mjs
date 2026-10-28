@@ -1,6 +1,7 @@
 import { countBlocks, fill } from "../world.mjs";
 
-const FROM = [6, 0, -3];
+// floor in place of the grass, three blocks of room inside, a two-high doorway on the west at ground level
+const FROM = [6, -1, -3];
 const TO = [12, 3, 3];
 
 /** A dark, closed plank house with a doorway: asked to light it up, it puts torches inside without breaking the house. */

@@ -1,6 +1,6 @@
 import { countBlocks } from "../world.mjs";
 
-const BOX = [[-14, 0, -14], [14, 8, 14]];
+const BOX = [[-14, -1, -14], [14, 8, 14]];
 
 /** Open-ended: "build something nice for us to live in, right here", with planks, cobblestone, glass and a door carried. */
 export default {
