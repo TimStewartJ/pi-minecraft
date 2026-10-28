@@ -323,7 +323,7 @@ export type MinecraftAction =
   /** A picture drawn from the blocks: look (first person from the eyes) or slice (a vertical cut along a line). */
   | {
       type: "view";
-      mode?: "look" | "slice" | undefined;
+      mode?: "look" | "slice" | "heights" | undefined;
       yaw?: number | undefined;
       pitch?: number | undefined;
       at?: Vec3Like | undefined;

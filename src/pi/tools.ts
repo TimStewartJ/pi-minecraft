@@ -999,19 +999,19 @@ export function createMinecraftTools(backend: MinecraftBackend, options: Minecra
       name: "minecraft_view",
       label: "Minecraft View",
       description:
-        "A picture of part of the world, drawn from the blocks around you (your body has no screen), with nothing interpreted for you. look: what you would see from your eyes, towards a block (at) or a direction (yaw: 0 south, 90 west, 180 north, 270 east; pitch: positive looks down), without turning your head; blocks in their map colours, shaded by face and light, water seen through, players and mobs as boxes, and points 1-15 marked with the block under each. slice: the ground cut open along a line from one spot to another and seen from the side, up to 96 blocks long and 64 high (y range from bottom/top, else around the ground there): what is above and below the surface, a hole's real shape, a cave under a field, the ground under trees, how high each column is. The exact facts come with the picture.",
-      promptSnippet: "minecraft_view: see what you would see from your eyes (look), or the ground cut open along a line (slice).",
+        "A picture of part of the world, drawn from the blocks around you (your body has no screen), with nothing interpreted for you. look: what you would see from your eyes, towards a block (at) or a direction (yaw: 0 south, 90 west, 180 north, 270 east; pitch: positive looks down), without turning your head; blocks in their map colours, shaded by face and light, water seen through, players and mobs as boxes, and points 1-15 marked with the block under each. slice: the ground cut open along a line from one spot to another and seen from the side, up to 96 blocks long and 64 high (y range from bottom/top, else around the ground there): what is above and below the surface, a hole's real shape, a cave under a field, the ground under trees, how high each column is. heights: the height of every column over an area (from/to corners, up to 32x32) as a grid of numbers, with a mark where open air lies just under the top (an overhang or hollow): the way to check a patch of ground all at once, say after mending it. The exact facts come with the picture.",
+      promptSnippet: "minecraft_view: see from your eyes (look), the ground cut open along a line (slice), or the heights of an area as numbers (heights).",
       parameters: Type.Object({
-        mode: Type.Optional(Type.Union([Type.Literal("look"), Type.Literal("slice")], { description: "look (default) or slice." })),
+        mode: Type.Optional(Type.Union([Type.Literal("look"), Type.Literal("slice"), Type.Literal("heights")], { description: "look (default), slice or heights." })),
         at: Type.Optional(point("look: the block to look towards.")),
         yaw: Type.Optional(Type.Number({ description: "look: direction in degrees (0 south, 90 west, 180 north, 270 east). Default: where you face." })),
         pitch: Type.Optional(Type.Number({ description: "look: degrees down (negative up). Default: as you look now." })),
         fov: Type.Optional(Type.Number({ description: "look: field of view in degrees, 30 to 110. Default 70." })),
         distance: Type.Optional(Type.Number({ description: "look: how far, 8 to 96 blocks. Default 48." })),
-        from: Type.Optional(point("slice: one end of the cut (its y is not used).")),
-        to: Type.Optional(point("slice: the other end.")),
+        from: Type.Optional(point("slice: one end of the cut; heights: one corner (y is not used).")),
+        to: Type.Optional(point("slice: the other end; heights: the opposite corner.")),
         bottom: Type.Optional(Type.Number({ description: "slice: lowest y shown." })),
-        top: Type.Optional(Type.Number({ description: "slice: highest y shown." })),
+        top: Type.Optional(Type.Number({ description: "slice: highest y shown; heights: look for the top from this y down." })),
       }),
       async execute(_toolCallId, params, signal) {
         const result = await backend.act(

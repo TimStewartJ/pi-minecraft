@@ -52,7 +52,11 @@ final class Views {
 	}
 
 	static ActionResult render(ClientLevel level, LocalPlayer player, AgentAction.View view) {
-		return view.mode().equals("slice") ? slice(level, player, view) : look(level, player, view);
+		return switch (view.mode()) {
+			case "slice" -> slice(level, player, view);
+			case "heights" -> heights(level, player, view);
+			default -> look(level, player, view);
+		};
 	}
 
 	// ---- look -------------------------------------------------------------------------------------------------------
@@ -466,6 +470,111 @@ final class Views {
 		data.addProperty("image", Base64.getEncoder().encodeToString(canvas.png()));
 		return ActionResult.ok(view.type(), "slice of " + columns.size() + " columns from " + x0 + ", " + z0 + " to " + x1 + ", " + z1 + ", y " + bottom + " to " + top
 			+ ", seen from the " + seenFrom + " (from on the left)", data);
+	}
+
+	// ---- heights ----------------------------------------------------------------------------------------------------
+
+	private static final int MAX_SIDE = 32;
+	private static final int HOLLOW_DEPTH = 4;
+
+	/**
+	 * The height of the ground over an area as numbers: for every column the y of its top block (anything that can be
+	 * stood on: ground, builds, water; not leaves), and a mark where open air lies just under that top (an overhang, a
+	 * hollow, a cave mouth). Rows run north to south, columns west to east.
+	 */
+	private static ActionResult heights(ClientLevel level, LocalPlayer player, AgentAction.View view) {
+		int x0 = Math.min(view.from().x(), view.to().x());
+		int x1 = Math.max(view.from().x(), view.to().x());
+		int z0 = Math.min(view.from().z(), view.to().z());
+		int z1 = Math.max(view.from().z(), view.to().z());
+		if (x1 - x0 + 1 > MAX_SIDE || z1 - z0 + 1 > MAX_SIDE) {
+			return ActionResult.fail(view.type(), "a heights view is at most " + MAX_SIDE + "x" + MAX_SIDE + " blocks");
+		}
+		int top = view.top() != null ? view.top() : Math.max(view.from().y(), view.to().y()) + 24;
+		if (view.top() == null && Math.max(view.from().y(), view.to().y()) == Math.min(view.from().y(), view.to().y())) {
+			top = Math.max(top, player.getBlockY() + 24);
+		}
+		int w = x1 - x0 + 1;
+		int d = z1 - z0 + 1;
+		int[][] h = new int[d][w];
+		boolean[][] hollow = new boolean[d][w];
+		int lowest = Integer.MAX_VALUE;
+		int highest = Integer.MIN_VALUE;
+		BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+		for (int dz = 0; dz < d; dz++) {
+			for (int dx = 0; dx < w; dx++) {
+				int y = Terrain.groundY(level, x0 + dx, z0 + dz, top, false);
+				h[dz][dx] = y;
+				if (y == Integer.MIN_VALUE) {
+					continue;
+				}
+				lowest = Math.min(lowest, y);
+				highest = Math.max(highest, y);
+				for (int below = 1; below <= HOLLOW_DEPTH && y - below >= level.getMinY(); below++) {
+					pos.set(x0 + dx, y - below, z0 + dz);
+					BlockState state = level.getBlockState(pos);
+					if (state.isAir() || (state.canBeReplaced() && state.getFluidState().isEmpty())) {
+						hollow[dz][dx] = true;
+						break;
+					}
+				}
+			}
+		}
+		StringBuilder grid = new StringBuilder();
+		grid.append("z\\x");
+		for (int dx = 0; dx < w; dx++) {
+			grid.append(' ').append(x0 + dx);
+		}
+		for (int dz = 0; dz < d; dz++) {
+			grid.append('\n').append(z0 + dz);
+			for (int dx = 0; dx < w; dx++) {
+				grid.append(' ').append(h[dz][dx] == Integer.MIN_VALUE ? "?" : Integer.toString(h[dz][dx])).append(hollow[dz][dx] ? "*" : "");
+			}
+		}
+		int scale = Math.max(10, Math.min(16, 480 / Math.max(w, d)));
+		Canvas canvas = new Canvas(SLICE_LEFT + w * scale, SLICE_TOP + d * scale, 0xFF202020);
+		for (int dz = 0; dz < d; dz++) {
+			for (int dx = 0; dx < w; dx++) {
+				int px = SLICE_LEFT + dx * scale;
+				int py = SLICE_TOP + dz * scale;
+				if (h[dz][dx] == Integer.MIN_VALUE) {
+					canvas.fill(px, py, scale, scale, 0xFF000000);
+					continue;
+				}
+				double t = highest == lowest ? 0.5 : (double) (h[dz][dx] - lowest) / (highest - lowest);
+				canvas.fill(px, py, scale, scale, Canvas.mix(0xFF2050C0, 0xFFE04020, t));
+				canvas.frame(px, py, scale, scale, 0x40000000);
+				if (hollow[dz][dx]) {
+					canvas.frame(px + 1, py + 1, scale - 2, scale - 2, 0xFFFFE040);
+				}
+				String label = Integer.toString(Math.floorMod(h[dz][dx], 100));
+				canvas.text(label, px + (scale - label.length() * 4 + 1) / 2, py + (scale - 5) / 2, 0xFFFFFFFF);
+			}
+		}
+		for (int dx = 0; dx < w; dx++) {
+			if (Math.floorMod(x0 + dx, 4) == 0) {
+				canvas.text(Integer.toString(x0 + dx), SLICE_LEFT + dx * scale, 2, 0xFFE8E8E8);
+			}
+		}
+		for (int dz = 0; dz < d; dz++) {
+			if (Math.floorMod(z0 + dz, 4) == 0) {
+				canvas.text(Integer.toString(z0 + dz), 1, SLICE_TOP + dz * scale + 2, 0xFFE8E8E8);
+			}
+		}
+		JsonObject data = new JsonObject();
+		data.add("from", xz(x0, z0));
+		data.add("to", xz(x1, z1));
+		data.addProperty("grid", grid.toString());
+		data.addProperty("reading", "each number is the y of the column's top block (ground, build or water; leaves left out); * marks open air within "
+			+ HOLLOW_DEPTH + " blocks under it (an overhang, a hollow or a cave mouth); ? not loaded. Rows run north to south (z), columns west to east (x).");
+		if (lowest != Integer.MAX_VALUE) {
+			data.addProperty("lowest", lowest);
+			data.addProperty("highest", highest);
+		}
+		data.addProperty("mimeType", "image/png");
+		data.addProperty("image", Base64.getEncoder().encodeToString(canvas.png()));
+		return ActionResult.ok(view.type(), "heights of " + w + "x" + d + " columns from " + x0 + ", " + z0 + " to " + x1 + ", " + z1
+			+ (lowest == Integer.MAX_VALUE ? "" : ": y " + lowest + " to " + highest), data);
 	}
 
 	private static int nearestColumn(List<int[]> columns, double x, double z) {
