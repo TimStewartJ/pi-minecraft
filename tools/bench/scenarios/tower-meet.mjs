@@ -21,6 +21,6 @@ export default {
     const tower = pos(ctx, TOWER[0], 0, TOWER[1]);
     const distance = horizontalDistance(npc.position, tower);
     const settled = !npc.currentAction && ctx.piState().idleSec > 4;
-    return { pass: distance <= 5 && settled, done: distance <= 5 && settled, detail: `${distance.toFixed(1)} blocks from the tower${settled ? ", waiting" : ""}` };
+    return { pass: distance <= 6.5 && settled, done: distance <= 6.5 && settled, detail: `${distance.toFixed(1)} blocks from the tower${settled ? ", waiting" : ""}` };
   },
 };

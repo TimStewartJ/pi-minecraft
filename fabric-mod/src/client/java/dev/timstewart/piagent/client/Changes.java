@@ -141,9 +141,11 @@ final class Changes {
 		}
 	}
 
+	/** The server, the dimension and the world itself (its hashed seed): a new world on the same address is another place. */
 	static String place(ClientLevel level) {
 		ServerData server = Minecraft.getInstance().getCurrentServer();
-		return (server == null ? "local" : server.ip) + "|" + level.dimension().identifier();
+		long seed = ((dev.timstewart.piagent.client.mixin.BiomeManagerAccessor) level.getBiomeManager()).piAgent$seed();
+		return (server == null ? "local" : server.ip) + "|" + level.dimension().identifier() + "|" + Long.toHexString(seed);
 	}
 
 	private static long key(String place, BlockPos pos) {

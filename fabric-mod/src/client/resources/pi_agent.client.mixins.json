@@ -7,7 +7,8 @@
 		"FishingHookAccessor",
 		"LoginRefusedLogMixin",
 		"MinecraftTickRateMixin",
-		"BreakGuardMixin"
+		"BreakGuardMixin",
+		"BiomeManagerAccessor"
 	],
 	"injectors": {
 		"defaultRequire": 1

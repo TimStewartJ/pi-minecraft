@@ -63,8 +63,7 @@ final class Litter {
 	}
 
 	private static String place(ClientLevel level) {
-		net.minecraft.client.multiplayer.ServerData server = Minecraft.getInstance().getCurrentServer();
-		return (server == null ? "local" : server.ip) + "|" + level.dimension().identifier();
+		return Changes.place(level);
 	}
 
 	void add(ClientLevel level, BlockPos pos, Block block, String why) {
