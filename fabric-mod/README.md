@@ -25,7 +25,7 @@ Which blocks may go is never decided by kind: the agent's protected areas (`Area
 guard on the game mode (`BreakGuardMixin`), whoever drives it. With no walkable way, `move_to`/`go_to_player` fail
 unless the agent passed `dig: true` (also on `pick_up_items`; `collect_block` breaks its way to buried blocks but never
 climbs or bridges: it gives up on those and says why, in its message and `data.skippedBecause`); then Baritone digs and climbs on carried blocks (`WorldEdits` lists them as footholds on the litter list,
-except those that fill back in a spot the bot itself dug out: a repair, not litter). A walk the guard keeps refusing (40 refusals) gives up, saying a protected area is in the way.
+except those that fill back in a spot the bot itself dug out: a repair, not litter). A walk the guard keeps refusing (40 refusals) gives up, saying a protected area is in the way. A walk that makes no progress (under a third of a block in 80 ticks and 5 s, not while a path is worked out or a way dug) steps into the nearest open cell and paths again, twice at most, then fails with `stuck at`. A block with nowhere to stand next to it is approached to within four blocks instead (a ceiling block from the floor).
 `/status` reports `pathfinding` (`baritone` or `straight-line`), the current `navigation` state and who the bot is
 `following`.
 

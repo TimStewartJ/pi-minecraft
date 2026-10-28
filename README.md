@@ -153,7 +153,9 @@ dimension); `minecraft_status` has `changes` (how many spots, and the job runnin
   shaft's position and the trees correctly.
 - Cost: the runner compacts the conversation when it reaches 150k tokens (`PI_MINECRAFT_CONTEXT_TOKENS`, `off` keeps
   Pi's own setting; a per-model compaction override in Pi's settings wins), so long sessions stay cheap per step.
-  `PI_MINECRAFT_DISABLE_TOOLS=map,undo` leaves tools out (for comparisons).
+  `PI_MINECRAFT_DISABLE_TOOLS=map,undo` leaves tools out (for comparisons). A model request with no answer for three
+  minutes (`PI_MINECRAFT_STALL_MS`) is cancelled and the agent is told to carry on, so a hung request does not leave the
+  NPC standing there (`model_stalled` in the log).
 Also part of finishing a job without leaving a mess (all modes): when the tool for a gathering job wears out (Baritone
 keeps 10 uses so it never breaks), the backend crafts a new one from what is carried (stone first, iron or diamond only
 when the block needs it; planks, sticks and a crafting table as needed, the table taken back afterwards) and carries
