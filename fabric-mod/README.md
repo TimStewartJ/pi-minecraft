@@ -88,7 +88,8 @@ player's hands do, and the agent plans around it (`Guardian.java`).
   stepping back while the swing recharges (a zombie's reach is shorter than a sword's), sprinting in on archers (behind
   the shield while one draws from afar). Melee mobs it cannot get closer to are left alone for a while.
 - **Creepers:** hit, then sprint away well past the fuse range; unarmed, keep away.
-- **Escape** when outmatched (health 6 or less, three or more melee mobs without a good weapon and health, two
+- **Escape** when outmatched (health 6 or less; 10 or less while something shoots at it; a pack of four or more of
+  any kind, archers and trident throwers included; three or more without a good weapon or below 16 health; two
   unarmed): pillar 3 blocks up with dirt, cobblestone, planks or similar carried (jump and place underfoot, like a
   player), else sprint away and keep going until every chaser is 20 blocks behind. With an archer or a trident-throwing
   drowned among them it never pillars (a pillar is no shelter from arrows), and one that hits it on a pillar sends it
@@ -140,7 +141,9 @@ attacking mobs: that is the agent's judgement (players are never attacked).
 `Changes.java` is the change ledger: `BreakGuardMixin` notes every `destroyBlock` and every block placed through
 `useItemOn` (confirmed 5 ticks later, as the server may refuse), and `WorldEdits` notices farmland under the player
 turning to dirt (trampled). Entries hold the spot, the state before and now, the cause (the running action, `pathfinding`,
-`combat reflex`, `trampled`) and the job; a spot back to its state or to the same kind of ground is dropped. Saved in
+`combat reflex`, `trampled`) and the job of the latest change; a spot back to its state or to the same kind of ground is
+dropped, and an entry someone else has since overwritten (or noted in a world whose clock has gone back: a replaced
+world) starts afresh. Saved in
 `config/pi-agent-changes.json`. Actions: `job` (`mode` begin/review/finish, `name`, `from`/`to`), `changes` (`from`/`to`,
 `radius`, `job`, `minutes`), `undo` (`from`/`to`, `radius` default 16, `job`, `what` all/dug/placed, `preview`) and
 `fill_holes` (`from`, `to`, `block`, `top`, `minBlocks`, `preview`), both run as a `BuildTask` (`Restore.java`; a bot

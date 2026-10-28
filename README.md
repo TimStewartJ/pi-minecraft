@@ -492,4 +492,16 @@ standing in the doorway Pi had left for the door. Flat suite 26/26, including mi
 (a plank house with stone corner posts as the nearest stone, and a stone patch further off): with no hint the model
 surveyed, protected the house, set a mine area on the patch and mined only there.
 
+2026-10-28, after the change ledger, jobs, undo, fill_holes, the map and exposed-first mining: flat suite 31/32 (the
+miss was a model request that never returned; put-away 2/2 on a rerun). The six new mess scenarios, twice each with
+the map tool and twice without: 11/12 both ways, and 0 blocks changed outside a scenario's work area in every run
+(fence posts on each terrace step, cobblestone from the bare hill with no holes in the meadow, its own holes and two
+TNT craters filled, an abandoned platform taken back to the grass, the wheat field widened). The map made no
+measurable difference on these flat scenarios; the agent uses it on its own when looking around. Field suite 6/8 on
+the first pass: shelter-at-dusk was built 6 blocks uphill, above the check's window (widened since; 1/1 after), and
+day-in-the-life lost the bot to a pack of five drowned at night (the combat reflex now runs from packs of four and
+from shooters at 10 health or less). Reruns: stone-pickaxe in 190 s (365 s before open blocks were walked up to
+instead of dug to), day-in-the-life 7/8 with no deaths (it put the coal in the camp chest when a throw to Steve
+missed).
+
 `npm run hooks:install` enables a pre-commit hook that runs `test:fast` (skip once with `git commit --no-verify`).
