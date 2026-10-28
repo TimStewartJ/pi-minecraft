@@ -101,6 +101,10 @@ final class ActivateTask implements Task {
 		if (result instanceof InteractionResult.Fail || (result instanceof InteractionResult.Pass && !data.get("stateChanged").getAsBoolean())) {
 			net.minecraft.world.level.block.state.BlockState now = mc.level.getBlockState(target);
 			String hint = now.getBlock() instanceof net.minecraft.world.level.block.CropBlock crop && crop.isMaxAge(now) ? "; it is fully grown: harvest it with collect_block (which replants it)" : "";
+			if (usedItem != null && usedItem.endsWith("bucket") && !now.getFluidState().isEmpty() && !now.getFluidState().isSource()) {
+				hint = "; that is flowing " + BuiltInRegistries.FLUID.getKey(now.getFluidState().getType()).getPath().replace("flowing_", "")
+					+ ", not a source: a bucket only fills from a source block (find_block with source: true)";
+			}
 			return ActionResult.fail(action.type(), message + ": nothing happened (" + BlockUse.describe(result) + ")" + hint, data);
 		}
 		if (player.containerMenu != player.inventoryMenu) {

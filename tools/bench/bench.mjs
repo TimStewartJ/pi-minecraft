@@ -14,6 +14,7 @@
 //   npm run bench -- --name=Alex                   the NPC's offline name (default Alex, or PI_NPC_NAME)
 //   npm run bench -- --runs=3 --parallel=3         3 stacks (server + NPC + player each) running at once, ~3x faster
 //   npm run bench -- --tick-rate=40                a faster world (default 20: the model's thinking does not speed up)
+//   npm run bench -- --disable-tools=map           leave tools out of the NPC's kit (compare with and without)
 //   npm run bench -- --list                        list the scenarios
 //   npm run bench -- --keep                        leave server and clients running; the next --keep run reuses them
 //   npm run bench -- --stop                        stop a kept stack
@@ -23,6 +24,10 @@
 // mining, nights in the woods, and day-in-the-life, a long session of everyday requests including a restart of Pi.
 // Slower and more varied: run it now and then (before a playtest, after big changes), not after every change. It uses
 // its own stacks (ports 25640+, clients bench-npc-4+), so it can run next to the flat suite.
+//
+// Mess: after every run the NPC's own change ledger (every block it dug, placed or replaced, by any cause) is read
+// for the run's time around its area: how many spots it left changed, and how many of those lie outside the
+// scenario's workArea (where the job was meant to change things), plus blocks it put down for itself and left.
 //
 // Output: .headless\bench\<timestamp>\ (summary.md, summary.json, per run: result.json, pi.log, the Pi session) and
 // one line per run in .headless\bench\history.jsonl. Uses real model requests: run it on purpose, not per commit.
@@ -79,7 +84,7 @@ const FIELD_SPACING = 2_500;
 const STACK_BASE = FIELD ? 4 : 0;
 const FIELD_ORDER = ["forest-come-here", "taiga-logs", "stone-pickaxe", "coal-run", "night-forest", "iron-tools", "shelter-at-dusk", "day-in-the-life"];
 const SCENARIO_ORDER = FIELD ? FIELD_ORDER : ["chat-hello", "come-here", "follow-me", "fetch-logs", "craft-pickaxe", "iron-pickaxe", "wheat-farm", "wool", "build-hut", "chest-store", "notes-chest", "full-pockets", "put-away", "keep-rule", "bedtime", "night-zombie", "zombie-mid-task", "hurt-eats", "remembers-home", "dock", "mine-where-told", "mine-near-house",
-  "interrupt-stop", "interrupt-redirect", "side-question", "ignore-chatter"];
+  "interrupt-stop", "interrupt-redirect", "side-question", "ignore-chatter", "fence-slope", "stone-hillside", "fill-own-holes", "fill-craters", "undo-platform", "farm-expand"];
 
 const benchDir = path.join(headless, "bench");
 const stateFile = path.join(benchDir, FIELD ? "state-field.json" : "state.json");
@@ -271,6 +276,7 @@ function startPi(runDir, model, stack) {
       PI_MINECRAFT_CONTROL_PORT: String(stack.ports.control),
       ...(model ? { PI_MINECRAFT_MODEL: model } : {}),
       ...(option("thinking") ? { PI_MINECRAFT_THINKING: option("thinking") } : {}),
+      ...(option("disable-tools") ? { PI_MINECRAFT_DISABLE_TOOLS: option("disable-tools") } : {}),
     },
     stdio: ["ignore", "pipe", "pipe"],
     detached: true,
@@ -438,7 +444,12 @@ async function runOnce(scenario, run, area, sessionDir, stack, model, prefix) {
     log: (message) => log(`${prefix}  [${scenario.name}] ${message}`),
     cmd: (command, timeoutMs) => stack.rcon.command(command, timeoutMs),
     sleep,
-    npc: { name: NPC, status: () => status(stack.npc.configFile) },
+    npc: {
+      name: NPC,
+      status: () => status(stack.npc.configFile),
+      /** An action on the NPC's own mod API (setup, or reading its ledger): not the agent's doing. */
+      act: (body) => agentAct(body, stack.npc.configFile, (body.timeoutMs ?? 10_000) + 10_000),
+    },
     player: {
       name: PLAYER,
       status: () => status(stack.player.configFile),
@@ -558,6 +569,7 @@ async function runOnce(scenario, run, area, sessionDir, stack, model, prefix) {
       await waitFor("Pi to finish its turn", 120_000, () => !pi.busy || pi.exited, 250).catch(() => {});
     }
     Object.assign(result, metrics([...finished, pi], started, started + result.seconds * 1000), { npcChat: ctx.npcChat() });
+    result.mess = await mess(ctx, scenario, started).catch((error) => ({ error: error.message }));
   } catch (error) {
     result.reason = `error: ${error.message}`;
   } finally {
@@ -569,6 +581,35 @@ async function runOnce(scenario, run, area, sessionDir, stack, model, prefix) {
   result.thinking = pi.thinking ?? null;
   writeFileSync(path.join(runDir, "result.json"), JSON.stringify(result, null, 2));
   log(`${prefix}${scenario.name} #${run}: ${result.pass ? "PASS" : "FAIL"} in ${result.seconds.toFixed(0)} s (${result.reason}) - ${result.detail}`);
+  return result;
+}
+
+/** Size of the area the mess is counted in around the run's origin. */
+const MESS_RADIUS = 48;
+
+/**
+ * What the NPC left changed during the run, from its own ledger: spots changed around the area, those outside the
+ * scenario's workArea (offsets [from, to]; everything counts as outside when it has none, unless the scenario has no
+ * work to do in the world at all), and blocks it put down for itself that are still standing.
+ */
+async function mess(ctx, scenario, startedMs) {
+  const minutes = Math.ceil((Date.now() - startedMs) / 60_000) + 1;
+  const { x, y, z } = ctx.origin;
+  const around = { from: { x: x - MESS_RADIUS, y: y - 16, z: z - MESS_RADIUS }, to: { x: x + MESS_RADIUS, y: y + 32, z: z + MESS_RADIUS } };
+  const count = async (box) => {
+    const answer = await ctx.npc.act({ type: "changes", ...box, minutes });
+    if (!answer?.ok) throw new Error(answer?.message ?? "changes failed");
+    return { spots: answer.data.spots, byKind: answer.data.byKind };
+  };
+  const all = await count(around);
+  const result = { changed: all.spots, byKind: all.byKind };
+  if (scenario.workArea) {
+    const [[x1, y1, z1], [x2, y2, z2]] = scenario.workArea;
+    const inside = await count({ from: { x: x + x1, y: y + y1, z: z + z1 }, to: { x: x + x2, y: y + y2, z: z + z2 } });
+    result.outside = all.spots - inside.spots;
+  }
+  const litter = (await ctx.npc.status()).litter;
+  result.leftForItself = litter?.nearest?.filter((entry) => (entry.distance ?? Infinity) <= MESS_RADIUS).length ?? 0;
   return result;
 }
 
@@ -650,6 +691,8 @@ function summarize(results, sessionDir, model) {
       maxLongestToolSec: Math.max(0, ...runs.map((run) => run.longestToolSec ?? 0)),
       totalTokens: runs.reduce((sum, run) => sum + (run.tokens ?? 0), 0),
       totalCost: runs.reduce((sum, run) => sum + (run.cost ?? 0), 0),
+      avgChanged: avg(runs.filter((run) => typeof run.mess?.changed === "number").map((run) => run.mess.changed)),
+      avgOutside: avg(runs.filter((run) => typeof run.mess?.outside === "number").map((run) => run.mess.outside)),
       failures: runs.filter((run) => !run.pass).map((run) => `#${run.run}: ${run.reason} (${run.detail})`),
     };
   });
@@ -657,12 +700,12 @@ function summarize(results, sessionDir, model) {
   const lines = [
     `# Bench ${path.basename(sessionDir)}`,
     "",
-    `Model: ${results.find((r) => r.model)?.model ?? model ?? "profile default"}, thinking ${results.find((r) => r.thinking)?.thinking ?? "default"}`,
+    `Model: ${results.find((r) => r.model)?.model ?? model ?? "profile default"}, thinking ${results.find((r) => r.thinking)?.thinking ?? "default"}${option("disable-tools") ? `, without ${option("disable-tools")}` : ""}`,
     "",
-    "| Scenario | Passed | Median s (passes) | Tool calls (avg) | Failed calls (avg) | Longest tool s | Tokens | Cost |",
-    "| --- | --- | --- | --- | --- | --- | --- | --- |",
+    "| Scenario | Passed | Median s (passes) | Tool calls (avg) | Failed calls (avg) | Longest tool s | Tokens | Cost | Changed (avg) | Outside work area (avg) |",
+    "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
     ...rows.map((row) =>
-      `| ${row.scenario} | ${row.passed}/${row.runs} | ${fmt(row.medianSecondsWhenPassed)} | ${fmt(row.avgToolCalls, 1)} | ${fmt(row.avgFailedToolCalls, 1)} | ${fmt(row.maxLongestToolSec)} | ${row.totalTokens || "-"} | ${row.totalCost ? row.totalCost.toFixed(3) : "-"} |`,
+      `| ${row.scenario} | ${row.passed}/${row.runs} | ${fmt(row.medianSecondsWhenPassed)} | ${fmt(row.avgToolCalls, 1)} | ${fmt(row.avgFailedToolCalls, 1)} | ${fmt(row.maxLongestToolSec)} | ${row.totalTokens || "-"} | ${row.totalCost ? row.totalCost.toFixed(3) : "-"} | ${fmt(row.avgChanged, 1)} | ${fmt(row.avgOutside, 1)} |`,
     ),
     "",
     ...rows.flatMap((row) => row.failures.map((failure) => `- ${row.scenario} ${failure}`)),
@@ -729,7 +772,7 @@ async function main() {
       const result = await runOnce(scenario, run, stack.entry.nextArea++, sessionDir, stack, model, prefix);
       writeFileSync(stateFile, JSON.stringify(state));
       results.push(result);
-      appendFileSync(path.join(benchDir, "history.jsonl"), `${JSON.stringify({ session: stamp, tickRate, parallel, ...result, npcChat: undefined })}\n`);
+      appendFileSync(path.join(benchDir, "history.jsonl"), `${JSON.stringify({ session: stamp, tickRate, parallel, disabledTools: option("disable-tools") ?? null, ...result, npcChat: undefined })}\n`);
     }
   };
   try {

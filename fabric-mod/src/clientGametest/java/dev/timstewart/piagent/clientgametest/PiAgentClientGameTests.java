@@ -132,6 +132,13 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 			new Scenario("worn-tool-stops", Tidiness::wornToolStops),
 			new Scenario("torch-while-mining", Tidiness::torchWhileMining),
 			new Scenario("torch-and-bed", Tidiness::torchAndBed),
+			new Scenario("ledger-and-undo", Mess::ledgerAndUndo),
+			new Scenario("fill-holes", Mess::fillHoles),
+			new Scenario("follow-ground-and-only-empty", Mess::followGroundAndOnlyEmpty),
+			new Scenario("exposed-first", Mess::exposedFirst),
+			new Scenario("trampled-farmland", Mess::trampledFarmland),
+			new Scenario("map-image", Mess::mapImage),
+			new Scenario("fell-with-logs", Mess::fellWithLogs),
 			new Scenario("disconnect", Scenarios::disconnect));
 	}
 
@@ -781,6 +788,7 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 					api.act("{\"type\":\"cancel\"}");
 					api.act("{\"type\":\"inventory_policy\",\"reset\":true}");
 					api.act("{\"type\":\"area_policy\",\"areas\":[],\"onlyMineInMineAreas\":false}");
+					api.act("{\"type\":\"job\",\"mode\":\"finish\"}");
 				}
 				server.runOnServer(srv -> FakePlayers.remove(srv, "Buddy"));
 				command("kill @e[type=!minecraft:player]");

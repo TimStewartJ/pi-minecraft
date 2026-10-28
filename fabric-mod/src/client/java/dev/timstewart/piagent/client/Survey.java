@@ -71,6 +71,10 @@ final class Survey {
 		int h = survey.height();
 		Set<Long> made = new HashSet<>();
 		Map<String, Integer> resources = new LinkedHashMap<>();
+		Map<String, int[]> exposure = new LinkedHashMap<>();
+		Map<Long, int[]> faces = new HashMap<>();
+		Map<Long, Map<String, Integer>> faceOres = new HashMap<>();
+		List<BlockPos> water = new ArrayList<>();
 		BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
 		int scanned = 0;
 		for (int x = center.getX() - r; x <= center.getX() + r; x++) {
@@ -93,6 +97,25 @@ final class Survey {
 					} else if (path.endsWith("_ore") || isLog(path) || path.equals("stone") || path.equals("deepslate")) {
 						String kind = isLog(path) ? "logs (trees)" : path.endsWith("_ore") ? path : "stone/deepslate";
 						resources.merge(kind, 1, Integer::sum);
+						if (!isLog(path)) {
+							// where it lies: in a cliff or on the surface, in a cave, or buried (dug down to)
+							int open = Terrain.exposure(level, pos);
+							exposure.computeIfAbsent(kind, key -> new int[3])[open]++;
+							if (open > 0) {
+								long cell = BlockPos.asLong(x >> 3, (y >> 3) * 2 + (open == 2 ? 1 : 0), z >> 3);
+								int[] face = faces.computeIfAbsent(cell, key -> new int[5]);
+								face[0]++;
+								face[1] += x;
+								face[2] += y;
+								face[3] += z;
+								face[4] = open;
+								if (path.endsWith("_ore")) {
+									faceOres.computeIfAbsent(cell, key -> new java.util.TreeMap<>()).merge(path, 1, Integer::sum);
+								}
+							}
+						}
+					} else if (path.equals("water") && state.getFluidState().isSource() && water.size() < 4096 && level.canSeeSky(pos.above())) {
+						water.add(pos.immutable());
 					}
 				}
 			}
@@ -128,11 +151,14 @@ final class Survey {
 		data.addProperty("radius", r);
 		data.addProperty("height", h);
 		JsonArray list = new JsonArray();
-		for (int i = 0; i < structures.size(); i++) {
+		for (int i = 0; i < Math.min(structures.size(), MAX_STRUCTURES); i++) {
 			structures.get(i).addProperty("id", i + 1);
 			list.add(structures.get(i));
 		}
 		data.add("structures", list);
+		if (structures.size() > MAX_STRUCTURES) {
+			data.addProperty("moreStructures", structures.size() - MAX_STRUCTURES + " further away (survey a smaller radius around them for details)");
+		}
 		JsonObject loose = new JsonObject();
 		loose.addProperty("blocks", scatteredCount);
 		JsonArray examples = new JsonArray();
@@ -141,15 +167,85 @@ final class Survey {
 		data.add("scatteredPlacedBlocks", loose);
 		data.add("living", living(level, player, r, h));
 		JsonObject natural = new JsonObject();
-		resources.forEach(natural::addProperty);
+		resources.forEach((kind, count) -> {
+			int[] open = exposure.get(kind);
+			if (open == null) {
+				natural.addProperty(kind, count);
+				return;
+			}
+			JsonObject json = new JsonObject();
+			json.addProperty("total", count);
+			json.addProperty("openToSky", open[2]);
+			json.addProperty("inCaves", open[1]);
+			json.addProperty("buried", open[0]);
+			natural.add(kind, json);
+		});
 		data.add("naturalResources", natural);
+		data.add("terrain", terrain(level, player, center, r, faces, faceOres, water));
 		data.add("areas", Areas.toJson());
 		data.addProperty("blocksScanned", scanned);
 		return ActionResult.ok("survey_area", summary(structures, scatteredCount, data.getAsJsonObject("living"), r), data);
 	}
 
+	private static final int MAX_STRUCTURES = 12;
+
+	/**
+	 * The lie of the land: holes and craters, rock showing in cliffs and caves (where stone and ore can be had without
+	 * digging down), and open water.
+	 */
+	private static JsonObject terrain(ClientLevel level, LocalPlayer player, BlockPos center, int r, Map<Long, int[]> faces,
+		Map<Long, Map<String, Integer>> faceOres, List<BlockPos> water) {
+		JsonObject json = new JsonObject();
+		JsonArray holes = new JsonArray();
+		List<Terrain.Hole> found = Terrain.holes(level, center.getX(), center.getY(), center.getZ(), Math.min(r, 48), 4);
+		found.stream().limit(8).forEach(hole -> holes.add(hole.toJson()));
+		json.add("holes", holes);
+		if (found.size() > 8) {
+			json.addProperty("moreHoles", found.size() - 8);
+		}
+		List<JsonObject> rock = new ArrayList<>();
+		faces.forEach((cell, face) -> {
+			if (face[0] < 6) {
+				return;
+			}
+			BlockPos at = new BlockPos(face[1] / face[0], face[2] / face[0], face[3] / face[0]);
+			JsonObject item = new JsonObject();
+			item.add("around", Terrain.json(at));
+			item.addProperty("where", face[4] == 2 ? "open to the sky (cliff, slope or surface)" : "in a cave");
+			item.addProperty("exposedBlocks", face[0]);
+			Map<String, Integer> ores = faceOres.get(cell);
+			if (ores != null) {
+				JsonObject o = new JsonObject();
+				ores.forEach(o::addProperty);
+				item.add("ores", o);
+			}
+			item.addProperty("distance", Math.round(Math.sqrt(at.distSqr(center))));
+			rock.add(item);
+		});
+		rock.sort(Comparator.comparingDouble(item -> item.get("distance").getAsDouble()));
+		JsonArray exposed = new JsonArray();
+		rock.stream().limit(8).forEach(exposed::add);
+		json.add("exposedRock", exposed);
+		JsonArray pools = new JsonArray();
+		Set<Long> cells = new HashSet<>();
+		water.stream().sorted(Comparator.comparingDouble(pos -> pos.distSqr(center))).forEach(pos -> {
+			if (pools.size() < 4 && cells.add(BlockPos.asLong(pos.getX() >> 3, 0, pos.getZ() >> 3))) {
+				JsonObject item = Terrain.json(pos);
+				item.addProperty("distance", Math.round(Math.sqrt(pos.distSqr(center))));
+				pools.add(item);
+			}
+		});
+		json.add("openWaterSources", pools);
+		json.addProperty("openWaterSourceBlocks", water.size());
+		return json;
+	}
+
 	private static String path(BlockState state) {
 		return BuiltInRegistries.BLOCK.getKey(state.getBlock()).getPath();
+	}
+
+	static boolean isMade(BlockState state) {
+		return isMade(state, path(state));
 	}
 
 	/** A block that does not generate on its own, or a natural kind set the way people set it. */

@@ -44,6 +44,10 @@ final class StatusSnapshot {
 						json.add("litter", left);
 					}
 				}
+				JsonObject changes = Changes.status(mc.level);
+				if (changes.get("spots").getAsInt() > 0 || changes.has("job")) {
+					json.add("changes", changes);
+				}
 			}
 			JsonObject death = Deaths.status(mc, player);
 			if (death != null) {

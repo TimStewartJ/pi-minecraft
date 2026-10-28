@@ -24,7 +24,9 @@ the body. It is not a standalone agent runtime.
   user's choice: what may be broken, gathered or burned is not hardcoded by kind. The agent judges (minecraft_survey
   gives it the facts) and records its decisions as areas; the mod enforces the agent's areas on every break.
 - Leave no mess: whatever the bot puts down only for itself (pillars, footholds, scaffolding, a crafting table for one
-  craft) goes on the litter list and is taken away.
+  craft) goes on the litter list and is taken away; every block it changes goes in the change ledger, which jobs,
+  `minecraft_changes`, `minecraft_undo` and the bench's mess metric read. Give the agent facts about its changes and the
+  land; do not add rules that make it more cautious.
 - A failed action must reach Pi with its reason.
 - Keep the NPC resilient: respawn, rejoin, surface errors, preserve useful state.
 

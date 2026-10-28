@@ -73,6 +73,8 @@ export interface NpcStatus {
   lastDeath?: DeathInfo | undefined;
   /** Blocks the NPC put down only for itself and left standing (taken away by minecraft_clean_up). */
   litter?: { count: number; nearest: LitterEntry[] } | undefined;
+  /** Spots the NPC changed that still differ from before (dug, placed, replaced), and the job running, if any. */
+  changes?: { spots: number; byKind?: Record<string, number> | undefined; job?: string | undefined } | undefined;
   lastError?: string | undefined;
 }
 
@@ -219,7 +221,8 @@ export type MinecraftAction =
   | { type: "move_to"; position: Vec3Like; range?: number | undefined; timeoutMs?: number | undefined; dig?: boolean | undefined }
   | { type: "go_to_player"; username: string; range?: number | undefined; timeoutMs?: number | undefined; dig?: boolean | undefined }
   | { type: "follow_player"; username: string; range?: number | undefined }
-  | { type: "find_block"; block: string; radius?: number | undefined; count?: number | undefined }
+  /** Nearest blocks of a kind; exposed: only ones with a side open to the air (not buried); source: fluid sources only. */
+  | { type: "find_block"; block: string; radius?: number | undefined; count?: number | undefined; exposed?: boolean | undefined; source?: boolean | undefined }
   | { type: "dig_block"; position: Vec3Like; timeoutMs?: number | undefined; pickup?: boolean | undefined }
   /** Mine blocks (never in protected areas; with area, only inside that mine area). */
   | { type: "collect_block"; block: string; count?: number | undefined; radius?: number | undefined; timeoutMs?: number | undefined; area?: string | undefined }
@@ -270,8 +273,46 @@ export type MinecraftAction =
   | { type: "pick_up_items"; position?: Vec3Like | undefined; radius?: number | undefined; items?: string[] | undefined; timeoutMs?: number | undefined }
   /** Take away the blocks the NPC put down only for itself (escape pillars, leftover scaffolding) within radius. */
   | { type: "clean_up"; radius?: number | undefined; timeoutMs?: number | undefined }
-  /** Place (or with block "air", clear) up to 512 blocks; scaffolding is used and removed. */
-  | { type: "build"; blocks: BuildBlock[]; timeoutMs?: number | undefined }
+  /**
+   * Place (or with block "air", clear) up to 512 blocks; scaffolding is used and removed. onlyEmpty: never break what is
+   * there; followGround: heights relative to the ground under each column; preview: report only.
+   */
+  | {
+      type: "build";
+      blocks: BuildBlock[];
+      timeoutMs?: number | undefined;
+      onlyEmpty?: boolean | undefined;
+      followGround?: boolean | undefined;
+      preview?: boolean | undefined;
+    }
+  /** Begin a named job (optionally with the box it is meant to change), review it, or finish it (with a review). */
+  | { type: "job"; mode: "begin" | "review" | "finish"; name?: string | undefined; from?: Vec3Like | undefined; to?: Vec3Like | undefined }
+  /** The spots the NPC changed that still differ: in a box, within a radius, or of one job (everywhere when none). */
+  | { type: "changes"; from?: Vec3Like | undefined; to?: Vec3Like | undefined; radius?: number | undefined; job?: string | undefined; minutes?: number | undefined }
+  /** Put back what the NPC changed (in a box, radius or job): take away what it placed, fill what it dug. */
+  | {
+      type: "undo";
+      from?: Vec3Like | undefined;
+      to?: Vec3Like | undefined;
+      radius?: number | undefined;
+      job?: string | undefined;
+      what?: "all" | "dug" | "placed" | undefined;
+      preview?: boolean | undefined;
+      timeoutMs?: number | undefined;
+    }
+  /** Fill holes and craters in a box up to the ground around them, only where nothing is. */
+  | {
+      type: "fill_holes";
+      from: Vec3Like;
+      to: Vec3Like;
+      block?: string | undefined;
+      top?: string | undefined;
+      minBlocks?: number | undefined;
+      preview?: boolean | undefined;
+      timeoutMs?: number | undefined;
+    }
+  /** A top-down picture of the surroundings (PNG, in data.image) with exact facts alongside. */
+  | { type: "map"; radius?: number | undefined; mode?: "surface" | "height" | undefined }
   | {
       type: "craft_item";
       item: string;

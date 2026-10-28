@@ -1,0 +1,248 @@
+package dev.timstewart.piagent.clientgametest;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.List;
+import java.util.Set;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
+
+/**
+ * The bot sees and mends what it changes: the change ledger (dug, placed, trampled) with jobs and their review, undo,
+ * filling holes, builds that follow the ground or only fill, how a block lies (exposed or buried) and collecting the
+ * open ones first, felling a tall tree with nothing but its logs to climb on, and the map picture.
+ */
+final class Mess {
+	private static final int GROUND = PiAgentClientGameTests.GROUND;
+
+	private Mess() {
+	}
+
+	private static String pos(BlockPos pos) {
+		return "{\"x\":%d,\"y\":%d,\"z\":%d}".formatted(pos.getX(), pos.getY(), pos.getZ());
+	}
+
+	private static Block serverBlock(PiAgentClientGameTests.Scenarios s, BlockPos pos) {
+		return s.server.computeOnServer(srv -> srv.overworld().getBlockState(pos).getBlock());
+	}
+
+	/**
+	 * Digging two blocks of a pit and putting a block down go into the ledger, tagged with the job; the job's review
+	 * points out the block placed outside its area; undo fills the pit (dirt for the grass it carries no grass for) and
+	 * takes the block away, after which nothing is listed.
+	 */
+	static void ledgerAndUndo(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.IRON_SHOVEL), new ItemStack(Items.STONE_PICKAXE), new ItemStack(Items.COBBLESTONE, 4), new ItemStack(Items.DIRT, 4));
+		BlockPos top = s.area.offset(4, -1, 0);
+		BlockPos below = s.area.offset(4, -2, 0);
+		BlockPos placed = s.area.offset(2, 0, 2);
+		Api.Response begin = s.api.act("{\"type\":\"job\",\"mode\":\"begin\",\"name\":\"pit\",\"from\":%s,\"to\":%s}", pos(s.area.offset(3, -3, -1)), pos(s.area.offset(5, 0, 1)));
+		Check.that(begin.ok(), "begin the job: %s", begin.json());
+		for (BlockPos dig : List.of(top, below)) {
+			Api.Response dug = s.api.act("{\"type\":\"dig_block\",\"position\":%s}", pos(dig));
+			Check.that(dug.ok(), "dig %s: %s", dig, dug.json());
+		}
+		s.placeAndCheck(placed, Blocks.COBBLESTONE);
+		s.ctx.waitTicks(10);
+
+		// the ledger outlives a test run (the world does not), so keep to this job
+		Api.Response changes = s.api.act("{\"type\":\"changes\",\"radius\":10,\"job\":\"pit\"}");
+		Check.that(changes.ok() && changes.data().get("spots").getAsInt() == 3, "the ledger: %s", changes.json());
+		JsonObject kinds = changes.data().getAsJsonObject("byKind");
+		Check.that(kinds.get("dug").getAsInt() == 2 && kinds.get("placed").getAsInt() == 1, "dug and placed: %s", changes.json());
+		JsonObject status = s.api.get("/status").json().getAsJsonObject("changes");
+		Check.that(status != null && status.get("job").getAsString().equals("pit"), "status changes: %s", status);
+
+		Api.Response review = s.api.act("{\"type\":\"job\",\"mode\":\"review\"}");
+		Check.that(review.ok() && review.data().getAsJsonArray("outside").size() == 1 && !review.data().get("tidy").getAsBoolean(),
+			"the review points at the block outside the area: %s", review.json());
+
+		Api.Response preview = s.api.act("{\"type\":\"undo\",\"radius\":10,\"job\":\"pit\",\"preview\":true}");
+		Check.that(preview.ok() && preview.message().contains("preview"), "undo preview: %s", preview.json());
+		Check.equal("the preview changed nothing", serverBlock(s, placed), Blocks.COBBLESTONE);
+
+		Api.Response undo = s.api.act("{\"type\":\"undo\",\"radius\":10,\"job\":\"pit\",\"timeoutMs\":90000}");
+		Check.that(undo.ok(), "undo: %s", undo.json());
+		Check.that(undo.data().has("substituted"), "undo says the grass became dirt: %s", undo.json());
+		Check.equal("the pit's bottom", serverBlock(s, below), Blocks.DIRT);
+		Check.that(Set.of(Blocks.DIRT, Blocks.GRASS_BLOCK).contains(serverBlock(s, top)), "the pit's top is %s", serverBlock(s, top));
+		Check.equal("the placed block", serverBlock(s, placed), Blocks.AIR);
+		s.ctx.waitTicks(10);
+		Api.Response after = s.api.act("{\"type\":\"changes\",\"radius\":10,\"job\":\"pit\"}");
+		Check.that(after.ok() && after.data().get("spots").getAsInt() == 0, "nothing listed after the undo: %s", after.json());
+		Api.Response finish = s.api.act("{\"type\":\"job\",\"mode\":\"finish\"}");
+		Check.that(finish.ok() && finish.data().getAsJsonArray("outside").isEmpty(), "finish: %s", finish.json());
+	}
+
+	/**
+	 * Two holes (a 3x3 pit three deep, a shallow ragged one) and a pond: fill_holes finds the two holes, not the pond,
+	 * previews what filling needs, then fills them level with the ground and puts nothing above it.
+	 */
+	static void fillHoles(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.DIRT, 48));
+		BlockPos a = s.area.offset(4, -1, -1);
+		BlockPos b = s.area.offset(6, -3, 1);
+		s.command("fill %d %d %d %d %d %d minecraft:air", a.getX(), a.getY(), a.getZ(), b.getX(), b.getY(), b.getZ());
+		s.command("fill %d %d %d %d %d %d minecraft:air", s.area.getX() - 5, GROUND - 1, s.area.getZ() + 3, s.area.getX() - 4, GROUND - 1, s.area.getZ() + 5);
+		BlockPos deep = s.area.offset(-5, -2, 4);
+		s.setBlocks(Blocks.AIR, deep);
+		BlockPos pond = s.area.offset(-5, -1, -4);
+		s.setBlocks(Blocks.WATER, pond, s.area.offset(-4, -1, -4));
+		s.waitForBlock(b, Blocks.AIR);
+		String box = "\"from\":%s,\"to\":%s".formatted(pos(s.area.offset(-8, -4, -8)), pos(s.area.offset(8, 2, 8)));
+
+		Api.Response preview = s.api.act("{\"type\":\"fill_holes\",%s,\"preview\":true}", box);
+		Check.that(preview.ok() && preview.data().get("holes").getAsInt() == 2, "preview finds two holes: %s", preview.json());
+		Check.equal("blocks to place", preview.data().getAsJsonObject("place").get("dirt").getAsInt(), 27 + 6 + 1);
+
+		Api.Response filled = s.api.act("{\"type\":\"fill_holes\",%s,\"timeoutMs\":150000}", box);
+		Check.that(filled.ok(), "fill: %s", filled.json());
+		List<BlockPos> holes = new ArrayList<>();
+		BlockPos.betweenClosed(a, b).forEach(p -> holes.add(p.immutable()));
+		BlockPos.betweenClosed(s.area.offset(-5, -1, 3), s.area.offset(-4, -1, 5)).forEach(p -> holes.add(p.immutable()));
+		holes.add(deep);
+		List<String> open = s.server.computeOnServer(srv -> holes.stream().filter(p -> srv.overworld().getBlockState(p).isAir()).map(BlockPos::toShortString).toList());
+		Check.that(open.isEmpty(), "still open: %s", open);
+		Check.equal("the pond", serverBlock(s, pond), Blocks.WATER);
+		long above = s.server.computeOnServer(srv -> BlockPos.betweenClosedStream(s.area.offset(-8, 0, -8), s.area.offset(8, 0, 8))
+			.filter(p -> !srv.overworld().getBlockState(p).isAir()).count());
+		Check.equal("blocks put above the ground", above, 0L);
+		Api.Response again = s.api.act("{\"type\":\"fill_holes\",%s,\"preview\":true}", box);
+		Check.that(again.ok() && again.message().startsWith("no holes"), "nothing left to fill: %s", again.json());
+	}
+
+	/**
+	 * A fence given at one height along terraces sits on the ground of each step (followGround); a dirt pad with
+	 * onlyEmpty goes round the stone in its middle, which a preview without it says it would break.
+	 */
+	static void followGroundAndOnlyEmpty(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.OAK_FENCE, 8), new ItemStack(Items.DIRT, 16));
+		s.setBlocks(Blocks.STONE, s.area.offset(4, 0, 3), s.area.offset(5, 0, 3), s.area.offset(6, 0, 3), s.area.offset(7, 0, 3),
+			s.area.offset(6, 1, 3), s.area.offset(7, 1, 3));
+		StringBuilder fence = new StringBuilder();
+		for (int dx = 2; dx <= 8; dx++) {
+			fence.append(fence.isEmpty() ? "" : ",").append("{\"x\":%d,\"y\":%d,\"z\":%d,\"block\":\"oak_fence\"}".formatted(s.area.getX() + dx, GROUND, s.area.getZ() + 3));
+		}
+		Api.Response built = s.api.act("{\"type\":\"build\",\"followGround\":true,\"timeoutMs\":90000,\"blocks\":[%s]}", fence);
+		Check.that(built.ok(), "fence along the steps: %s", built.json());
+		int[] heights = {0, 0, 1, 1, 2, 2, 0};
+		for (int i = 0; i < heights.length; i++) {
+			BlockPos at = s.area.offset(2 + i, heights[i], 3);
+			Check.equal("fence at " + at.toShortString(), serverBlock(s, at), Blocks.OAK_FENCE);
+		}
+		Check.equal("the steps", serverBlock(s, s.area.offset(7, 1, 3)), Blocks.STONE);
+
+		BlockPos stone = s.area.offset(-5, 0, -5);
+		s.setBlocks(Blocks.STONE, stone);
+		String pad = "{\"x\":%d,\"y\":%d,\"z\":%d,\"block\":\"dirt\"}";
+		StringBuilder blocks = new StringBuilder();
+		for (int dx = -6; dx <= -4; dx++) {
+			for (int dz = -6; dz <= -4; dz++) {
+				blocks.append(blocks.isEmpty() ? "" : ",").append(pad.formatted(s.area.getX() + dx, GROUND, s.area.getZ() + dz));
+			}
+		}
+		Api.Response preview = s.api.act("{\"type\":\"build\",\"preview\":true,\"blocks\":[%s]}", blocks);
+		Check.that(preview.ok() && preview.data().getAsJsonObject("wouldBreak").get("stone").getAsInt() == 1, "the preview says it would break the stone: %s", preview.json());
+		Check.equal("the preview changed nothing", serverBlock(s, s.area.offset(-6, 0, -6)), Blocks.AIR);
+		Api.Response filled = s.api.act("{\"type\":\"build\",\"onlyEmpty\":true,\"timeoutMs\":90000,\"blocks\":[%s]}", blocks);
+		Check.that(filled.ok(), "only empty: %s", filled.json());
+		Check.equal("the stone in the pad", serverBlock(s, stone), Blocks.STONE);
+		long dirt = s.server.computeOnServer(srv -> BlockPos.betweenClosedStream(s.area.offset(-6, 0, -6), s.area.offset(-4, 0, -4))
+			.filter(p -> srv.overworld().getBlockState(p).is(Blocks.DIRT) || srv.overworld().getBlockState(p).is(Blocks.GRASS_BLOCK)).count());
+		Check.that(dirt == 8, "dirt placed round it: %d of 8 (%s)", dirt, filled.json());
+	}
+
+	/**
+	 * Stone buried under the grass close by and stone lying open further off: find_block says which is which (and
+	 * filters to the open one), collecting takes the open one, and a pond's water is a source open to the sky.
+	 */
+	static void exposedFirst(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.STONE_PICKAXE));
+		BlockPos buried = s.area.offset(2, -2, 0);
+		BlockPos open = s.area.offset(9, 0, 0);
+		BlockPos water = s.area.offset(-3, -1, -3);
+		s.setBlocks(Blocks.STONE, buried, open);
+		s.setBlocks(Blocks.WATER, water);
+
+		Api.Response both = s.api.act("{\"type\":\"find_block\",\"block\":\"stone\",\"count\":2,\"radius\":16}");
+		JsonArray found = both.data().getAsJsonArray("blocks");
+		Check.that(both.ok() && found.size() == 2, "find stone: %s", both.json());
+		Check.equal("the near stone", found.get(0).getAsJsonObject().get("exposed").getAsString(), "buried");
+		Check.equal("the far stone", found.get(1).getAsJsonObject().get("exposed").getAsString(), "sky");
+		Api.Response exposed = s.api.act("{\"type\":\"find_block\",\"block\":\"stone\",\"count\":2,\"radius\":16,\"exposed\":true}");
+		Check.that(exposed.ok() && exposed.data().getAsJsonArray("blocks").size() == 1
+			&& exposed.data().getAsJsonArray("blocks").get(0).getAsJsonObject().getAsJsonObject("position").get("x").getAsInt() == open.getX(),
+			"only the open stone: %s", exposed.json());
+		Api.Response source = s.api.act("{\"type\":\"find_block\",\"block\":\"water\",\"radius\":16,\"source\":true}");
+		JsonObject pond = source.data().getAsJsonArray("blocks").get(0).getAsJsonObject();
+		Check.that(pond.get("source").getAsBoolean() && pond.get("openToSky").getAsBoolean(), "the pond: %s", source.json());
+
+		Api.Response collected = s.api.act("{\"type\":\"collect_block\",\"block\":\"stone\",\"count\":1,\"radius\":16,\"timeoutMs\":60000}");
+		Check.that(collected.ok(), "collect: %s", collected.json());
+		Check.equal("the open stone", serverBlock(s, open), Blocks.AIR);
+		Check.equal("the buried stone", serverBlock(s, buried), Blocks.STONE);
+	}
+
+	/** Landing on farmland from a height tramples it, and the ledger says so. */
+	static void trampledFarmland(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		BlockPos field = s.area.offset(3, -1, 0);
+		// no random ticks: dry farmland turns to dirt by itself now and then
+		Gathering.withoutRandomTicks(s, () -> {
+			s.setBlocks(Blocks.FARMLAND, field);
+			s.server.runOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).teleportTo(srv.overworld(), field.getX() + 0.5, GROUND + 3, field.getZ() + 0.5,
+				Set.of(), 0, 0, true));
+			s.server.waitFor(srv -> srv.overworld().getBlockState(field).is(Blocks.DIRT), 200);
+			s.ctx.waitTicks(20);
+		});
+		Api.Response changes = s.api.act("{\"type\":\"changes\",\"radius\":8}");
+		Check.that(changes.ok() && changes.data().getAsJsonArray("list").toString().contains("trampled"), "trampled farmland: %s", changes.json());
+	}
+
+	/** The map: a PNG of the right size with the holes and the bot's own changes counted beside it; height mode too. */
+	static void mapImage(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.command("fill %d %d %d %d %d %d minecraft:air", s.area.getX() + 3, GROUND - 1, s.area.getZ() + 3, s.area.getX() + 5, GROUND - 2, s.area.getZ() + 5);
+		s.waitForBlock(s.area.offset(5, -2, 5), Blocks.AIR);
+		Api.Response map = s.api.act("{\"type\":\"map\",\"radius\":16}");
+		Check.that(map.ok() && map.data().getAsJsonArray("holes").size() == 1, "map: %s", map.message());
+		byte[] png = Base64.getDecoder().decode(map.data().get("image").getAsString());
+		Check.that(png[1] == 'P' && png[2] == 'N' && png[3] == 'G', "not a PNG");
+		int width = ((png[16] & 0xFF) << 24) | ((png[17] & 0xFF) << 16) | ((png[18] & 0xFF) << 8) | (png[19] & 0xFF);
+		Check.equal("image width", width, 26 + 33 * 8);
+		try {
+			java.awt.image.BufferedImage image = javax.imageio.ImageIO.read(new java.io.ByteArrayInputStream(png));
+			Check.that(image != null && image.getHeight() == 9 + 33 * 8, "the PNG does not decode: %s", image);
+		} catch (java.io.IOException e) {
+			throw new AssertionError("the PNG does not decode", e);
+		}
+		Api.Response height = s.api.act("{\"type\":\"map\",\"radius\":24,\"mode\":\"height\"}");
+		Check.that(height.ok() && height.data().has("heights"), "height map: %s", height.message());
+	}
+
+	/** A tall birch felled with nothing to climb on but the birch logs it cuts: the whole tree comes down, the pillar too. */
+	static void fellWithLogs(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.STONE_AXE));
+		Gathering.withoutRandomTicks(s, () -> {
+			BlockPos base = s.area.offset(4, 0, -2);
+			int height = 11;
+			Gathering.tree(s, base, Blocks.BIRCH_LOG, Blocks.BIRCH_LEAVES, height);
+			Api.Response collected = s.api.act("{\"type\":\"collect_block\",\"block\":\"minecraft:birch_log\",\"count\":2,\"radius\":16,\"timeoutMs\":180000}");
+			Check.that(collected.ok() && !collected.data().has("leftOutOfReach"), "fell the tall birch: %s", collected.json());
+			Check.equal("birch logs left standing", Gathering.logsLeft(s, base, height, Blocks.BIRCH_LOG), 0);
+			Check.equal("birch logs carried", s.serverCount(Items.BIRCH_LOG), height);
+			double y = s.server.computeOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).getY());
+			Check.that(Math.abs(y - GROUND) < 0.6, "not back on the ground: y %.2f", y);
+		});
+	}
+}

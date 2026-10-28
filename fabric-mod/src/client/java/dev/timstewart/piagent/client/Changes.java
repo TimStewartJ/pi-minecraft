@@ -1,0 +1,556 @@
+package dev.timstewart.piagent.client;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.multiplayer.ServerData;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.Identifier;
+import net.minecraft.tags.BlockTags;
+import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.AABB;
+
+/**
+ * Everything the bot has changed in the world, as a net difference: for every spot it broke or placed a block in (or
+ * trampled), what was there before and what is there now. Whoever drove the change is recorded too (the agent's
+ * action, pathfinding, a reflex), and the job it happened in. A spot that is back to what it was (or to the same
+ * kind of ground: dirt where grass was, cobblestone where stone was) is forgotten.
+ * <p>
+ * The agent sees its own mess here: holes it dug, blocks it left, farmland it trampled. A job ({@link #begin}) marks
+ * where the agent means to work; {@link #review} reports what changed outside that, and what was left behind.
+ * Saved per server and dimension in {@code config/pi-agent-changes.json}. Client thread.
+ */
+final class Changes {
+	enum Kind { DUG, PLACED, REPLACED }
+
+	static final class Entry {
+		final String place;
+		final BlockPos pos;
+		final String original;
+		String current;
+		final String job;
+		final String cause;
+		final long at;
+
+		Entry(String place, BlockPos pos, String original, String current, String job, String cause, long at) {
+			this.place = place;
+			this.pos = pos;
+			this.original = original;
+			this.current = current;
+			this.job = job;
+			this.cause = cause;
+			this.at = at;
+		}
+
+		Kind kind() {
+			if (isEmpty(original)) {
+				return Kind.PLACED;
+			}
+			return isEmpty(current) ? Kind.DUG : Kind.REPLACED;
+		}
+
+		String originalBlock() {
+			int bracket = original.indexOf('[');
+			return bracket < 0 ? original : original.substring(0, bracket);
+		}
+
+		JsonObject toJson() {
+			JsonObject json = new JsonObject();
+			json.add("position", Terrain.json(pos));
+			json.addProperty("was", original.replace("minecraft:", ""));
+			json.addProperty("now", current.replace("minecraft:", ""));
+			json.addProperty("by", cause);
+			if (!job.isEmpty()) {
+				json.addProperty("job", job);
+			}
+			return json;
+		}
+	}
+
+	record Job(String name, AABB area, long startedAt, long startedGameTime) {
+	}
+
+	private static final int MAX_ENTRIES = 20_000;
+	private static final int SAVE_TICKS = 100;
+	private static final Set<String> EMPTY = Set.of("minecraft:air", "minecraft:cave_air", "minecraft:void_air", "minecraft:water", "minecraft:lava",
+		"minecraft:short_grass", "minecraft:tall_grass", "minecraft:fern", "minecraft:large_fern", "minecraft:snow", "minecraft:leaf_litter",
+		"minecraft:short_dry_grass", "minecraft:tall_dry_grass", "minecraft:bush", "minecraft:dead_bush", "minecraft:vine", "minecraft:seagrass",
+		"minecraft:tall_seagrass");
+	/** Kinds of ground that count as the same when a hole is filled back in. */
+	private static final List<Set<String>> SAME_GROUND = List.of(
+		Set.of("dirt", "grass_block", "coarse_dirt", "rooted_dirt", "podzol", "mycelium", "farmland", "dirt_path", "mud"),
+		Set.of("stone", "cobblestone", "andesite", "diorite", "granite", "tuff", "mossy_cobblestone"),
+		Set.of("deepslate", "cobbled_deepslate"),
+		Set.of("sand", "red_sand", "sandstone"),
+		Set.of("netherrack"), Set.of("gravel"), Set.of("clay"));
+
+	private static final Map<Long, Entry> entries = new LinkedHashMap<>();
+	private static Path file;
+	private static boolean dirty;
+	private static int clock;
+	private static Job job;
+	private static String lastPlace = "";
+
+	private Changes() {
+	}
+
+	static void load(Path path) {
+		file = path;
+		if (!Files.isRegularFile(path)) {
+			return;
+		}
+		try {
+			for (JsonElement element : JsonParser.parseString(Files.readString(path)).getAsJsonArray()) {
+				JsonObject json = element.getAsJsonObject();
+				BlockPos pos = new BlockPos(json.get("x").getAsInt(), json.get("y").getAsInt(), json.get("z").getAsInt());
+				Entry entry = new Entry(json.get("place").getAsString(), pos, json.get("was").getAsString(), json.get("now").getAsString(),
+					json.has("job") ? json.get("job").getAsString() : "", json.get("by").getAsString(), json.get("at").getAsLong());
+				entries.put(key(entry.place, pos), entry);
+			}
+		} catch (Exception e) {
+			PiAgentClient.LOG.warn("pi-agent changes: could not read {}", path, e);
+		}
+	}
+
+	static String place(ClientLevel level) {
+		ServerData server = Minecraft.getInstance().getCurrentServer();
+		return (server == null ? "local" : server.ip) + "|" + level.dimension().identifier();
+	}
+
+	private static long key(String place, BlockPos pos) {
+		return pos.asLong() * 31 + place.hashCode();
+	}
+
+	static boolean isEmpty(String state) {
+		int bracket = state.indexOf('[');
+		return EMPTY.contains(bracket < 0 ? state : state.substring(0, bracket));
+	}
+
+	/** A block state as Minecraft writes it: {@code minecraft:oak_stairs[facing=north,half=bottom]}. */
+	static String stateString(BlockState state) {
+		String id = BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString();
+		String properties = state.getValues().map(value -> value.property().getName() + "=" + value.valueName()).collect(Collectors.joining(","));
+		return properties.isEmpty() ? id : id + "[" + properties + "]";
+	}
+
+	static Block block(String state) {
+		int bracket = state.indexOf('[');
+		Identifier id = Identifier.tryParse(bracket < 0 ? state : state.substring(0, bracket));
+		return id == null ? Blocks.AIR : BuiltInRegistries.BLOCK.getOptional(id).orElse(Blocks.AIR);
+	}
+
+	static List<Set<String>> sameGroundGroups() {
+		return SAME_GROUND;
+	}
+
+	private static boolean sameGround(String a, String b) {
+		String x = block(a) == Blocks.AIR ? a : BuiltInRegistries.BLOCK.getKey(block(a)).getPath();
+		String y = block(b) == Blocks.AIR ? b : BuiltInRegistries.BLOCK.getKey(block(b)).getPath();
+		if (x.equals(y)) {
+			return true;
+		}
+		return SAME_GROUND.stream().anyMatch(group -> group.contains(x) && group.contains(y));
+	}
+
+	/** Who is changing the world right now: the agent's running action, a reflex, or pathfinding. */
+	static String cause() {
+		Guardian guardian = PiAgentClient.guardian();
+		if (guardian != null && guardian.active()) {
+			return "combat reflex";
+		}
+		String action = PiAgentClient.runner().currentType();
+		return action == null ? "reflex" : action;
+	}
+
+	/** A spot changed from {@code before} to {@code after} because of the bot. */
+	static void record(ClientLevel level, BlockPos pos, BlockState before, BlockState after, String cause) {
+		record(level, pos, stateString(before), stateString(after), cause);
+	}
+
+	static void record(ClientLevel level, BlockPos pos, String before, String after, String cause) {
+		String place = place(level);
+		lastPlace = place;
+		long key = key(place, pos);
+		Entry entry = entries.get(key);
+		if (entry == null) {
+			if (before.equals(after) || (isEmpty(before) && isEmpty(after))) {
+				return;
+			}
+			entry = new Entry(place, pos.immutable(), before, after, job == null ? "" : job.name, cause, System.currentTimeMillis());
+			entries.put(key, entry);
+		} else {
+			entry.current = after;
+		}
+		if (restored(entry, entry.current)) {
+			entries.remove(key);
+		}
+		while (entries.size() > MAX_ENTRIES) {
+			entries.remove(entries.keySet().iterator().next());
+		}
+		dirty = true;
+	}
+
+	/** Back to what it was, or to the same kind of ground (trampled farmland only counts once it is farmland again). */
+	private static boolean restored(Entry entry, String now) {
+		if (entry.original.equals(now) || (isEmpty(entry.original) && isEmpty(now))) {
+			return true;
+		}
+		if (entry.cause.equals("trampled")) {
+			return block(now) == Blocks.FARMLAND;
+		}
+		return !isEmpty(entry.original) && !isEmpty(now) && sameGround(entry.original, now);
+	}
+
+	/** Entries here (this server and dimension) whose spot still differs from what it was, refreshing what is there now. */
+	static List<Entry> here(ClientLevel level) {
+		String place = place(level);
+		List<Entry> list = new ArrayList<>();
+		List<Long> gone = new ArrayList<>();
+		for (Map.Entry<Long, Entry> item : entries.entrySet()) {
+			Entry entry = item.getValue();
+			if (!entry.place.equals(place)) {
+				continue;
+			}
+			if (level.isLoaded(entry.pos)) {
+				String now = stateString(level.getBlockState(entry.pos));
+				if (!now.equals(entry.current)) {
+					entry.current = now;
+					dirty = true;
+					if (restored(entry, now)) {
+						gone.add(item.getKey());
+						continue;
+					}
+				}
+			}
+			list.add(entry);
+		}
+		gone.forEach(entries::remove);
+		return list;
+	}
+
+	static void tick() {
+		clock++;
+		if (dirty && clock % SAVE_TICKS == 0) {
+			save();
+		}
+	}
+
+	private static void save() {
+		dirty = false;
+		if (file == null) {
+			return;
+		}
+		JsonArray array = new JsonArray();
+		for (Entry entry : entries.values()) {
+			JsonObject json = new JsonObject();
+			json.addProperty("place", entry.place);
+			json.addProperty("x", entry.pos.getX());
+			json.addProperty("y", entry.pos.getY());
+			json.addProperty("z", entry.pos.getZ());
+			json.addProperty("was", entry.original);
+			json.addProperty("now", entry.current);
+			json.addProperty("job", entry.job);
+			json.addProperty("by", entry.cause);
+			json.addProperty("at", entry.at);
+			array.add(json);
+		}
+		try {
+			Files.createDirectories(file.toAbsolutePath().getParent());
+			Path temp = file.resolveSibling(file.getFileName() + ".tmp");
+			Files.writeString(temp, array.toString());
+			Files.move(temp, file, java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+		} catch (Exception e) {
+			PiAgentClient.LOG.warn("pi-agent changes: could not save {}", file, e);
+		}
+	}
+
+	// ---- jobs ------------------------------------------------------------------------------------------------------
+
+	static Job job() {
+		return job;
+	}
+
+	/** Starts a job: changes from now on are tagged with it; {@code area} (may be null) is where the work is meant to happen. */
+	static JsonObject begin(ClientLevel level, String name, AABB area) {
+		JsonObject previous = job == null ? null : review(level, true);
+		job = new Job(name, area, System.currentTimeMillis(), level.getGameTime());
+		JsonObject json = new JsonObject();
+		json.addProperty("job", name);
+		if (area != null) {
+			json.add("area", Terrain.boxJson(area));
+		}
+		if (previous != null) {
+			json.add("previousJobReview", previous);
+		}
+		return json;
+	}
+
+	/**
+	 * What the current job changed and left behind: changes inside its area (counts) and outside it (clusters), blocks
+	 * the bot put down for itself and left, farmland it trampled, logs left floating where it felled, items lying around,
+	 * and an unfinished build. With {@code end}, the job is over.
+	 */
+	static JsonObject review(ClientLevel level, boolean end) {
+		JsonObject json = new JsonObject();
+		Job current = job;
+		if (current == null) {
+			json.addProperty("job", "none");
+			json.addProperty("message", "no job is running; changes are listed by minecraft_changes");
+			return json;
+		}
+		json.addProperty("job", current.name);
+		long seconds = (System.currentTimeMillis() - current.startedAt) / 1000;
+		json.addProperty("seconds", seconds);
+		List<Entry> mine = here(level).stream().filter(entry -> entry.job.equals(current.name) && entry.at >= current.startedAt).toList();
+		AABB area = current.area;
+		List<Entry> inside = area == null ? mine : mine.stream().filter(entry -> area.inflate(0.5).contains(net.minecraft.world.phys.Vec3.atCenterOf(entry.pos))).toList();
+		List<Entry> outside = area == null ? List.of() : mine.stream().filter(entry -> !area.inflate(0.5).contains(net.minecraft.world.phys.Vec3.atCenterOf(entry.pos))).toList();
+		if (area != null) {
+			json.add("area", Terrain.boxJson(area));
+			json.add("inside", counts(inside));
+			json.add("outside", clusters(outside));
+		} else {
+			json.add("changed", clusters(mine));
+		}
+		List<String> problems = new ArrayList<>();
+		if (!outside.isEmpty()) {
+			problems.add(outside.size() + " blocks changed outside the job's area");
+		}
+		long dugOutside = outside.stream().filter(entry -> entry.kind() == Kind.DUG).count();
+		Litter litter = PiAgentClient.litter();
+		if (litter != null && Minecraft.getInstance().player != null) {
+			List<Litter.Entry> left = litter.here(level, Minecraft.getInstance().player).stream()
+				.filter(entry -> entry.pos().distSqr(Minecraft.getInstance().player.blockPosition()) < 96 * 96).toList();
+			if (!left.isEmpty()) {
+				JsonArray list = new JsonArray();
+				left.stream().limit(8).forEach(entry -> list.add(entry.toJson(Minecraft.getInstance().player)));
+				json.add("leftForItself", list);
+				problems.add(left.size() + " blocks it put down only for itself are still standing (minecraft_clean_up)");
+			}
+		}
+		List<Entry> trampled = mine.stream().filter(entry -> entry.cause.equals("trampled")).toList();
+		if (!trampled.isEmpty()) {
+			JsonArray list = new JsonArray();
+			trampled.stream().limit(12).forEach(entry -> list.add(Terrain.json(entry.pos)));
+			json.add("trampledFarmland", list);
+			problems.add(trampled.size() + " farmland trampled to dirt (till it again with a hoe; replant what was on it)");
+		}
+		JsonArray floating = floatingLogs(level, mine);
+		if (!floating.isEmpty()) {
+			json.add("floatingLogs", floating);
+			problems.add("logs left hanging above where trees were felled");
+		}
+		JsonObject items = itemsAround(level, mine, area);
+		if (items.size() > 0) {
+			json.add("itemsLying", items);
+			problems.add("items lying on the ground around the work");
+		}
+		JsonObject unfinished = BuildTask.lastUnfinished();
+		if (unfinished != null && unfinished.get("at").getAsLong() >= current.startedAt) {
+			json.add("unfinishedBuild", unfinished);
+			problems.add("a build stopped before it was done (its blocks stand half-built: finish it or minecraft_undo them)");
+		}
+		if (dugOutside > 0) {
+			json.addProperty("hint", "holes outside the area can be filled back exactly with minecraft_undo (it puts back what was there)");
+		}
+		JsonArray list = new JsonArray();
+		problems.forEach(list::add);
+		json.add("problems", list);
+		json.addProperty("tidy", problems.isEmpty());
+		if (end) {
+			job = null;
+		}
+		return json;
+	}
+
+	static JsonObject counts(List<Entry> list) {
+		JsonObject json = new JsonObject();
+		Map<Kind, Long> byKind = list.stream().collect(Collectors.groupingBy(Entry::kind, Collectors.counting()));
+		byKind.forEach((kind, count) -> json.addProperty(kind.name().toLowerCase(java.util.Locale.ROOT), count));
+		return json;
+	}
+
+	/** Changes grouped into places (spots within two blocks of each other): where, how big, what was dug and placed. */
+	static JsonArray clusters(List<Entry> list) {
+		Map<BlockPos, Entry> byPos = new HashMap<>();
+		list.forEach(entry -> byPos.put(entry.pos, entry));
+		Set<BlockPos> seen = new HashSet<>();
+		List<JsonObject> out = new ArrayList<>();
+		for (Entry start : list) {
+			if (!seen.add(start.pos)) {
+				continue;
+			}
+			List<Entry> group = new ArrayList<>();
+			ArrayDeque<BlockPos> queue = new ArrayDeque<>();
+			queue.add(start.pos);
+			while (!queue.isEmpty()) {
+				BlockPos at = queue.poll();
+				group.add(byPos.get(at));
+				for (BlockPos next : BlockPos.betweenClosed(at.offset(-2, -2, -2), at.offset(2, 2, 2))) {
+					if (byPos.containsKey(next) && seen.add(next.immutable())) {
+						queue.add(next.immutable());
+					}
+				}
+			}
+			out.add(cluster(group));
+		}
+		out.sort(Comparator.comparingInt((JsonObject json) -> -json.get("blocks").getAsInt()));
+		JsonArray array = new JsonArray();
+		out.stream().limit(20).forEach(array::add);
+		return array;
+	}
+
+	private static JsonObject cluster(List<Entry> group) {
+		int minX = Integer.MAX_VALUE, minY = Integer.MAX_VALUE, minZ = Integer.MAX_VALUE;
+		int maxX = Integer.MIN_VALUE, maxY = Integer.MIN_VALUE, maxZ = Integer.MIN_VALUE;
+		Map<String, Integer> dug = new LinkedHashMap<>();
+		Map<String, Integer> placed = new LinkedHashMap<>();
+		Set<String> causes = new java.util.TreeSet<>();
+		for (Entry entry : group) {
+			BlockPos p = entry.pos;
+			minX = Math.min(minX, p.getX());
+			minY = Math.min(minY, p.getY());
+			minZ = Math.min(minZ, p.getZ());
+			maxX = Math.max(maxX, p.getX());
+			maxY = Math.max(maxY, p.getY());
+			maxZ = Math.max(maxZ, p.getZ());
+			if (entry.kind() != Kind.PLACED) {
+				dug.merge(entry.originalBlock().replace("minecraft:", ""), 1, Integer::sum);
+			}
+			if (entry.kind() != Kind.DUG) {
+				placed.merge(entry.current.replaceAll("\\[.*", "").replace("minecraft:", ""), 1, Integer::sum);
+			}
+			causes.add(entry.cause);
+		}
+		JsonObject json = new JsonObject();
+		json.addProperty("blocks", group.size());
+		json.add("from", Terrain.json(new BlockPos(minX, minY, minZ)));
+		json.add("to", Terrain.json(new BlockPos(maxX, maxY, maxZ)));
+		if (!dug.isEmpty()) {
+			JsonObject d = new JsonObject();
+			dug.forEach(d::addProperty);
+			json.add("removed", d);
+		}
+		if (!placed.isEmpty()) {
+			JsonObject p = new JsonObject();
+			placed.forEach(p::addProperty);
+			json.add("put", p);
+		}
+		JsonArray by = new JsonArray();
+		causes.forEach(by::add);
+		json.add("by", by);
+		return json;
+	}
+
+	/** Logs still standing next to logs this job took, with nothing holding them up: half-felled trees. */
+	private static JsonArray floatingLogs(ClientLevel level, List<Entry> mine) {
+		JsonArray out = new JsonArray();
+		Set<BlockPos> checked = new HashSet<>();
+		for (Entry entry : mine) {
+			if (!block(entry.original).defaultBlockState().is(BlockTags.LOGS)) {
+				continue;
+			}
+			for (BlockPos near : BlockPos.betweenClosed(entry.pos.offset(-2, -2, -2), entry.pos.offset(2, 2, 2))) {
+				if (checked.contains(near) || !level.getBlockState(near).is(BlockTags.LOGS)) {
+					continue;
+				}
+				Set<BlockPos> tree = connectedLogs(level, near.immutable());
+				checked.addAll(tree);
+				boolean grounded = tree.stream().anyMatch(pos -> {
+					BlockState below = level.getBlockState(pos.below());
+					return !below.isAir() && !below.is(BlockTags.LOGS) && !below.is(BlockTags.LEAVES) && below.getFluidState().isEmpty();
+				});
+				if (!grounded && out.size() < 6) {
+					AABB box = AABB.encapsulatingFullBlocks(tree.iterator().next(), tree.iterator().next());
+					for (BlockPos pos : tree) {
+						box = box.minmax(new AABB(pos));
+					}
+					JsonObject json = Terrain.boxJson(box);
+					json.addProperty("logs", tree.size());
+					out.add(json);
+				}
+			}
+		}
+		return out;
+	}
+
+	private static Set<BlockPos> connectedLogs(ClientLevel level, BlockPos start) {
+		Set<BlockPos> seen = new HashSet<>();
+		ArrayDeque<BlockPos> queue = new ArrayDeque<>();
+		queue.add(start);
+		seen.add(start);
+		while (!queue.isEmpty() && seen.size() < 200) {
+			BlockPos at = queue.poll();
+			for (BlockPos next : BlockPos.betweenClosed(at.offset(-1, -1, -1), at.offset(1, 1, 1))) {
+				if (!seen.contains(next) && level.getBlockState(next).is(BlockTags.LOGS)) {
+					seen.add(next.immutable());
+					queue.add(next.immutable());
+				}
+			}
+		}
+		return seen;
+	}
+
+	private static JsonObject itemsAround(ClientLevel level, List<Entry> mine, AABB area) {
+		AABB box = area;
+		for (Entry entry : mine) {
+			box = box == null ? new AABB(entry.pos) : box.minmax(new AABB(entry.pos));
+		}
+		JsonObject json = new JsonObject();
+		if (box == null) {
+			return json;
+		}
+		Housekeeping housekeeping = PiAgentClient.housekeeping();
+		Map<String, Integer> counts = new java.util.TreeMap<>();
+		for (ItemEntity item : level.getEntitiesOfClass(ItemEntity.class, box.inflate(6), ItemEntity::isAlive)) {
+			if (housekeeping != null && housekeeping.recentlyThrown(item)) {
+				continue;
+			}
+			counts.merge(Inventories.id(item.getItem().getItem()).replace("minecraft:", ""), item.getItem().getCount(), Integer::sum);
+		}
+		counts.forEach(json::addProperty);
+		return json;
+	}
+
+	/** {@code changes} for the status: how many spots here differ from before the bot (as last seen), and the current job. */
+	static JsonObject status(ClientLevel level) {
+		JsonObject json = new JsonObject();
+		String place = place(level);
+		List<Entry> list = entries.values().stream().filter(entry -> entry.place.equals(place)).toList();
+		json.addProperty("spots", list.size());
+		json.add("byKind", counts(list));
+		if (job != null) {
+			json.addProperty("job", job.name);
+		}
+		return json;
+	}
+
+	/** Spots changed within a box (all of them when null), optionally of one job. */
+	static List<Entry> within(ClientLevel level, AABB box, String jobName) {
+		return here(level).stream()
+			.filter(entry -> box == null || box.inflate(0.5).contains(net.minecraft.world.phys.Vec3.atCenterOf(entry.pos)))
+			.filter(entry -> jobName == null || jobName.isBlank() || entry.job.equalsIgnoreCase(jobName))
+			.toList();
+	}
+
+}

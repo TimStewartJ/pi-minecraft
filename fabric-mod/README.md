@@ -132,10 +132,24 @@ golems, looked-after animals, players and natural resources. `area_policy` (`are
 to, note}`, replacing the list; `onlyMineInMineAreas`) sets the agent's areas; `/status` has `areas` (counts, the rule,
 `standingIn`). The guard refuses breaks inside protect areas except during deliberate actions (`dig_block`,
 `place_block`, `build`, `activate_block`, `use_item`, `smelt`, `interact_entity`, `trade`, `clean_up`), the guardian, and the
-bot's own litter. `collect_block` (`area`: a mine area's name) uses `AreaMineTask` when a mine area applies or a
-protected area is within reach: the nearest matching block allowed, Baritone digging a way to it, a block reachable only
-through a protected area skipped. `TreeTask` leaves trees in protected areas. Nothing refuses fire, lava, TNT or
+bot's own litter. `collect_block` (`area`: a mine area's name) mines with `AreaMineTask`: one block at a time, the
+handiest allowed one first (distance plus 24 for a buried block, 8 for one open only to a cave), Baritone digging a way
+to it, a block reachable only through a protected area skipped; `data.alsoBrokeOnTheWay` lists what else it broke. `TreeTask` leaves trees in protected areas. Nothing refuses fire, lava, TNT or
 attacking mobs: that is the agent's judgement (players are never attacked).
+
+`Changes.java` is the change ledger: `BreakGuardMixin` notes every `destroyBlock` and every block placed through
+`useItemOn` (confirmed 5 ticks later, as the server may refuse), and `WorldEdits` notices farmland under the player
+turning to dirt (trampled). Entries hold the spot, the state before and now, the cause (the running action, `pathfinding`,
+`combat reflex`, `trampled`) and the job; a spot back to its state or to the same kind of ground is dropped. Saved in
+`config/pi-agent-changes.json`. Actions: `job` (`mode` begin/review/finish, `name`, `from`/`to`), `changes` (`from`/`to`,
+`radius`, `job`, `minutes`), `undo` (`from`/`to`, `radius` default 16, `job`, `what` all/dug/placed, `preview`) and
+`fill_holes` (`from`, `to`, `block`, `top`, `minBlocks`, `preview`), both run as a `BuildTask` (`Restore.java`; a bot
+standing in a hole it fills climbs out on the blocks). `Terrain.java` finds ground heights, holes (priority flood: what
+water would fill) and how exposed a block is; `find_block` takes `exposed` and `source` and reports `exposed`
+(sky/cave/buried) or `source`/`openToSky`; `survey_area` adds `terrain` (holes, exposed rock with ores, open water).
+`build` takes `onlyEmpty`, `followGround` and `preview` (previews of build, undo and fill answer at once without stopping
+the running action). `map` (`radius` 8-64, default 24; `mode` surface/height; `MapImage.java`) draws a PNG (base64 in
+`data.image`) with its own encoder. `/status` has `changes` (`spots`, `byKind`, `job`).
 
 `Litter.java` lists the blocks the bot put down only for itself and left standing: escape pillars, and the pillar or
 scaffolding of a tree or build that stopped early. `clean_up` (`radius`, default 32) digs them away (from on top when

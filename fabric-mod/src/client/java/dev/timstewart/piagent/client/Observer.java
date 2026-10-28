@@ -87,6 +87,26 @@ final class Observer {
 		return result;
 	}
 
+	/**
+	 * Adds to a found block how it lies: {@code exposed} sky (a side open to daylight), cave (open to dark air) or
+	 * buried; for a fluid, whether it is a source.
+	 */
+	static void describeSurroundings(ClientLevel level, JsonObject block) {
+		JsonObject position = block.getAsJsonObject("position");
+		BlockPos pos = new BlockPos(position.get("x").getAsInt(), position.get("y").getAsInt(), position.get("z").getAsInt());
+		BlockState state = level.getBlockState(pos);
+		if (!state.getFluidState().isEmpty()) {
+			block.addProperty("source", state.getFluidState().isSource());
+			block.addProperty("openToSky", level.canSeeSky(pos.above()));
+			return;
+		}
+		block.addProperty("exposed", switch (Terrain.exposure(level, pos)) {
+			case 2 -> "sky";
+			case 1 -> "cave";
+			default -> "buried";
+		});
+	}
+
 	/** Storage a player opens to move items: chests (all kinds), barrels, shulker boxes, hoppers, dispensers, droppers. */
 	static boolean isStorageContainer(BlockState state) {
 		String path = BuiltInRegistries.BLOCK.getKey(state.getBlock()).getPath();

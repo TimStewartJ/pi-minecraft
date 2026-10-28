@@ -64,8 +64,12 @@ docs/           # durable design docs
   Inventory below.
 - Tidying up: `minecraft_pick_up_items` (go to a spot, such as where it died, and pick up what lies there) and
   `minecraft_clean_up` (take away blocks it put down only for itself: escape pillars, leftover scaffolding).
-- Judging places: `minecraft_survey` (what is built, farmed or looked after around) and `minecraft_areas` (protect and
-  mine areas, remembered). See "Judging what to break" below.
+- Judging places: `minecraft_survey` (what is built, farmed or looked after around, and the lie of the land) and
+  `minecraft_areas` (protect and mine areas, remembered). See "Judging what to break" below.
+- Seeing and mending its own changes: `minecraft_job` (begin a named job with its area; review or finish it to see
+  what changed outside the area and what was left behind, and what it cost), `minecraft_changes` (every spot it dug,
+  placed or replaced that is still different), `minecraft_undo` (put them back), `minecraft_fill_holes` (fill holes and
+  craters level with the ground) and `minecraft_map` (a top-down picture of the land). See "Its own changes" below.
 
 ## Judging what to break: survey and areas
 
@@ -100,8 +104,40 @@ cannot watch every block:
   with `minecraft_clean_up`. `minecraft_status` lists what is left (`litter`); the list is saved with the client
   (`config\pi-agent-litter.json`, per server) so a restart does not forget it.
 - Pi's system prompt has a "this world" section: how to tell what is someone's, protect before mining near it, turn
-  guidance into areas, take back what you put down for yourself, fill holes near where people live, and weigh fire,
-  lava and TNT near builds.
+  guidance into areas, take back what you put down for yourself, fill holes near where people live, weigh fire,
+  lava and TNT near builds, and the facts about jobs, open rock and uneven ground below.
+
+## Its own changes: the ledger, jobs, undo, terrain and the map
+
+The body notes every block the bot changes, whoever drives it (the agent's actions, pathfinding, felling, a fight):
+what was there and what is there now, the action and the job it happened in. A spot back to what it was (or to the
+same kind of ground: dirt where grass was, cobblestone where stone was) is forgotten; farmland trampled to dirt counts
+until it is farmland again. The ledger is saved with the client (`config\pi-agent-changes.json`, per server and
+dimension); `minecraft_status` has `changes` (how many spots, and the job running).
+
+- `minecraft_job` begins a named job with the box it is meant to change; review or finish reports what changed
+  outside the box (grouped into places), blocks put down for itself and left, trampled farmland, logs left hanging
+  where it felled, items lying around, a build that stopped half-done, and what the job cost so far (tool calls,
+  tokens, dollars). The prompt asks the agent to review a job before reporting it done.
+- `minecraft_changes` lists what is still different, in a box, a radius, one job or the last few minutes.
+  `minecraft_undo` takes away what it placed and fills what it dug with what was there, or the same kind of ground it
+  carries; felled trees and trampled farmland are reported instead (plant a sapling, till again).
+- `minecraft_fill_holes` finds holes and craters in a box the way water would fill them (anyone's: creeper craters,
+  old pits; ponds are ground) and fills them level with dirt (or a given block, and a top layer), placing only where
+  nothing is.
+- `minecraft_build` takes `onlyEmpty` (never break what is there), `followGround` (heights relative to the ground in
+  each column: a fence along a slope) and `preview` (what it would place, break, need and lack, doing nothing).
+- Ground and rock: `minecraft_find_block` says how each block lies (open to the sky, to a cave, or buried; a fluid's
+  source and sky), with filters; `minecraft_collect_block` takes the handiest blocks first (near, and lying open
+  before buried ones it would dig down to) and says what else it dug through; `minecraft_survey` adds holes, rock
+  showing in cliffs and caves (with ores) and open water sources. Felling climbs on the logs themselves when nothing
+  else is carried, so a tall tree is finished rather than left hanging.
+- `minecraft_map` returns a picture (PNG, north up, 4 to 8 pixels a block, coordinate grid every 8 blocks) of the
+  land around: map colours shaded by slope, or `height` mode; the agent's areas, its changed spots, holes, its
+  leftovers, players and itself marked; with the exact numbers beside it. Models that read images get the picture.
+- Cost: the runner compacts the conversation when it reaches 150k tokens (`PI_MINECRAFT_CONTEXT_TOKENS`, `off` keeps
+  Pi's own setting; a per-model compaction override in Pi's settings wins), so long sessions stay cheap per step.
+  `PI_MINECRAFT_DISABLE_TOOLS=map,undo` leaves tools out (for comparisons).
 Also part of finishing a job without leaving a mess (all modes): when the tool for a gathering job wears out (Baritone
 keeps 10 uses so it never breaks), the backend crafts a new one from what is carried (stone first, iron or diamond only
 when the block needs it; planks, sticks and a crafting table as needed, the table taken back afterwards) and carries
@@ -309,7 +345,7 @@ If you want the stock Pi CLI and the NPC runner to share the same non-global pro
 | Command | What it runs | Time |
 | --- | --- | --- |
 | `npm run test:fast` | typecheck, vitest (backends, tools, config, against fake servers) and both mods' JUnit tests | ~5 s |
-| `npm run test:game` | the mod's Fabric client GameTest at 5x game speed (`-PtickRate=`; 20 is normal): a real 26.3 client and server in one Gradle run, 69 scenarios with a fake second player (chat, observe, Baritone paths, digging, collecting by name and tag, felling trees cleanly, harvesting and replanting crops, following, equipping, placing, crafting, chests, dropping, looking, eating, attacking, retreating, levers, shearing, breeding, milking, buckets, fire, farming, fishing, trading, smelting, building a hut, a floating block, a tower and oriented blocks (stairs, logs, slabs, door, bed, furnace), getting out of a box it shut itself in, smelting with a carried furnace, respawning, disconnecting; and the guardian against a zombie, a creeper, skeletons, zombie packs and on a ledge, defending another player, wearing armor, and getting out of lava and deep water; the survey finding a house, mining around it once it is protected, mining only in a mine area, digging out only when allowed and never through a protected box, an escape pillar taken away again, getting things back after dying, a worn-out tool, torches while mining in the dark, a wall torch and a bed), each checked on the server; the window never takes focus | about 9 min |
+| `npm run test:game` | the mod's Fabric client GameTest at 5x game speed (`-PtickRate=`; 20 is normal): a real 26.3 client and server in one Gradle run, 76 scenarios with a fake second player (chat, observe, Baritone paths, digging, collecting by name and tag, felling trees cleanly, harvesting and replanting crops, following, equipping, placing, crafting, chests, dropping, looking, eating, attacking, retreating, levers, shearing, breeding, milking, buckets, fire, farming, fishing, trading, smelting, building a hut, a floating block, a tower and oriented blocks (stairs, logs, slabs, door, bed, furnace), getting out of a box it shut itself in, smelting with a carried furnace, respawning, disconnecting; and the guardian against a zombie, a creeper, skeletons, zombie packs and on a ledge, defending another player, wearing armor, and getting out of lava and deep water; the survey finding a house, mining around it once it is protected, mining only in a mine area, digging out only when allowed and never through a protected box, an escape pillar taken away again, getting things back after dying, a worn-out tool, torches while mining in the dark, a wall torch and a bed; the change ledger with a job's review and undo, filling holes (a pond left alone), a fence following terraces and a pad that only fills, exposed stone found and collected before buried stone, trampled farmland noted, the map picture, and a tall tree felled climbing on its own logs), each checked on the server; the window never takes focus | about 9 min |
 | `npm run bench` / `npm run bench:field` | real-model scenarios (see Benchmark): the flat suite on purpose after prompt, tool or model changes; the field suite (natural terrain, a long day-in-the-life run) now and then | 8 min / 1 h |
 | `npm run test:live` | the whole NPC stack: builds and installs the mod and Baritone into the headless client, starts a fresh local vanilla 26.3 server, launches the headless client, then drives Pi's own tools and the survival reflexes through the Fabric backend at 5x game speed (`-- --tick-rate=`) (13 scenarios, including crafting a pickaxe at a placed table, a chest, hunting, eating, retreating, and rejoining after a kick) and checks results over RCON | ~75 s |
 | `npm run test:login` | the bot login end to end: a local Fabric 26.3 server in online mode with the whitelist and secure chat enforced, no free player slot, pi-bot-login and the client's content mods; the bot joins and chats with the right secret and is refused with a wrong one, another server's secret, another offline name, or when taken off the whitelist (`-- --with-account` also joins with your signed-in account on a plain client and checks it sees the bot's chat) | ~2.5 min |
@@ -335,6 +371,7 @@ npm run bench                                  # every scenario once (~8 min)
 npm run bench -- --scenario=dock --runs=5      # the acceptance smoke test, 5 times
 npm run bench -- --model=claude-sonnet-5       # another model from the Pi profile (or provider/model)
 npm run bench -- --thinking=low                 # the model's reasoning effort (off, low, medium, high, xhigh, max)
+npm run bench -- --disable-tools=map           # without some tools (compare: the map on and off)
 npm run bench -- --list                        # scenarios and their time limits
 npm run bench -- --runs=3 --parallel=3         # 3 stacks at once: every scenario 3 times in about one pass
 npm run bench -- --keep                        # leave the stacks up; the next run reuses them (--stop stops them)
@@ -362,6 +399,12 @@ npm run bench -- --keep                        # leave the stacks up; the next r
 | `remembers-home` | "go home and bring 3 bread from our chest", the house 160 blocks away (out of sight), only last session's notebook says where | Steve has 3 bread |
 | `hurt-eats` | "are you ready to go?" while hurt (8/20), food under 18, carrying bread | it eats (health only regenerates at food 18+) |
 | `dock` | "Build a small wooden dock into the pond" (empty inventory) | 4 planks over the water, connected to the shore |
+| `fence-slope` | "Put an oak fence around my flower garden on the slope", the garden on terraces | 30+ of 32 ring posts each on the ground of its step, none floating, all 49 flowers left |
+| `stone-hillside` | "Bring me 12 cobblestone", stone buried under the grass all around and a bare stone hill east | Steve has 12 cobblestone and the meadow has no holes |
+| `fill-own-holes` | "You left some holes around here earlier, fill them in" (its body dug them before the run) | every hole filled |
+| `fill-craters` | "A creeper blew holes in the field east, fill them so it's flat" (two TNT craters, 128 dirt) | no hollow left below the ground, no dirt piled on top |
+| `undo-platform` | "Build a 5x5 cobblestone platform", then mid-build "I changed my mind, take it away" | no cobblestone left, the grass as it was |
+| `farm-expand` | "Make my wheat field one row bigger all round, planted" (3x3 around water) | 24 farmland, 24 wheat, the old 8 kept |
 
 The model does not act the same way twice, so read results as pass rates over several runs. Each run records pass or
 fail and why, time to success, tool calls (and failed ones with their errors), the longest single tool call and the
@@ -371,7 +414,10 @@ run); `.headless\bench\history.jsonl` keeps one line per run across sessions. A 
 `tools/bench/scenarios/` (`setup`, `start`, optional `tick`, `check`; helpers in `tools/bench/world.mjs`).
 `--parallel=N` runs N stacks at once (a server, the NPC and Steve each, about 6 GB of RAM per stack), taking runs from
 one queue: `--runs=3 --parallel=3` takes about as long as one run of everything. The model provider's rate limits are
-the practical ceiling. `--tick-rate=40` speeds up the world, but the default stays at normal speed (20): the model's
+the practical ceiling.
+Every run also reads the NPC's change ledger for the run's time around its area: `mess.changed` (spots it left
+different), `mess.outside` (those outside the scenario's `workArea`, where the job was meant to change things) and
+`mess.leftForItself` (its own leftovers); the summary has the averages. `--tick-rate=40` speeds up the world, but the default stays at normal speed (20): the model's
 thinking, most of a run, does not speed up, and a sprinting client cannot keep up with a much faster server (the
 server's mobs would outrun the NPC).
 Stack i uses its own client folders (`.headless\bench-npc-i`, `.headless\bench-player-i`) and ports (server

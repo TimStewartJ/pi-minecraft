@@ -21,9 +21,10 @@ import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 
 /**
- * collect_block where the agent's areas matter (a mine area to keep to, or protected areas nearby): one block at a time,
- * the nearest one outside protected areas (and inside the mine area, if one is given), digging a way to it, breaking it
- * and picking up what it dropped. A block it cannot get to without breaking into a protected area is passed over.
+ * collect_block for blocks that are mined (not trees or crops): one block at a time, the handiest one first (near, and
+ * open to the sky or a cave rather than buried: stone in a cliff before stone under the grass), outside protected areas
+ * (and inside the mine area, if one is given), digging a way to it, breaking it and picking up what it dropped. A block
+ * it cannot get to without breaking into a protected area is passed over. The result says what else it broke on the way.
  */
 final class AreaMineTask implements Task {
 	private enum Phase { PICK, GO, DIG, SWEEP }
@@ -33,7 +34,9 @@ final class AreaMineTask implements Task {
 	private static final int SWEEP_TICKS = 60;
 	/** Refused breaks while heading for one block before it counts as walled off by a protected area. */
 	private static final int REFUSALS_BEFORE_SKIP = 20;
-	private static final int CANDIDATES = 64;
+	private static final int CANDIDATES = 256;
+	/** Extra blocks of distance a block counts for by how buried it is: open to the sky, to a cave, buried. */
+	private static final int[] BURIED_COST = {24, 8, 0};
 
 	private final ActionRunner runner;
 	private final AgentAction.CollectBlock action;
@@ -41,6 +44,7 @@ final class AreaMineTask implements Task {
 	private final List<Areas.Area> scope;
 	private final Set<Identifier> drops;
 	private final IntSupplier collected;
+	private final Identifier item;
 	private final Set<BlockPos> skipped = new HashSet<>();
 	private Phase phase = Phase.PICK;
 	private BlockPos target;
@@ -49,8 +53,11 @@ final class AreaMineTask implements Task {
 	private boolean digStarted;
 	private boolean navStarted;
 	private int walledOff;
+	private final long startedAt = System.currentTimeMillis();
 
-	AreaMineTask(ActionRunner runner, AgentAction.CollectBlock action, List<Block> blocks, List<Areas.Area> scope, Set<Identifier> drops, IntSupplier collected) {
+	AreaMineTask(ActionRunner runner, AgentAction.CollectBlock action, List<Block> blocks, List<Areas.Area> scope, Identifier item, Set<Identifier> drops,
+		IntSupplier collected) {
+		this.item = item;
 		this.runner = runner;
 		this.action = action;
 		this.blocks = blocks;
@@ -156,7 +163,10 @@ final class AreaMineTask implements Task {
 
 	private BlockPos next(Minecraft mc, LocalPlayer player) {
 		List<BlockPos> candidates = Observer.nearest(mc.level, player, state -> blocks.contains(state.getBlock()), action.radius(), CANDIDATES);
-		return candidates.stream().filter(this::allowed).findFirst().orElse(null);
+		Vec3 eye = player.getEyePosition();
+		return candidates.stream().filter(this::allowed)
+			.min(java.util.Comparator.comparingDouble(pos -> Math.sqrt(Vec3.atCenterOf(pos).distanceToSqr(eye)) + BURIED_COST[Terrain.exposure(mc.level, pos)]))
+			.orElse(null);
 	}
 
 	private void dig(Minecraft mc, LocalPlayer player) {
@@ -205,20 +215,52 @@ final class AreaMineTask implements Task {
 
 	private ActionResult finish(int have, String why) {
 		JsonObject data = new JsonObject();
+		data.addProperty("item", item.toString());
 		data.addProperty("collected", have);
+		if (drops.size() > 1) {
+			com.google.gson.JsonArray counting = new com.google.gson.JsonArray();
+			drops.stream().map(Identifier::toString).sorted().forEach(counting::add);
+			data.add("counting", counting);
+		}
 		data.addProperty("skipped", skipped.size());
 		if (scope != null) {
 			data.addProperty("area", scope.size() == 1 ? scope.get(0).name() : "your mine areas");
 		}
-		String where = scope == null ? "outside protected areas" : "in " + (scope.size() == 1 ? "the mine area " + scope.get(0).name() : "your mine areas");
+		String where = scope != null ? " in " + (scope.size() == 1 ? "the mine area " + scope.get(0).name() : "your mine areas")
+			: Areas.all().stream().anyMatch(area -> area.kind() == Areas.Kind.PROTECT) ? " outside protected areas" : "";
+		String what = " " + String.join("/", drops.stream().map(id -> id.getPath()).sorted().toList());
 		String walled = walledOff > 0 ? "; " + walledOff + " could only be reached through a protected area (" + Areas.lastRefusal() + ")" : "";
+		JsonObject alsoBroke = alsoBroke();
+		if (alsoBroke.size() > 0) {
+			data.add("alsoBrokeOnTheWay", alsoBroke);
+			walled += "; dug through " + alsoBroke.entrySet().stream().mapToInt(entry -> entry.getValue().getAsInt()).sum()
+				+ " other blocks getting there (minecraft_changes shows where)";
+		}
 		if (why == null) {
-			return ActionResult.ok(action.type(), "collected " + have + " (" + where + ")", data);
+			return ActionResult.ok(action.type(), "collected " + have + what + where + walled, data);
 		}
 		if (have > 0) {
-			return ActionResult.ok(action.type(), "collected " + have + " of " + action.count() + " " + where + " (" + why + ")" + walled, data);
+			return ActionResult.ok(action.type(), "collected " + have + " of " + action.count() + what + where + " (" + why + ")" + walled, data);
 		}
-		return ActionResult.fail(action.type(), "could not collect any " + action.block() + " " + where + " within " + action.radius() + " blocks" + walled, data);
+		return ActionResult.fail(action.type(), "could not collect any " + action.block() + where + " within " + action.radius() + " blocks" + walled, data);
+	}
+
+	/** Blocks other than the ones collected that this collection broke (the way in), by kind. */
+	private JsonObject alsoBroke() {
+		JsonObject json = new JsonObject();
+		Minecraft mc = Minecraft.getInstance();
+		if (mc.level == null) {
+			return json;
+		}
+		java.util.Map<String, Integer> counts = new java.util.TreeMap<>();
+		for (Changes.Entry entry : Changes.here(mc.level)) {
+			if (entry.at >= startedAt && entry.cause.equals(action.type()) && entry.kind() == Changes.Kind.DUG
+				&& !blocks.contains(Changes.block(entry.original))) {
+				counts.merge(entry.originalBlock().replace("minecraft:", ""), 1, Integer::sum);
+			}
+		}
+		counts.forEach(json::addProperty);
+		return json;
 	}
 
 	@Override

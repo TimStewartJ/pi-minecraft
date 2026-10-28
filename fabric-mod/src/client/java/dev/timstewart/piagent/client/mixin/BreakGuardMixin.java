@@ -35,6 +35,11 @@ abstract class BreakGuardMixin {
 		}
 	}
 
+	@Inject(method = "destroyBlock", at = @At("HEAD"))
+	private void piAgent$noteBreak(BlockPos pos, CallbackInfoReturnable<Boolean> cir) {
+		WorldEdits.beforeDestroy(pos);
+	}
+
 	@Inject(method = "useItemOn", at = @At("HEAD"))
 	private void piAgent$beforePlacement(LocalPlayer player, InteractionHand hand, BlockHitResult hit, CallbackInfoReturnable<InteractionResult> cir) {
 		WorldEdits.beforeUse(hit);

@@ -26,6 +26,7 @@ describe("createMinecraftTools", () => {
         "minecraft_attack_entity",
         "minecraft_build",
         "minecraft_cancel",
+        "minecraft_changes",
         "minecraft_clean_up",
         "minecraft_collect_block",
         "minecraft_container_contents",
@@ -38,6 +39,7 @@ describe("createMinecraftTools", () => {
         "minecraft_eat",
         "minecraft_equip_item",
         "minecraft_find_block",
+        "minecraft_fill_holes",
         "minecraft_find_container",
         "minecraft_fish",
         "minecraft_follow_player",
@@ -46,7 +48,9 @@ describe("createMinecraftTools", () => {
         "minecraft_interact_entity",
         "minecraft_inventory",
         "minecraft_inventory_rules",
+        "minecraft_job",
         "minecraft_look_at",
+        "minecraft_map",
         "minecraft_move_to",
         "minecraft_observe",
         "minecraft_pick_up_items",
@@ -57,6 +61,7 @@ describe("createMinecraftTools", () => {
         "minecraft_survey",
         "minecraft_tidy_inventory",
         "minecraft_trade",
+        "minecraft_undo",
         "minecraft_use_item",
         "minecraft_wait",
         "minecraft_withdraw_item",
@@ -75,7 +80,7 @@ describe("createMinecraftTools", () => {
       "go_to_player", "follow_player", "find_block", "dig_block", "collect_block", "find_container", "container_contents",
       "deposit_item", "withdraw_item", "equip_item", "place_block", "activate_block", "craft_item", "eat", "attack_entity",
       "cancel", "use_item", "interact_entity", "trade", "fish", "smelt", "build", "inventory_policy", "tidy_inventory",
-      "pick_up_items", "clean_up", "survey_area", "area_policy",
+      "pick_up_items", "clean_up", "survey_area", "area_policy", "job", "changes", "undo", "fill_holes", "map",
     ];
     for (const tool of createMinecraftTools(fakeBackend())) {
       const action = toolActionType(tool.name);
@@ -126,6 +131,32 @@ describe("createMinecraftTools", () => {
     expect(action.blocks.at(-1)).toEqual({ x: 1, y: 0, z: 0, block: "air" });
     await expect(build?.execute("call", {}, undefined, undefined, undefined as never)).rejects.toThrow(/Nothing to build/);
   });
+  it("shows the map as an image beside its facts, without the picture in the text", async () => {
+    const tools = createMinecraftTools(
+      fakeBackend({ act: async (action) => ({ ok: true, action: action.type, message: "map of 49x49 blocks", data: { image: "iVBORw0KGgo=", mimeType: "image/png", holes: [] } }) }),
+    );
+    const map = tools.find((tool) => tool.name === "minecraft_map");
+    const result = await map?.execute("call", {}, undefined, undefined, undefined as never);
+    expect(result?.content).toHaveLength(2);
+    expect(result?.content[0]).toMatchObject({ type: "text" });
+    expect((result?.content[0] as { text: string }).text).not.toContain("iVBORw0KGgo");
+    expect(result?.content[1]).toEqual({ type: "image", data: "iVBORw0KGgo=", mimeType: "image/png" });
+  });
+
+  it("says what a job cost from its beginning, and leaves out disabled tools", async () => {
+    let used = { toolCalls: 10, tokens: 1_000, cost: 0.5 };
+    const tools = createMinecraftTools(
+      fakeBackend({ act: async (action) => ({ ok: true, action: action.type, message: action.type === "job" ? "reviewed job farm: tidy" : "ok", data: { job: "farm" } }) }),
+      { usage: () => used, disabled: ["map", "minecraft_undo"] },
+    );
+    expect(tools.some((tool) => tool.name === "minecraft_map" || tool.name === "minecraft_undo")).toBe(false);
+    const job = tools.find((tool) => tool.name === "minecraft_job");
+    await job?.execute("call", { mode: "begin", name: "farm" }, undefined, undefined, undefined as never);
+    used = { toolCalls: 25, tokens: 41_000, cost: 0.75 };
+    const review = await job?.execute("call", { mode: "finish" }, undefined, undefined, undefined as never);
+    expect((review?.content[0] as { text: string }).text).toMatch(/15 tool calls, 40000 tokens, \$0\.25/);
+  });
+
   it("activates a whole box of blocks in one call, walking row by row and stopping when the item runs out", async () => {
     expect(serpentine({ x: 0, y: 0, z: 0 }, { x: 1, y: 0, z: 2 })).toEqual([
       { x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 1 }, { x: 0, y: 0, z: 2 },

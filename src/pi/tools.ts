@@ -111,11 +111,26 @@ export interface MinecraftToolOptions {
   inventory?: InventoryPolicyStore | undefined;
   /** Where the NPC's areas are kept (default: in memory only). */
   areas?: AreaStore | undefined;
+  /** What the agent has used so far (tool calls, tokens, cost), for what a job cost. */
+  usage?: (() => Usage | undefined) | undefined;
+  /** Tool names (with or without the minecraft_ prefix) to leave out, for comparisons such as map on and off. */
+  disabled?: string[] | undefined;
+}
+
+export type Usage = { toolCalls: number; tokens: number; cost: number };
+
+const point = (description: string) => Type.Object({ x: Type.Number(), y: Type.Number(), z: Type.Number() }, { description });
+
+/** The difference in usage since a job began, rounded for reading. */
+function usageSince(start: Usage | undefined, now: Usage | undefined): Record<string, number> | undefined {
+  if (!start || !now) return undefined;
+  return { toolCalls: now.toolCalls - start.toolCalls, tokens: now.tokens - start.tokens, cost: Math.round((now.cost - start.cost) * 1000) / 1000 };
 }
 
 export function createMinecraftTools(backend: MinecraftBackend, options: MinecraftToolOptions = {}): ToolDefinition[] {
   const inventoryRules = options.inventory ?? new InventoryPolicyStore();
   const areaStore = options.areas ?? new AreaStore();
+  let job: { name: string; usage: Usage | undefined } | undefined;
   const tools: ToolDefinition[] = [
     defineTool({
       name: "minecraft_status",
@@ -341,14 +356,16 @@ export function createMinecraftTools(backend: MinecraftBackend, options: Minecra
       name: "minecraft_find_block",
       label: "Minecraft Find Block",
       description:
-        "Find nearby loaded blocks by Minecraft registry name (oak_log, crafting_table), block tag (#logs, #ores, #beds, #flowers, #saplings) or a comma list (iron_ore, deepslate_iron_ore).",
+        "Find nearby loaded blocks by Minecraft registry name (oak_log, crafting_table), block tag (#logs, #ores, #beds, #flowers, #saplings) or a comma list (iron_ore, deepslate_iron_ore). Each block says how it lies: exposed sky (a side open to daylight: a cliff, a slope, the surface), cave (open to a dark cave) or buried (getting it means digging down to it); a fluid says whether it is a source (what a bucket fills from) and open to the sky.",
       parameters: Type.Object({
         block: Type.String({ description: "Block name, #tag or comma list, for example oak_log, #logs or coal_ore, deepslate_coal_ore." }),
         radius: Type.Optional(Type.Number({ description: "Search radius. Default 32." })),
         count: Type.Optional(Type.Number({ description: "Maximum blocks to return. Default 1." })),
+        exposed: Type.Optional(Type.Boolean({ description: "Only blocks with a side open to the air (not buried)." })),
+        source: Type.Optional(Type.Boolean({ description: "Fluids: only source blocks." })),
       }),
       async execute(_toolCallId, params) {
-        const result = await backend.act({ type: "find_block", block: params.block, radius: params.radius, count: params.count });
+        const result = await backend.act({ type: "find_block", block: params.block, radius: params.radius, count: params.count, exposed: params.exposed, source: params.source });
         return actionResult(result, "Done");
       },
     }),
@@ -376,7 +393,7 @@ export function createMinecraftTools(backend: MinecraftBackend, options: Minecra
       name: "minecraft_collect_block",
       label: "Minecraft Collect Block",
       description:
-        "Find and dig nearby blocks by registry name, picking up the drops; it digs its way to blocks inside the ground, so it is the way to mine ore. It never digs in your protected areas (minecraft_areas), and with area it mines only inside that mine area. It digs through whatever else is on the way, so near anything people built, look first (minecraft_survey) and protect what should stay. A tag (#logs: any tree; #ores; #iron_ores) or comma list takes every matching kind. Crops (wheat, carrots, potatoes, beetroots, nether_wart) are harvested like a farmer: only ripe plants, drops picked up, each spot replanted from them. Logs are taken a whole tree at a time (climbing tall ones with dirt or cobblestone carried, and replanting a sapling), so the result can be more than count. When the tool wears out, a new one is crafted from what you carry and the job carries on; so does a job a fight interrupted.",
+        "Find and dig nearby blocks by registry name, picking up the drops; it digs its way to blocks inside the ground, so it is the way to mine ore. It takes the handiest blocks first: near, and lying open (in a cliff, on a slope, in a cave) before buried ones it would have to dig down to; the result says what else it dug through on the way (minecraft_changes shows where). It never digs in your protected areas (minecraft_areas), and with area it mines only inside that mine area. It digs through whatever else is on the way, so near anything people built, look first (minecraft_survey) and protect what should stay. A tag (#logs: any tree; #ores; #iron_ores) or comma list takes every matching kind. Crops (wheat, carrots, potatoes, beetroots, nether_wart) are harvested like a farmer: only ripe plants, drops picked up, each spot replanted from them. Logs are taken a whole tree at a time (climbing tall ones on dirt, cobblestone, planks or the logs themselves, and replanting a sapling), so the result can be more than count. When the tool wears out, a new one is crafted from what you carry and the job carries on; so does a job a fight interrupted.",
       parameters: Type.Object({
         block: Type.String({ description: "Block name, #tag or comma list, for example oak_log, #logs or #iron_ores." }),
         count: Type.Optional(Type.Number({ description: "Number of blocks to dig. Default 1." })),
@@ -715,7 +732,7 @@ export function createMinecraftTools(backend: MinecraftBackend, options: Minecra
       name: "minecraft_build",
       label: "Minecraft Build",
       description:
-        "Build a structure in one action: up to 512 blocks given as boxes (two corners; fill solid, hollow or walls) and single blocks, later entries winning (a single air block cuts a door or window). Checks the materials first, clears what is in the way, places bottom-up from the inventory, scaffolds and pillars for high or floating blocks and takes the scaffolding down again; it works from outside the structure and never leaves itself shut in. A block can carry its state in Minecraft syntax, placed the right way round: oak_stairs[facing=north,half=bottom], oak_log[axis=x], oak_slab[type=top], oak_door[facing=south] (one entry for a door, at its lower half), red_bed[facing=east] (at its foot), furnace[facing=west], glass_pane, torch. Example hut: floor box, walls box (fill walls), roof box, air for the doorway, then a door.",
+        "Build a structure in one action: up to 512 blocks given as boxes (two corners; fill solid, hollow or walls) and single blocks, later entries winning (a single air block cuts a door or window). Checks the materials first, clears what is in the way, places bottom-up from the inventory, scaffolds and pillars for high or floating blocks and takes the scaffolding down again; it works from outside the structure and never leaves itself shut in. A block can carry its state in Minecraft syntax, placed the right way round: oak_stairs[facing=north,half=bottom], oak_log[axis=x], oak_slab[type=top], oak_door[facing=south] (one entry for a door, at its lower half), red_bed[facing=east] (at its foot), furnace[facing=west], glass_pane, torch. Example hut: floor box, walls box (fill walls), roof box, air for the doorway, then a door. onlyEmpty places only where nothing is (air, water, plants) and never breaks anything (filling, adding to what stands). followGround makes heights relative to the ground: the lowest y of the plan goes right on top of the ground in each column (a fence or wall along a slope: give it at one y). preview reports what it would place, what it would break, what it needs and lacks, doing nothing.",
       promptSnippet: "minecraft_build: build walls, floors, roofs or a whole hut from boxes and blocks.",
       parameters: Type.Object({
         boxes: Type.Optional(
@@ -735,13 +752,19 @@ export function createMinecraftTools(backend: MinecraftBackend, options: Minecra
         blocks: Type.Optional(
           Type.Array(Type.Object({ x: Type.Number(), y: Type.Number(), z: Type.Number(), block: Type.String({ description: "Block, or air to clear the spot." }) })),
         ),
+        onlyEmpty: Type.Optional(Type.Boolean({ description: "Place only where nothing is; never break anything." })),
+        followGround: Type.Optional(Type.Boolean({ description: "Heights relative to the ground under each column (fences and walls on slopes)." })),
+        preview: Type.Optional(Type.Boolean({ description: "Only report what it would place, break and need." })),
         timeoutMs: Type.Optional(Type.Number({ description: "Timeout in milliseconds. Default: 2 s a block plus 30 s (up to 300000)." })),
       }),
       executionMode: "sequential",
       async execute(_toolCallId, params, signal) {
         const plan = planBuild(params.boxes ?? [], params.blocks ?? []);
         if (plan.length === 0) throw new Error("Nothing to build: give boxes or blocks.");
-        const result = await backend.act({ type: "build", blocks: plan, timeoutMs: params.timeoutMs }, signal);
+        const result = await backend.act(
+          { type: "build", blocks: plan, timeoutMs: params.timeoutMs, onlyEmpty: params.onlyEmpty, followGround: params.followGround, preview: params.preview },
+          signal,
+        );
         if (!result.ok && result.message) result.message = `${result.message} (plan: ${plan.length} blocks, needs ${JSON.stringify(materials(plan))})`;
         return actionResult(result, "Built");
       },
@@ -860,6 +883,151 @@ export function createMinecraftTools(backend: MinecraftBackend, options: Minecra
       },
     }),
     defineTool({
+      name: "minecraft_job",
+      label: "Minecraft Job",
+      description:
+        "Mark a piece of work as a job: begin it with a name and, if it has one, the box it is meant to change (a farm, a house plot, a quarry). Everything you change meanwhile is noted with the job. review (or finish, which ends it) tells you what changed outside the box, holes and blocks left behind, blocks you put down only for yourself and left, farmland trampled, logs left hanging, items lying around, an unfinished build, and what the job cost so far. Beginning a new job finishes the last one.",
+      promptSnippet: "minecraft_job: begin a named job (with its area), then review or finish it to see what it changed and left behind.",
+      parameters: Type.Object({
+        mode: Type.Union([Type.Literal("begin"), Type.Literal("review"), Type.Literal("finish")]),
+        name: Type.Optional(Type.String({ description: "Short name, for begin: farm_expansion, east_fence." })),
+        from: Type.Optional(point("One corner of where the job is meant to change things.")),
+        to: Type.Optional(point("The opposite corner.")),
+      }),
+      async execute(_toolCallId, params, signal) {
+        const result = await backend.act({ type: "job", mode: params.mode, name: params.name, from: params.from, to: params.to }, signal);
+        const now = options.usage?.();
+        if (result.ok && isObject(result.data)) {
+          const data = result.data as Record<string, unknown>;
+          if (params.mode === "begin") {
+            const previous = job;
+            job = { name: params.name ?? "", usage: now };
+            const spent = usageSince(previous?.usage, now);
+            if (spent && isObject(data.previousJobReview)) (data.previousJobReview as Record<string, unknown>).spent = spent;
+          } else if (job) {
+            const spent = usageSince(job.usage, now);
+            if (spent) {
+              data.spent = spent;
+              result.message = `${result.message ?? ""} (so far: ${spent.toolCalls} tool calls, ${spent.tokens} tokens, $${spent.cost})`;
+            }
+            if (params.mode === "finish") job = undefined;
+          }
+        }
+        return actionResult(result, "Job");
+      },
+    }),
+    defineTool({
+      name: "minecraft_changes",
+      label: "Minecraft Changes",
+      description:
+        "What you have changed in the world that is still different: every spot you dug, placed or replaced (by your own actions, pathfinding, felling, fights), what was there and what is there now, grouped into places. In a box, within a radius, or of one job; with nothing given, everywhere. Fill your holes and take away what you left with minecraft_undo.",
+      promptSnippet: "minecraft_changes: list the holes you dug and blocks you placed that are still there.",
+      parameters: Type.Object({
+        from: Type.Optional(point("One corner.")),
+        to: Type.Optional(point("The opposite corner.")),
+        radius: Type.Optional(Type.Number({ description: "Blocks around you." })),
+        job: Type.Optional(Type.String({ description: "Only this job's changes." })),
+        minutes: Type.Optional(Type.Number({ description: "Only changes made in the last this many minutes." })),
+      }),
+      async execute(_toolCallId, params, signal) {
+        const result = await backend.act(
+          { type: "changes", from: params.from, to: params.to, radius: params.radius, job: given(params.job), minutes: params.minutes },
+          signal,
+        );
+        return actionResult(result, "Changes");
+      },
+    }),
+    defineTool({
+      name: "minecraft_undo",
+      label: "Minecraft Undo",
+      description:
+        "Put back what you changed in a box, within a radius (default 16) or in one job: blocks you placed are taken away, holes you dug are filled with what was there, or with the same kind of ground you carry (dirt where grass was, cobblestone where stone was). Trees you felled stay felled (plant a sapling), and trampled farmland needs a hoe. what: dug (fill only), placed (take away only) or all. preview reports what it would do and need.",
+      promptSnippet: "minecraft_undo: fill the holes you dug and take away blocks you placed, in a box, radius or job.",
+      parameters: Type.Object({
+        from: Type.Optional(point("One corner.")),
+        to: Type.Optional(point("The opposite corner.")),
+        radius: Type.Optional(Type.Number({ description: "Blocks around you. Default 16." })),
+        job: Type.Optional(Type.String({ description: "Only this job's changes (anywhere, unless a box or radius is given)." })),
+        what: Type.Optional(Type.Union([Type.Literal("all"), Type.Literal("dug"), Type.Literal("placed")])),
+        preview: Type.Optional(Type.Boolean({ description: "Only report what it would do." })),
+        timeoutMs: Type.Optional(Type.Number({ description: "Timeout in milliseconds. Default 180000." })),
+      }),
+      executionMode: "sequential",
+      async execute(_toolCallId, params, signal) {
+        const result = await backend.act(
+          {
+            type: "undo",
+            from: params.from,
+            to: params.to,
+            radius: params.radius,
+            job: given(params.job),
+            what: params.what,
+            preview: params.preview,
+            timeoutMs: params.timeoutMs,
+          },
+          signal,
+        );
+        return actionResult(result, "Undone");
+      },
+    }),
+    defineTool({
+      name: "minecraft_fill_holes",
+      label: "Minecraft Fill Holes",
+      description:
+        "Fill the holes and craters in a box (creeper craters, old pits, anyone's) up to the level of the ground around them, as water would fill them, placing only where nothing is. block is what to fill with (default dirt); top is the top layer if different. minBlocks skips small dips. preview reports the holes found and what it needs.",
+      promptSnippet: "minecraft_fill_holes: fill holes and craters in an area level with the ground around them.",
+      parameters: Type.Object({
+        from: point("One corner of the area."),
+        to: point("The opposite corner."),
+        block: Type.Optional(Type.String({ description: "Fill with this. Default dirt." })),
+        top: Type.Optional(Type.String({ description: "The top layer, if different (grass_block needs silk touch; dirt greens over by itself)." })),
+        minBlocks: Type.Optional(Type.Number({ description: "Leave holes missing fewer blocks than this. Default 1." })),
+        preview: Type.Optional(Type.Boolean({ description: "Only report the holes and what filling them needs." })),
+        timeoutMs: Type.Optional(Type.Number({ description: "Timeout in milliseconds. Default 180000." })),
+      }),
+      executionMode: "sequential",
+      async execute(_toolCallId, params, signal) {
+        const result = await backend.act(
+          {
+            type: "fill_holes",
+            from: params.from,
+            to: params.to,
+            block: given(params.block),
+            top: given(params.top),
+            minBlocks: params.minBlocks,
+            preview: params.preview,
+            timeoutMs: params.timeoutMs,
+          },
+          signal,
+        );
+        return actionResult(result, "Filled");
+      },
+    }),
+    defineTool({
+      name: "minecraft_map",
+      label: "Minecraft Map",
+      description:
+        "A picture of the land around you from above, like a map item: north up, each block its map colour, shaded by slope, with a coordinate grid (lines every 8 blocks, labelled every 16), your areas outlined (protect blue, mine yellow), spots you changed (dug orange, placed cyan), holes tinted magenta, blocks you left for yourself as red crosses, players white, you red. mode height colours the land by height instead (blue low, red high). The exact numbers (bounds, holes, players) come with it: use the picture for shape and layout, the numbers for coordinates.",
+      promptSnippet: "minecraft_map: see a top-down picture of the land around you (layout, holes, your changes).",
+      parameters: Type.Object({
+        radius: Type.Optional(Type.Number({ description: "Blocks around you. Default 24, at most 64." })),
+        mode: Type.Optional(Type.Union([Type.Literal("surface"), Type.Literal("height")])),
+      }),
+      async execute(_toolCallId, params, signal) {
+        const result = await backend.act({ type: "map", radius: params.radius, mode: params.mode }, signal);
+        if (!result.ok) return actionResult(result, "Map");
+        const data = isObject(result.data) ? { ...(result.data as Record<string, unknown>) } : {};
+        const image = typeof data.image === "string" ? data.image : undefined;
+        const mimeType = typeof data.mimeType === "string" ? data.mimeType : "image/png";
+        delete data.image;
+        delete data.mimeType;
+        const text = `${result.message ?? "Map"}\n${JSON.stringify(data)}`;
+        const content: ({ type: "text"; text: string } | { type: "image"; data: string; mimeType: string })[] = [{ type: "text", text }];
+        if (image) content.push({ type: "image", data: image, mimeType });
+        return { content, details: { ...result, data } };
+      },
+    }),
+    defineTool({
       name: "minecraft_inventory_rules",
       label: "Minecraft Inventory Rules",
       description:
@@ -924,5 +1092,10 @@ export function createMinecraftTools(backend: MinecraftBackend, options: Minecra
       }),
     );
   }
-  return tools;
+  const disabled = new Set((options.disabled ?? []).map((name) => (name.startsWith("minecraft_") ? name : `minecraft_${name}`)));
+  return disabled.size === 0 ? tools : tools.filter((tool) => !disabled.has(tool.name));
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }

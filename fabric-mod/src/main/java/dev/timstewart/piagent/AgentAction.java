@@ -103,8 +103,12 @@ public sealed interface AgentAction {
 		}
 	}
 
-	/** Nearest loaded blocks of one type within {@code radius} blocks, nearest first. */
-	record FindBlock(String block, int radius, int count) implements AgentAction {
+	/**
+	 * Nearest loaded blocks of one type within {@code radius} blocks, nearest first. {@code exposed}: only blocks with a
+	 * side open to the air (in a cliff, a cave, on the surface), not buried ones. {@code source}: fluids only where they
+	 * are a source (what a bucket picks up).
+	 */
+	record FindBlock(String block, int radius, int count, boolean exposed, boolean source) implements AgentAction {
 		@Override
 		public String type() {
 			return "find_block";
@@ -285,10 +289,88 @@ public sealed interface AgentAction {
 		}
 	}
 
-	record Build(java.util.List<BuildEntry> blocks, long timeoutMs) implements AgentAction {
+	/**
+	 * Place (and clear) many blocks in one go, ordered so each has support; see BuildTask. {@code onlyEmpty}: place only
+	 * where nothing is (air, water, plants), never breaking what is there (filling). {@code followGround}: heights are
+	 * relative to the ground: each column's lowest block goes on top of the ground there (a fence along a slope).
+	 * {@code preview}: report what it would place, remove and need, doing nothing.
+	 */
+	record Build(java.util.List<BuildEntry> blocks, long timeoutMs, boolean onlyEmpty, boolean followGround, boolean preview) implements AgentAction {
+		Build(java.util.List<BuildEntry> blocks, long timeoutMs) {
+			this(blocks, timeoutMs, false, false, false);
+		}
+
 		@Override
 		public String type() {
 			return "build";
+		}
+	}
+
+	/**
+	 * Jobs: {@code begin} names the work and, optionally, the box it is meant to change; {@code finish} (or
+	 * {@code review}, which keeps it running) reports what changed outside the box and what was left behind.
+	 */
+	record Job(String mode, String name, IntPos from, IntPos to) implements AgentAction {
+		@Override
+		public String type() {
+			return "job";
+		}
+
+		@Override
+		public long timeoutMs() {
+			return 10_000;
+		}
+	}
+
+	/**
+	 * The spots the bot has changed (what was there, what is there now), within a box or radius, or of one job; with
+	 * {@code minutes}, only changes made that recently.
+	 */
+	record ListChanges(IntPos from, IntPos to, int radius, String job, int minutes) implements AgentAction {
+		@Override
+		public String type() {
+			return "changes";
+		}
+
+		@Override
+		public long timeoutMs() {
+			return 10_000;
+		}
+	}
+
+	/**
+	 * Put back what the bot changed within a box or radius (or in one job): blocks it placed are taken away, holes it dug
+	 * are filled with what was there (or the same kind of ground: dirt for grass, cobblestone for stone). {@code what}:
+	 * all, dug or placed.
+	 */
+	record Undo(IntPos from, IntPos to, int radius, String job, String what, boolean preview, long timeoutMs) implements AgentAction {
+		@Override
+		public String type() {
+			return "undo";
+		}
+	}
+
+	/**
+	 * Fill the holes and craters in a box (or around a spot) up to the level of the ground around them, with
+	 * {@code block} (and {@code top} for the top layer), placing only where nothing is.
+	 */
+	record FillHoles(IntPos from, IntPos to, String block, String top, int minBlocks, boolean preview, long timeoutMs) implements AgentAction {
+		@Override
+		public String type() {
+			return "fill_holes";
+		}
+	}
+
+	/** A top-down picture of the surroundings (PNG): the ground coloured and shaded by height, with a coordinate grid and marks. */
+	record MapImage(int radius, String mode) implements AgentAction {
+		@Override
+		public String type() {
+			return "map";
+		}
+
+		@Override
+		public long timeoutMs() {
+			return 15_000;
 		}
 	}
 
@@ -480,7 +562,8 @@ public sealed interface AgentAction {
 			case "chat" -> new Chat(chatMessage(json));
 			case "go_to_player" -> new GoToPlayer(username(json), range(json, 2.0), timeout(json), Boolean.TRUE.equals(optionalBoolean(json, "dig")));
 			case "follow_player" -> new FollowPlayer(username(json), range(json, 2.0));
-			case "find_block" -> new FindBlock(blockName(json), intField(json, "radius", 32, 1, 128), intField(json, "count", 1, 1, 64));
+			case "find_block" -> new FindBlock(blockName(json), intField(json, "radius", 32, 1, 128), intField(json, "count", 1, 1, 64),
+				Boolean.TRUE.equals(optionalBoolean(json, "exposed")), Boolean.TRUE.equals(optionalBoolean(json, "source")));
 			case "collect_block" -> new CollectBlock(blockName(json), intField(json, "count", 1, 1, 64), intField(json, "radius", 32, 1, 128), timeout(json, 120_000),
 				has(json, "area") ? stringField(json, "area").strip() : null);
 			case "survey_area" -> new SurveyArea(intField(json, "radius", 24, 4, 48), intField(json, "height", 12, 4, 32));
@@ -514,7 +597,37 @@ public sealed interface AgentAction {
 			case "fish" -> new Fish(intField(json, "count", 1, 1, 64), timeout(json, 120_000));
 			case "smelt" -> new Smelt(has(json, "position") ? IntPos.parse(json, "position") : null, itemName(json, "item"), intField(json, "count", 1, 1, 64),
 				optionalItem(json, "fuel"), intField(json, "radius", 32, 1, 64), !Boolean.FALSE.equals(optionalBoolean(json, "wait")), timeout(json, 120_000));
-			case "build" -> new Build(buildEntries(json), timeout(json, 120_000));
+			case "build" -> new Build(buildEntries(json), timeout(json, 120_000), Boolean.TRUE.equals(optionalBoolean(json, "onlyEmpty")),
+				Boolean.TRUE.equals(optionalBoolean(json, "followGround")), Boolean.TRUE.equals(optionalBoolean(json, "preview")));
+			case "job" -> {
+				String mode = has(json, "mode") ? stringField(json, "mode").strip().toLowerCase(java.util.Locale.ROOT) : "review";
+				if (!java.util.Set.of("begin", "finish", "review").contains(mode)) {
+					throw new IllegalArgumentException("mode must be begin, review or finish");
+				}
+				yield new Job(mode, has(json, "name") ? stringField(json, "name").strip() : "", has(json, "from") ? IntPos.parse(json, "from") : null,
+					has(json, "to") ? IntPos.parse(json, "to") : null);
+			}
+			case "changes" -> new ListChanges(has(json, "from") ? IntPos.parse(json, "from") : null, has(json, "to") ? IntPos.parse(json, "to") : null,
+				intField(json, "radius", 0, 0, 512), has(json, "job") ? stringField(json, "job").strip() : null, intField(json, "minutes", 0, 0, 100_000));
+			case "undo" -> {
+				String what = has(json, "what") ? stringField(json, "what").strip().toLowerCase(java.util.Locale.ROOT) : "all";
+				if (!java.util.Set.of("all", "dug", "placed").contains(what)) {
+					throw new IllegalArgumentException("what must be all, dug or placed");
+				}
+				yield new Undo(has(json, "from") ? IntPos.parse(json, "from") : null, has(json, "to") ? IntPos.parse(json, "to") : null,
+					intField(json, "radius", 0, 0, 128), has(json, "job") ? stringField(json, "job").strip() : null, what,
+					Boolean.TRUE.equals(optionalBoolean(json, "preview")), timeout(json, 180_000));
+			}
+			case "fill_holes" -> new FillHoles(IntPos.parse(json, "from"), IntPos.parse(json, "to"), has(json, "block") ? blockStateName(stringField(json, "block")) : "minecraft:dirt",
+				has(json, "top") ? blockStateName(stringField(json, "top")) : null, intField(json, "minBlocks", 1, 1, 512),
+				Boolean.TRUE.equals(optionalBoolean(json, "preview")), timeout(json, 180_000));
+			case "map" -> {
+				String mode = has(json, "mode") ? stringField(json, "mode").strip().toLowerCase(java.util.Locale.ROOT) : "surface";
+				if (!java.util.Set.of("surface", "height").contains(mode)) {
+					throw new IllegalArgumentException("mode must be surface or height");
+				}
+				yield new MapImage(intField(json, "radius", 24, 8, 64), mode);
+			}
 			case "inventory_policy" -> {
 				JsonElement rules = json.get("rules");
 				if (rules != null && !rules.isJsonNull() && !rules.isJsonArray()) {

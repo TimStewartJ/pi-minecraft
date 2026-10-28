@@ -57,7 +57,7 @@ final class Areas {
 
 	/** Actions the agent takes on purpose: what they break or place is its choice, protected area or not. */
 	private static final Set<String> DELIBERATE = Set.of("dig_block", "place_block", "build", "activate_block", "use_item", "smelt", "interact_entity",
-		"trade", "clean_up");
+		"trade", "clean_up", "undo", "fill_holes");
 
 	private static volatile List<Area> areas = List.of();
 	private static volatile boolean onlyMineInMineAreas;

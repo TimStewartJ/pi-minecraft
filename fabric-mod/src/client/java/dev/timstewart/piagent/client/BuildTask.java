@@ -82,7 +82,7 @@ final class BuildTask implements Task {
 		}
 	}
 
-	private enum Step { NEXT, PLACE, DIG, STEP_AWAY, GO_CLIMB, CLIMB, DESCEND, EXIT, SWEEP }
+	private enum Step { NEXT, PLACE, DIG, STEP_AWAY, RISE, GO_CLIMB, CLIMB, DESCEND, EXIT, SWEEP }
 
 	private static final int EXIT_LIMIT_TICKS = 400;
 	private static final int MAX_EXITS = 2;
@@ -136,14 +136,31 @@ final class BuildTask implements Task {
 	/** Where the player stood when the climb started: the pillar's first block goes there. */
 	private BlockPos climbBase;
 	private boolean prepared;
+	private boolean finished;
 	private boolean finishing;
 	private int ticks;
 
 	BuildTask(ActionRunner runner, AgentAction.Build action) {
+		this(runner, action, Set.of());
+	}
+
+	/** {@code mayClear}: spots whose block may be broken to put the planned one there (undo replaces what the bot put down). */
+	BuildTask(ActionRunner runner, AgentAction.Build action, Set<BlockPos> mayClear) {
 		this.runner = runner;
 		this.action = action;
+		this.mayClear = mayClear;
 		long timeout = Math.max(1, action.timeoutMs()) * 1_000_000L;
 		this.windDownAt = System.nanoTime() + Math.max(timeout / 2, timeout - WIND_DOWN_NANOS);
+	}
+
+	private final Set<BlockPos> mayClear;
+	private int keptExisting;
+
+	/** The latest build that stopped with blocks still to place: when, where, how many (for a job's review). */
+	private static volatile JsonObject lastUnfinished;
+
+	static JsonObject lastUnfinished() {
+		return lastUnfinished;
 	}
 
 	@Override
@@ -151,7 +168,7 @@ final class BuildTask implements Task {
 		ticks++;
 		stepTicks++;
 		if (!prepared) {
-			if (runner.navigator() != null) {
+			if (runner.navigator() != null && !action.preview()) {
 				runner.navigator().allowDigOut(false);
 			}
 			ActionResult failure = prepare(mc, player);
@@ -165,6 +182,7 @@ final class BuildTask implements Task {
 			case PLACE -> tickPlace(mc, player);
 			case DIG -> tickDig(mc, player);
 			case STEP_AWAY -> tickStepAway(mc, player);
+			case RISE -> tickRise(mc, player);
 			case GO_CLIMB -> tickGoClimb(mc, player);
 			case CLIMB -> tickClimb(mc, player);
 			case DESCEND -> tickDescend(mc, player);
@@ -178,8 +196,23 @@ final class BuildTask implements Task {
 	private ActionResult prepare(Minecraft mc, LocalPlayer player) {
 		Map<Item, Integer> needed = new LinkedHashMap<>();
 		Map<BlockPos, Target> plan = new LinkedHashMap<>();
+		int baseY = action.blocks().stream().mapToInt(entry -> entry.position().y()).min().orElse(0);
+		Map<Long, Integer> ground = new HashMap<>();
+		int noGround = 0;
 		for (AgentAction.BuildEntry entry : action.blocks()) {
 			BlockPos pos = new BlockPos(entry.position().x(), entry.position().y(), entry.position().z());
+			if (action.followGround()) {
+				// the lowest block of the plan goes right on top of the ground in each column
+				int x = pos.getX();
+				int z = pos.getZ();
+				int top = ground.computeIfAbsent(BlockPos.asLong(x, 0, z),
+					key -> Terrain.groundY(mc.level, x, z, Math.max(baseY, player.getBlockY()) + Terrain.SEARCH, false));
+				if (top == Integer.MIN_VALUE) {
+					noGround++;
+					continue;
+				}
+				pos = new BlockPos(x, top + 1 + (pos.getY() - baseY), z);
+			}
 			Placement.Wanted wanted;
 			try {
 				wanted = Placement.Wanted.parse(entry.block());
@@ -192,7 +225,19 @@ final class BuildTask implements Task {
 			if (!clear && item == Items.AIR) {
 				return ActionResult.fail(action.type(), entry.block() + " has no item to place it with");
 			}
+			BlockState there = mc.level.getBlockState(pos);
+			if (action.onlyEmpty() && !clear && !Terrain.empty(there) && !there.is(block)) {
+				// filling: what is there stays
+				keptExisting++;
+				continue;
+			}
 			plan.put(pos, new Target(pos, clear ? Blocks.AIR : block, item, clear || !wanted.oriented() ? null : wanted));
+		}
+		if (plan.isEmpty()) {
+			JsonObject data = new JsonObject();
+			data.addProperty("keptExisting", keptExisting);
+			String why = noGround > 0 ? "no ground found under " + noGround + " columns" : "every spot is already taken (only empty spots are filled)";
+			return action.preview() ? ActionResult.ok(action.type(), "nothing to do: " + why, data) : ActionResult.fail(action.type(), "nothing to build: " + why, data);
 		}
 		pairTwoBlockItems(plan);
 		double minX = Double.MAX_VALUE, minY = Double.MAX_VALUE, minZ = Double.MAX_VALUE;
@@ -214,6 +259,9 @@ final class BuildTask implements Task {
 		}
 		targetSpots.addAll(companions);
 		area = new AABB(minX, minY, minZ, maxX, maxY, maxZ);
+		if (action.preview()) {
+			return preview(mc, player, needed);
+		}
 		JsonObject missing = new JsonObject();
 		List<String> short_ = new ArrayList<>();
 		needed.forEach((item, count) -> {
@@ -232,6 +280,70 @@ final class BuildTask implements Task {
 			return ActionResult.fail(action.type(), "not enough materials: missing " + String.join(", ", short_) + " (nothing was built)", data);
 		}
 		return null;
+	}
+
+	/**
+	 * What the build would do, doing nothing: blocks to place, existing blocks it would break (to clear spots or to put
+	 * something else there), materials needed and missing, and the footprint.
+	 */
+	private ActionResult preview(Minecraft mc, LocalPlayer player, Map<Item, Integer> needed) {
+		Map<String, Integer> place = new java.util.TreeMap<>();
+		Map<String, Integer> remove = new java.util.TreeMap<>();
+		Map<String, Integer> blockedBy = new java.util.TreeMap<>();
+		int already = 0;
+		for (Target target : pending) {
+			BlockState state = mc.level.getBlockState(target.pos());
+			String there = BuiltInRegistries.BLOCK.getKey(state.getBlock()).getPath();
+			if (target.clear()) {
+				if (!Terrain.empty(state)) {
+					remove.merge(there, 1, Integer::sum);
+				}
+				continue;
+			}
+			if (target.done(state, false)) {
+				already++;
+				continue;
+			}
+			place.merge(BuiltInRegistries.BLOCK.getKey(target.block()).getPath(), 1, Integer::sum);
+			if (!Terrain.empty(state)) {
+				if (clearable(state) || mayClear.contains(target.pos())) {
+					remove.merge(there, 1, Integer::sum);
+				} else {
+					blockedBy.merge(there, 1, Integer::sum);
+				}
+			}
+		}
+		JsonObject data = new JsonObject();
+		data.add("place", counts(place));
+		data.add("wouldBreak", counts(remove));
+		if (!blockedBy.isEmpty()) {
+			data.add("blockedBy", counts(blockedBy));
+		}
+		data.addProperty("alreadyThere", already);
+		data.addProperty("keptExisting", keptExisting);
+		JsonObject need = new JsonObject();
+		JsonObject missing = new JsonObject();
+		needed.forEach((item, count) -> {
+			need.addProperty(Inventories.id(item), count);
+			int have = Inventories.count(player, item);
+			if (have < count) {
+				missing.addProperty(Inventories.id(item), count - have);
+			}
+		});
+		data.add("needs", need);
+		data.add("missing", missing);
+		data.add("footprint", Terrain.boxJson(area));
+		int breaks = remove.values().stream().mapToInt(Integer::intValue).sum();
+		String message = "preview: would place " + place.values().stream().mapToInt(Integer::intValue).sum() + " blocks" + (breaks > 0 ? " and break " + breaks + " " + remove : "")
+			+ (already > 0 ? ", " + already + " already right" : "") + (keptExisting > 0 ? ", " + keptExisting + " spots kept (not empty)" : "")
+			+ (missing.size() > 0 ? "; missing " + missing : "") + (blockedBy.isEmpty() ? "" : "; blocked by " + blockedBy);
+		return ActionResult.ok(action.type(), message, data);
+	}
+
+	private static JsonObject counts(Map<String, Integer> map) {
+		JsonObject json = new JsonObject();
+		map.forEach(json::addProperty);
+		return json;
 	}
 
 	/**
@@ -392,7 +504,7 @@ final class BuildTask implements Task {
 			}
 		}
 		if (target.clear() || (!state.canBeReplaced() && !state.is(target.block()))) {
-			if (!target.clear() && !clearable(state)) {
+			if (!target.clear() && !clearable(state) && !mayClear.contains(target.pos())) {
 				skip(target, "occupied by " + BuiltInRegistries.BLOCK.getKey(state.getBlock()));
 				pending.remove(target);
 				return null;
@@ -525,12 +637,50 @@ final class BuildTask implements Task {
 			stepAwayNav = true;
 			return go(Step.STEP_AWAY);
 		}
+		if (current.block() != null && !current.clear() && current.wanted() == null && spot.equals(feet) && Inventories.count(player, current.item()) > 0
+			&& current.block().defaultBlockState().isCollisionShapeFullBlock(level, spot) && !free(level, spot.below()) && free(level, feet.above(2))) {
+			// standing in a hole it is filling: climb out on the blocks that fill it, as a player would
+			return go(Step.RISE);
+		}
 		if (current.block() != null) {
 			skip(current, "the player is standing in the way and has nowhere to step");
 			pending.remove(current);
 		}
 		return go(Step.NEXT);
 	}
+
+	/** Jump and put the current block under the feet: the spot the player stood in is filled and it stands on top. */
+	private ActionResult tickRise(Minecraft mc, LocalPlayer player) {
+		ClientLevel level = mc.level;
+		BlockPos spot = current.pos();
+		if (level.getBlockState(spot).is(current.block())) {
+			mc.options.keyJump.setDown(false);
+			placed++;
+			pending.remove(current);
+			return go(Step.NEXT);
+		}
+		if (stepTicks > RISE_LIMIT_TICKS || Inventories.count(player, current.item()) == 0) {
+			mc.options.keyJump.setDown(false);
+			skip(current, "the player is standing in the way and could not climb out");
+			pending.remove(current);
+			return go(Step.NEXT);
+		}
+		if (!player.getMainHandItem().is(current.item())) {
+			Inventories.holdInMainHand(mc, player, current.item());
+		}
+		ActionRunner.releaseMovement(mc);
+		player.setXRot(90.0F);
+		mc.options.keyJump.setDown(true);
+		if (player.getY() >= spot.getY() + 1.05 && level.getBlockState(spot).canBeReplaced()) {
+			BlockPos below = spot.below();
+			Vec3 hit = new Vec3(below.getX() + 0.5, below.getY() + 1.0, below.getZ() + 0.5);
+			mc.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, new BlockHitResult(hit, Direction.UP, below, false));
+			player.swing(InteractionHand.MAIN_HAND, player.getMainHandItem().getInteractAnimation(), false);
+		}
+		return null;
+	}
+
+	private static final int RISE_LIMIT_TICKS = 60;
 
 	private ActionResult tickStepAway(Minecraft mc, LocalPlayer player) {
 		if (stepAwayNav) {
@@ -982,7 +1132,10 @@ final class BuildTask implements Task {
 			data.add("skipReasons", reasons);
 		}
 		String message = "built: placed " + placed + ", cleared " + cleared + ", already there " + alreadyThere
+			+ (keptExisting > 0 ? ", left " + keptExisting + " spots that were not empty as they were" : "")
 			+ (skippedList.isEmpty() ? "" : ", skipped " + skippedList.size() + " (" + String.join("; ", skipped.keySet()) + ")");
+		finished = true;
+		lastUnfinished = null;
 		if (placed + cleared + alreadyThere == 0) {
 			return ActionResult.fail(action.type(), message, data);
 		}
@@ -1058,6 +1211,13 @@ final class BuildTask implements Task {
 
 	@Override
 	public void stop(Minecraft mc) {
+		if (prepared && !finished && !action.preview() && !pending.isEmpty() && area != null) {
+			JsonObject json = Terrain.boxJson(area);
+			json.addProperty("at", System.currentTimeMillis());
+			json.addProperty("placed", placed);
+			json.addProperty("stillToPlace", pending.size());
+			lastUnfinished = json;
+		}
 		if (placeTask != null) {
 			placeTask.stop(mc);
 		}

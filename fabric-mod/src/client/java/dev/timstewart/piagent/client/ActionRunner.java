@@ -69,8 +69,6 @@ public final class ActionRunner {
 		java.util.Set<Identifier> collectItems = java.util.Set.of();
 		List<Block> collectBlocks = List.of();
 		int collectBaseline;
-		int sweepTicks;
-		int restarts;
 		BlockPos goalTarget;
 		/** Breaks the areas guard had refused when this action started (a walk walled off by a protected area gives up). */
 		int refusalsAtStart = Areas.refusals();
@@ -195,7 +193,8 @@ public final class ActionRunner {
 	private static boolean allowedDuringFight(AgentAction action) {
 		return action instanceof AgentAction.Chat || action instanceof AgentAction.FindBlock || action instanceof AgentAction.FindContainer
 			|| action instanceof AgentAction.InventoryPolicy || action instanceof AgentAction.Disconnect || action instanceof AgentAction.Connect
-			|| action instanceof AgentAction.SurveyArea || action instanceof AgentAction.AreaPolicy;
+			|| action instanceof AgentAction.SurveyArea || action instanceof AgentAction.AreaPolicy || action instanceof AgentAction.Job
+			|| action instanceof AgentAction.ListChanges || action instanceof AgentAction.MapImage || preview(action);
 	}
 
 	/** The player being followed, or null. Client thread only. */
@@ -307,6 +306,20 @@ public final class ActionRunner {
 			case AgentAction.Fish fish -> startTask(action, result, player, new FishTask(fish));
 			case AgentAction.Smelt smelt -> startTask(action, result, player, new SmeltTask(this, smelt));
 			case AgentAction.Build build -> startTask(action, result, player, new BuildTask(this, build));
+			case AgentAction.Undo undo -> {
+				ActionResult refused = Restore.start(this, undo.type(), Restore.undo(level, player, undo), undo.timeoutMs(), false, false,
+					task -> startTask(action, result, player, task));
+				if (refused != null) {
+					result.complete(refused);
+				}
+			}
+			case AgentAction.FillHoles fill -> {
+				ActionResult refused = Restore.start(this, fill.type(), Restore.fillHoles(level, player, fill), fill.timeoutMs(), true, false,
+					task -> startTask(action, result, player, task));
+				if (refused != null) {
+					result.complete(refused);
+				}
+			}
 			case AgentAction.TidyInventory tidy -> startTask(action, result, player, new TidyTask(this, housekeeping, tidy));
 			case AgentAction.PickUpItems pick -> startTask(action, result, player, new PickUpTask(this, pick));
 			case AgentAction.CleanUp clean -> startTask(action, result, player, new CleanUpTask(this, PiAgentClient.litter(), clean));
@@ -404,13 +417,10 @@ public final class ActionRunner {
 				run.collectBaseline = collectCount(player, run);
 				// Baritone picks a better hotbar tool itself; this only stops it starting with a sword in hand
 				Inventories.sparePoorTool(player, block.get().defaultBlockState());
-				AABB reach = player.getBoundingBox().inflate(collect.radius() + 8);
-				if (scope != null || Areas.anyProtectedNear(reach)) {
-					// the agent's areas decide where: pick each block outside protected ones (inside the mine area)
-					Running area = run;
-					run.task = new AreaMineTask(this, collect, run.collectBlocks, scope, run.collectItems.isEmpty() ? Set.of(run.collectItem) : run.collectItems,
-						() -> collectCount(Minecraft.getInstance().player, area) - area.collectBaseline);
-				}
+				// one block at a time, the handiest first, where the agent's areas allow
+				Running mining = run;
+				run.task = new AreaMineTask(this, collect, run.collectBlocks, scope, run.collectItem, run.collectItems.isEmpty() ? Set.of(run.collectItem) : run.collectItems,
+					() -> collectCount(Minecraft.getInstance().player, mining) - mining.collectBaseline);
 				current = run;
 			}
 			default -> current = new Running(action, result, player.position());
@@ -419,7 +429,14 @@ public final class ActionRunner {
 
 	private static boolean instant(AgentAction action) {
 		return action instanceof AgentAction.Chat || action instanceof AgentAction.InventoryPolicy || action instanceof AgentAction.FindBlock || action instanceof AgentAction.FindContainer
-			|| action instanceof AgentAction.SurveyArea || action instanceof AgentAction.AreaPolicy;
+			|| action instanceof AgentAction.SurveyArea || action instanceof AgentAction.AreaPolicy || action instanceof AgentAction.Job
+			|| action instanceof AgentAction.ListChanges || action instanceof AgentAction.MapImage || preview(action);
+	}
+
+	/** A build, undo or fill that only reports what it would do: answered at once, without stopping the running action. */
+	private static boolean preview(AgentAction action) {
+		return (action instanceof AgentAction.Build build && build.preview()) || (action instanceof AgentAction.Undo undo && undo.preview())
+			|| (action instanceof AgentAction.FillHoles fill && fill.preview());
 	}
 
 	/** Chat and lookups: answered at once, alongside whatever action is running. */
@@ -441,10 +458,20 @@ public final class ActionRunner {
 					result.complete(ActionResult.fail(find.type(), "unknown block or tag " + find.block()));
 					return;
 				}
-				JsonArray blocks = Observer.toJson(level, player, Observer.nearest(level, player, matcher.get().predicate(), find.radius(), find.count()));
+				java.util.function.Predicate<BlockState> test = matcher.get().predicate();
+				if (find.source()) {
+					test = test.and(state -> state.getFluidState().isEmpty() || state.getFluidState().isSource());
+				}
+				List<BlockPos> found = Observer.nearest(level, player, test, find.radius(), find.exposed() ? 4096 : find.count());
+				if (find.exposed()) {
+					found = found.stream().filter(pos -> Terrain.exposure(level, pos) > 0).limit(find.count()).toList();
+				}
+				JsonArray blocks = Observer.toJson(level, player, found);
+				blocks.forEach(element -> Observer.describeSurroundings(level, element.getAsJsonObject()));
 				JsonObject data = new JsonObject();
 				data.add("blocks", blocks);
-				result.complete(ActionResult.ok(find.type(), "found " + blocks.size() + " " + find.block() + " within " + find.radius() + " blocks", data));
+				String filters = (find.exposed() ? " exposed" : "") + (find.source() ? " source" : "");
+				result.complete(ActionResult.ok(find.type(), "found " + blocks.size() + filters + " " + find.block() + " within " + find.radius() + " blocks", data));
 			}
 			case AgentAction.FindContainer find -> {
 				String filter = find.container();
@@ -461,6 +488,22 @@ public final class ActionRunner {
 				result.complete(problem == null ? ActionResult.ok(policy.type(), "inventory rules", data) : ActionResult.fail(policy.type(), problem, data));
 			}
 			case AgentAction.SurveyArea survey -> result.complete(Survey.run(level, player, survey));
+			case AgentAction.Build build -> result.complete(previewNow(mc, player, new BuildTask(this, build)));
+			case AgentAction.Undo undo -> {
+				ActionResult[] preview = new ActionResult[1];
+				ActionResult refused = Restore.start(this, undo.type(), Restore.undo(level, player, undo), undo.timeoutMs(), false, true,
+					task -> preview[0] = previewNow(mc, player, task));
+				result.complete(refused != null ? refused : preview[0]);
+			}
+			case AgentAction.FillHoles fill -> {
+				ActionResult[] preview = new ActionResult[1];
+				ActionResult refused = Restore.start(this, fill.type(), Restore.fillHoles(level, player, fill), fill.timeoutMs(), true, true,
+					task -> preview[0] = previewNow(mc, player, task));
+				result.complete(refused != null ? refused : preview[0]);
+			}
+			case AgentAction.Job job -> result.complete(job(level, job));
+			case AgentAction.ListChanges list -> result.complete(changes(level, player, list));
+			case AgentAction.MapImage map -> result.complete(MapImage.render(level, player, map));
 			case AgentAction.AreaPolicy policy -> {
 				String problem = Areas.apply(policy.areas(), policy.onlyMineInMineAreas());
 				JsonObject data = new JsonObject();
@@ -470,6 +513,60 @@ public final class ActionRunner {
 			}
 			default -> result.complete(ActionResult.fail(action.type(), "not an instant action"));
 		}
+	}
+
+	/** A preview task answers on its first tick, doing nothing. */
+	private static ActionResult previewNow(Minecraft mc, LocalPlayer player, Task task) {
+		ActionResult done = task.tick(mc, player);
+		return done != null ? done : ActionResult.fail("build", "the preview did not finish");
+	}
+
+	private static ActionResult job(ClientLevel level, AgentAction.Job job) {
+		switch (job.mode()) {
+			case "begin" -> {
+				if (job.name().isEmpty()) {
+					return ActionResult.fail(job.type(), "a job needs a name");
+				}
+				AABB area = null;
+				if (job.from() != null && job.to() != null) {
+					area = new AABB(Math.min(job.from().x(), job.to().x()), Math.min(job.from().y(), job.to().y()), Math.min(job.from().z(), job.to().z()),
+						Math.max(job.from().x(), job.to().x()) + 1, Math.max(job.from().y(), job.to().y()) + 1, Math.max(job.from().z(), job.to().z()) + 1);
+				}
+				JsonObject data = Changes.begin(level, job.name(), area);
+				return ActionResult.ok(job.type(), "began job " + job.name() + (area == null ? "" : " (its area: " + Terrain.boxJson(area) + ")")
+					+ (data.has("previousJobReview") ? "; the previous job was finished: see previousJobReview" : ""), data);
+			}
+			default -> {
+				boolean end = job.mode().equals("finish");
+				JsonObject review = Changes.review(level, end);
+				if (review.get("job").getAsString().equals("none")) {
+					return ActionResult.ok(job.type(), review.get("message").getAsString(), review);
+				}
+				com.google.gson.JsonArray problems = review.getAsJsonArray("problems");
+				String summary = problems.isEmpty() ? "tidy: nothing changed outside its area and nothing left behind"
+					: String.join("; ", problems.asList().stream().map(com.google.gson.JsonElement::getAsString).toList());
+				return ActionResult.ok(job.type(), (end ? "finished" : "reviewed") + " job " + review.get("job").getAsString() + ": " + summary, review);
+			}
+		}
+	}
+
+	private static ActionResult changes(ClientLevel level, LocalPlayer player, AgentAction.ListChanges list) {
+		AABB box = Restore.box(list.from(), list.to(), list.radius(), player, true);
+		long since = list.minutes() > 0 ? System.currentTimeMillis() - list.minutes() * 60_000L : 0;
+		List<Changes.Entry> found = Changes.within(level, box, list.job()).stream().filter(entry -> entry.at >= since).toList();
+		JsonObject data = new JsonObject();
+		data.addProperty("spots", found.size());
+		data.add("byKind", Changes.counts(found));
+		data.add("places", Changes.clusters(found));
+		if (found.size() <= 30) {
+			com.google.gson.JsonArray spots = new com.google.gson.JsonArray();
+			found.forEach(entry -> spots.add(entry.toJson()));
+			data.add("list", spots);
+		}
+		String where = box == null ? "" : list.from() != null && list.to() != null ? " in that box" : " within " + (list.radius() > 0 ? list.radius() : 16) + " blocks";
+		return ActionResult.ok(list.type(), found.size() + " spots the bot changed are still different" + where
+			+ (list.job() == null || list.job().isBlank() ? "" : " (job " + list.job() + ")") + (list.minutes() > 0 ? " (changed in the last " + list.minutes() + " minutes)" : "")
+			+ (found.isEmpty() ? "" : ": " + Changes.counts(found)), data);
 	}
 
 	private void startTask(AgentAction action, CompletableFuture<ActionResult> result, LocalPlayer player, Task task) {
@@ -561,7 +658,6 @@ public final class ActionRunner {
 			case AgentAction.MoveTo move -> tickMove(mc, player, run, move);
 			case AgentAction.DigBlock dig -> tickDig(mc, player, run, dig);
 			case AgentAction.GoToPlayer go -> tickGoToPlayer(mc, player, run, go);
-			case AgentAction.CollectBlock collect -> tickCollect(mc, player, run, collect);
 			default -> end(mc, ActionResult.fail(run.action.type(), "no tick handler for " + run.action.type()));
 		}
 	}
@@ -659,52 +755,6 @@ public final class ActionRunner {
 		}
 	}
 
-	private void tickCollect(Minecraft mc, LocalPlayer player, Running run, AgentAction.CollectBlock collect) {
-		Navigator nav = navigator();
-		int collected = collectCount(player, run) - run.collectBaseline;
-		if (!run.navStarted) {
-			run.navStarted = true;
-			nav.mine(run.collectBlocks, run.collectBaseline + collect.count());
-			return;
-		}
-		if (collected >= collect.count()) {
-			end(mc, ActionResult.ok(collect.type(), "collected " + collected + " " + run.collectItem, collected(run, collected)));
-			return;
-		}
-		Navigator.State state = nav.poll();
-		if (state.phase() == Navigator.Phase.RUNNING) {
-			return;
-		}
-		// mining stopped short: pick up drops still lying nearby, then mine again while matching blocks remain
-		run.sweepTicks++;
-		ItemEntity drop = nearestDrop(mc.level, player, run.collectItems);
-		if (drop != null && run.sweepTicks <= SWEEP_LIMIT_TICKS) {
-			walkToward(mc, player, drop.position(), 0.3);
-			return;
-		}
-		releaseMovement(mc);
-		if (run.sweepTicks < SWEEP_SETTLE_TICKS) {
-			return;
-		}
-		List<Block> blocks = run.collectBlocks;
-		if (run.restarts < MAX_MINE_RESTARTS && !Observer.nearest(mc.level, player, candidate -> blocks.contains(candidate.getBlock()), collect.radius(), 1).isEmpty()) {
-			run.restarts++;
-			run.sweepTicks = 0;
-			nav.mine(blocks, run.collectBaseline + collect.count());
-			return;
-		}
-		if (collected > 0) {
-			end(mc, ActionResult.ok(collect.type(), "collected " + collected + " of " + collect.count() + " " + run.collectItem + " (no more reachable)", collected(run, collected)));
-		} else {
-			end(mc, ActionResult.fail(collect.type(), "could not collect any " + collect.block() + ": " + state.message()));
-		}
-	}
-
-	/** Ticks spent walking to leftover drops after mining stops, and waiting for pickups to register. */
-	private static final int SWEEP_LIMIT_TICKS = 100;
-	private static final int SWEEP_SETTLE_TICKS = 10;
-	private static final int MAX_MINE_RESTARTS = 2;
-
 	/**
 	 * Gathering with nowhere to put it: no room for what is being collected and nothing the rules let go (the reflex
 	 * throws that away first). Ends the collection, saying so, instead of mining for nothing.
@@ -733,17 +783,6 @@ public final class ActionRunner {
 			count += Observer.countItem(player, item);
 		}
 		return count;
-	}
-
-	private static ItemEntity nearestDrop(ClientLevel level, LocalPlayer player, java.util.Set<Identifier> items) {
-		ItemEntity best = null;
-		for (ItemEntity entity : level.getEntitiesOfClass(ItemEntity.class, player.getBoundingBox().inflate(8))) {
-			if (entity.isAlive() && items.contains(BuiltInRegistries.ITEM.getKey(entity.getItem().getItem()))
-				&& (best == null || entity.distanceToSqr(player) < best.distanceToSqr(player))) {
-				best = entity;
-			}
-		}
-		return best;
 	}
 
 	private static JsonObject collected(Running run, int collected) {

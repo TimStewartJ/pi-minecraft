@@ -110,6 +110,29 @@ async function findModel(session: PiSession, wanted: string, variable: string): 
   return model;
 }
 
+/** Context the agent works in before older turns are summarised (PI_MINECRAFT_CONTEXT_TOKENS; "off" keeps Pi's own setting). */
+const DEFAULT_CONTEXT_TOKENS = 150_000;
+
+/**
+ * Every turn re-sends the whole conversation, so a session that grows to the model's full window (a million tokens)
+ * costs more and more per step. Compacting once the context reaches a working budget keeps each step cheap; a
+ * per-model compaction override in Pi's settings still wins.
+ */
+function applyContextBudget(session: PiSession, logger: NpcLogger): void {
+  const raw = process.env.PI_MINECRAFT_CONTEXT_TOKENS?.trim().toLowerCase();
+  if (raw === "off" || raw === "0") return;
+  const budget = raw ? Number(raw) : DEFAULT_CONTEXT_TOKENS;
+  const model = session.model;
+  if (!model || !Number.isFinite(budget) || budget <= 0) return;
+  const settings = session.settingsManager.getSettings().compaction;
+  if (settings?.modelOverrides?.[`${model.provider}/${model.id}`]?.reserveTokens !== undefined) return;
+  if (model.contextWindow <= budget + 20_000) return;
+  const reserveTokens = Math.floor(model.contextWindow - budget);
+  const keepRecentTokens = Math.max(session.settingsManager.getCompactionKeepRecentTokens(model), 30_000);
+  session.settingsManager.applyOverrides({ compaction: { reserveTokens, keepRecentTokens } });
+  logger.info("context_budget", { model: model.id, contextWindow: model.contextWindow, budget, reserveTokens, keepRecentTokens });
+}
+
 /**
  * Background triage of chat that arrives while the agent is busy: one short model call with no tools
  * (`PI_MINECRAFT_TRIAGE_MODEL`, default the agent's own model, minimal reasoning).
@@ -179,14 +202,23 @@ async function main(): Promise<void> {
     noPromptTemplates: true,
   });
   await resourceLoader.reload();
+  let sessionRef: PiSession | undefined;
+  const usage = () => {
+    if (!sessionRef) return undefined;
+    const stats = sessionRef.getSessionStats();
+    return { toolCalls: stats.toolCalls, tokens: stats.tokens.total, cost: stats.cost };
+  };
+  // PI_MINECRAFT_DISABLE_TOOLS=map,undo leaves tools out (comparisons such as the map on and off)
+  const disabled = (process.env.PI_MINECRAFT_DISABLE_TOOLS ?? "").split(",").map((name) => name.trim()).filter(Boolean);
   const { session } = await createAgentSession({
     agentDir: piRuntime.agentDir,
     noTools: "builtin",
-    customTools: createMinecraftTools(backend, { memory, inventory, areas }),
+    customTools: createMinecraftTools(backend, { memory, inventory, areas, usage, disabled }),
     resourceLoader,
     sessionManager: SessionManager.create(process.cwd(), piRuntime.sessionDir),
   });
 
+  sessionRef = session;
   session.agent.followUpMode = "one-at-a-time";
   session.agent.steeringMode = "one-at-a-time";
   const wantedModel = process.env.PI_MINECRAFT_MODEL?.trim();
@@ -195,6 +227,7 @@ async function main(): Promise<void> {
   const wantedThinking = process.env.PI_MINECRAFT_THINKING?.trim().toLowerCase();
   if (wantedThinking) session.setThinkingLevel(wantedThinking as Parameters<PiSession["setThinkingLevel"]>[0]);
   logger.info("npc_model", { model: session.model?.id ?? null, thinking: session.thinkingLevel, available: session.getAvailableThinkingLevels() });
+  applyContextBudget(session, logger);
   const triageSpec = process.env.PI_MINECRAFT_TRIAGE_MODEL?.trim();
   const triageModel = triageSpec ? await findModel(session, triageSpec, "PI_MINECRAFT_TRIAGE_MODEL") : undefined;
   let router: ChatRouter | undefined;

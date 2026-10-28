@@ -269,7 +269,7 @@ final class Gathering {
 	}
 
 	/** No leaf decay or sapling growth while a test runs. */
-	private static void withoutRandomTicks(PiAgentClientGameTests.Scenarios s, Runnable body) {
+	static void withoutRandomTicks(PiAgentClientGameTests.Scenarios s, Runnable body) {
 		s.command("gamerule random_tick_speed 0");
 		try {
 			body.run();
@@ -278,7 +278,7 @@ final class Gathering {
 		}
 	}
 
-	private static int logsLeft(PiAgentClientGameTests.Scenarios s, BlockPos base, int height, Block log) {
+	static int logsLeft(PiAgentClientGameTests.Scenarios s, BlockPos base, int height, Block log) {
 		return s.server.computeOnServer(srv -> {
 			int left = 0;
 			for (int dy = 0; dy < height; dy++) {

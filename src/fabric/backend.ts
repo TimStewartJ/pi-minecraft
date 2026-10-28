@@ -29,6 +29,9 @@ const READ_ONLY_ACTIONS: ReadonlySet<MinecraftActionType> = new Set<MinecraftAct
   "inventory_policy",
   "survey_area",
   "area_policy",
+  "job",
+  "changes",
+  "map",
 ]);
 
 const DEFAULT_ACTION_TIMEOUT_MS = 30_000;
@@ -52,6 +55,8 @@ const DEFAULT_TIMEOUTS: Partial<Record<MinecraftActionType, number>> = {
   tidy_inventory: 60_000,
   pick_up_items: 60_000,
   clean_up: 60_000,
+  undo: 180_000,
+  fill_holes: 180_000,
 };
 const MAX_ACTION_TIMEOUT_MS = 300_000;
 const ACTION_GRACE_MS = 10_000;
@@ -80,6 +85,8 @@ const RESUMABLE: ReadonlySet<MinecraftActionType> = new Set<MinecraftActionType>
   "pick_up_items",
   "clean_up",
   "tidy_inventory",
+  "undo",
+  "fill_holes",
 ]);
 /** How a fight ended for the interrupted job to carry on by itself: the threat is gone and the NPC is back on the ground. */
 const RESUME_AFTER: ReadonlySet<string> = new Set(["won", "clear", "ate", "safe"]);
@@ -132,6 +139,7 @@ interface ModStatus {
   light?: NpcStatus["light"];
   lastDeath?: NpcStatus["lastDeath"];
   litter?: NpcStatus["litter"];
+  changes?: NpcStatus["changes"];
 }
 
 interface ModEvent {
@@ -241,6 +249,7 @@ export class FabricBackend implements MinecraftBackend {
     if (this.last?.light !== undefined) status.light = this.last.light;
     if (this.last?.lastDeath !== undefined) status.lastDeath = this.last.lastDeath;
     if (this.last?.litter !== undefined) status.litter = this.last.litter;
+    if (this.last?.changes !== undefined) status.changes = this.last.changes;
     if (this.lastError !== undefined) status.lastError = this.lastError;
     return status;
   }
@@ -847,7 +856,15 @@ function toModAction(action: MinecraftAction): Record<string, JsonValue> {
     case "follow_player":
       return withOptional({ type: "follow_player", username: action.username }, "range", action.range === undefined ? undefined : Math.max(MIN_RANGE, action.range));
     case "find_block":
-      return withOptional(withOptional({ type: "find_block", block: action.block }, "radius", clamp(action.radius, 1, 128)), "count", clamp(action.count, 1, 64));
+      return withOptional(
+        withOptional(
+          withOptional(withOptional({ type: "find_block", block: action.block }, "radius", clamp(action.radius, 1, 128)), "count", clamp(action.count, 1, 64)),
+          "exposed",
+          action.exposed ? true : undefined,
+        ),
+        "source",
+        action.source ? true : undefined,
+      );
     case "dig_block":
       return action.pickup === false
         ? { type: "dig_block", position: { ...action.position }, timeoutMs: actionTimeout(action), pickup: false }
@@ -908,8 +925,61 @@ function toModAction(action: MinecraftAction): Record<string, JsonValue> {
       if (action.wait !== undefined) body.wait = action.wait;
       return body;
     }
-    case "build":
-      return { type: "build", blocks: action.blocks.map((entry) => ({ ...blockOf(entry), block: entry.block })), timeoutMs: actionTimeout(action) };
+    case "build": {
+      const body: Record<string, JsonValue> = {
+        type: "build",
+        blocks: action.blocks.map((entry) => ({ ...blockOf(entry), block: entry.block })),
+        timeoutMs: actionTimeout(action),
+      };
+      if (action.onlyEmpty) body.onlyEmpty = true;
+      if (action.followGround) body.followGround = true;
+      if (action.preview) body.preview = true;
+      return body;
+    }
+    case "job": {
+      const body = withOptional({ type: "job", mode: action.mode }, "name", action.name);
+      if (action.from && action.to) {
+        body.from = blockOf(action.from);
+        body.to = blockOf(action.to);
+      }
+      return body;
+    }
+    case "changes": {
+      const body = withOptional(withOptional(withOptional({ type: "changes" }, "radius", clamp(action.radius, 1, 512)), "job", action.job), "minutes", clamp(action.minutes, 1, 100_000));
+      if (action.from && action.to) {
+        body.from = blockOf(action.from);
+        body.to = blockOf(action.to);
+      }
+      return body;
+    }
+    case "undo": {
+      const body = withOptional(
+        withOptional(withOptional({ type: "undo", timeoutMs: actionTimeout(action) }, "radius", clamp(action.radius, 1, 128)), "job", action.job),
+        "what",
+        action.what,
+      );
+      if (action.from && action.to) {
+        body.from = blockOf(action.from);
+        body.to = blockOf(action.to);
+      }
+      if (action.preview) body.preview = true;
+      return body;
+    }
+    case "fill_holes": {
+      const body = withOptional(
+        withOptional(
+          withOptional({ type: "fill_holes", from: blockOf(action.from), to: blockOf(action.to), timeoutMs: actionTimeout(action) }, "block", action.block),
+          "top",
+          action.top,
+        ),
+        "minBlocks",
+        clamp(action.minBlocks, 1, 512),
+      );
+      if (action.preview) body.preview = true;
+      return body;
+    }
+    case "map":
+      return withOptional(withOptional({ type: "map" }, "radius", clamp(action.radius, 8, 64)), "mode", action.mode);
     case "inventory_policy": {
       const body: Record<string, JsonValue> = { type: "inventory_policy" };
       if (action.rules) body.rules = action.rules.map((rule) => ({ ...rule }) as Record<string, JsonValue>);

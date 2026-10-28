@@ -65,6 +65,7 @@ public final class PiAgentClient implements ClientModInitializer {
 			housekeeping = new Housekeeping(RUNNER, EVENTS);
 			RUNNER.housekeeping(housekeeping);
 			litter = new Litter(RUNNER, FabricLoader.getInstance().getConfigDir().resolve("pi-agent-litter.json"));
+			Changes.load(FabricLoader.getInstance().getConfigDir().resolve("pi-agent-changes.json"));
 			server = AgentHttpServer.start(config, RUNNER, EVENTS);
 			LOG.info("pi-agent API listening on http://{}:{}", config.host(), server.port());
 		} catch (Exception e) {

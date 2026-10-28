@@ -1,27 +1,38 @@
 package dev.timstewart.piagent.client;
 
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.BlockHitResult;
 
 /**
- * The public face of the mod's block-edit hooks for its mixin (which lives in another package): the areas guard for
- * breaking, and placements made by pathfinding while it digs a way out (footholds), which go on the litter list once the
- * server has them. Client thread.
+ * The mod's block-edit hooks (called from its mixin, in another package): the areas guard for breaking; every block the
+ * player breaks or places, confirmed a few ticks later (the server can refuse), goes into the change ledger
+ * ({@link Changes}); placements pathfinding makes while digging a way out also go on the litter list; farmland under the
+ * player that turns to dirt was trampled. Client thread.
  */
 public final class WorldEdits {
-	private record Pending(BlockPos at, Block block, int tick) {
+	private record Pending(BlockPos at, BlockState before, Block expected, int tick, String cause, boolean foothold) {
 	}
 
 	private static final int CONFIRM_TICKS = 5;
+	private static final int TRAMPLE_WATCH_TICKS = 40;
 	private static final List<Pending> pending = new ArrayList<>();
+	/** Farmland the player stood on lately, and when. */
+	private static final Map<BlockPos, Integer> farmland = new HashMap<>();
 	private static int clock;
-	/** Whether the spot in front of the clicked face was free just before the click (a placement can only go there). */
-	private static boolean besideWasFree;
+	private static BlockState beforeUse;
+	private static BlockPos useAt;
 
 	private WorldEdits() {
 	}
@@ -30,36 +41,97 @@ public final class WorldEdits {
 		return Areas.mayBreak(pos);
 	}
 
-	public static void beforeUse(BlockHitResult hit) {
+	/** The game is about to break a block (the player's own breaking, whoever drives it). */
+	public static void beforeDestroy(BlockPos pos) {
 		Minecraft mc = Minecraft.getInstance();
-		besideWasFree = mc.level != null && mc.level.getBlockState(hit.getBlockPos().relative(hit.getDirection())).canBeReplaced();
-	}
-
-	/** A use of an item on a block went through: a block placed by pathfinding is checked for a few ticks, then listed. */
-	public static void used(BlockHitResult hit) {
-		Minecraft mc = Minecraft.getInstance();
-		Navigator nav = PiAgentClient.runner().navigatorIfReady();
-		if (!besideWasFree || mc.player == null || !(nav instanceof BaritoneNavigator baritone) || !baritone.diggingOut()
-			|| !(mc.player.getMainHandItem().getItem() instanceof BlockItem item)) {
+		if (mc.level == null) {
 			return;
 		}
-		pending.add(new Pending(hit.getBlockPos().relative(hit.getDirection()).immutable(), item.getBlock(), clock));
+		BlockState state = mc.level.getBlockState(pos);
+		if (!state.isAir()) {
+			pending.add(new Pending(pos.immutable(), state, Blocks.AIR, clock, Changes.cause(), false));
+		}
+	}
+
+	/** Before a use of an item on a block: where a placed block would go, and what is there now. */
+	public static void beforeUse(BlockHitResult hit) {
+		Minecraft mc = Minecraft.getInstance();
+		useAt = null;
+		if (mc.level == null) {
+			return;
+		}
+		BlockState clicked = mc.level.getBlockState(hit.getBlockPos());
+		// a click on grass or snow puts the block in its place; otherwise beside the clicked face
+		BlockPos at = clicked.canBeReplaced() ? hit.getBlockPos() : hit.getBlockPos().relative(hit.getDirection());
+		BlockState there = mc.level.getBlockState(at);
+		if (there.canBeReplaced()) {
+			useAt = at.immutable();
+			beforeUse = there;
+		}
+	}
+
+	/** A use of an item on a block went through: a placed block is confirmed a few ticks later and recorded. */
+	public static void used(BlockHitResult hit) {
+		Minecraft mc = Minecraft.getInstance();
+		if (useAt == null || mc.player == null || !(mc.player.getMainHandItem().getItem() instanceof BlockItem item)) {
+			return;
+		}
+		Navigator nav = PiAgentClient.runner().navigatorIfReady();
+		boolean foothold = nav instanceof BaritoneNavigator baritone && baritone.diggingOut();
+		pending.add(new Pending(useAt, beforeUse, item.getBlock(), clock, foothold ? "pathfinding" : Changes.cause(), foothold));
+		useAt = null;
 	}
 
 	static void tick(Minecraft mc) {
 		clock++;
-		if (pending.isEmpty() || mc.level == null) {
+		Changes.tick();
+		ClientLevel level = mc.level;
+		if (level == null) {
+			pending.clear();
+			farmland.clear();
 			return;
 		}
 		Litter litter = PiAgentClient.litter();
-		pending.removeIf(entry -> {
+		for (Iterator<Pending> it = pending.iterator(); it.hasNext();) {
+			Pending entry = it.next();
 			if (clock - entry.tick < CONFIRM_TICKS) {
-				return false;
+				continue;
 			}
-			if (litter != null && mc.level.getBlockState(entry.at).is(entry.block)) {
-				litter.add(mc.level, entry.at, entry.block, "pathfinding foothold");
+			it.remove();
+			if (!level.isLoaded(entry.at)) {
+				continue;
 			}
-			return true;
-		});
+			BlockState now = level.getBlockState(entry.at);
+			boolean happened = entry.expected == Blocks.AIR ? !now.is(entry.before.getBlock()) : now.is(entry.expected);
+			if (!happened) {
+				continue;
+			}
+			Changes.record(level, entry.at, entry.before, now, entry.cause);
+			if (entry.foothold && litter != null) {
+				litter.add(level, entry.at, entry.expected, "pathfinding foothold");
+			}
+		}
+		watchFarmland(level, mc.player);
+	}
+
+	/** Farmland turns to dirt when jumped or fallen on: the bot's own trampling is a change like any other. */
+	private static void watchFarmland(ClientLevel level, LocalPlayer player) {
+		if (player == null) {
+			return;
+		}
+		BlockPos under = player.getOnPos();
+		if (level.getBlockState(under).is(Blocks.FARMLAND)) {
+			farmland.put(under.immutable(), clock);
+		}
+		for (Iterator<Map.Entry<BlockPos, Integer>> it = farmland.entrySet().iterator(); it.hasNext();) {
+			Map.Entry<BlockPos, Integer> entry = it.next();
+			BlockState state = level.getBlockState(entry.getKey());
+			if (state.is(Blocks.DIRT)) {
+				Changes.record(level, entry.getKey(), "minecraft:farmland[moisture=7]", Changes.stateString(state), "trampled");
+				it.remove();
+			} else if (clock - entry.getValue() > TRAMPLE_WATCH_TICKS) {
+				it.remove();
+			}
+		}
 	}
 }

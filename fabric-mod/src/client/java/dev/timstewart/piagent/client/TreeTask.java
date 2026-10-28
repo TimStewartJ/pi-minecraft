@@ -19,6 +19,7 @@ import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.Identifier;
 import net.minecraft.tags.BlockTags;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.BlockItem;
@@ -241,7 +242,8 @@ final class TreeTask implements Task {
 	private List<BlockPos> remaining(ClientLevel level) {
 		List<BlockPos> left = new ArrayList<>();
 		for (BlockPos pos : tree) {
-			if (level.getBlockState(pos).is(log)) {
+			// a log pillar to climb on stands where the trunk was
+			if (level.getBlockState(pos).is(log) && !pillar.contains(pos)) {
 				left.add(pos);
 			}
 		}
@@ -309,7 +311,7 @@ final class TreeTask implements Task {
 			climb(mc, player, left);
 			return;
 		}
-		giveUp(left, Inventories.scaffoldBlock(player, 1, true) < 0 ? "no dirt or cobblestone to climb with" : "out of reach");
+		giveUp(left, climbingSlot(player) < 0 ? "nothing to climb with (dirt, cobblestone, planks or logs)" : "out of reach");
 	}
 
 	private void giveUp(List<BlockPos> left, String why) {
@@ -329,12 +331,12 @@ final class TreeTask implements Task {
 			dig(mc, player, overhead, true);
 			return;
 		}
-		int slot = Inventories.scaffoldBlock(player, 1, true);
+		int slot = climbingSlot(player);
 		if (slot < 0) {
-			giveUp(left, "no dirt or cobblestone to climb with");
+			giveUp(left, "nothing to climb with (dirt, cobblestone, planks or logs)");
 			return;
 		}
-		if (!Inventories.isScaffold(player.getMainHandItem())) {
+		if (!ItemStack.isSameItem(player.getMainHandItem(), player.getInventory().getItem(slot))) {
 			Inventories.holdInMainHand(mc, player, slot);
 		}
 		player.setXRot(90.0F);
@@ -353,6 +355,15 @@ final class TreeTask implements Task {
 			climbing = false;
 			lastProgressTick = ticks;
 		}
+	}
+
+	/**
+	 * What to climb on: scaffold blocks first, else logs (the ones being cut do: they come back down with the pillar,
+	 * and the tree is finished instead of left hanging).
+	 */
+	private static int climbingSlot(LocalPlayer player) {
+		int slot = Inventories.scaffoldBlock(player, 1, true);
+		return slot >= 0 ? slot : Inventories.find(player, stack -> stack.is(net.minecraft.tags.ItemTags.LOGS));
 	}
 
 	/** Top of the pillar so far (the ground under the trunk before the first block). */
