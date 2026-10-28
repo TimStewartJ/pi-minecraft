@@ -148,6 +148,8 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 			new Scenario("dig-in-sight", Mess::digInSight),
 			new Scenario("drop-in-shaft", Mess::dropInShaft),
 			new Scenario("drop-in-pocket", Mess::dropInPocket),
+			new Scenario("drop-on-ledge", Mess::dropOnLedge),
+			new Scenario("climb-out-of-own-shaft", Mess::climbOutOfOwnShaft),
 			new Scenario("disconnect", Scenarios::disconnect));
 	}
 

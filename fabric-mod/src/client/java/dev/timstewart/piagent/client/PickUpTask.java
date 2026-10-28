@@ -40,6 +40,7 @@ final class PickUpTask implements Task {
 	private BlockPos center;
 	private boolean arrived;
 	private boolean navStarted;
+	private String arrivalProblem;
 	private Pocket pocket;
 	private ItemEntity chasing;
 	private int chaseTicks;
@@ -79,7 +80,14 @@ final class PickUpTask implements Task {
 				}
 				Navigator.State state = nav.poll();
 				if (state.phase() == Navigator.Phase.FAILED) {
-					return finish(player, "could not get to " + center.toShortString() + ": " + state.message(), false);
+					if (nearest(mc, player) == null) {
+						return finish(player, "could not get to " + center.toShortString() + ": " + state.message(), false);
+					}
+					// no way to the spot itself, but things are in sight: try for each of them
+					navStarted = false;
+					arrived = true;
+					arrivalProblem = state.message();
+					return null;
 				}
 				if (state.phase() == Navigator.Phase.DONE) {
 					navStarted = false;
@@ -124,7 +132,11 @@ final class PickUpTask implements Task {
 			chasing = null;
 			return null;
 		}
-		if (!navStarted || nav.poll().phase() != Navigator.Phase.RUNNING) {
+		Navigator.State state = navStarted ? nav.poll() : null;
+		if (state != null && state.phase() == Navigator.Phase.FAILED) {
+			arrivalProblem = state.message();
+		}
+		if (state == null || state.phase() != Navigator.Phase.RUNNING) {
 			navStarted = true;
 			nav.goTo(chasing.blockPosition(), Pocket.range(mc.level, player, chasing));
 		}
@@ -175,9 +187,11 @@ final class PickUpTask implements Task {
 		}
 		int left = data.get("left").getAsInt();
 		if (left > 0) {
-			message += "; " + left + " stack" + (left == 1 ? "" : "s") + " still lying there (out of reach)";
+			message += "; " + left + " stack" + (left == 1 ? "" : "s") + " still lying there (out of reach"
+				+ (arrivalProblem == null ? "" : ": " + arrivalProblem) + ")";
 		}
-		return ok || !gained.isEmpty() ? ActionResult.ok(action.type(), message, data) : ActionResult.fail(action.type(), message, data);
+		// nothing got and some still lying there is not done, whatever stopped it
+		return !gained.isEmpty() || (ok && left == 0) ? ActionResult.ok(action.type(), message, data) : ActionResult.fail(action.type(), message, data);
 	}
 
 	private int leftLying(LocalPlayer player) {

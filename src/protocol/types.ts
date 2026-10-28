@@ -288,7 +288,7 @@ export type MinecraftAction =
   /** Merge stacks and throw away what the rules let go; with chest, put away everything beyond what the rules keep carried. */
   | { type: "tidy_inventory"; chest?: Vec3Like | undefined; keep?: string[] | undefined; timeoutMs?: number | undefined }
   /** Walk to position (or stay) and pick up the items lying within radius: all, or the named ones (ids, #tags, @classes). */
-  | { type: "pick_up_items"; position?: Vec3Like | undefined; radius?: number | undefined; items?: string[] | undefined; timeoutMs?: number | undefined }
+  | { type: "pick_up_items"; position?: Vec3Like | undefined; radius?: number | undefined; items?: string[] | undefined; dig?: boolean | undefined; timeoutMs?: number | undefined }
   /** Take away the blocks the NPC put down only for itself (escape pillars, leftover scaffolding) within radius. */
   | { type: "clean_up"; radius?: number | undefined; timeoutMs?: number | undefined }
   /**

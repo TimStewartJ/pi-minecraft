@@ -190,7 +190,29 @@ final class Tidiness {
 		s.giveOnly(new ItemStack(Items.STONE_PICKAXE), new ItemStack(Items.TORCH, 8));
 		s.setBlocks(Blocks.COAL_ORE, c.offset(3, 0, 3), c.offset(-3, 0, 3), c.offset(-3, 0, -3));
 		// the client's light engine catches up with the new roof over a few ticks
-		s.ctx.waitFor(mc -> mc.level.getBrightness(net.minecraft.world.level.LightLayer.SKY, mc.player.blockPosition()) == 0, 1200);
+		java.util.function.Predicate<net.minecraft.client.Minecraft> dark = mc -> mc.level.getBrightness(net.minecraft.world.level.LightLayer.SKY, mc.player.blockPosition()) == 0;
+		try {
+			s.ctx.waitFor(dark, 200);
+		} catch (AssertionError stale) {
+			// the client's light map sometimes keeps the sky over a roof put up by command (the server's is right):
+			// going far away and back gets the chunks, and their light, sent afresh
+			BlockPos away = c.offset(2000, 0, 0);
+			s.server.runOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).teleportTo(srv.overworld(), away.getX() + 0.5, GROUND, away.getZ() + 0.5, java.util.Set.of(), 0, 0, true));
+			s.ctx.waitFor(mc -> mc.player.getX() > away.getX(), 200);
+			s.ctx.waitTicks(100);
+			s.goToArea();
+		}
+		try {
+			s.ctx.waitFor(dark, 1200);
+		} catch (AssertionError e) {
+			String client = s.ctx.computeOnClient(mc -> mc.player.blockPosition().toShortString() + " sky " + mc.level.getBrightness(net.minecraft.world.level.LightLayer.SKY, mc.player.blockPosition())
+				+ " roof " + mc.level.getBlockState(mc.player.blockPosition().atY(GROUND + 3)) + " canSeeSky " + mc.level.canSeeSky(mc.player.blockPosition()));
+			String server = s.server.computeOnServer(srv -> {
+				net.minecraft.server.level.ServerPlayer npc = PiAgentClientGameTests.Scenarios.npc(srv);
+				return npc.blockPosition().toShortString() + " sky " + srv.overworld().getBrightness(net.minecraft.world.level.LightLayer.SKY, npc.blockPosition());
+			});
+			throw new AssertionError("the room is not dark on the client: client " + client + "; server " + server, e);
+		}
 		Api.Response got = s.api.act("{\"type\":\"collect_block\",\"block\":\"coal_ore\",\"count\":3,\"radius\":8,\"timeoutMs\":60000}");
 		Check.that(got.ok(), "mine coal in the dark: %s", got.json());
 		int torches = s.serverCount(Items.TORCH);

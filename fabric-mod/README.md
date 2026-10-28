@@ -23,8 +23,9 @@ up for an NPC: no chat commands, no path rendering, never places blocks, parkour
 breaks blocks only while `collect_block` runs (`move_to`, `go_to_player` and `follow_player` walk around obstacles).
 Which blocks may go is never decided by kind: the agent's protected areas (`Areas.java`) are enforced on every break by a
 guard on the game mode (`BreakGuardMixin`), whoever drives it. With no walkable way, `move_to`/`go_to_player` fail
-unless the agent passed `dig: true`; then Baritone digs and climbs on carried blocks (`WorldEdits` lists them as
-footholds on the litter list). A walk the guard keeps refusing (40 refusals) gives up, saying a protected area is in the way.
+unless the agent passed `dig: true` (also on `pick_up_items`; `collect_block` always may, as it digs its way to blocks
+anyway); then Baritone digs and climbs on carried blocks (`WorldEdits` lists them as footholds on the litter list,
+except those that fill back in a spot the bot itself dug out: a repair, not litter). A walk the guard keeps refusing (40 refusals) gives up, saying a protected area is in the way.
 `/status` reports `pathfinding` (`baritone` or `straight-line`), the current `navigation` state and who the bot is
 `following`.
 
@@ -174,8 +175,11 @@ idle 200 ticks with leftovers within 24 blocks and nothing hostile within 16. `/
 `nearest`) while any are left. The list is kept per server and dimension and saved in `config/pi-agent-litter.json`, so
 a restarted client still cleans up what it left.
 
-Also: `pick_up_items` (`position`, `radius` default 8, `items`) walks there and picks up what lies around it (items the
-housekeeping reflex just threw away are left); `/status` has `lastDeath` (`position`, `dimension`, `distance`,
+Also: `pick_up_items` (`position`, `radius` default 8, `items`, `dig`) walks there and picks up what lies around it (items the
+housekeeping reflex just threw away are left; with nothing got and things still lying there it fails, saying why).
+Picking up, like `collect_block`'s sweep and `dig_block`'s pickup, does what a player does for an item out of reach:
+it drops into a one-wide hole the item lies in (pathfinding to that exact cell), and for an item sealed in a pocket or
+in a hole capped at head height with nowhere to stand near it, it opens the one block in the way (`Pocket`); `/status` has `lastDeath` (`position`, `dimension`, `distance`,
 `secondsAgo`, `itemsLastAtLeastSeconds`) and `light` (`block`, `sky`, `now`) at the feet. `collect_block` and `dig_block`
 stop with `data.needTool` (`pickaxe`/`axe`/`shovel`/`hoe`), `minTier`, `block` and `worn`/`usesLeft` when nothing carried
 can harvest the block any more (10 uses left counts as worn for Baritone, 2 for `dig_block`), with how many were

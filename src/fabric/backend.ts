@@ -1011,6 +1011,7 @@ function toModAction(action: MinecraftAction): Record<string, JsonValue> {
       const body = withOptional({ type: "pick_up_items", timeoutMs: actionTimeout(action) }, "radius", clamp(action.radius, 1, 32));
       if (action.position) body.position = blockOf(action.position);
       if (action.items?.length) body.items = [...action.items];
+      if (action.dig) body.dig = true;
       return body;
     }
     case "clean_up":

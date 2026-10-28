@@ -869,7 +869,7 @@ export function createMinecraftTools(backend: MinecraftBackend, options: Minecra
       name: "minecraft_pick_up_items",
       label: "Minecraft Pick Up Items",
       description:
-        "Walk to a spot (or stay where you are) and pick up the items lying on the ground within radius blocks of it: everything, or only the named items (names, #tags, @tools/@armor/@food/@blocks). For example your things where you died (minecraft_status lastDeath has the spot), or something a player dropped for you. Items you just threw away are left lying.",
+        "Walk to a spot (or stay where you are) and pick up the items lying on the ground within radius blocks of it: everything, or only the named items (names, #tags, @tools/@armor/@food/@blocks). For example your things where you died (minecraft_status lastDeath has the spot), or something a player dropped for you. Items you just threw away are left lying. Walking only unless dig: true (as for minecraft_move_to), for things lying where no walkable path goes, such as a ledge or hole you dug.",
       promptSnippet: "minecraft_pick_up_items: go to a spot and pick up the items lying there (e.g. where you died).",
       parameters: Type.Object({
         x: Type.Optional(Type.Number({ description: "Where to go; leave out x, y and z to pick up around where you stand." })),
@@ -877,13 +877,14 @@ export function createMinecraftTools(backend: MinecraftBackend, options: Minecra
         z: Type.Optional(Type.Number()),
         radius: Type.Optional(Type.Number({ description: "How far around the spot to pick things up. Default 8, at most 32." })),
         items: Type.Optional(Type.Array(Type.String(), { description: "Only these items (names, #tags, @classes). Default: everything." })),
+        dig: Type.Optional(Type.Boolean({ description: "Dig through what is in the way if there is no walkable path. Default false." })),
         timeoutMs: Type.Optional(Type.Number({ description: "Timeout in milliseconds. Default 60000." })),
       }),
       executionMode: "sequential",
       async execute(_toolCallId, params, signal) {
         const position = spot(params);
         const items = params.items?.map((item) => given(item)).filter((item): item is string => item !== undefined);
-        const result = await backend.act({ type: "pick_up_items", position, radius: params.radius, items: items?.length ? items : undefined, timeoutMs: params.timeoutMs }, signal);
+        const result = await backend.act({ type: "pick_up_items", position, radius: params.radius, items: items?.length ? items : undefined, dig: params.dig, timeoutMs: params.timeoutMs }, signal);
         return actionResult(result, "Picked up");
       },
     }),

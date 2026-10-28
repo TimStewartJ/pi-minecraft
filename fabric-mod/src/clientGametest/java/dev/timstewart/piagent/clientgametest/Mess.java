@@ -368,6 +368,56 @@ final class Mess {
 		}
 	}
 
+	/**
+	 * Coal on top of a two-high block of stone, out of reach from the ground around it: walking only, pick_up_items
+	 * says there is no walkable way (and points at dig); with dig it climbs or digs up and gets it.
+	 */
+	static void dropOnLedge(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		freshGround(s);
+		s.giveOnly(new ItemStack(Items.STONE_PICKAXE), new ItemStack(Items.DIRT, 16));
+		BlockPos a = s.area.offset(3, 0, -1);
+		BlockPos b = s.area.offset(5, 1, 1);
+		s.command("fill %d %d %d %d %d %d minecraft:stone", a.getX(), a.getY(), a.getZ(), b.getX(), b.getY(), b.getZ());
+		BlockPos top = s.area.offset(4, 2, 0);
+		s.command("summon minecraft:item %.2f %d %.2f {Item:{id:\"minecraft:coal\",count:1},Motion:[0.0,0.0,0.0]}", top.getX() + 0.5, top.getY(), top.getZ() + 0.5);
+		s.ctx.waitTicks(20);
+		Api.Response walking = s.api.act("{\"type\":\"pick_up_items\",\"position\":%s,\"radius\":2,\"items\":[\"coal\"],\"timeoutMs\":20000}", pos(top));
+		Check.that(!walking.ok() && walking.message().contains("dig"), "walking only, no way up (and dig named): %s", walking.json());
+		Api.Response digging = s.api.act("{\"type\":\"pick_up_items\",\"position\":%s,\"radius\":2,\"items\":[\"coal\"],\"dig\":true,\"timeoutMs\":40000}", pos(top));
+		Check.that(digging.ok() && digging.data().get("left").getAsInt() == 0, "with dig, up and got it: %s", digging.json());
+		Check.equal("coal carried", s.serverCount(Items.COAL), 1);
+	}
+
+	/**
+	 * Down a one-wide shaft it dug itself (three deep, too deep to jump out of), it climbs out on carried dirt: the dirt fills its own hole back in, so it is
+	 * not listed as something to take away again (taking it away would open the shaft once more).
+	 */
+	static void climbOutOfOwnShaft(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		freshGround(s);
+		s.giveOnly(new ItemStack(Items.STONE_PICKAXE), new ItemStack(Items.DIRT, 16));
+		// the test world's ground is three blocks over bedrock
+		BlockPos a = s.area.offset(-2, -3, -2);
+		BlockPos b = s.area.offset(2, -1, 2);
+		s.command("fill %d %d %d %d %d %d minecraft:stone", a.getX(), a.getY(), a.getZ(), b.getX(), b.getY(), b.getZ());
+		s.server.runOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).teleportTo(srv.overworld(), s.area.getX() + 0.5, GROUND, s.area.getZ() + 0.5, Set.of(), 0, 0, true));
+		s.ctx.waitTicks(20);
+		for (int depth = 1; depth <= 3; depth++) {
+			Api.Response dug = s.api.act("{\"type\":\"dig_block\",\"position\":%s,\"timeoutMs\":20000}", pos(s.area.offset(0, -depth, 0)));
+			Check.that(dug.ok(), "dig down %d: %s", depth, dug.json());
+			s.ctx.waitTicks(10);
+		}
+		BlockPos out = s.area.offset(3, 0, 0);
+		Api.Response climbed = s.api.act("{\"type\":\"move_to\",\"position\":%s,\"dig\":true,\"timeoutMs\":60000}", pos(out));
+		Check.that(climbed.ok(), "climb out with dig: %s", climbed.json());
+		long refilled = s.server.computeOnServer(srv -> java.util.stream.IntStream.rangeClosed(1, 3).filter(d -> srv.overworld().getBlockState(s.area.offset(0, -d, 0)).is(Blocks.DIRT)).count());
+		Check.that(refilled > 0, "it did not climb out on dirt in its shaft (nothing to check)");
+		JsonObject litter = s.api.get("/status").json().getAsJsonObject("litter");
+		boolean near = litter != null && litter.getAsJsonArray("nearest").asList().stream().anyMatch(entry -> entry.getAsJsonObject().get("distance").getAsDouble() < 8);
+		Check.that(!near, "the dirt it climbed on in its own shaft is listed as litter: %s", litter);
+	}
+
 	/** The agent picks the block: the far stone it named is mined, the nearer one left. */
 	static void chosenBlocks(PiAgentClientGameTests.Scenarios s) {
 		s.goToArea();

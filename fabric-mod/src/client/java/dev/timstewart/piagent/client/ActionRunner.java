@@ -268,7 +268,14 @@ public final class ActionRunner {
 		}
 		if (navigator() != null) {
 			// digging a way through is the agent's decision, per walk
-			navigator().allowDigOut(action instanceof AgentAction.MoveTo move ? move.dig() : action instanceof AgentAction.GoToPlayer go && go.dig());
+			// (collect_block digs its way to blocks already, so to what they drop too)
+			navigator().allowDigOut(switch (action) {
+				case AgentAction.MoveTo move -> move.dig();
+				case AgentAction.GoToPlayer go -> go.dig();
+				case AgentAction.PickUpItems pick -> pick.dig();
+				case AgentAction.CollectBlock collect -> true;
+				default -> false;
+			});
 		}
 		switch (action) {
 			case AgentAction.FollowPlayer follow -> {
@@ -846,6 +853,10 @@ public final class ActionRunner {
 			}
 		}
 		BlockState state = mc.level.getBlockState(pos);
+		if (run.brokenBlock == null && state.getDestroySpeed(mc.level, pos) < 0) {
+			end(mc, ActionResult.fail(dig.type(), BuiltInRegistries.BLOCK.getKey(state.getBlock()) + " at " + pos.toShortString() + " cannot be broken"));
+			return;
+		}
 		if (run.brokenBlock == null && CropTask.isCrop(state.getBlock()) && !CropTask.ripe(state)) {
 			end(mc, ActionResult.fail(dig.type(), BuiltInRegistries.BLOCK.getKey(state.getBlock()) + " at " + pos.toShortString() + " is still growing ("
 				+ CropTask.growth(state) + "): breaking it now wastes it. Bone meal it or wait; collect_block harvests only the ripe ones and replants"));

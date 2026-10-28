@@ -106,8 +106,10 @@ public final class WorldEdits {
 			if (!happened) {
 				continue;
 			}
+			// a foothold put back into a hole the bot dug fills it in again: a repair, not something to take away
+			boolean refill = Changes.dugOut(level, entry.at);
 			Changes.record(level, entry.at, entry.before, now, entry.cause);
-			if (entry.foothold && litter != null) {
+			if (entry.foothold && litter != null && !refill) {
 				litter.add(level, entry.at, entry.expected, "pathfinding foothold");
 			}
 		}

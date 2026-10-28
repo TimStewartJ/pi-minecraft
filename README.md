@@ -98,8 +98,9 @@ cannot watch every block:
   inside mine areas; trees in a protected area are not felled. A walk or a mining target that can only be reached
   through a protected area is given up with that reason.
 - Walking breaks nothing but leaves. With no walkable path it says so; `dig: true` on `minecraft_move_to` /
-  `minecraft_go_to_player` lets it dig through what is in the way (and climb on carried blocks, listed as footholds
-  and taken away again), which is the agent's call after looking.
+  `minecraft_go_to_player` / `minecraft_pick_up_items` lets it dig through what is in the way (and climb on carried
+  blocks, listed as footholds and taken away again, unless they fill back a hole it dug), which is the agent's call
+  after looking. `collect_block` digs its way to its blocks and their drops.
 - Mining with `collect_block` digs through whatever is on its way outside protected areas, so the prompt asks the agent
   to survey and protect before mining near anything built.
 - The blocks it put down only for itself are tracked and taken away: after a pillar fight it comes back down and takes

@@ -231,6 +231,12 @@ final class Changes {
 		dirty = true;
 	}
 
+	/** Whether the bot dug {@code pos} out of solid ground and it is still open (so filling it back in is a repair). */
+	static boolean dugOut(ClientLevel level, BlockPos pos) {
+		Entry entry = entries.get(key(place(level), pos));
+		return entry != null && !stale(level, entry) && !isEmpty(entry.original) && isEmpty(entry.current);
+	}
+
 	/** Noted in a world whose clock has since gone back: the world was replaced (reset, or a new one on the same address). */
 	private static boolean stale(ClientLevel level, Entry entry) {
 		return entry.gameTime > level.getGameTime() + STALE_SLACK_TICKS;

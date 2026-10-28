@@ -490,7 +490,7 @@ public sealed interface AgentAction {
 	 * Pick up items lying on the ground within {@code radius} blocks of {@code position} (walking there first), or of
 	 * the player: all of them, or those {@code items} names (ids, #tags, @classes). Things to get back after a death.
 	 */
-	record PickUpItems(IntPos position, int radius, java.util.List<String> items, long timeoutMs) implements AgentAction {
+	record PickUpItems(IntPos position, int radius, java.util.List<String> items, long timeoutMs, boolean dig) implements AgentAction {
 		@Override
 		public String type() {
 			return "pick_up_items";
@@ -708,7 +708,7 @@ public sealed interface AgentAction {
 				intField(json, "radius", 32, 1, 64), timeout(json, 60_000));
 			case "eat" -> new Eat(optionalItem(json, "item"), timeout(json, 10_000));
 			case "pick_up_items" -> new PickUpItems(has(json, "position") ? IntPos.parse(json, "position") : null, intField(json, "radius", 8, 1, 32),
-				matchList(json, "items"), timeout(json, 60_000));
+				matchList(json, "items"), timeout(json, 60_000), Boolean.TRUE.equals(optionalBoolean(json, "dig")));
 			case "clean_up" -> new CleanUp(intField(json, "radius", 32, 1, 64), timeout(json, 60_000));
 			case "attack_entity" -> {
 				if (!has(json, "entityId")) {
