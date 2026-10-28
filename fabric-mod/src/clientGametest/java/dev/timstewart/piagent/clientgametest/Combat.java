@@ -2,6 +2,7 @@ package dev.timstewart.piagent.clientgametest;
 
 import com.google.gson.JsonObject;
 import java.net.http.HttpResponse;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import net.minecraft.core.BlockPos;
@@ -136,6 +137,27 @@ final class Combat {
 			Check.that(s.npcHealth() >= 8, "health %.1f 20 s after running", s.npcHealth());
 			double distance = s.server.computeOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).position().distanceTo(net.minecraft.world.phys.Vec3.atBottomCenterOf(s.area)));
 			Check.that(distance >= 15, "only %.1f blocks from where the zombies were", distance);
+		});
+	}
+
+	/**
+	 * Armed, but a pack of five drowned comes for it, one with a trident: it gets away (or shelters) instead of fighting
+	 * on to the death (a trident hit takes 8 of an unarmoured player's 20 health). Whether it survives the pack's next
+	 * approach is down to luck without armour, so only the choice is checked.
+	 */
+	static void drownedPackSurvives(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.IRON_SWORD), new ItemStack(Items.BREAD, 4), new ItemStack(Items.DIRT, 16));
+		s.combatNight();
+		s.atNormalSpeed(() -> {
+			long after = s.lastEventSeq();
+			s.spawn(EntityTypes.DROWNED, 12, 0, new ItemStack(Items.TRIDENT));
+			s.spawn(EntityTypes.DROWNED, 11, 4, null);
+			s.spawn(EntityTypes.DROWNED, 12, -4, null);
+			s.spawn(EntityTypes.DROWNED, 14, 2, null);
+			s.spawn(EntityTypes.DROWNED, 13, -2, null);
+			JsonObject ended = s.waitForGuardianEnd(after, 1200);
+			Check.that(Set.of("escaped", "sheltered").contains(ended.get("outcome").getAsString()), "did not get away from the pack: %s", ended);
 		});
 	}
 

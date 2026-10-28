@@ -27,6 +27,16 @@ final class Mess {
 		return "{\"x\":%d,\"y\":%d,\"z\":%d}".formatted(pos.getX(), pos.getY(), pos.getZ());
 	}
 
+	/** The test world outlives a run: put this scenario's patch of superflat back first (grass, dirt, air above). */
+	private static void freshGround(PiAgentClientGameTests.Scenarios s) {
+		BlockPos a = s.area.offset(-14, 0, -14);
+		BlockPos b = s.area.offset(14, 0, 14);
+		s.command("fill %d %d %d %d %d %d minecraft:dirt", a.getX(), GROUND - 3, a.getZ(), b.getX(), GROUND - 2, b.getZ());
+		s.command("fill %d %d %d %d %d %d minecraft:grass_block", a.getX(), GROUND - 1, a.getZ(), b.getX(), GROUND - 1, b.getZ());
+		s.command("fill %d %d %d %d %d %d minecraft:air", a.getX(), GROUND, a.getZ(), b.getX(), GROUND + 14, b.getZ());
+		s.command("kill @e[type=minecraft:item]");
+	}
+
 	private static Block serverBlock(PiAgentClientGameTests.Scenarios s, BlockPos pos) {
 		return s.server.computeOnServer(srv -> srv.overworld().getBlockState(pos).getBlock());
 	}
@@ -38,6 +48,7 @@ final class Mess {
 	 */
 	static void ledgerAndUndo(PiAgentClientGameTests.Scenarios s) {
 		s.goToArea();
+		freshGround(s);
 		s.giveOnly(new ItemStack(Items.IRON_SHOVEL), new ItemStack(Items.STONE_PICKAXE), new ItemStack(Items.COBBLESTONE, 4), new ItemStack(Items.DIRT, 4));
 		BlockPos top = s.area.offset(4, -1, 0);
 		BlockPos below = s.area.offset(4, -2, 0);
@@ -86,6 +97,7 @@ final class Mess {
 	 */
 	static void fillHoles(PiAgentClientGameTests.Scenarios s) {
 		s.goToArea();
+		freshGround(s);
 		s.giveOnly(new ItemStack(Items.DIRT, 48));
 		BlockPos a = s.area.offset(4, -1, -1);
 		BlockPos b = s.area.offset(6, -3, 1);
@@ -124,6 +136,7 @@ final class Mess {
 	 */
 	static void followGroundAndOnlyEmpty(PiAgentClientGameTests.Scenarios s) {
 		s.goToArea();
+		freshGround(s);
 		s.giveOnly(new ItemStack(Items.OAK_FENCE, 8), new ItemStack(Items.DIRT, 16));
 		s.setBlocks(Blocks.STONE, s.area.offset(4, 0, 3), s.area.offset(5, 0, 3), s.area.offset(6, 0, 3), s.area.offset(7, 0, 3),
 			s.area.offset(6, 1, 3), s.area.offset(7, 1, 3));
@@ -166,6 +179,7 @@ final class Mess {
 	 */
 	static void exposedFirst(PiAgentClientGameTests.Scenarios s) {
 		s.goToArea();
+		freshGround(s);
 		s.giveOnly(new ItemStack(Items.STONE_PICKAXE));
 		BlockPos buried = s.area.offset(2, -2, 0);
 		BlockPos open = s.area.offset(9, 0, 0);
@@ -195,6 +209,7 @@ final class Mess {
 	/** Landing on farmland from a height tramples it, and the ledger says so. */
 	static void trampledFarmland(PiAgentClientGameTests.Scenarios s) {
 		s.goToArea();
+		freshGround(s);
 		BlockPos field = s.area.offset(3, -1, 0);
 		// no random ticks: dry farmland turns to dirt by itself now and then
 		Gathering.withoutRandomTicks(s, () -> {
@@ -211,6 +226,7 @@ final class Mess {
 	/** The map: a PNG of the right size with the holes and the bot's own changes counted beside it; height mode too. */
 	static void mapImage(PiAgentClientGameTests.Scenarios s) {
 		s.goToArea();
+		freshGround(s);
 		s.command("fill %d %d %d %d %d %d minecraft:air", s.area.getX() + 3, GROUND - 1, s.area.getZ() + 3, s.area.getX() + 5, GROUND - 2, s.area.getZ() + 5);
 		s.waitForBlock(s.area.offset(5, -2, 5), Blocks.AIR);
 		Api.Response map = s.api.act("{\"type\":\"map\",\"radius\":16}");
@@ -232,6 +248,7 @@ final class Mess {
 	/** A tall birch felled with nothing to climb on but the birch logs it cuts: the whole tree comes down, the pillar too. */
 	static void fellWithLogs(PiAgentClientGameTests.Scenarios s) {
 		s.goToArea();
+		freshGround(s);
 		s.giveOnly(new ItemStack(Items.STONE_AXE));
 		Gathering.withoutRandomTicks(s, () -> {
 			BlockPos base = s.area.offset(4, 0, -2);

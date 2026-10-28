@@ -88,7 +88,7 @@ final class Restore {
 				continue;
 			}
 			Block original = Changes.block(entry.original);
-			if (entry.cause.equals("trampled")) {
+			if (entry.trampled) {
 				trampled++;
 				continue;
 			}

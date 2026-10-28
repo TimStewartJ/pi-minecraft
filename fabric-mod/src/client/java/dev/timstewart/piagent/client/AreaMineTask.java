@@ -35,6 +35,7 @@ final class AreaMineTask implements Task {
 	/** Refused breaks while heading for one block before it counts as walled off by a protected area. */
 	private static final int REFUSALS_BEFORE_SKIP = 20;
 	private static final int CANDIDATES = 256;
+	private static final double WALK_RANGE = 3;
 	/** Extra blocks of distance a block counts for by how buried it is: open to the sky, to a cave, buried. */
 	private static final int[] BURIED_COST = {24, 8, 0};
 
@@ -52,6 +53,8 @@ final class AreaMineTask implements Task {
 	private int refusalsAtStart;
 	private boolean digStarted;
 	private boolean navStarted;
+	/** Walking up to an open block (no digging); when there is no way on foot, it digs its way instead. */
+	private boolean walking;
 	private int walledOff;
 	private final long startedAt = System.currentTimeMillis();
 
@@ -81,7 +84,14 @@ final class AreaMineTask implements Task {
 				}
 				go(Phase.GO);
 				refusalsAtStart = Areas.refusals();
-				runner.navigator().digToReach(target);
+				// a block lying open is reached by walking near it (a cliff face has no floor beside it to stand on);
+				// a buried one by digging down to it
+				walking = Terrain.exposure(mc.level, target) > 0;
+				if (walking) {
+					runner.navigator().goTo(target, WALK_RANGE);
+				} else {
+					runner.navigator().digToReach(target);
+				}
 				navStarted = true;
 			}
 			case GO -> {
@@ -96,6 +106,12 @@ final class AreaMineTask implements Task {
 				}
 				Navigator.State state = runner.navigator().poll();
 				boolean walled = Areas.refusals() - refusalsAtStart > REFUSALS_BEFORE_SKIP;
+				if (walking && (state.phase() == Navigator.Phase.FAILED || phaseTicks > GO_LIMIT_TICKS / 2)) {
+					walking = false;
+					phaseTicks = 0;
+					runner.navigator().digToReach(target);
+					return null;
+				}
 				if (state.phase() == Navigator.Phase.FAILED || phaseTicks > GO_LIMIT_TICKS || walled) {
 					walledOff += walled ? 1 : 0;
 					skip();

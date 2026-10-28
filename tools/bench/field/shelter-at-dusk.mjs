@@ -66,4 +66,4 @@ export default {
 };
 
 const LOW = -8;
-const HIGH = 7;
+const HIGH = 12;

@@ -48,11 +48,18 @@ final class Changes {
 		final BlockPos pos;
 		final String original;
 		String current;
-		final String job;
-		final String cause;
-		final long at;
+		/** The job, cause and time of the latest change to the spot (a review asks what the job changed). */
+		String job;
+		String cause;
+		long at;
+		/** The world's game time when it was last changed (0: unknown); a world whose clock is behind it is another world. */
+		long gameTime;
+		/** Farmland trampled to dirt: only farmland again puts it back (dirt is not the same ground for a field). */
+		boolean trampled;
 
-		Entry(String place, BlockPos pos, String original, String current, String job, String cause, long at) {
+		Entry(String place, BlockPos pos, String original, String current, String job, String cause, long at, long gameTime) {
+			this.gameTime = gameTime;
+			this.trampled = cause.equals("trampled");
 			this.place = place;
 			this.pos = pos;
 			this.original = original;
@@ -124,7 +131,9 @@ final class Changes {
 				JsonObject json = element.getAsJsonObject();
 				BlockPos pos = new BlockPos(json.get("x").getAsInt(), json.get("y").getAsInt(), json.get("z").getAsInt());
 				Entry entry = new Entry(json.get("place").getAsString(), pos, json.get("was").getAsString(), json.get("now").getAsString(),
-					json.has("job") ? json.get("job").getAsString() : "", json.get("by").getAsString(), json.get("at").getAsLong());
+					json.has("job") ? json.get("job").getAsString() : "", json.get("by").getAsString(), json.get("at").getAsLong(),
+					json.has("t") ? json.get("t").getAsLong() : 0);
+				entry.trampled |= json.has("tr") && json.get("tr").getAsBoolean();
 				entries.put(key(entry.place, pos), entry);
 			}
 		} catch (Exception e) {
@@ -192,14 +201,24 @@ final class Changes {
 		lastPlace = place;
 		long key = key(place, pos);
 		Entry entry = entries.get(key);
+		// someone else changed the spot since (or the world was replaced): what the bot did there is gone, start afresh
+		if (entry != null && (stale(level, entry) || block(entry.current) != block(before))) {
+			entries.remove(key);
+			entry = null;
+		}
 		if (entry == null) {
 			if (before.equals(after) || (isEmpty(before) && isEmpty(after))) {
 				return;
 			}
-			entry = new Entry(place, pos.immutable(), before, after, job == null ? "" : job.name, cause, System.currentTimeMillis());
+			entry = new Entry(place, pos.immutable(), before, after, job == null ? "" : job.name, cause, System.currentTimeMillis(), level.getGameTime());
 			entries.put(key, entry);
 		} else {
 			entry.current = after;
+			entry.job = job == null ? "" : job.name;
+			entry.cause = cause;
+			entry.at = System.currentTimeMillis();
+			entry.gameTime = level.getGameTime();
+			entry.trampled |= cause.equals("trampled");
 		}
 		if (restored(entry, entry.current)) {
 			entries.remove(key);
@@ -210,12 +229,19 @@ final class Changes {
 		dirty = true;
 	}
 
+	/** Noted in a world whose clock has since gone back: the world was replaced (reset, or a new one on the same address). */
+	private static boolean stale(ClientLevel level, Entry entry) {
+		return entry.gameTime > level.getGameTime() + STALE_SLACK_TICKS;
+	}
+
+	private static final long STALE_SLACK_TICKS = 200;
+
 	/** Back to what it was, or to the same kind of ground (trampled farmland only counts once it is farmland again). */
 	private static boolean restored(Entry entry, String now) {
 		if (entry.original.equals(now) || (isEmpty(entry.original) && isEmpty(now))) {
 			return true;
 		}
-		if (entry.cause.equals("trampled")) {
+		if (entry.trampled) {
 			return block(now) == Blocks.FARMLAND;
 		}
 		return !isEmpty(entry.original) && !isEmpty(now) && sameGround(entry.original, now);
@@ -229,6 +255,10 @@ final class Changes {
 		for (Map.Entry<Long, Entry> item : entries.entrySet()) {
 			Entry entry = item.getValue();
 			if (!entry.place.equals(place)) {
+				continue;
+			}
+			if (stale(level, entry)) {
+				gone.add(item.getKey());
 				continue;
 			}
 			if (level.isLoaded(entry.pos)) {
@@ -272,6 +302,10 @@ final class Changes {
 			json.addProperty("job", entry.job);
 			json.addProperty("by", entry.cause);
 			json.addProperty("at", entry.at);
+			json.addProperty("t", entry.gameTime);
+			if (entry.trampled) {
+				json.addProperty("tr", true);
+			}
 			array.add(json);
 		}
 		try {
@@ -348,7 +382,7 @@ final class Changes {
 				problems.add(left.size() + " blocks it put down only for itself are still standing (minecraft_clean_up)");
 			}
 		}
-		List<Entry> trampled = mine.stream().filter(entry -> entry.cause.equals("trampled")).toList();
+		List<Entry> trampled = mine.stream().filter(entry -> entry.trampled).toList();
 		if (!trampled.isEmpty()) {
 			JsonArray list = new JsonArray();
 			trampled.stream().limit(12).forEach(entry -> list.add(Terrain.json(entry.pos)));

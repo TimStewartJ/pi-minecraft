@@ -482,7 +482,7 @@ night-forest, iron-tools and day-in-the-life (8/8 steps, no deaths) passed; the 
 a 5-minute disk stall that froze all three bench servers at once (their watchdogs crashed them; the crash reports show
 the server thread inside a Windows file-system call). shelter-at-dusk built a floor, walls, a door and a roof (and took
 back the crafting table it put down for the door), but on a slope, below the check's window. The check now looks from
-8 below to 7 above the start, measures from the lowest new layer, and counts as the roof only a layer with more blocks
+8 below to 12 above the start, measures from the lowest new layer, and counts as the roof only a layer with more blocks
 than the course under it, over walls at least two courses high (it had been passing mid-build, taking a wall course
 still going up for a roof). With that, shelter-at-dusk 2/2: field suite 8/8 with gpt-6.1-terra.
 

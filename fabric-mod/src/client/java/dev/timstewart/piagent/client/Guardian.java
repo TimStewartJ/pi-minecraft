@@ -475,14 +475,20 @@ final class Guardian {
 			return;
 		}
 		int melee = 0;
+		int pack = 0;
 		for (Threat threat : engaging) {
 			if (!threat.creeper() && !threat.ranged()) {
 				melee++;
 			}
+			if (!threat.creeper()) {
+				pack++;
+			}
 		}
 		boolean armed = Inventories.armed(player);
 		float health = player.getHealth();
-		boolean outmatched = health <= 6 || (melee >= 3 && (!armed || health < 16)) || (!armed && (melee >= 2 || health < 12));
+		// a pack counts archers and trident throwers too: five drowned are a pack whatever they hold
+		// an arrow or a trident takes up to 8: at 10 or less, being shot at is a reason to get away
+		boolean outmatched = health <= 6 || (shotAt && health <= 10) || pack >= 4 || (pack >= 3 && (!armed || health < 16)) || (!armed && (melee >= 2 || health < 12));
 		Threat first = pick(engaging);
 		if (outmatched) {
 			if (mode != Mode.FLEE && !shotAt && canPillar(mc.level, player)) {
