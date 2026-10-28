@@ -111,7 +111,7 @@ final class Gathering {
 		s.setBlocks(Blocks.STONE, stone.toArray(BlockPos[]::new));
 		Api.Response walk = s.api.act("{\"type\":\"move_to\",\"position\":{\"x\":%d,\"y\":%d,\"z\":%d},\"range\":1,\"timeoutMs\":30000}",
 			s.area.getX() + 8, GROUND, s.area.getZ());
-		Check.that(!walk.ok() && walk.message().contains("with dig"), "walking out of a stone box without digging: %s", walk.json());
+		Check.that(!walk.ok() && walk.message().contains("dig: true"), "walking out of a stone box without digging: %s", walk.json());
 		Check.equal("stone broken without dig", s.server.computeOnServer(srv -> stone.stream().filter(pos -> !srv.overworld().getBlockState(pos).is(Blocks.STONE)).count()), 0L);
 		Api.Response out = s.api.act("{\"type\":\"move_to\",\"position\":{\"x\":%d,\"y\":%d,\"z\":%d},\"range\":1,\"timeoutMs\":90000,\"dig\":true}",
 			s.area.getX() + 8, GROUND, s.area.getZ());
