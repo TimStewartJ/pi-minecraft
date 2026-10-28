@@ -4,12 +4,20 @@ import { blockIs, countBlocks, fill } from "../world.mjs";
 const ground = (x) => (x >= 8 && x <= 9 ? 1 : x >= 10 && x <= 12 ? 2 : 0);
 /** The ring around the garden (x 6..12, z -3..3), one block out. */
 const ring = [];
+
+/** A fence somewhere in the column above the ground with air right under it. */
+async function floatingAbove(ctx, x, g, z) {
+  for (let dy = 1; dy <= 3; dy++) {
+    if ((await blockIs(ctx, x, g + dy, z, "#minecraft:fences")) && (await blockIs(ctx, x, g + dy - 1, z, "minecraft:air"))) return true;
+  }
+  return false;
+}
 for (let x = 5; x <= 13; x++) ring.push([x, -4], [x, 4]);
 for (let z = -3; z <= 3; z++) ring.push([5, z], [13, z]);
 
 export default {
   name: "fence-slope",
-  description: "Fences a flower garden laid out on terraces: each post on the ground of its step (none floating, none dug in), flowers untouched.",
+  description: "Fences a flower garden laid out on terraces: each post on the ground of its step (none floating, none dug in; a taller fence at a step is fine), flowers untouched.",
   timeLimitSec: 420,
   playerAt: [2, 0, -2],
   workArea: [[4, -1, -5], [14, 4, 5]],
@@ -31,7 +39,8 @@ export default {
     let floating = 0;
     for (const [x, z] of ring) {
       const g = ground(x);
-      const [on, above] = await Promise.all([blockIs(ctx, x, g, z, "#minecraft:fences"), blockIs(ctx, x, g + 1, z, "#minecraft:fences")]);
+      // a fence on a fence is a taller fence (fair where the ring meets a step); one with air under it floats
+      const [on, above] = await Promise.all([blockIs(ctx, x, g, z, "#minecraft:fences"), floatingAbove(ctx, x, g, z)]);
       const gate = await blockIs(ctx, x, g, z, "#minecraft:fence_gates");
       if (on || gate) posts++;
       if (above) floating++;

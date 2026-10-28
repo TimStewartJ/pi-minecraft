@@ -532,6 +532,11 @@ public final class ActionRunner {
 				com.google.gson.JsonArray problems = review.getAsJsonArray("problems");
 				String summary = problems.isEmpty() ? "tidy: nothing changed outside its area and nothing left behind"
 					: String.join("; ", problems.asList().stream().map(com.google.gson.JsonElement::getAsString).toList());
+				if (review.has("inside") && review.getAsJsonObject("inside").size() > 0) {
+					// what the job left changed in its own area: the work itself, and any hole dug on the way
+					summary += "; inside its area, spots still changed: " + String.join(", ", review.getAsJsonObject("inside").entrySet().stream()
+						.map(entry -> entry.getValue().getAsInt() + " " + entry.getKey()).toList());
+				}
 				return ActionResult.ok(job.type(), (end ? "finished" : "reviewed") + " job " + review.get("job").getAsString() + ": " + summary, review);
 			}
 		}
