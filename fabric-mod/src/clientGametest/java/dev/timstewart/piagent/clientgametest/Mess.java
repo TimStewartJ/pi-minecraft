@@ -285,7 +285,8 @@ final class Mess {
 		Api.Response heights = s.api.act("{\"type\":\"view\",\"mode\":\"heights\",\"from\":%s,\"to\":%s}", pos(s.area.offset(2, 0, 2)), pos(s.area.offset(6, 0, 6)));
 		Check.that(heights.ok() && heights.data().get("lowest").getAsInt() == GROUND - 3 && heights.data().get("highest").getAsInt() == GROUND - 1, "heights: %s", heights.json());
 		String[] rows = heights.data().get("grid").getAsString().split("\n");
-		Check.that(rows.length == 6 && rows[3].split(" ")[3].equals(Integer.toString(GROUND - 3)) && !heights.data().get("grid").getAsString().contains("*"), "grid: %s", heights.data().get("grid").getAsString());
+		Check.that(rows.length == 6 && rows[3].trim().split("\\s+")[3].equals("0") && rows[1].trim().split("\\s+")[3].equals("2")
+			&& !heights.data().get("grid").getAsString().contains("*"), "grid: %s", heights.data().get("grid").getAsString());
 	}
 
 	private static void decodes(Api.Response response, int width, int height) {

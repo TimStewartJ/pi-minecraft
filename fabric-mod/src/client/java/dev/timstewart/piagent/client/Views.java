@@ -520,15 +520,19 @@ final class Views {
 				}
 			}
 		}
+		// heights above the lowest column, in aligned cells: steps and breaks in a pattern stand out
+		int base = lowest == Integer.MAX_VALUE ? 0 : lowest;
+		int labelWidth = Math.max(Integer.toString(z0).length(), Integer.toString(z1).length()) + 1;
 		StringBuilder grid = new StringBuilder();
-		grid.append("z\\x");
+		grid.append(String.format("%" + labelWidth + "s", "x="));
 		for (int dx = 0; dx < w; dx++) {
-			grid.append(' ').append(x0 + dx);
+			grid.append(String.format("%4s", Math.floorMod(x0 + dx, 1000)));
 		}
 		for (int dz = 0; dz < d; dz++) {
-			grid.append('\n').append(z0 + dz);
+			grid.append('\n').append(String.format("%" + labelWidth + "s", z0 + dz));
 			for (int dx = 0; dx < w; dx++) {
-				grid.append(' ').append(h[dz][dx] == Integer.MIN_VALUE ? "?" : Integer.toString(h[dz][dx])).append(hollow[dz][dx] ? "*" : "");
+				String cell = h[dz][dx] == Integer.MIN_VALUE ? "?" : Integer.toString(h[dz][dx] - base);
+				grid.append(String.format("%4s", cell + (hollow[dz][dx] ? "*" : " ")));
 			}
 		}
 		int scale = Math.max(10, Math.min(16, 480 / Math.max(w, d)));
@@ -564,9 +568,11 @@ final class Views {
 		JsonObject data = new JsonObject();
 		data.add("from", xz(x0, z0));
 		data.add("to", xz(x1, z1));
+		data.addProperty("baseY", base);
 		data.addProperty("grid", grid.toString());
-		data.addProperty("reading", "each number is the y of the column's top block (ground, build or water; leaves left out); * marks open air within "
-			+ HOLLOW_DEPTH + " blocks under it (an overhang, a hollow or a cave mouth); ? not loaded. Rows run north to south (z), columns west to east (x).");
+		data.addProperty("reading", "each cell is the height of the column's top block (ground, build or water; leaves left out) above baseY " + base
+			+ ", so its y is baseY plus the number; * marks open air within " + HOLLOW_DEPTH + " blocks under the top (an overhang, a hollow or a cave mouth); ? not loaded."
+			+ " Rows are z, north to south; columns are x, west to east (the header gives x's last three digits).");
 		if (lowest != Integer.MAX_VALUE) {
 			data.addProperty("lowest", lowest);
 			data.addProperty("highest", highest);
