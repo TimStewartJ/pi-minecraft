@@ -349,6 +349,42 @@ describe("FabricBackend", () => {
     expect(mod.acts.map((act) => act.type)).toEqual(["move_to", "cancel"]);
   });
 
+  it("stops a running wait when cancelled (a chat interrupt), and says how long it waited", async () => {
+    const mod = await fakeMod();
+    mod.actHandler = () => ({ status: 200, body: { ok: true, action: "cancel", message: "nothing was running" } });
+    const backend = backendFor(mod);
+
+    const waiting = backend.act({ type: "wait", ms: 300_000 });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const started = Date.now();
+    const cancelled = await backend.act({ type: "cancel" });
+    expect(cancelled).toMatchObject({ ok: true, action: "cancel" });
+    expect(cancelled.message).toMatch(/^cancelled wait of 300 s after 0(\.\d)? s$/);
+    expect(await waiting).toMatchObject({ ok: false, action: "wait" });
+    expect((await waiting).message).toMatch(/^wait cancelled after 0(\.\d)? of 300 s$/);
+    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(mod.acts.map((act) => act.type)).toEqual(["cancel"]);
+
+    // with nothing waiting, the mod's own answer
+    expect(await backend.act({ type: "cancel" })).toMatchObject({ ok: true, message: "nothing was running" });
+  });
+
+  it("stops waiting out the body's fight when cancelled", async () => {
+    const mod = await fakeMod();
+    mod.actHandler = (body) =>
+      body.type === "cancel"
+        ? { status: 200, body: { ok: true, action: "cancel", message: "nothing was running (the bot is fighting)" } }
+        : { status: 200, body: { ok: false, action: body.type, message: "busy: the bot is fighting (minecraft:zombie)", data: { busy: "guardian" } } };
+    mod.status = { ...mod.status, guardian: { enabled: true, state: "fight", doing: "fighting a zombie" } };
+    const backend = backendFor(mod);
+
+    const walking = backend.act({ type: "move_to", position: { x: 9, y: 64, z: 9 } });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const cancelled = await backend.act({ type: "cancel" });
+    expect(cancelled.message).toMatch(/^cancelled waiting for the body's fight to end after 0(\.\d)? s$/);
+    expect(await walking).toMatchObject({ ok: false, action: "move_to", message: "move_to cancelled while the body was fighting a zombie" });
+  });
+
   it("turns status changes into events", async () => {
     const mod = await fakeMod();
     mod.status = { connected: false, spawned: false, username: "npc" };
@@ -373,7 +409,7 @@ describe("FabricBackend", () => {
     const backend = backendFor(mod, { wakeWords: ["buddy"] });
     await backend.connect();
     await new Promise((resolve) => setTimeout(resolve, 60));
-    mod.addEvent({ type: "chat", kind: "public", username: "Alex", message: "hey npc, come here" });
+    mod.addEvent({ type: "chat", kind: "public", username: "Alex", message: "hey npc, come here", speaker: { position: { x: 3, y: 64, z: 1 }, facing: "east", yaw: -90, pitch: 10 } });
     mod.addEvent({ type: "chat", kind: "whisper", username: "Alex", message: "psst" });
     mod.addEvent({ type: "chat", kind: "public", username: "Alex", message: "nice weather" });
     mod.addEvent({ type: "chat", kind: "public", username: "Alex", message: "hey Buddy" });
@@ -383,7 +419,7 @@ describe("FabricBackend", () => {
 
     const events = await nextEvents(backend, 7, isChatOrPlayer);
     expect(events).toMatchObject([
-      { type: "chat", kind: "public", username: "Alex", message: "hey npc, come here", addressedToBot: true },
+      { type: "chat", kind: "public", username: "Alex", message: "hey npc, come here", addressedToBot: true, speaker: { position: { x: 3, y: 64, z: 1 }, facing: "east" } },
       { type: "chat", kind: "whisper", message: "psst", addressedToBot: true },
       { type: "chat", message: "nice weather", addressedToBot: false },
       { type: "chat", message: "hey Buddy", addressedToBot: true },

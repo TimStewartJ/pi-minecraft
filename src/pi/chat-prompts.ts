@@ -1,18 +1,60 @@
-import type { MinecraftEvent, Observation } from "../protocol/types.js";
+import type { MinecraftEvent, Observation, Vec3Like } from "../protocol/types.js";
+
+type ChatEvent = Extract<MinecraftEvent, { type: "chat" }>;
+
+const at = (p: Vec3Like) => `${p.x} ${p.y} ${p.z}`;
+const shortId = (id: string) => id.replace(/^minecraft:/, "");
+
+/**
+ * Where the speaker was and what their eyes pointed at as they spoke, as one line of facts (what "this", "that" and
+ * "here" can refer to); empty when the NPC could not see them.
+ */
+export function describeSpeaker(event: ChatEvent): string {
+  const s = event.speaker;
+  if (!s) return "";
+  const who = event.username ?? "The speaker";
+  const parts = [`${who} was at ${at(s.position)}${s.distance !== undefined ? ` (${s.distance} blocks from you)` : ""}, facing ${s.facing}`];
+  const entity = s.lookingAtEntity;
+  if (entity) {
+    const what = entity.you ? "you" : `${entity.name ? `${entity.name} (${shortId(entity.type)})` : shortId(entity.type)} at ${at(entity.position)}`;
+    parts.push(`looking at ${what}, ${entity.distance} blocks away`);
+  }
+  if (s.lookingAt) {
+    parts.push(`${entity ? "behind it" : "looking at"} ${shortId(s.lookingAt.block)} at ${at(s.lookingAt.position)} (its ${s.lookingAt.face} side, ${s.lookingAt.distance} blocks away)`);
+  } else if (!entity) {
+    parts.push("looking at no block within 64 blocks");
+  }
+  return `${parts.join(", ")}.`;
+}
 
 /** A message that interrupted a running task: the current action has already been cancelled. */
-export function createInterruptPrompt(event: Extract<MinecraftEvent, { type: "chat" }>, task: string | undefined, observation?: Observation): string {
+export function createInterruptPrompt(event: ChatEvent, task: string | undefined, observation?: Observation): string {
   const speaker = event.username ?? "server";
+  const pointing = describeSpeaker(event);
   return `INTERRUPTION while you were working${task ? ` on: ${oneLine(task)}` : ""}.
-${speaker} said: ${event.message}
+${speaker} said: ${event.message}${pointing ? `\nAs they spoke: ${pointing}` : ""}
 
 Your current Minecraft action was cancelled so you can react. Decide from this message whether to drop the earlier task, change it, or answer and then resume it, and tell ${speaker} in chat with minecraft_say what you are doing now.${stateContext(observation)}`;
 }
 
 function oneLine(text: string): string {
-  const message = /^Message: (.*)$/m.exec(text)?.[1] ?? text;
-  const flat = message.replace(/\s+/g, " ").trim();
+  const flat = summarizePrompt(text).text;
   return flat.length > 200 ? `${flat.slice(0, 200)}...` : flat;
+}
+
+/** How a message typed outside the game (the dashboard, the launcher's console) reaches the agent. */
+export function createExternalPrompt(text: string): string {
+  return `${EXTERNAL_PROMPT_HEADER}\n\n${text}`;
+}
+
+const EXTERNAL_PROMPT_HEADER = "External control prompt received outside Minecraft chat.";
+
+/** Who asked for what in a prompt the agent was given: a chat message, a dashboard message, or the text itself. */
+export function summarizePrompt(prompt: string): { from?: string | undefined; text: string } {
+  const message = /^Message: (.*)$/m.exec(prompt)?.[1];
+  if (message !== undefined) return { from: /^From: (.*)$/m.exec(prompt)?.[1], text: message.trim() };
+  if (prompt.startsWith(EXTERNAL_PROMPT_HEADER)) return { from: "you", text: prompt.slice(EXTERNAL_PROMPT_HEADER.length).replace(/\s+/g, " ").trim() };
+  return { text: prompt.replace(/\s+/g, " ").trim() };
 }
 
 function stateContext(observation: Observation | undefined): string {
@@ -28,16 +70,17 @@ function stateContext(observation: Observation | undefined): string {
     : "";
 }
 
-export function createChatPrompt(event: Extract<MinecraftEvent, { type: "chat" }>, observation?: Observation): string {
+export function createChatPrompt(event: ChatEvent, observation?: Observation): string {
   const speaker = event.username ?? "server";
   const context = stateContext(observation);
+  const pointing = describeSpeaker(event);
 
   const relevance = event.kind === "whisper" || event.addressedToBot ? "direct" : "ambient global";
 
   return `Minecraft ${event.kind} chat received.
 From: ${speaker}
 Message: ${event.message}
-Relevance: ${relevance}
+Relevance: ${relevance}${pointing ? `\nAs they spoke: ${pointing}` : ""}
 
 You are playing as this NPC. Ambient global chat is world context, not an automatic command: answer or act when someone addresses you, asks for help or gives you a task, when it bears on what you are doing or your safety, or when a short social reply is natural; otherwise leave it, calling no tool.
 

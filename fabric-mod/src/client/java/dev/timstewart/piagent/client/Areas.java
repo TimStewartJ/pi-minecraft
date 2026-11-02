@@ -16,14 +16,15 @@ import net.minecraft.world.phys.AABB;
  * (someone's build, farm or garden: leave it as it is) and {@code mine} (a place where digging is welcome). The body
  * applies the agent's decisions where the agent cannot watch every block: pathfinding, mining and tree felling never
  * break a block inside a protected area (a guard on the game's own block breaking, whoever drives it), and
- * {@code collect_block} picks its blocks outside them (and, when asked, only inside a mine area).
+ * {@code collect_block} picks its blocks outside them (and, when asked, only inside a mine area). A {@code place} is only
+ * a name for a spot or an area (the potato farm, the dig site): the body does nothing differently there.
  * <p>
  * What the agent does on purpose is its own call: {@code dig_block}, {@code place_block}, {@code build},
  * {@code activate_block} and the like are not stopped, nor is the combat reflex, nor taking away the bot's own
  * leftovers. Nothing here says what kind of block may be broken: that is the agent's discernment.
  */
 final class Areas {
-	enum Kind { PROTECT, MINE }
+	enum Kind { PROTECT, MINE, PLACE }
 
 	record Area(String name, Kind kind, int minX, int minY, int minZ, int maxX, int maxY, int maxZ, String note) {
 		boolean contains(BlockPos pos) {
@@ -94,7 +95,7 @@ final class Areas {
 				try {
 					kind = Kind.valueOf(json.has("kind") ? json.get("kind").getAsString().strip().toUpperCase(Locale.ROOT) : "");
 				} catch (IllegalArgumentException e) {
-					return "area " + name + ": kind must be protect or mine";
+					return "area " + name + ": kind must be protect, mine or place";
 				}
 				if (!json.has("from") || !json.has("to") || !json.get("from").isJsonObject() || !json.get("to").isJsonObject()) {
 					return "area " + name + " needs from and to corners {x, y, z}";
@@ -186,6 +187,7 @@ final class Areas {
 		JsonObject json = new JsonObject();
 		json.addProperty("protect", areas.stream().filter(area -> area.kind == Kind.PROTECT).count());
 		json.addProperty("mine", areas.stream().filter(area -> area.kind == Kind.MINE).count());
+		json.addProperty("place", areas.stream().filter(area -> area.kind == Kind.PLACE).count());
 		json.addProperty("onlyMineInMineAreas", onlyMineInMineAreas);
 		if (at != null) {
 			for (Area area : areas) {

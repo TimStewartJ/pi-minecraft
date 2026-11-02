@@ -87,6 +87,11 @@ export class ChatRouter {
     this.activity = undefined;
   }
 
+  /** The request being worked on and the action running now, for people watching. */
+  snapshot(): { task?: string | undefined; activity?: { tool: string; args: unknown; startedAt: number } | undefined } {
+    return { task: this.task, activity: this.activity };
+  }
+
   /** Handles one chat message that passed the backend's relevance filter. Resolves once it has been routed. */
   async handle(event: ChatEvent): Promise<void> {
     this.recentChat.push(`${event.username ?? "server"}: ${event.message}`);

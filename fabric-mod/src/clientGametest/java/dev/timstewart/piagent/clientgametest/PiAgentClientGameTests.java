@@ -68,6 +68,7 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 			new Scenario("observe", Scenarios::observe),
 			new Scenario("find-block", Scenarios::findBlock),
 			new Scenario("chat-in", Scenarios::chatIn),
+			new Scenario("chat-pointing", Scenarios::chatPointing),
 			new Scenario("chat-out", Scenarios::chatOut),
 			new Scenario("chat-mid-action", Gathering::chatMidAction),
 			new Scenario("path-around-wall", Scenarios::pathAroundWall),
@@ -354,6 +355,34 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 			JsonObject whisper = find(chats, c -> c.get("kind").getAsString().equals("whisper"));
 			Check.notNull(whisper, "no whisper event: %s", chats);
 			Check.equal("whisper text", whisper.get("message").getAsString(), "please come here");
+		}
+
+		/** A player looking at something as they speak: the chat event says where they are and what their eyes point at. */
+		static void chatPointing(Scenarios s) {
+			s.goToArea();
+			BlockPos chest = s.area.offset(5, 0, 4);
+			s.setBlocks(Blocks.CHEST, chest);
+			BlockPos buddyAt = s.area.offset(1, 0, 4);
+			Vec3 buddyEye = new Vec3(buddyAt.getX() + 0.5, GROUND + 1.62, buddyAt.getZ() + 0.5);
+			s.server.runOnServer(srv -> FakePlayers.spawn(srv, "Buddy", buddyEye.x, GROUND, buddyEye.z));
+			s.ctx.waitFor(mc -> mc.level.players().stream().anyMatch(p -> p.getGameProfile().name().equals("Buddy")), 200);
+
+			JsonObject atChest = s.speakLookingAt("Buddy", buddyEye, Vec3.atCenterOf(chest), "put this away", true);
+			JsonObject speaker = Check.notNull(atChest.getAsJsonObject("speaker"), "no speaker in %s", atChest);
+			Check.that(samePos(speaker, buddyAt), "speaker position: %s", speaker);
+			Check.equal("speaker facing", speaker.get("facing").getAsString(), "east");
+			JsonObject looking = Check.notNull(speaker.getAsJsonObject("lookingAt"), "no lookingAt: %s", speaker);
+			Check.equal("block looked at", looking.get("block").getAsString(), "minecraft:chest");
+			Check.that(samePos(looking, chest), "chest position: %s", looking);
+			Check.that(Math.abs(looking.get("distance").getAsDouble() - 3.5) < 0.6, "distance to the chest: %s", looking);
+
+			Vec3 npcEye = s.ctx.computeOnClient(mc -> mc.player.getEyePosition());
+			JsonObject atNpc = s.speakLookingAt("Buddy", buddyEye, npcEye, "you there", false);
+			JsonObject entity = Check.notNull(atNpc.getAsJsonObject("speaker").getAsJsonObject("lookingAtEntity"), "no lookingAtEntity: %s", atNpc);
+			Check.equal("entity looked at", entity.get("type").getAsString(), "minecraft:player");
+			Check.that(entity.has("you") && entity.get("you").getAsBoolean(), "the NPC should be marked as you: %s", entity);
+
+			s.setBlocks(Blocks.AIR, chest);
 		}
 
 		static void chatOut(Scenarios s) {
@@ -790,6 +819,46 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 				}
 			}
 			return best;
+		}
+
+		/**
+		 * Turns a (fake) player to look from its eyes at a point, waits until the client sees it so, has it say something
+		 * and returns the chat event the mod reported for it. asPlayer: player chat (what typing in chat sends), else
+		 * /say run as the player (disguised chat: only the name comes with it).
+		 */
+		JsonObject speakLookingAt(String name, Vec3 eye, Vec3 target, String message, boolean asPlayer) {
+			Vec3 d = target.subtract(eye);
+			float yaw = (float) (Math.toDegrees(Math.atan2(d.z, d.x)) - 90);
+			float pitch = (float) -Math.toDegrees(Math.atan2(d.y, Math.sqrt(d.x * d.x + d.z * d.z)));
+			server.runOnServer(srv -> {
+				ServerPlayer player = srv.getPlayerList().getPlayerByName(name);
+				player.teleportTo(srv.overworld(), eye.x, GROUND, eye.z, Set.of(), yaw, pitch, true);
+				player.setYHeadRot(yaw);
+			});
+			// rotations travel as bytes (1.4 degree steps)
+			ctx.waitFor(mc -> mc.level.players().stream().anyMatch(p -> p.getGameProfile().name().equals(name)
+				&& Math.abs(net.minecraft.util.Mth.wrapDegrees(p.getYHeadRot() - yaw)) < 2 && Math.abs(p.getXRot() - pitch) < 2), 200);
+			long after = api.get("/events?after=0&waitMs=0").json().get("last").getAsLong();
+			if (asPlayer) {
+				server.runOnServer(srv -> {
+					ServerPlayer player = srv.getPlayerList().getPlayerByName(name);
+					srv.getPlayerList().broadcastChatMessage(net.minecraft.network.chat.PlayerChatMessage.unsigned(player.getUUID(), message), player,
+						net.minecraft.network.chat.ChatType.bind(net.minecraft.network.chat.ChatType.CHAT, player));
+				});
+			} else {
+				command("execute as %s run say %s", name, message);
+			}
+			for (int i = 0; i < 40; i++) {
+				for (JsonElement e : api.get("/events?after=" + after + "&waitMs=0").json().getAsJsonArray("events")) {
+					JsonObject event = e.getAsJsonObject();
+					if (event.get("type").getAsString().equals("chat") && event.has("username") && event.get("username").getAsString().equals(name)
+						&& event.get("message").getAsString().equals(message)) {
+						return event;
+					}
+				}
+				ctx.waitTicks(5);
+			}
+			throw new AssertionError("no chat event from " + name + ": " + message);
 		}
 
 		void waitForEvent(long after, String type, String username) {

@@ -13,6 +13,7 @@ import type {
   Observation,
   ObservationRequest,
   SerializedEntity,
+  SpeakerInfo,
   Vec3Like,
 } from "../protocol/types.js";
 
@@ -157,6 +158,7 @@ interface ModEvent {
   food?: number;
   seconds?: number;
   killed?: Record<string, number>;
+  speaker?: unknown;
 }
 
 class HttpError extends Error {
@@ -187,6 +189,7 @@ export class FabricBackend implements MinecraftBackend {
   private last: ModStatus | undefined;
   private reachable = false;
   private lastError: string | undefined;
+  private readonly localWaits = new Set<{ what: string; started: number; cancel: () => void }>();
 
   constructor(private readonly options: FabricBackendOptions = {}) {
     this.fetchImpl = options.fetch ?? fetch;
@@ -290,6 +293,11 @@ export class FabricBackend implements MinecraftBackend {
 
   async act(action: MinecraftAction, signal?: AbortSignal): Promise<ActionResult> {
     if (action.type === "wait") return await this.waitLocally(action, signal);
+    if (action.type === "cancel") {
+      const result = await this.cancelAll();
+      if (this.running) await this.refreshStatus();
+      return result;
+    }
     if (action.type === "reflex_policy") {
       const result = await this.runJob(action, signal);
       if (result.ok) {
@@ -618,7 +626,9 @@ export class FabricBackend implements MinecraftBackend {
       const busy = data?.busy === "guardian";
       const interrupted = data?.interruptedBy === "guardian";
       if ((!busy && !interrupted) || type === "cancel" || signal?.aborted) return result;
-      const report = await this.waitForGuardian(signal);
+      const local = this.waitHere("waiting for the body's fight to end", signal);
+      const report = await this.waitForGuardian(local.signal).finally(() => local.end());
+      if (local.cancelled()) return { ok: false, action: type, message: `${type} cancelled while the body was ${this.last?.guardian?.doing ?? "fighting"}` };
       if (signal?.aborted) return { ok: false, action: type, message: `${type} aborted` };
       if (busy && attempt < GUARDIAN_RETRIES) continue;
       const afterwards = report ? ` Afterwards: ${report.summary}.` : "";
@@ -766,7 +776,7 @@ export class FabricBackend implements MinecraftBackend {
     const timestamp = event.timestamp ?? Date.now();
     if (event.type === "chat" && typeof event.message === "string") {
       const kind = event.kind === "whisper" || event.kind === "system" ? event.kind : "public";
-      return {
+      const chat: ChatEvent = {
         type: "chat",
         timestamp,
         kind,
@@ -774,6 +784,8 @@ export class FabricBackend implements MinecraftBackend {
         message: event.message,
         addressedToBot: kind === "whisper" || this.isAddressedToBot(event.message),
       };
+      if (isRecord(event.speaker) && isRecord(event.speaker.position)) chat.speaker = event.speaker as unknown as SpeakerInfo;
+      return chat;
     }
     if ((event.type === "player_joined" || event.type === "player_left") && typeof event.username === "string") {
       return { type: event.type, timestamp, username: event.username };
@@ -824,12 +836,53 @@ export class FabricBackend implements MinecraftBackend {
 
   private async waitLocally(action: Extract<MinecraftAction, { type: "wait" }>, signal?: AbortSignal): Promise<ActionResult> {
     const ms = Math.max(0, Math.min(MAX_ACTION_TIMEOUT_MS, action.ms ?? (action.ticks !== undefined ? action.ticks * 50 : 1_000)));
+    const local = this.waitHere(`wait of ${seconds(ms)} s`, signal);
     try {
-      await sleep(ms, signal);
+      await sleep(ms, local.signal);
       return { ok: true, action: "wait", message: `Waited ${ms} ms` };
     } catch {
-      return { ok: false, action: "wait", message: "wait aborted" };
+      return { ok: false, action: "wait", message: local.cancelled() ? `wait cancelled after ${seconds(local.elapsed())} of ${seconds(ms)} s` : "wait aborted" };
+    } finally {
+      local.end();
     }
+  }
+
+  /**
+   * Waiting the backend does itself while no mod action runs (a wait, a fight the body is busy with): a cancel stops it
+   * just as it stops the mod's action, so whatever is waiting returns at once.
+   */
+  private waitHere(what: string, signal?: AbortSignal): LocalWait {
+    const controller = new AbortController();
+    const started = Date.now();
+    let cancelled = false;
+    const entry = {
+      what,
+      started,
+      cancel: () => {
+        cancelled = true;
+        controller.abort();
+      },
+    };
+    this.localWaits.add(entry);
+    return {
+      signal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal,
+      cancelled: () => cancelled,
+      elapsed: () => Date.now() - started,
+      end: () => this.localWaits.delete(entry),
+    };
+  }
+
+  /** Cancels the mod's action and any waiting here; says what was stopped. */
+  private async cancelAll(): Promise<ActionResult> {
+    const stopped = [...this.localWaits].map((wait) => {
+      wait.cancel();
+      return `${wait.what} after ${seconds(Date.now() - wait.started)} s`;
+    });
+    this.localWaits.clear();
+    const result = await this.sendAction({ type: "cancel" }, "cancel", DEFAULT_ACTION_TIMEOUT_MS);
+    if (stopped.length === 0) return result;
+    const modStopped = result.ok && result.message !== undefined && !/^nothing was running/.test(result.message);
+    return { ok: true, action: "cancel", message: `cancelled ${stopped.join(", ")}${modStopped ? `; ${result.message}` : ""}` };
   }
 
   private async request(path: string, init: RequestInit, timeoutMs: number, signal?: AbortSignal): Promise<unknown> {
@@ -1155,6 +1208,18 @@ function errorMessage(error: unknown): string {
     return cause instanceof Error ? `${error.message} (${cause.message})` : error.message;
   }
   return String(error);
+}
+
+/** Seconds for messages: whole ("13"), or tenths under a second ("0.4"). */
+function seconds(ms: number): string {
+  return ms < 1_000 ? (Math.round(ms / 100) / 10).toString() : Math.round(ms / 1_000).toString();
+}
+
+interface LocalWait {
+  signal: AbortSignal;
+  cancelled(): boolean;
+  elapsed(): number;
+  end(): void;
 }
 
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {

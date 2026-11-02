@@ -39,8 +39,9 @@ GET  /status    connection, player, health, food, position, current action, navi
 POST /observe   {"radius":12,"maxBlocks":64,"maxEntities":32,"maxPlayers":32}
                 status + inventory, notable nearby blocks, entities, players, time, weather, dimension
 GET  /events?after=<seq>&waitMs=10000
-                long poll: chat (kind chat, whisper or system), player_joined, player_left,
-                guardian_started, guardian_ended
+                long poll: chat (kind chat, whisper or system; a player's chat has `speaker`: where
+                they stood, facing, and the block or entity their eyes pointed at, `Pointing.java`),
+                player_joined, player_left, guardian_started, guardian_ended
 POST /act       {"type":"collect_block","block":"oak_log","count":3,"radius":32,"timeoutMs":120000}
 ```
 
@@ -133,8 +134,9 @@ reflex on or off.
 `survey_area` (`radius` default 24, `height` 12; `Survey.java`) reports structures (blocks other than terrain and wild
 plants within two blocks of each other, whoever or whatever put them there: corners, distance, materials, the kinds of
 block they contain, `underground` meaning no sky light above, covering areas), scattered single such blocks, villagers,
-golems, animals with a name/owner/lead, players and natural resources. Infested blocks count as terrain. `area_policy` (`areas`: `{name, kind protect|mine, from,
-to, note}`, replacing the list; `onlyMineInMineAreas`) sets the agent's areas; `/status` has `areas` (counts, the rule,
+golems, animals with a name/owner/lead, players and natural resources. Infested blocks count as terrain. `area_policy` (`areas`: `{name, kind protect|mine|place, from,
+to, note}`, replacing the list; `onlyMineInMineAreas`) sets the agent's areas (a `place` is only a name, drawn green on
+the map); `/status` has `areas` (counts, the rule,
 `standingIn`). The guard refuses breaks inside protect areas except during deliberate actions (`dig_block`,
 `place_block`, `build`, `activate_block`, `use_item`, `smelt`, `interact_entity`, `trade`, `clean_up`), the guardian, and the
 bot's own litter. `collect_block` (`area`: a mine area's name) mines with `AreaMineTask`: one block at a time, the

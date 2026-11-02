@@ -69,9 +69,13 @@ final class Tidiness {
 		Check.that(features.contains("storage") && features.contains("lights"), "house features: %s", house);
 		Check.that(survey.message().contains("Daisy"), "the named cow is not reported: %s", survey.message());
 
-		Api.Response protect = s.api.act("{\"type\":\"area_policy\",\"areas\":[{\"name\":\"house\",\"kind\":\"protect\",\"from\":%s,\"to\":%s}]}", from, to);
+		// a named place is only a name: the open stone in it is still mined
+		Api.Response protect = s.api.act("{\"type\":\"area_policy\",\"areas\":[{\"name\":\"house\",\"kind\":\"protect\",\"from\":%s,\"to\":%s},"
+			+ "{\"name\":\"stone_spot\",\"kind\":\"place\",\"from\":{\"x\":%d,\"y\":%d,\"z\":%d},\"to\":{\"x\":%d,\"y\":%d,\"z\":%d}}]}",
+			from, to, open.getX(), open.getY(), open.getZ(), open.getX(), open.getY(), open.getZ());
 		Check.that(protect.ok(), "protect the house: %s", protect.json());
-		Check.that(s.api.get("/status").json().getAsJsonObject("areas").get("protect").getAsInt() == 1, "status areas: %s", s.api.get("/status").json());
+		JsonObject areas = s.api.get("/status").json().getAsJsonObject("areas");
+		Check.that(areas.get("protect").getAsInt() == 1 && areas.get("place").getAsInt() == 1, "status areas: %s", areas);
 
 		Api.Response mined = s.api.act("{\"type\":\"collect_block\",\"block\":\"stone\",\"count\":2,\"radius\":16,\"timeoutMs\":60000}");
 		Check.that(mined.ok() && mined.data().get("collected").getAsInt() == 1, "collect stone around a protected house: %s", mined.json());

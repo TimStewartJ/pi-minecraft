@@ -1,0 +1,755 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NPC</title>
+<style>
+  :root {
+    --dirt: #3b2a1e;
+    --gui: #c6c6c6;
+    --gui-text: #3f3f3f;
+    --gui-light: #ffffff;
+    --gui-dark: #555555;
+    --slot: #8b8b8b;
+    --slot-dark: #373737;
+    --chat: rgba(0, 0, 0, 0.55);
+    --white: #ffffff;
+    --shadow: #3f3f3f;
+    --yellow: #ffff55;
+    --gold: #ffaa00;
+    --red: #ff5555;
+    --green: #80ff20;
+    --gray: #aaaaaa;
+    --protect: #3080ff;
+    --mine: #ffd020;
+    --place: #40e060;
+    font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+    font-size: 14px;
+    font-variant-numeric: tabular-nums;
+  }
+  * { box-sizing: border-box; }
+  html { background: var(--dirt); }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    color: var(--white);
+    background-color: var(--dirt);
+    background-size: auto, 64px 64px;
+    image-rendering: pixelated;
+  }
+  button, input { font: inherit; }
+  :focus-visible { outline: 2px solid var(--white); outline-offset: 2px; }
+
+  /* text on the dirt: the game's hard drop shadow */
+  .lit { color: var(--white); text-shadow: 2px 2px 0 var(--shadow); }
+
+  header {
+    display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
+    padding: 18px 24px 8px; max-width: 1480px; margin: 0 auto;
+  }
+  header h1 { margin: 0; font-size: 30px; font-weight: 700; letter-spacing: 0.5px; line-height: 1.1; }
+  .who { display: flex; flex-direction: column; gap: 2px; }
+  .who small { color: #e0e0e0; font-size: 13px; text-shadow: 1px 1px 0 var(--shadow); }
+  .state { display: flex; align-items: center; gap: 8px; font-size: 16px; font-weight: 600; text-shadow: 2px 2px 0 var(--shadow); }
+  .lamp { width: 12px; height: 12px; border: 2px solid #000; background: var(--gray); }
+  .lamp.working, .lamp.thinking { background: var(--green); }
+  .lamp.fighting { background: var(--red); }
+  .lamp.offline { background: #5a1010; }
+  .lamp.thinking { animation: blink 1.2s steps(2) infinite; }
+  @keyframes blink { 50% { background: #3d7a10; } }
+  .spacer { flex: 1; }
+
+  .mc-button {
+    color: var(--white); text-shadow: 2px 2px 0 var(--shadow);
+    background: #727272; border: 2px solid #000; border-radius: 0;
+    box-shadow: inset 2px 2px 0 #a8a8a8, inset -2px -3px 0 #4c4c4c;
+    padding: 7px 16px 9px; min-height: 36px; cursor: pointer;
+  }
+  .mc-button:hover { border-color: var(--white); }
+  .mc-button:active { box-shadow: inset -2px -2px 0 #a8a8a8, inset 2px 3px 0 #4c4c4c; }
+  .mc-button:disabled { color: #a0a0a0; text-shadow: none; background: #2c2c2c; box-shadow: none; cursor: default; border-color: #000; }
+  .mc-button.danger { color: #ffd2d2; }
+  .mc-button.small { padding: 3px 9px 5px; min-height: 30px; font-size: 13px; }
+  .mc-button[aria-pressed="true"] { background: #4f5e9e; box-shadow: inset 2px 2px 0 #8b9be0, inset -2px -3px 0 #2e3a6e; }
+
+  main {
+    display: grid; gap: 18px; padding: 10px 24px 32px; max-width: 1480px; margin: 0 auto;
+    grid-template-columns: minmax(280px, 340px) minmax(0, 1fr) minmax(300px, 400px);
+    align-items: start;
+  }
+  .column { display: grid; gap: 18px; min-width: 0; }
+
+  .panel {
+    background: var(--gui); color: var(--gui-text);
+    border: 2px solid #000; border-radius: 4px;
+    box-shadow: inset 2px 2px 0 var(--gui-light), inset -2px -2px 0 var(--gui-dark);
+    padding: 12px 14px 14px;
+    min-width: 0;
+  }
+  .panel h2 { margin: 0 0 10px; font-size: 15px; font-weight: 700; color: var(--gui-text); display: flex; align-items: center; gap: 8px; }
+  .panel h2 .aside { margin-left: auto; font-weight: 400; font-size: 13px; }
+
+  .slot {
+    background: var(--slot);
+    box-shadow: inset 2px 2px 0 var(--slot-dark), inset -2px -2px 0 var(--white);
+    color: var(--white); text-shadow: 1px 1px 0 var(--shadow);
+  }
+
+  /* body */
+  .bars { display: grid; gap: 4px; margin-bottom: 12px; }
+  .bar { display: flex; gap: 1px; height: 24px; }
+  .bar i { width: 27px; height: 24px; background-size: 27px 24px; background-repeat: no-repeat; image-rendering: pixelated; }
+  .facts { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 0; }
+  .facts dt { color: #5e5e5e; }
+  .facts dd { margin: 0; overflow-wrap: anywhere; }
+  #death { color: #8b1a1a; font-weight: 600; }
+  .alarm { margin: 0 0 10px; padding: 6px 9px; background: #8b1a1a; color: var(--white); text-shadow: 1px 1px 0 #3f0000; border: 2px solid #000; }
+  .alarm:empty { display: none; }
+
+  /* now */
+  .task { margin: 0 0 10px; line-height: 1.45; overflow-wrap: anywhere; }
+  .task b { color: #1f1f1f; }
+  .action { padding: 8px 10px; display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+  .action .tool { font-weight: 700; }
+  .action .brief { color: #e6e6e6; flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .action .timer { margin-left: auto; }
+  .action .idle { color: #e6e6e6; }
+  .quiet { color: #6a6a6a; }
+  .waiting { margin-top: 8px; font-size: 13px; }
+  .waiting:empty { display: none; }
+
+  /* mind: the experience bar */
+  .xp { position: relative; height: 12px; background: #1b1b1b; border: 2px solid #000; margin: 6px 0 4px; }
+  .xp span { position: absolute; inset: 0 auto 0 0; background: var(--green); box-shadow: inset 0 -3px 0 #4a9a10; }
+  .xp-label { display: flex; justify-content: space-between; font-size: 13px; }
+  .spent { margin-top: 10px; font-size: 13px; line-height: 1.5; }
+
+  /* chat, as in the game */
+  .chat { background: var(--chat); border: 2px solid #000; display: flex; flex-direction: column; }
+  .chat-head { padding: 10px 12px 6px; }
+  .chat-head h2 { margin: 0; font-size: 15px; }
+  .log { overflow-y: auto; padding: 4px 12px 10px; height: 52vh; min-height: 300px; }
+  .line { margin: 3px 0; line-height: 1.45; text-shadow: 1px 1px 0 var(--shadow); overflow-wrap: anywhere; }
+  .line .name.self { color: var(--gold); }
+  .line.system { color: var(--yellow); }
+  .line.whisper { color: var(--gray); font-style: italic; }
+  .line.warn { color: var(--yellow); }
+  .line.bad { color: var(--red); }
+  .line.info { color: var(--gray); }
+  .line .when { color: #9a9a9a; font-size: 12px; margin-right: 6px; }
+  .note { margin: -1px 0 4px 44px; color: #c8c8c8; font-size: 12.5px; text-shadow: 1px 1px 0 #222; }
+  .note.sorted { color: #9fd0ff; }
+  .log .empty-note { color: var(--gray); text-shadow: 1px 1px 0 var(--shadow); }
+  .say { display: flex; gap: 8px; padding: 8px; border-top: 2px solid rgba(0, 0, 0, 0.6); align-items: center; }
+  .say input {
+    flex: 1; min-width: 0; background: rgba(0, 0, 0, 0.6); color: var(--white); border: 2px solid #a0a0a0;
+    padding: 7px 10px; text-shadow: 1px 1px 0 var(--shadow); min-height: 36px;
+  }
+  .say input::placeholder { color: #9a9a9a; }
+
+  /* actions */
+  .actions { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; max-height: 340px; overflow-y: auto; }
+  .actions li { display: grid; grid-template-columns: auto 1fr auto; gap: 2px 8px; padding: 5px 8px; align-items: baseline; }
+  .actions .tool { font-weight: 700; }
+  .actions .brief { color: #e6e6e6; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .actions .err { grid-column: 1 / -1; color: #ffe0e0; font-size: 12.5px; overflow-wrap: anywhere; }
+  .actions li.failed { background: #7a3a3a; box-shadow: inset 2px 2px 0 #3b1414, inset -2px -2px 0 #c98a8a; }
+  .actions li.running .ms { animation: fade 1.2s steps(2) infinite; }
+  @keyframes fade { 50% { opacity: 0.3; } }
+
+  /* map */
+  .map-frame { padding: 6px; aspect-ratio: 1 / 1; display: grid; place-items: center; cursor: pointer; }
+  .map-frame img { width: 100%; height: 100%; object-fit: contain; image-rendering: pixelated; display: block; }
+  .map-frame .empty { text-align: center; padding: 20px; }
+  .map-tools { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px; align-items: center; }
+  .legend { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 8px; font-size: 12.5px; }
+  .swatch { display: inline-block; width: 10px; height: 10px; border: 2px solid #000; margin-right: 6px; vertical-align: -1px; }
+
+  /* lists */
+  .places { list-style: none; margin: 0; padding: 0; display: grid; gap: 7px; }
+  .places li { line-height: 1.35; }
+  .places .coords { color: #5e5e5e; font-size: 12.5px; }
+  .places .why { font-size: 12.5px; color: #4a4a4a; margin-left: 20px; }
+  .pockets { display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: 4px; }
+  .pockets div { display: flex; justify-content: space-between; gap: 6px; padding: 5px 8px; font-size: 13px; }
+  .pockets div span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .notes summary { cursor: pointer; font-weight: 700; font-size: 15px; }
+  .notes dl { margin: 10px 0 0; display: grid; gap: 4px; }
+  .notes dt { font-weight: 700; margin-top: 4px; }
+  .notes dd { margin: 0; line-height: 1.4; overflow-wrap: anywhere; }
+  .empty-note { color: #6a6a6a; margin: 0; }
+
+  .banner { max-width: 1480px; margin: 0 auto; padding: 0 24px; }
+  .banner p { margin: 6px 0; padding: 8px 12px; background: #8b1a1a; border: 2px solid #000; text-shadow: 1px 1px 0 #3f0000; }
+  .banner:empty { display: none; }
+
+  /* the game's tooltip */
+  .toast {
+    position: fixed; right: 20px; bottom: 20px; max-width: min(420px, calc(100vw - 40px));
+    background: rgba(16, 0, 16, 0.94); color: var(--white); padding: 8px 12px;
+    border: 2px solid #28007a; outline: 2px solid rgba(16, 0, 16, 0.94);
+    text-shadow: 1px 1px 0 var(--shadow); opacity: 0; transform: translateY(8px); transition: opacity 0.18s, transform 0.18s; pointer-events: none;
+  }
+  .toast.show { opacity: 1; transform: none; }
+
+  @media (max-width: 1180px) {
+    main { grid-template-columns: minmax(260px, 330px) minmax(0, 1fr); }
+    .column.right { grid-column: 1 / -1; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); }
+  }
+  @media (max-width: 760px) {
+    header { padding: 14px 14px 6px; }
+    header h1 { font-size: 24px; }
+    main { grid-template-columns: 1fr; padding: 8px 12px 24px; gap: 14px; }
+    .column { gap: 14px; }
+    .column.right { grid-template-columns: 1fr; }
+    .log { height: 46vh; }
+    .say { flex-wrap: wrap; }
+    .say input { flex-basis: 100%; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .lamp.thinking, .actions li.running .ms { animation: none; }
+    .toast { transition: none; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="who">
+    <h1 class="lit" id="name">NPC</h1>
+    <small id="whereabouts">Connecting…</small>
+  </div>
+  <div class="state"><span class="lamp" id="lamp"></span><span id="state">Connecting</span></div>
+  <div class="spacer"></div>
+  <button class="mc-button" id="stop" type="button" title="Cancel the action running now; the NPC is told it was cancelled">Stop action</button>
+  <button class="mc-button danger" id="stop-all" type="button" title="Cancel the action, end the NPC's turn and drop waiting messages">Stop everything</button>
+</header>
+<div class="banner" id="banner" role="status"></div>
+
+<main>
+  <div class="column left">
+    <section class="panel" aria-labelledby="body-title">
+      <h2 id="body-title">Body</h2>
+      <p class="alarm" id="alarm"></p>
+      <div class="bars">
+        <div class="bar" id="hearts" role="img" aria-label="Health"></div>
+        <div class="bar" id="food" role="img" aria-label="Food"></div>
+      </div>
+      <dl class="facts">
+        <dt>Holding</dt><dd id="held">–</dd>
+        <dt>At</dt><dd id="pos">–</dd>
+        <dt>In</dt><dd id="area">–</dd>
+        <dt>Light</dt><dd id="light">–</dd>
+        <dt>Pockets</dt><dd id="slots">–</dd>
+        <dt>World</dt><dd id="world">–</dd>
+        <dt>Near</dt><dd id="players">–</dd>
+        <dt id="death-label" hidden>Died</dt><dd id="death" hidden></dd>
+      </dl>
+    </section>
+
+    <section class="panel" aria-labelledby="now-title">
+      <h2 id="now-title">Now</h2>
+      <p class="task" id="task"></p>
+      <div class="action slot" id="action"></div>
+      <div class="waiting" id="waiting"></div>
+    </section>
+
+    <section class="panel" aria-labelledby="mind-title">
+      <h2 id="mind-title">Mind <span class="aside" id="model"></span></h2>
+      <div class="xp-label"><span>Context</span><span id="context-num">–</span></div>
+      <div class="xp" role="progressbar" aria-label="Context used before older turns are summarised" aria-valuemin="0" aria-valuemax="100" id="context-bar"><span id="context-fill" style="width:0%"></span></div>
+      <div class="spent" id="spent"></div>
+    </section>
+  </div>
+
+  <div class="column middle">
+    <section class="chat" aria-labelledby="chat-title">
+      <div class="chat-head"><h2 class="lit" id="chat-title">Chat</h2></div>
+      <div class="log" id="log" aria-live="polite"></div>
+      <form class="say" id="say">
+        <input type="text" id="say-text" autocomplete="off" maxlength="2000" aria-label="Message to the NPC" placeholder="Tell the NPC something">
+        <button class="mc-button small" type="button" id="say-now" aria-pressed="false" title="On: interrupt what it is doing. Off: it reads this when it is free">Interrupt</button>
+        <button class="mc-button small" type="submit" id="say-send">Send</button>
+      </form>
+    </section>
+
+    <section class="panel" aria-labelledby="actions-title">
+      <h2 id="actions-title">Actions <span class="aside" id="actions-count"></span></h2>
+      <ul class="actions" id="actions"></ul>
+    </section>
+  </div>
+
+  <div class="column right">
+    <section class="panel" aria-labelledby="map-title">
+      <h2 id="map-title">Map <span class="aside" id="map-age"></span></h2>
+      <div class="map-frame slot" id="map-frame" title="Click to refresh">
+        <span class="empty" id="map-empty">Loading the map…</span>
+        <img id="map" alt="Top-down map around the NPC, north up" hidden>
+      </div>
+      <div class="map-tools" role="group" aria-label="Map settings">
+        <button class="mc-button small" type="button" data-radius="16" aria-pressed="false" title="16 blocks around">16</button>
+        <button class="mc-button small" type="button" data-radius="32" aria-pressed="true" title="32 blocks around">32</button>
+        <button class="mc-button small" type="button" data-radius="64" aria-pressed="false" title="64 blocks around">64</button>
+        <span class="spacer"></span>
+        <button class="mc-button small" type="button" data-mode="surface" aria-pressed="true">Surface</button>
+        <button class="mc-button small" type="button" data-mode="ground" aria-pressed="false" title="Without trees and plants">Ground</button>
+        <button class="mc-button small" type="button" data-mode="height" aria-pressed="false">Height</button>
+      </div>
+      <div class="legend">
+        <span><i class="swatch" style="background:var(--place)"></i>Place</span>
+        <span><i class="swatch" style="background:var(--protect)"></i>Protect</span>
+        <span><i class="swatch" style="background:var(--mine)"></i>Mine</span>
+        <span><i class="swatch" style="background:#ff2020"></i><span id="legend-self">NPC</span></span>
+        <span><i class="swatch" style="background:#fff"></i>Players</span>
+      </div>
+    </section>
+
+    <section class="panel" aria-labelledby="places-title">
+      <h2 id="places-title">Places</h2>
+      <ul class="places" id="places"></ul>
+    </section>
+
+    <section class="panel" aria-labelledby="pockets-title">
+      <h2 id="pockets-title">Pockets</h2>
+      <div class="pockets" id="pockets"></div>
+    </section>
+
+    <section class="panel">
+      <details class="notes">
+        <summary>Notebook <span class="quiet" id="notes-count"></span></summary>
+        <dl id="notes"></dl>
+      </details>
+    </section>
+  </div>
+</main>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script>
+"use strict";
+
+// ---- pixel sprites, drawn once from bitmaps ---------------------------------------------------------------------------
+function sprite(rows, palette, scale = 3) {
+  const canvas = document.createElement("canvas");
+  canvas.width = rows[0].length * scale;
+  canvas.height = rows.length * scale;
+  const g = canvas.getContext("2d");
+  rows.forEach((row, y) => [...row].forEach((c, x) => {
+    if (!palette[c]) return;
+    g.fillStyle = palette[c];
+    g.fillRect(x * scale, y * scale, scale, scale);
+  }));
+  return canvas.toDataURL();
+}
+const HEART = [
+  ".ooo.ooo.",
+  "oLLRoRRRo",
+  "oLWRRRRRo",
+  "oRRRRRRRo",
+  ".oRRRRRo.",
+  "..oRRRo..",
+  "...oRo...",
+  "....o....",
+];
+const SHANK = [
+  "......oo.",
+  ".....oWWo",
+  "....ooWo.",
+  "..ooMMo..",
+  ".oMHMMo..",
+  "oMHMMMo..",
+  "oMMMMo...",
+  ".oooo....",
+];
+/** The right half emptied (a half heart or shank). */
+const halfOf = (rows, filled) => rows.map((row) => [...row].map((c, x) => (x >= 4 && filled.includes(c) ? "e" : c)).join(""));
+const heartColors = { o: "#1a0000", R: "#e0262b", L: "#ff7b7b", W: "#ffffff", e: "#3b1010" };
+const shankColors = { o: "#2a1400", M: "#c9852a", H: "#f0b860", W: "#f4f4f4", e: "#3b2a14" };
+const SPRITES = {
+  heart: sprite(HEART, heartColors),
+  heartHalf: sprite(halfOf(HEART, "RLW"), heartColors),
+  heartEmpty: sprite(HEART, { ...heartColors, R: "#3b1010", L: "#3b1010", W: "#3b1010" }),
+  food: sprite(SHANK, shankColors),
+  foodHalf: sprite(halfOf(SHANK, "MHW"), shankColors),
+  foodEmpty: sprite(SHANK, { ...shankColors, M: "#3b2a14", H: "#3b2a14", W: "#4a4a4a" }),
+};
+// the options screen's dirt, darkened
+(function dirt() {
+  const shades = ["#866043", "#79553a", "#6c4d36", "#966c4a", "#593d29"];
+  let seed = 7;
+  const rand = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  const rows = [];
+  for (let y = 0; y < 16; y++) {
+    let row = "";
+    for (let x = 0; x < 16; x++) row += String(Math.floor(rand() * shades.length));
+    rows.push(row);
+  }
+  const url = sprite(rows, Object.fromEntries(shades.map((c, i) => [String(i), c])), 4);
+  document.body.style.backgroundImage = `linear-gradient(rgba(12, 8, 4, 0.66), rgba(12, 8, 4, 0.66)), url(${url})`;
+})();
+
+// ---- helpers --------------------------------------------------------------------------------------------------------
+const $ = (id) => document.getElementById(id);
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined && text !== null) node.textContent = text;
+  return node;
+}
+const at = (p) => (p ? `${Math.floor(p.x)} ${Math.floor(p.y)} ${Math.floor(p.z)}` : "–");
+const pretty = (id) => (id || "").replace(/^minecraft:/, "").replace(/_/g, " ");
+const clock = (t) => new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+function compact(n) {
+  if (n === null || n === undefined) return "–";
+  if (n >= 1e6) return `${(n / 1e6).toFixed(1)}M`;
+  if (n >= 1e3) return `${Math.round(n / 1e3)}k`;
+  return String(n);
+}
+function duration(s) {
+  if (s < 60) return `${s} s`;
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+let toastTimer;
+function toast(text) {
+  const box = $("toast");
+  box.textContent = text;
+  box.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => box.classList.remove("show"), 3500);
+}
+async function post(path, body) {
+  const response = await fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body ?? {}) });
+  const json = await response.json().catch(() => ({}));
+  if (!response.ok || json.ok === false) throw new Error(json.error || `answered ${response.status}`);
+  return json;
+}
+
+// ---- state ----------------------------------------------------------------------------------------------------------
+let npcName = "NPC";
+
+function render(state) {
+  npcName = state.npc.name;
+  document.title = npcName;
+  $("name").textContent = npcName;
+  $("legend-self").textContent = npcName;
+  $("say-text").placeholder = `Tell ${npcName} something (only ${npcName} hears it)`;
+  const where = state.world.server + (state.npc.personality ? `, ${state.npc.personality}` : "");
+  $("whereabouts").textContent = state.world.spawned ? `On ${where}` : state.world.connected ? `Joining ${where}` : `Not on ${state.world.server}`;
+  renderState(state);
+  renderBody(state);
+  renderNow(state);
+  renderMind(state);
+  renderFeed(state.feed);
+  renderPlaces(state.areas);
+  renderPockets(state.inventory);
+  renderNotes(state.notes);
+}
+
+function renderState(state) {
+  const guardian = state.body.guardian;
+  let kind = "idle";
+  let text = "Idle";
+  if (!state.world.spawned) {
+    kind = "offline";
+    text = state.world.connected ? "Joining" : "Offline";
+  } else if (guardian && guardian.state !== "idle") {
+    kind = "fighting";
+    text = guardian.state === "eat" ? "Eating" : ["flee", "escape", "pillar", "descend"].includes(guardian.state) ? "Escaping" : "Fighting";
+  } else if (state.now.action) {
+    kind = "working";
+    text = "Working";
+  } else if (state.mind.busy) {
+    kind = "thinking";
+    text = "Thinking";
+  }
+  $("lamp").className = `lamp ${kind}`;
+  $("state").textContent = text;
+}
+
+function renderBar(container, value, full, halfIcon, empty, label) {
+  const points = Math.max(0, Math.round(value ?? 0));
+  const icons = [];
+  for (let i = 0; i < 10; i++) {
+    const left = points - i * 2;
+    const icon = el("i");
+    icon.style.backgroundImage = `url(${left >= 2 ? full : left === 1 ? halfIcon : empty})`;
+    icons.push(icon);
+  }
+  container.replaceChildren(...icons);
+  container.setAttribute("aria-label", `${label} ${value ?? "unknown"} of 20`);
+  container.title = `${label} ${value ?? "?"}/20`;
+}
+
+function renderBody(state) {
+  const body = state.body;
+  renderBar($("hearts"), body.health, SPRITES.heart, SPRITES.heartHalf, SPRITES.heartEmpty, "Health");
+  renderBar($("food"), body.food, SPRITES.food, SPRITES.foodHalf, SPRITES.foodEmpty, "Food");
+  const guardian = body.guardian;
+  $("alarm").textContent = (guardian && guardian.state !== "idle" ? guardian.doing || guardian.state : body.error || "").replace(/minecraft:/g, "").replace(/_/g, " ");
+  $("held").textContent = body.held ? pretty(body.held) : "nothing";
+  $("pos").textContent = at(body.position);
+  $("area").textContent = body.standingIn || "no area";
+  $("light").textContent = body.light ? `${body.light.block} block, ${body.light.sky} sky` : "–";
+  $("slots").textContent = body.slots ? `${body.slots.free} of ${body.slots.total} free` : "–";
+  const game = state.world.game;
+  $("world").textContent = game
+    ? [game.isDay === false ? "night" : "day", game.isRaining ? "rain" : null, game.dimension && !/overworld/.test(game.dimension) ? pretty(game.dimension) : null].filter(Boolean).join(", ")
+    : "–";
+  $("players").textContent = state.world.players.length
+    ? state.world.players.map((p) => `${p.name}${p.distance !== null ? ` (${Math.round(p.distance)} blocks)` : ""}`).join(", ")
+    : "nobody";
+  // a recent death: what it carried lies there until the items vanish
+  const death = body.lastDeath;
+  const recent = death && death.secondsAgo !== undefined && death.secondsAgo < 600;
+  $("death-label").hidden = !recent;
+  $("death").hidden = !recent;
+  if (recent) {
+    const left = death.itemsLastAtLeastSeconds;
+    $("death").textContent = `${duration(death.secondsAgo)} ago at ${at(death.position)}${left ? `, items there ${duration(left)} more` : ""}`;
+  }
+}
+
+let actionStarted = null;
+function renderNow(state) {
+  const task = state.now.task;
+  const taskBox = $("task");
+  taskBox.replaceChildren();
+  if (task) {
+    if (task.from) taskBox.append(el("b", null, `${task.from}: `));
+    taskBox.append(document.createTextNode(task.text));
+  } else {
+    taskBox.append(el("span", "quiet", "Nothing asked yet"));
+  }
+  const box = $("action");
+  const action = state.now.action;
+  if (action) {
+    actionStarted = Date.now() - action.seconds * 1000;
+    box.replaceChildren(el("span", "tool", pretty(action.tool)), el("span", "brief", action.brief), el("span", "timer", duration(action.seconds)));
+  } else {
+    actionStarted = null;
+    box.replaceChildren(el("span", "idle", state.mind.busy ? "Deciding what to do next" : "Not acting"));
+  }
+  const waiting = state.mind.waiting;
+  $("waiting").textContent = waiting ? `${waiting} message${waiting === 1 ? "" : "s"} waiting to be read` : "";
+}
+setInterval(() => {
+  const timer = document.querySelector("#action .timer");
+  if (actionStarted && timer) timer.textContent = duration(Math.round((Date.now() - actionStarted) / 1000));
+}, 1000);
+
+function renderMind(state) {
+  const mind = state.mind;
+  $("model").textContent = [mind.model, mind.thinking].filter(Boolean).join(", ");
+  const budget = mind.contextBudget;
+  const used = mind.context;
+  $("context-num").textContent = used === null ? "–" : `${compact(used)} of ${compact(budget)}`;
+  const percent = used && budget ? Math.min(100, (used / budget) * 100) : 0;
+  $("context-fill").style.width = `${percent}%`;
+  $("context-bar").setAttribute("aria-valuenow", String(Math.round(percent)));
+  $("spent").textContent = `$${mind.cost.toFixed(2)} this session, ${mind.toolCalls} tool calls, ${compact(mind.tokens)} tokens`;
+}
+
+// ---- chat and actions -----------------------------------------------------------------------------------------------
+const shown = new Set();
+const SORTED = { reply: "answered at once", interrupt: "interrupted the work", after: "kept for later", ignore: "left alone" };
+
+function renderFeed(feed) {
+  const log = $("log");
+  const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
+  const fresh = feed.filter((entry) => entry.type !== "action" && !shown.has(entry.seq));
+  if (fresh.length) log.querySelector(".empty-note")?.remove();
+  for (const entry of fresh) {
+    shown.add(entry.seq);
+    log.append(...feedLine(entry));
+  }
+  if (!log.childElementCount) log.append(el("p", "empty-note", "Nothing said yet"));
+  while (log.childElementCount > 400) log.firstElementChild.remove();
+  if (atBottom && fresh.length) log.scrollTop = log.scrollHeight;
+
+  const actions = feed.filter((entry) => entry.type === "action").slice(-40).reverse();
+  const list = $("actions");
+  list.replaceChildren(...actions.map((entry) => {
+    const item = el("li", `slot${entry.error ? " failed" : ""}${entry.running ? " running" : ""}`);
+    item.title = `${clock(entry.t)} ${entry.tool} ${entry.brief}`;
+    const ms = entry.running ? "…" : entry.ms !== undefined ? `${(entry.ms / 1000).toFixed(entry.ms < 10000 ? 1 : 0)} s` : "";
+    item.append(el("span", "tool", pretty(entry.tool)), el("span", "brief", entry.brief), el("span", "ms", ms));
+    if (entry.error) item.append(el("span", "err", entry.error));
+    return item;
+  }));
+  if (!actions.length) list.append(el("li", "empty-note", "No actions yet"));
+  const failed = actions.filter((entry) => entry.error).length;
+  $("actions-count").textContent = failed ? `${failed} failed` : "";
+}
+
+function feedLine(entry) {
+  const when = el("span", "when", clock(entry.t));
+  if (entry.type === "chat") {
+    const line = el("p", `line ${entry.channel}`);
+    line.append(when);
+    if (entry.channel === "system") {
+      line.append(document.createTextNode(entry.text));
+      return [line];
+    }
+    line.append(el("span", `name${entry.self ? " self" : ""}`, entry.channel === "whisper" ? `${entry.from} whispers: ` : `<${entry.from}> `), document.createTextNode(entry.text));
+    const out = [line];
+    if (entry.pointing) {
+      const look = entry.pointing.indexOf("looking at");
+      if (look >= 0) out.push(el("p", "note", entry.pointing.slice(look).replace(/\.$/, "")));
+    }
+    return out;
+  }
+  if (entry.type === "triage") {
+    return [el("p", "note sorted", `${SORTED[entry.decision] || entry.decision}${entry.reason ? `: ${entry.reason}` : ""}`)];
+  }
+  const line = el("p", `line ${entry.tone}`);
+  line.append(when, document.createTextNode(entry.text));
+  return [line];
+}
+
+// ---- places, pockets, notes -----------------------------------------------------------------------------------------
+function renderPlaces(areas) {
+  const list = $("places");
+  if (!areas.length) {
+    list.replaceChildren(el("li", "empty-note", `None yet. Look at a spot and tell ${npcName} its name.`));
+    return;
+  }
+  const order = { place: 0, protect: 1, mine: 2 };
+  list.replaceChildren(...[...areas].sort((a, b) => order[a.kind] - order[b.kind] || a.name.localeCompare(b.name)).map((area) => {
+    const item = el("li");
+    const swatch = el("i", "swatch");
+    swatch.style.background = `var(--${area.kind})`;
+    swatch.title = area.kind;
+    const single = area.from.x === area.to.x && area.from.y === area.to.y && area.from.z === area.to.z;
+    item.append(swatch, el("b", null, pretty(area.name)), document.createTextNode(" "), el("span", "coords", single ? at(area.from) : `${at(area.from)} to ${at(area.to)}`));
+    if (area.note) item.append(el("div", "why", area.note));
+    return item;
+  }));
+}
+
+function renderPockets(items) {
+  const box = $("pockets");
+  if (!items.length) {
+    box.replaceChildren(el("p", "empty-note", "Empty"));
+    return;
+  }
+  box.replaceChildren(...items.map((item) => {
+    const cell = el("div", "slot");
+    cell.title = `${pretty(item.name)}: ${item.count}`;
+    cell.append(el("span", null, pretty(item.name)), el("span", null, String(item.count)));
+    return cell;
+  }));
+}
+
+function renderNotes(notes) {
+  $("notes-count").textContent = notes.length ? `(${notes.length})` : "";
+  const list = $("notes");
+  if (!notes.length) {
+    list.replaceChildren(el("p", "empty-note", "No notes"));
+    return;
+  }
+  list.replaceChildren(...notes.flatMap((note) => [el("dt", null, pretty(note.key)), el("dd", null, note.text)]));
+}
+
+// ---- polling --------------------------------------------------------------------------------------------------------
+async function poll() {
+  try {
+    const response = await fetch("/api/state", { cache: "no-store" });
+    if (!response.ok) throw new Error(`answered ${response.status}`);
+    render(await response.json());
+    $("banner").replaceChildren();
+  } catch (error) {
+    $("banner").replaceChildren(el("p", null, `Cannot reach ${npcName}'s runner (${error.message}). Showing what was last known; trying again.`));
+    $("lamp").className = "lamp offline";
+    $("state").textContent = "Unreachable";
+  } finally {
+    setTimeout(poll, document.hidden ? 5000 : 1000);
+  }
+}
+
+// ---- map ------------------------------------------------------------------------------------------------------------
+const mapSettings = { radius: 32, mode: "surface" };
+let mapUrl = null;
+let mapAt = 0;
+let mapLoading = false;
+async function loadMap() {
+  if (mapLoading) return;
+  mapLoading = true;
+  try {
+    const response = await fetch(`/api/map?radius=${mapSettings.radius}&mode=${mapSettings.mode}`, { cache: "no-store" });
+    if (!response.ok) {
+      const json = await response.json().catch(() => ({}));
+      throw new Error(json.error || `answered ${response.status}`);
+    }
+    const url = URL.createObjectURL(await response.blob());
+    $("map").src = url;
+    $("map").hidden = false;
+    $("map-empty").hidden = true;
+    if (mapUrl) URL.revokeObjectURL(mapUrl);
+    mapUrl = url;
+    mapAt = Date.now();
+  } catch (error) {
+    $("map").hidden = true;
+    $("map-empty").hidden = false;
+    $("map-empty").textContent = error.message;
+    mapAt = Date.now();
+  } finally {
+    mapLoading = false;
+  }
+}
+setInterval(() => {
+  if (!document.hidden && Date.now() - mapAt > 10000) loadMap();
+  $("map-age").textContent = mapUrl && !$("map").hidden ? (Date.now() - mapAt < 5000 ? "just now" : `${Math.round((Date.now() - mapAt) / 1000)} s ago`) : "";
+}, 1000);
+$("map-frame").addEventListener("click", loadMap);
+document.querySelectorAll(".map-tools button").forEach((button) => button.addEventListener("click", () => {
+  const key = button.dataset.radius ? "radius" : "mode";
+  mapSettings[key] = button.dataset.radius ? Number(button.dataset.radius) : button.dataset.mode;
+  document.querySelectorAll(`.map-tools button[data-${key}]`).forEach((other) => other.setAttribute("aria-pressed", String(other === button)));
+  loadMap();
+}));
+
+// ---- controls -------------------------------------------------------------------------------------------------------
+$("say-now").addEventListener("click", () => {
+  const button = $("say-now");
+  button.setAttribute("aria-pressed", String(button.getAttribute("aria-pressed") !== "true"));
+});
+$("say").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const input = $("say-text");
+  const text = input.value.trim();
+  if (!text) return;
+  const now = $("say-now").getAttribute("aria-pressed") === "true";
+  $("say-send").disabled = true;
+  try {
+    await post("/prompt", { text, mode: now ? "steer" : "queue" });
+    input.value = "";
+    toast(now ? `Sent. ${npcName} reads it now.` : `Sent. ${npcName} reads it when free.`);
+  } catch (error) {
+    toast(`Not sent: ${error.message}`);
+  } finally {
+    $("say-send").disabled = false;
+    input.focus();
+  }
+});
+$("stop").addEventListener("click", async () => {
+  try {
+    const answer = await post("/command", { command: "cancel" });
+    const message = answer.result && answer.result.message;
+    toast(message ? message.charAt(0).toUpperCase() + message.slice(1) : "Stopped");
+  } catch (error) {
+    toast(`Could not stop: ${error.message}`);
+  }
+});
+$("stop-all").addEventListener("click", async () => {
+  try {
+    const answer = await post("/abort", {});
+    toast(`Stopped everything${answer.cleared ? `, dropped ${answer.cleared} waiting` : ""}`);
+  } catch (error) {
+    toast(`Could not stop: ${error.message}`);
+  }
+});
+
+poll();
+loadMap();
+</script>
+</body>
+</html>

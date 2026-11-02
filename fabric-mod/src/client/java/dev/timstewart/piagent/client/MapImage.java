@@ -17,7 +17,7 @@ import net.minecraft.world.level.material.MapColor;
 /**
  * {@code map}: a top-down picture of the surroundings, the way a map item draws them (each column's top block in its
  * map colour, shaded darker where the land falls away to the north and lighter where it rises), north up, with a
- * coordinate grid and the agent's own marks: protected and mine areas, spots the bot changed, basins, its leftovers,
+ * coordinate grid and the agent's own marks: protected and mine areas, named places, spots the bot changed, basins, its leftovers,
  * players and itself. Mode {@code height} colours the land by height instead. Exact facts come with it as text: the
  * picture is for the shape of things, the numbers for coordinates.
  */
@@ -33,6 +33,7 @@ final class MapImage {
 	private static final int UNKNOWN = 0xFF101010;
 	private static final int PROTECT = 0xFF3080FF;
 	private static final int MINE = 0xFFFFD020;
+	private static final int PLACE = 0xFF40E060;
 	private static final int DUG = 0xFFFF8020;
 	private static final int PLACED = 0xFF20E0E0;
 	private static final int HOLE = 0xFFE020E0;
@@ -119,7 +120,11 @@ final class MapImage {
 		JsonObject data = new JsonObject();
 		JsonArray marks = new JsonArray();
 		for (Areas.Area area : Areas.all()) {
-			int color = area.kind() == Areas.Kind.PROTECT ? PROTECT : MINE;
+			int color = switch (area.kind()) {
+				case PROTECT -> PROTECT;
+				case MINE -> MINE;
+				case PLACE -> PLACE;
+			};
 			map.outline(area.minX(), area.minZ(), area.maxX(), area.maxZ(), color);
 		}
 		List<Changes.Entry> changes = Changes.here(level);

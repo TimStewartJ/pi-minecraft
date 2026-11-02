@@ -8,9 +8,11 @@ import { buildTriagePrompt, parseTriageDecision, TRIAGE_SYSTEM_PROMPT } from "./
 import { loadControlServerOptionsFromEnv, loadPiRuntimeOptionsFromEnv } from "./config.js";
 import { createControlServer } from "./control-server.js";
 import { createNpcLogger, type NpcLogger } from "./logger.js";
+import { ActivityFeed, tapLogger } from "./activity.js";
+import { Dashboard } from "./dashboard.js";
 import { NpcMemory } from "./memory.js";
 import { InventoryPolicyStore } from "./inventory-policy.js";
-import { AreaStore } from "./areas.js";
+import { AreaStore, describeAreas } from "./areas.js";
 import { ReflexStore, describeReflexes } from "./reflexes.js";
 import { buildNpcSystemPrompt } from "./npc-prompt.js";
 import { personalityVoice, resolvePersonality } from "./personalities.js";
@@ -119,19 +121,20 @@ const DEFAULT_CONTEXT_TOKENS = 150_000;
  * costs more and more per step. Compacting once the context reaches a working budget keeps each step cheap; a
  * per-model compaction override in Pi's settings still wins.
  */
-function applyContextBudget(session: PiSession, logger: NpcLogger): void {
+function applyContextBudget(session: PiSession, logger: NpcLogger): number | undefined {
   const raw = process.env.PI_MINECRAFT_CONTEXT_TOKENS?.trim().toLowerCase();
-  if (raw === "off" || raw === "0") return;
+  if (raw === "off" || raw === "0") return undefined;
   const budget = raw ? Number(raw) : DEFAULT_CONTEXT_TOKENS;
   const model = session.model;
-  if (!model || !Number.isFinite(budget) || budget <= 0) return;
+  if (!model || !Number.isFinite(budget) || budget <= 0) return undefined;
   const settings = session.settingsManager.getSettings().compaction;
-  if (settings?.modelOverrides?.[`${model.provider}/${model.id}`]?.reserveTokens !== undefined) return;
-  if (model.contextWindow <= budget + 20_000) return;
+  if (settings?.modelOverrides?.[`${model.provider}/${model.id}`]?.reserveTokens !== undefined) return undefined;
+  if (model.contextWindow <= budget + 20_000) return undefined;
   const reserveTokens = Math.floor(model.contextWindow - budget);
   const keepRecentTokens = Math.max(session.settingsManager.getCompactionKeepRecentTokens(model), 30_000);
   session.settingsManager.applyOverrides({ compaction: { reserveTokens, keepRecentTokens } });
   logger.info("context_budget", { model: model.id, contextWindow: model.contextWindow, budget, reserveTokens, keepRecentTokens });
+  return budget;
 }
 
 /**
@@ -163,8 +166,10 @@ function toolErrorText(result: unknown): string {
 
 async function main(): Promise<void> {
   const piRuntime = loadPiRuntimeOptionsFromEnv();
-  const logger = createNpcLogger(piRuntime.agentDir);
   const backend = createBackendFromEnv(process.env);
+  // everything logged also feeds what the dashboard shows
+  const feed = new ActivityFeed(() => backend.status().username ?? "npc");
+  const logger = tapLogger(createNpcLogger(piRuntime.agentDir), feed);
   // connect first: the system prompt names the NPC
   logger.info("minecraft_connecting");
   await backend.connect();
@@ -205,7 +210,13 @@ async function main(): Promise<void> {
   const resourceLoader = new DefaultResourceLoader({
     cwd: process.cwd(),
     agentDir: piRuntime.agentDir,
-    systemPrompt: buildNpcSystemPrompt({ name, personality, memory, reflexes: describeReflexes(reflexes.get()) }),
+    systemPrompt: buildNpcSystemPrompt({
+      name,
+      personality,
+      memory,
+      reflexes: describeReflexes(reflexes.get()),
+      areas: areas.get().areas.length > 0 ? describeAreas(areas.get()) : undefined,
+    }),
     noContextFiles: true,
     noSkills: true,
     noPromptTemplates: true,
@@ -236,7 +247,7 @@ async function main(): Promise<void> {
   const wantedThinking = process.env.PI_MINECRAFT_THINKING?.trim().toLowerCase();
   if (wantedThinking) session.setThinkingLevel(wantedThinking as Parameters<PiSession["setThinkingLevel"]>[0]);
   logger.info("npc_model", { model: session.model?.id ?? null, thinking: session.thinkingLevel, available: session.getAvailableThinkingLevels() });
-  applyContextBudget(session, logger);
+  const contextBudget = applyContextBudget(session, logger);
   const triageSpec = process.env.PI_MINECRAFT_TRIAGE_MODEL?.trim();
   const triageModel = triageSpec ? await findModel(session, triageSpec, "PI_MINECRAFT_TRIAGE_MODEL") : undefined;
   let router: ChatRouter | undefined;
@@ -259,11 +270,11 @@ async function main(): Promise<void> {
       streamedText = false;
     }
     if (event.type === "tool_execution_start") {
-      logger.info("tool_start", { name: event.toolName, args: event.args });
+      logger.info("tool_start", { name: event.toolName, id: event.toolCallId, args: event.args });
       router?.toolStarted(event.toolName, event.args);
     }
     if (event.type === "tool_execution_end") {
-      const details: Record<string, JsonValue> = { name: event.toolName, isError: event.isError };
+      const details: Record<string, JsonValue> = { name: event.toolName, id: event.toolCallId, isError: event.isError };
       if (event.durationMs !== undefined) details.durationMs = Math.round(event.durationMs);
       if (event.isError) details.error = toolErrorText(event.result).slice(0, 300);
       logger.info("tool_end", details);
@@ -308,7 +319,13 @@ async function main(): Promise<void> {
       .catch((error: unknown) => logger.error("stall_abort_failed", { message: error instanceof Error ? error.message : String(error) }));
   }, 10_000);
   stallTimer.unref();
-  const controlServer = createControlServer(loadControlServerOptionsFromEnv(), { backend, session, queue, logger });
+  const controlServer = createControlServer(loadControlServerOptionsFromEnv(), {
+    backend,
+    session,
+    queue,
+    logger,
+    dashboard: new Dashboard({ backend, session, queue, feed, router, areas, memory, personality: personality.id, contextBudget }),
+  });
   const watchdog = new SurvivalWatchdog(backend, session, logger, {
     suspendPrompts: () => queue.suspend("survival_watchdog"),
     resumePrompts: () => queue.resume("survival_watchdog"),
@@ -318,7 +335,7 @@ async function main(): Promise<void> {
   });
   for await (const event of backend.events()) {
     logEvent(event);
-    logger.info("minecraft_event", event);
+    logger.info("minecraft_event", event as unknown as JsonValue);
     watchdog.handleEvent(event);
     // a restarted client starts with the built-in rules: give it the NPC's own again
     if (event.type === "spawned") {

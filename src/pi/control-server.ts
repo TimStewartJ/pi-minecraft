@@ -2,7 +2,9 @@ import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import type { MinecraftBackend } from "../backend/types.js";
 import type { JsonValue } from "../protocol/types.js";
+import { createExternalPrompt } from "./chat-prompts.js";
 import type { ControlServerOptions } from "./config.js";
+import type { Dashboard } from "./dashboard.js";
 import type { NpcLogger } from "./logger.js";
 
 export interface ControlPromptQueue {
@@ -20,6 +22,8 @@ export interface ControlServerDependencies {
   session: AgentSession;
   queue: ControlPromptQueue;
   logger: NpcLogger;
+  /** The status page at / (and its /api/state and /api/map), if any. */
+  dashboard?: Dashboard | undefined;
 }
 
 interface ControlPromptRequest {
@@ -45,10 +49,35 @@ function normalizePath(request: IncomingMessage): string {
   return new URL(request.url ?? "/", "http://localhost").pathname.replace(/\/+$/, "") || "/";
 }
 
+const TOKEN_COOKIE = "pi_minecraft_token";
+
+function cookie(request: IncomingMessage, name: string): string | undefined {
+  for (const part of (request.headers.cookie ?? "").split(";")) {
+    const [key, ...value] = part.trim().split("=");
+    if (key === name) return decodeURIComponent(value.join("="));
+  }
+  return undefined;
+}
+
 function isAuthorized(request: IncomingMessage, token: string | undefined): boolean {
   if (!token) return true;
   const authorization = request.headers.authorization;
-  return authorization === `Bearer ${token}` || request.headers["x-pi-minecraft-token"] === token;
+  return authorization === `Bearer ${token}` || request.headers["x-pi-minecraft-token"] === token || cookie(request, TOKEN_COOKIE) === token;
+}
+
+const LOCAL_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
+
+/**
+ * Whether a request may come from where it says. A web page on another site can make the browser send requests here
+ * (the browser then says so in Origin), and DNS rebinding can give such a page this address under its own name (then
+ * Host is that name): both are refused. Tools such as curl send no Origin.
+ */
+export function isSameSite(headers: IncomingMessage["headers"], options: Pick<ControlServerOptions, "host">): boolean {
+  const host = headers.host ?? "";
+  const hostname = host.replace(/:\d+$/, "").toLowerCase();
+  if (LOCAL_HOSTS.has(options.host) && !LOCAL_HOSTS.has(hostname)) return false;
+  const origin = headers.origin;
+  return origin === undefined || origin === `http://${host}`;
 }
 
 async function readJsonBody(request: IncomingMessage): Promise<unknown> {
@@ -80,10 +109,6 @@ export function parseControlPromptRequest(body: unknown): ControlPromptRequest {
   return { text: text.trim(), mode };
 }
 
-function externalPrompt(text: string): string {
-  return `External control prompt received outside Minecraft chat.\n\n${text}`;
-}
-
 function controlStatus(deps: ControlServerDependencies) {
   return {
     ok: true,
@@ -102,7 +127,7 @@ function controlStatus(deps: ControlServerDependencies) {
 
 async function handlePrompt(deps: ControlServerDependencies, body: unknown): Promise<unknown> {
   const request = parseControlPromptRequest(body);
-  const prompt = externalPrompt(request.text);
+  const prompt = createExternalPrompt(request.text);
   if (request.mode === "steer") {
     await deps.session.prompt(
       prompt,
@@ -160,6 +185,34 @@ async function handleCommand(deps: ControlServerDependencies, body: unknown): Pr
   }
 }
 
+/** The page and what it reads; false for any other path. */
+async function serveDashboard(dashboard: Dashboard, path: string, url: URL, response: ServerResponse): Promise<boolean> {
+  if (path === "/") {
+    response.writeHead(200, {
+      "content-type": "text/html; charset=utf-8",
+      "cache-control": "no-store",
+      "content-security-policy": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; form-action 'none'; frame-ancestors 'none'",
+    });
+    response.end(await dashboard.page());
+    return true;
+  }
+  if (path === "/api/state") {
+    sendJson(response, 200, await dashboard.state());
+    return true;
+  }
+  if (path === "/api/map") {
+    const png = await dashboard.map(Number(url.searchParams.get("radius") ?? 32), url.searchParams.get("mode") ?? "surface");
+    if (!png) {
+      sendJson(response, 503, { ok: false, error: "No map: the NPC is not in the world" });
+      return true;
+    }
+    response.writeHead(200, { "content-type": "image/png", "cache-control": "no-store" });
+    response.end(png);
+    return true;
+  }
+  return false;
+}
+
 export function createControlServer(options: ControlServerOptions, deps: ControlServerDependencies): http.Server | undefined {
   if (!options.enabled) {
     deps.logger.info("control_server_disabled");
@@ -172,6 +225,20 @@ export function createControlServer(options: ControlServerOptions, deps: Control
 
   const server = http.createServer(async (request, response) => {
     try {
+      if (!isSameSite(request.headers, options)) {
+        sendJson(response, 403, { ok: false, error: "Requests from other sites are not accepted" });
+        return;
+      }
+      const url = new URL(request.url ?? "/", "http://localhost");
+      // the dashboard's link carries the token once; the browser keeps it as a cookie
+      if (options.token && request.method === "GET" && url.searchParams.get("token") === options.token) {
+        response.writeHead(303, {
+          location: url.pathname,
+          "set-cookie": `${TOKEN_COOKIE}=${encodeURIComponent(options.token)}; HttpOnly; SameSite=Strict; Path=/`,
+        });
+        response.end();
+        return;
+      }
       if (!isAuthorized(request, options.token)) {
         sendJson(response, 401, { ok: false, error: "Unauthorized" });
         return;
@@ -182,6 +249,7 @@ export function createControlServer(options: ControlServerOptions, deps: Control
         sendJson(response, 200, controlStatus(deps));
         return;
       }
+      if (request.method === "GET" && deps.dashboard && (await serveDashboard(deps.dashboard, path, url, response))) return;
 
       if (request.method !== "POST") {
         sendJson(response, 405, { ok: false, error: "Method not allowed" });

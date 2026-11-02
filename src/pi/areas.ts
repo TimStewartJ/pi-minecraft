@@ -5,8 +5,9 @@ import type { ActionResult, AreaSpec, Vec3Like } from "../protocol/types.js";
 
 /**
  * The NPC's own decisions about places, kept across restarts: areas to protect (someone's build, farm or garden; what
- * players said to leave alone) and areas where mining is welcome, plus whether mining keeps to those. The body applies
- * them where the agent cannot watch every block (pathfinding, mining, felling); what goes in them is the agent's call.
+ * players said to leave alone), areas where mining is welcome, and named places (a spot or area to call by name: the
+ * potato farm, the dig site), plus whether mining keeps to the mine areas. The body applies protect and mine areas where
+ * the agent cannot watch every block (pathfinding, mining, felling); what goes in them is the agent's call.
  */
 export interface AreaSettings {
   areas: AreaSpec[];
@@ -24,7 +25,7 @@ export interface AreaChange {
 /** An area as the agent gives it: two corners, or a center and a radius (a cube, vertically +-radius unless height). */
 export interface AreaInput {
   name: string;
-  kind: "protect" | "mine";
+  kind: AreaSpec["kind"];
   from?: Vec3Like | undefined;
   to?: Vec3Like | undefined;
   center?: Vec3Like | undefined;
@@ -38,11 +39,12 @@ const MAX_AREAS = 64;
 const MAX_SIDE = 512;
 
 const sameName = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+const sameSpot = (a: Vec3Like, b: Vec3Like) => a.x === b.x && a.y === b.y && a.z === b.z;
 
 export function toArea(input: AreaInput): AreaSpec {
   const name = input.name?.trim();
   if (!name) throw new Error("An area needs a name.");
-  if (input.kind !== "protect" && input.kind !== "mine") throw new Error(`Area ${name}: kind must be protect or mine.`);
+  if (input.kind !== "protect" && input.kind !== "mine" && input.kind !== "place") throw new Error(`Area ${name}: kind must be protect, mine or place.`);
   let from: Vec3Like;
   let to: Vec3Like;
   if (input.from && input.to) {
@@ -53,6 +55,10 @@ export function toArea(input: AreaInput): AreaSpec {
     const h = input.height === undefined ? r : Math.max(0, Math.round(input.height));
     from = { x: input.center.x - r, y: input.center.y - h, z: input.center.z - r };
     to = { x: input.center.x + r, y: input.center.y + h, z: input.center.z + r };
+  } else if (input.center && input.kind === "place") {
+    // a place can be a single spot
+    from = input.center;
+    to = input.center;
   } else {
     throw new Error(`Area ${name} needs from and to corners, or a center and a radius.`);
   }
@@ -131,7 +137,7 @@ export function describeAreas(settings: AreaSettings): string {
   const lines: string[] = [];
   if (settings.areas.length === 0) lines.push("No areas yet.");
   for (const area of settings.areas) {
-    const box = `${area.from.x} ${area.from.y} ${area.from.z} to ${area.to.x} ${area.to.y} ${area.to.z}`;
+    const box = sameSpot(area.from, area.to) ? `${area.from.x} ${area.from.y} ${area.from.z}` : `${area.from.x} ${area.from.y} ${area.from.z} to ${area.to.x} ${area.to.y} ${area.to.z}`;
     lines.push(`- ${area.name} (${area.kind}): ${box}${area.note ? ` - ${area.note}` : ""}`);
   }
   lines.push(

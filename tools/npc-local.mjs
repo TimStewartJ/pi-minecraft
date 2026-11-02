@@ -299,6 +299,7 @@ function printReady() {
         ? `  Ready. ${npcName} is on ${remote}.`
         : `  Ready. In Minecraft 26.3: Multiplayer > Direct Connection > localhost${port === 25565 ? "" : `:${port}`}`,
       `  Talk to ${npcName} in chat${flag("no-pi") ? " (Pi is off: --no-pi)" : ""}.`,
+      ...(flag("no-pi") ? [] : [`  Dashboard: http://127.0.0.1:${controlPort}/`]),
       remote
         ? "  Here: text is a prompt to Pi, Ctrl+C (or /stop) stops Pi and the NPC."
         : "  Here: /command runs a server command, other text is a prompt to Pi, Ctrl+C (or /stop) stops everything.",
@@ -379,21 +380,25 @@ async function prompt(text) {
   }
 }
 
-async function shutdown(code = 0) {
+/**
+ * Stops Pi, the NPC client and the local server. In a hurry (the console window is being closed: Windows ends this
+ * process about 10 s later) every step gets a short time limit, so nothing is left running on its own.
+ */
+async function shutdown(code = 0, hurry = false) {
   if (stopping) return;
   stopping = true;
   log(remote ? "stopping: Pi, then the NPC" : "stopping: Pi, then the NPC, then the server (saving the world)");
   killTree(state.runnerPid);
   try {
-    await agentAct({ type: "disconnect" });
-    await sleep(1_000);
+    await agentAct({ type: "disconnect" }, agentConfigFile, hurry ? 2_000 : 10_000);
+    await sleep(hurry ? 300 : 1_000);
   } catch {
     // the client may already be gone
   }
   killTree(state.clientPid);
   try {
     await rcon?.command("stop");
-    await waitFor("the server to save and exit", 60_000, () => !isAlive(state.serverPid), 500);
+    await waitFor("the server to save and exit", hurry ? 5_000 : 60_000, () => !isAlive(state.serverPid), 500);
   } catch {
     log("the server did not stop in time; killing it");
     killTree(state.serverPid);
@@ -460,6 +465,8 @@ async function main() {
   }
   process.on("SIGINT", () => void shutdown(0));
   process.on("SIGTERM", () => void shutdown(0));
+  // the console window was closed: without this, the NPC client (a separate process) stays in the world on its own
+  process.on("SIGHUP", () => void shutdown(0, true));
   try {
     await preflight();
     await prepareClient(log);

@@ -216,7 +216,7 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
     defineTool({
       name: "minecraft_wait",
       label: "Minecraft Wait",
-      description: "Wait for a number of milliseconds or Minecraft ticks.",
+      description: "Wait for a number of milliseconds or Minecraft ticks (20 ticks a second of real time). A cancel, such as a player interrupting, ends it early.",
       parameters: Type.Object({
         ms: Type.Optional(Type.Number({ description: "Milliseconds to wait." })),
         ticks: Type.Optional(Type.Number({ description: "Minecraft ticks to wait. 20 ticks is about one second." })),
@@ -492,14 +492,14 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
       name: "minecraft_areas",
       label: "Minecraft Areas",
       description:
-        "See or change named areas, remembered across restarts. protect: your body never breaks anything there while walking, digging a way, mining or felling (dig_block, place_block and build still do what you ask). mine: collect_block with area mines only inside it, and onlyMineInMineAreas keeps all collect_block mining inside mine areas. An area is two corners (from, to) or a center and radius, with a note. With no parameters it lists them.",
-      promptSnippet: "minecraft_areas: see or set protect and mine areas that your body's digging respects (remembered).",
+        "See or change named areas, remembered across restarts. protect: your body never breaks anything there while walking, digging a way, mining or felling (dig_block, place_block and build still do what you ask). mine: collect_block with area mines only inside it, and onlyMineInMineAreas keeps all collect_block mining inside mine areas. place: a name for a spot or an area (the potato farm, the dig site), with nothing different there for your body. An area is two corners (from, to), a center and radius, or (a place) just a center, with a note. All are outlined on minecraft_map. With no parameters it lists them.",
+      promptSnippet: "minecraft_areas: see or set protect and mine areas that your body's digging respects, and named places (remembered).",
       parameters: Type.Object({
         set: Type.Optional(
           Type.Array(
             Type.Object({
-              name: Type.String({ description: "Short name, for example steve_house, village, east_quarry." }),
-              kind: Type.Union([Type.Literal("protect"), Type.Literal("mine")]),
+              name: Type.String({ description: "Short name, for example steve_house, village, east_quarry, potato_farm." }),
+              kind: Type.Union([Type.Literal("protect"), Type.Literal("mine"), Type.Literal("place")]),
               from: Type.Optional(Type.Object({ x: Type.Number(), y: Type.Number(), z: Type.Number() }, { description: "One corner." })),
               to: Type.Optional(Type.Object({ x: Type.Number(), y: Type.Number(), z: Type.Number() }, { description: "The opposite corner." })),
               center: Type.Optional(Type.Object({ x: Type.Number(), y: Type.Number(), z: Type.Number() }, { description: "Center, with radius." })),
@@ -1031,7 +1031,7 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
       name: "minecraft_map",
       label: "Minecraft Map",
       description:
-        "A picture of the land around you from above, like a map item: north up, each block its map colour, shaded by slope, with a coordinate grid (lines every 8 blocks, labelled every 16), your areas outlined (protect blue, mine yellow), spots you changed (dug orange, placed cyan), basins (low ground water would pool in: a crater, a pit, a hollow; faint where it may drain beyond the view) tinted magenta, blocks you left for yourself as red crosses, players white, you red. mode ground leaves out trees, plants and snow layers to show the ground under them; mode height colours the land by height instead (blue low, red high). The exact numbers (bounds, basins with where each would spill over, players) come with it: use the picture for shape and layout, the numbers for coordinates.",
+        "A picture of the land around you from above, like a map item: north up, each block its map colour, shaded by slope, with a coordinate grid (lines every 8 blocks, labelled every 16), your areas outlined (protect blue, mine yellow, places green), spots you changed (dug orange, placed cyan), basins (low ground water would pool in: a crater, a pit, a hollow; faint where it may drain beyond the view) tinted magenta, blocks you left for yourself as red crosses, players white, you red. mode ground leaves out trees, plants and snow layers to show the ground under them; mode height colours the land by height instead (blue low, red high). The exact numbers (bounds, basins with where each would spill over, players) come with it: use the picture for shape and layout, the numbers for coordinates.",
       promptSnippet: "minecraft_map: see a top-down picture of the land around you (layout, low ground, your changes).",
       parameters: Type.Object({
         radius: Type.Optional(Type.Number({ description: "Blocks around you. Default 24, at most 64." })),
@@ -1153,8 +1153,9 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
       },
     }),
     defineTool({
-      name: "minecraft_cancel",      label: "Minecraft Cancel",
-      description: "Cancel whatever the NPC is doing: pathfinding, following, digging, collecting, crafting, and held movement keys.",
+      name: "minecraft_cancel",
+      label: "Minecraft Cancel",
+      description: "Cancel whatever the NPC is doing: pathfinding, following, digging, collecting, crafting, waiting, and held movement keys.",
       parameters: Type.Object({}),
       async execute() {
         const result = await backend.act({ type: "cancel" });

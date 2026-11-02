@@ -46,7 +46,13 @@ final class GameEvents {
 		}
 		boolean whisper = params.chatType().is(ChatType.MSG_COMMAND_INCOMING) || params.chatType().is(ChatType.TEAM_MSG_COMMAND_INCOMING);
 		String username = sender != null ? sender.name() : params.name().getString();
-		log.add("chat", chat(whisper ? "whisper" : "public", username, plainText(message, signed, params)));
+		JsonObject event = chat(whisper ? "whisper" : "public", username, plainText(message, signed, params));
+		// where the speaker is and what they look at, as they speak: what "this", "that" and "here" refer to
+		JsonObject speaker = Pointing.ofSpeaker(mc.level, mc.player, sender == null ? null : sender.id(), username);
+		if (speaker != null) {
+			event.add("speaker", speaker);
+		}
+		log.add("chat", event);
 	}
 
 	/** The message without its decoration ("<name> ", "[Server] ", "name whispers to you: "). */

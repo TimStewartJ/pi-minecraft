@@ -1,5 +1,6 @@
 import type { ChatEvent } from "../backend/types.js";
 import type { NpcStatus, SerializedItem } from "../protocol/types.js";
+import { describeSpeaker } from "./chat-prompts.js";
 
 /**
  * What to do with a chat message that arrives while the NPC is busy with a task:
@@ -72,12 +73,13 @@ export function buildTriagePrompt(context: TriageContext, event: ChatEvent): str
   const chat = context.recentChat.length ? context.recentChat.slice(-8).join("\n") : "(none)";
   const speaker = event.username ?? "server";
   const addressed = event.kind === "whisper" ? "a whisper to the NPC" : event.addressedToBot ? "names the NPC" : "public chat, does not name the NPC";
+  const pointing = describeSpeaker(event);
   return `${facts.join("\n")}
 
 Recent chat:
 ${chat}
 
-New message (${event.kind}, ${addressed}) from ${speaker}: ${event.message}`;
+New message (${event.kind}, ${addressed}) from ${speaker}: ${event.message}${pointing ? `\nAs they spoke: ${pointing}` : ""}`;
 }
 
 /** The model's answer as a decision; anything unreadable is treated as `after` (the safe old behaviour: wait). */

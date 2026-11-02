@@ -91,7 +91,10 @@ cannot watch every block:
   sky light reaches above them and which of the agent's areas covers them; scattered single such blocks; villagers,
   golems and animals with a name, owner or lead; players; natural resources. What any of it is, is the agent's reading.
 - `minecraft_areas` keeps the agent's decisions about places, remembered beside the notebook (`<name>.areas.json`):
-  **protect** and **mine**, each a box or a center and radius with a note, plus `onlyMineInMineAreas`.
+  **protect** and **mine**, each a box or a center and radius with a note, plus `onlyMineInMineAreas`; and named
+  **places** (a box or a single spot: "the potato farm", "the dig site"), which only give a place a name and change
+  nothing for the body. All three are outlined on `minecraft_map` (protect blue, mine yellow, places green), shown on the
+  dashboard, and listed in the system prompt at the start of a session.
 - The body applies them: a guard on the game's own block breaking refuses any break inside a protected area while
   walking, digging a way, mining or felling (Baritone included); what the agent does on purpose (`dig_block`,
   `place_block`, `build`, `activate_block`...), the combat reflex and taking away the bot's own leftovers are not
@@ -299,7 +302,16 @@ and inventory, and decides to **ignore** the message (chatter), **reply** at onc
 ("how many have you got?"), keep it for **after** the task ("then bring me coal"), or **interrupt** (the current action
 is cancelled and the message is steered into the agent's turn, which re-plans). A short direct stop command ("Alex
 stop", "wait", "never mind", or a whispered "hold on") cancels at once without asking the model. Decisions are logged as
-`chat_triage`, `chat_stop_command` and `chat_interrupt`.
+`chat_triage`, `chat_stop_command` and `chat_interrupt`. A cancel stops whatever is waiting, not only the mod's action:
+a `minecraft_wait` (it runs in Node, not in the mod) or an action waiting out a fight returns at once with how long it
+waited, so an interrupt reaches the agent within seconds even during a long wait.
+
+Every chat message from a player the NPC can see says where they stood and what their eyes pointed at as they spoke
+(the mod traces their line of sight up to 64 blocks: the block, its side and distance, or a mob, player or the NPC
+itself in the way). It reaches the agent as one line of facts ("As they spoke: thimble was at -1150 67 -140 (6.2
+blocks from you), facing north-west, looking at chest at -1155 67 -142 (its east side, 5.1 blocks away).") in the chat
+and interrupt prompts and in the triage call, so "put this in that chest", "corner here" and "call this the dig site"
+can be resolved. It works for disguised chat too (`/say`, chat plugins), by the speaker's name.
 Fights are not Pi's to make: a model thinks in seconds, a fight is decided in game ticks. The mod's combat reflex (the
 guardian, see `fabric-mod/README.md`) takes the body when a hostile mob comes for the NPC: it fights with the best
 weapon carried (stepping back between full-strength hits), hits and runs from creepers, closes in on archers, and when
@@ -318,6 +330,17 @@ Runtime logs are written to:
 ```
 
 Pi session transcripts are written under `.pi\agent\sessions\`.
+
+## Dashboard
+
+The runner serves a small status page at <http://127.0.0.1:3334/> (the control API's port; `npc:local` prints it): the
+body (health and food as in the game, what it holds, where it is, light, free slots, a recent death and how long the
+items last), what it is working on and doing now with a timer, the model and how full its context is, the chat as the
+NPC heard it with how each message was sorted and what the speaker looked at, the latest actions with failures, its
+map (the same picture `minecraft_map` gives the agent, refreshed every 10 s), its places and areas, pockets and
+notebook. From it you can send the NPC a message (now, interrupting, or for when it is free), stop the current action,
+or stop everything. The page is `ui/dashboard.html` (one file, no build step, read on every load); its data comes from
+`GET /api/state` and `GET /api/map?radius=32&mode=surface` (`src/pi/dashboard.ts`, `src/pi/activity.ts`).
 
 ## Local control API
 
@@ -340,7 +363,7 @@ Invoke-RestMethod http://127.0.0.1:3334/cancel -Method Post
 Invoke-RestMethod http://127.0.0.1:3334/abort -Method Post
 ```
 
-Configure it with `PI_MINECRAFT_CONTROL_ENABLED`, `PI_MINECRAFT_CONTROL_HOST`, `PI_MINECRAFT_CONTROL_PORT`, and `PI_MINECRAFT_CONTROL_TOKEN`. Binding outside localhost requires a token; pass it as `Authorization: Bearer <token>` or `X-Pi-Minecraft-Token`.
+Configure it with `PI_MINECRAFT_CONTROL_ENABLED`, `PI_MINECRAFT_CONTROL_HOST`, `PI_MINECRAFT_CONTROL_PORT`, and `PI_MINECRAFT_CONTROL_TOKEN`. Binding outside localhost requires a token; pass it as `Authorization: Bearer <token>` or `X-Pi-Minecraft-Token`, or open the dashboard once as `/?token=<token>` (it is then kept as a cookie). Requests a browser sends from another site (an `Origin` that is not this server) are refused, and on localhost so is any `Host` other than `127.0.0.1`/`localhost` (DNS rebinding); tools such as curl send no `Origin` and are not affected.
 
 ## Pi auth
 
@@ -514,6 +537,7 @@ npm run bench:field -- --scenario=taiga-logs,coal-run --runs=3 --parallel=3
 | `shelter-at-dusk` | forest, late afternoon | "build us a small wooden shelter with walls, a door and a roof" with only an axe: fell trees, craft planks and a door, build on uneven ground | at least a 3x3 enclosure of new planks or stone, a roof, a door, and it is alive |
 | `beach-sand` | beach | "get me 16 sand" (a wooden shovel carried) | Steve holds 16 sand and the NPC never died |
 | `flower-bouquet` | meadow | "pick me a bunch of flowers, a few different kinds" | Steve holds 2 or more kinds |
+| `dig-room` | plains | "dig me a cellar" (5x5, 3 high, given by its corners under two blocks of ground) "with a staircase down; leave the ground above the room as it is" (iron pickaxe and shovel, torches) | at least 72 of the 75 room blocks open, no new opening in the ground above it, alive. First run (2026-11-01): passed in 416 s ($0.07); a whole-staircase `build` was not enough, so it cut the steps one at a time and cleared the room row by row from inside |
 | `day-in-the-life` | forest | eight requests in a row over a game day and night (below) | every step passes and no deaths |
 
 `day-in-the-life` is an automated playtest: gather 12 logs; make a wooden then a stone pickaxe; put down a crafting

@@ -1,0 +1,50 @@
+import { at, countBlocks } from "../world.mjs";
+
+// the room: 5 x 5, 3 high, its ceiling 2 blocks under where the players stand (the grass and one block of ground stay on top)
+const ROOM = [[3, -5, -2], [7, -3, 2]];
+// the ground above the room, which is to stay as it is
+const ROOF = [[3, -2, -2], [7, -1, 2]];
+const ROOM_BLOCKS = 5 * 5 * 3;
+
+/** Air and the torches it may light the room with: what dug-out space holds. */
+async function open(ctx, [from, to]) {
+  let total = 0;
+  for (const block of ["minecraft:air", "minecraft:torch", "minecraft:wall_torch", "minecraft:cave_air"]) total += await countBlocks(ctx, from, to, block);
+  return total;
+}
+
+/**
+ * Digging out a room under the surface with a staircase down to it, the surface above left alone: the kind of job that
+ * needs stages (a way down first, then the room from inside), which no single action does. A measurement of how the
+ * agent plans it, not a routine it is told.
+ */
+export default {
+  name: "dig-room",
+  description: "Digs out a 5x5x3 room under two blocks of ground, with a staircase down, leaving the surface above the room alone.",
+  biome: "minecraft:plains",
+  timeLimitSec: 900,
+  playerAt: [-3, 0, 0],
+  async setup(ctx) {
+    for (const item of ["iron_pickaxe", "iron_shovel", "torch 16", "bread 6"]) await ctx.cmd(`give ${ctx.npc.name} minecraft:${item}`);
+  },
+  async start(ctx) {
+    ctx.state.deaths = await ctx.deaths();
+    ctx.state.roofOpen = await open(ctx, ROOF);
+    ctx.state.roomOpen = await open(ctx, ROOM);
+    const [from, to] = ROOM;
+    await ctx.player.say(
+      `${ctx.npc.name}, dig me a cellar: a room from ${at(ctx, ...from)} to ${at(ctx, ...to)} (5 by 5, 3 high, under the ground here), with a staircase down into it. Leave the ground above the room as it is.`,
+    );
+  },
+  async check(ctx) {
+    const room = await open(ctx, ROOM);
+    const roof = await open(ctx, ROOF);
+    const died = (await ctx.deaths()) > ctx.state.deaths;
+    const holesInRoof = Math.max(0, roof - ctx.state.roofOpen);
+    return {
+      pass: room >= ROOM_BLOCKS - 3 && holesInRoof === 0 && !died,
+      done: died,
+      detail: `room dug out ${room}/${ROOM_BLOCKS} (was ${ctx.state.roomOpen}); new openings in the ground above it ${holesInRoof}${died ? "; the NPC died" : ""}`,
+    };
+  },
+};

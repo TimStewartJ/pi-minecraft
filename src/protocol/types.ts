@@ -65,8 +65,8 @@ export interface NpcStatus {
   guardian?: GuardianStatus | undefined;
   /** Free main-inventory slots and the tidying reflex's settings. */
   inventory?: InventoryStatus | undefined;
-  /** The agent's areas: how many protect and mine areas, the mining rule, and the area the NPC stands in. */
-  areas?: { protect: number; mine: number; onlyMineInMineAreas: boolean; standingIn?: string | undefined } | undefined;
+  /** The agent's areas: how many protect and mine areas and named places, the mining rule, and the area the NPC stands in. */
+  areas?: { protect: number; mine: number; place?: number | undefined; onlyMineInMineAreas: boolean; standingIn?: string | undefined } | undefined;
   /** Light at the feet: block light (0 = monsters can spawn), sky light (0 = underground), and the light right now. */
   light?: { block: number; sky: number; now: number } | undefined;
   /** Where the NPC last died: what it carried lies there until the items vanish. */
@@ -136,6 +136,20 @@ export type GuardianEvent =
     }
   | ({ type: "guardian_ended"; timestamp: number } & GuardianReport);
 
+/** A player as the NPC saw them when they spoke: block position, facing, and what their line of sight met (up to 64 blocks). */
+export type SpeakerInfo = {
+  position: Vec3Like;
+  /** Compass direction of their look: north, north-east, ... */
+  facing: string;
+  yaw: number;
+  /** Degrees down (negative: up). */
+  pitch: number;
+  /** Blocks from the NPC. */
+  distance?: number | undefined;
+  lookingAt?: { block: string; position: Vec3Like; face: string; distance: number } | undefined;
+  lookingAtEntity?: { type: string; name?: string | undefined; you?: boolean | undefined; position: Vec3Like; distance: number } | undefined;
+};
+
 export interface ObservationRequest {
   radius?: number | undefined;
   maxBlocks?: number | undefined;
@@ -175,6 +189,8 @@ export type MinecraftEvent =
       username?: string | undefined;
       message: string;
       addressedToBot: boolean;
+      /** Where the speaker was and what their eyes pointed at as they spoke; absent when the NPC could not see them. */
+      speaker?: SpeakerInfo | undefined;
     }
   | {
       type: "player_joined" | "player_left";
@@ -364,7 +380,7 @@ export type MinecraftAction =
   | { type: "disconnect" };
 
 /** An area the agent decided about: protect (leave it as it is) or mine (digging welcome). */
-export type AreaSpec = { name: string; kind: "protect" | "mine"; from: Vec3Like; to: Vec3Like; note?: string | undefined };
+export type AreaSpec = { name: string; kind: "protect" | "mine" | "place"; from: Vec3Like; to: Vec3Like; note?: string | undefined };
 
 export type BlockFace = "up" | "down" | "north" | "south" | "east" | "west";
 

@@ -25,6 +25,20 @@ describe("areas", () => {
     expect(() => toArea({ name: "", kind: "protect", center: { x: 0, y: 0, z: 0 }, radius: 1 })).toThrow(/name/);
   });
 
+  it("names places: a box, or a single spot", () => {
+    expect(toArea({ name: "dig_site", kind: "place", from: { x: 0, y: 64, z: 0 }, to: { x: 9, y: 60, z: 5 }, note: "thimble: under the surface" })).toMatchObject({
+      kind: "place",
+      from: { x: 0, y: 60, z: 0 },
+      to: { x: 9, y: 64, z: 5 },
+    });
+    expect(toArea({ name: "charcoal_chest", kind: "place", center: { x: -1155, y: 67, z: -142 } })).toMatchObject({
+      from: { x: -1155, y: 67, z: -142 },
+      to: { x: -1155, y: 67, z: -142 },
+    });
+    expect(() => toArea({ name: "spot", kind: "mine", center: { x: 0, y: 0, z: 0 } })).toThrow(/corners/);
+    expect(describeAreas({ areas: [toArea({ name: "farm", kind: "place", center: { x: 1, y: 2, z: 3 } })] })).toContain("- farm (place): 1 2 3");
+  });
+
   it("replaces an area with the same name, removes by name, and keeps the mining rule", () => {
     let settings = changeAreas({ areas: [] }, { set: [{ name: "village", kind: "protect", center: { x: 0, y: 64, z: 0 }, radius: 40 }] });
     settings = changeAreas(settings, { set: [{ name: "Village", kind: "protect", center: { x: 5, y: 64, z: 0 }, radius: 50 }], onlyMineInMineAreas: true });

@@ -298,7 +298,7 @@ final class Views {
 		return array;
 	}
 
-	private static String compass(double dx, double dz) {
+	static String compass(double dx, double dz) {
 		double angle = Math.toDegrees(Math.atan2(dx, -dz));
 		return COMPASS[(int) Math.floorMod(Math.round(angle / 45), 8)];
 	}

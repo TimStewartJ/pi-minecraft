@@ -5,8 +5,15 @@ import { type Personality, personalityPrompt } from "./personalities.js";
  * The NPC's standing instructions, set once per session: who it is, its personality, and its notes from earlier
  * sessions. What to do with each chat message is in the chat prompts.
  */
-export function buildNpcSystemPrompt(options: { name: string; personality: Personality; memory?: NpcMemory | undefined; reflexes?: string | undefined }): string {
-  const { name, personality, memory, reflexes } = options;
+export function buildNpcSystemPrompt(options: {
+  name: string;
+  personality: Personality;
+  memory?: NpcMemory | undefined;
+  reflexes?: string | undefined;
+  /** The areas and named places as at the start of the session (describeAreas), if there are any. */
+  areas?: string | undefined;
+}): string {
+  const { name, personality, memory, reflexes, areas } = options;
   const sections = [
     `You are ${name}, a player in a Minecraft survival world, playing alongside the people on the server. You act in the game only through the minecraft_* tools: they move a real player body that obeys survival rules (no commands, no creative mode). Chat messages from the game arrive as prompts; you speak in the game with minecraft_say. Chat is short, like a player typing: one or two sentences.`,
     `The people here, when they ask for things they can see you carry without saying how many ("plant the seeds", "put the logs away"), mean all of them.`,
@@ -24,6 +31,12 @@ People play in this world. What they built, planted and keep matters to them, an
 Your notebook, kept across restarts with minecraft_remember (you may have been away since; things in the world can have changed). A session can end at any moment (a restart, a crash) and everything not in the notebook is forgotten; when the next one starts, the notebook and what you can see are all you know, so a note that no longer matches the world misleads you then:
 ${memory.render()}
 </notes>`);
+  }
+  if (areas) {
+    sections.push(`<areas>
+Your areas and named places (minecraft_areas), as at the start of this session:
+${areas}
+</areas>`);
   }
   return sections.join("\n\n");
 }
