@@ -30,8 +30,9 @@ describe("console command completion", () => {
 
   it("lists everything after a bare slash, finishes common prefixes, and leaves other text alone", () => {
     const all = completeCommand("/", remote).suggestions.map((s) => s.word);
-    expect(all).toEqual(["cancel", "status", "look", "map", "help", "stop"]);
-    expect(completeCommand("/s", remote)).toMatchObject({ line: "/st", suggestions: [{ word: "status" }, { word: "stop" }] });
+    expect(all).toEqual(["cancel", "status", "look", "map", "stream", "help", "stop"]);
+    expect(completeCommand("/s", remote)).toMatchObject({ line: "/st", suggestions: [{ word: "status" }, { word: "stream" }, { word: "stop" }] });
+    expect(completeCommand("/stream ", remote).suggestions.map((s) => s.word)).toEqual(["look", "map", "both", "off", "stats", "<fps>"]);
     expect(completeCommand("hello", local)).toEqual({ suggestions: [] });
     expect(completeCommand("/nothing", local)).toEqual({ suggestions: [] });
   });

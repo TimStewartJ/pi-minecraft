@@ -17,6 +17,9 @@ export const CONSOLE_COMMANDS: ConsoleCommand[] = [
   { template: "look north|east|south|west|up|down", about: "what it sees that way" },
   { template: "map", about: "the land around it from above" },
   { template: "map <radius>", about: "the land around it from above, 8 to 64 blocks out" },
+  { template: "stream", about: "what it sees and the map, live, above the status line" },
+  { template: "stream look|map|both|off|stats", about: "one picture or both, stop, or what the stream costs" },
+  { template: "stream <fps>", about: "frames a second, 1 to 20" },
   { template: "help", about: "what can be typed here" },
   { template: "stop", about: "stop the NPC (and the local server)" },
 ];

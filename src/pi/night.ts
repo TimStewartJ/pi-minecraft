@@ -74,7 +74,8 @@ export class NightWatch {
     if (event.type !== "woke") return;
     const day = event.day ?? status.time?.day;
     const at = day === undefined ? "" : ` (time ${day} of 24000)`;
-    if (!event.dark) {
+    // a skipped night sets the time to sunrise; the sky reads dark a moment longer (the live server, 2026-11-12: woke at time 0, dark)
+    if (!event.dark || (day !== undefined && isSunrise(day))) {
       // the morning, whatever the agent is doing: it hears it when its turn is over
       await this.tell(`[morning] You got out of bed: it is light again${at}.${this.before()}`, "woke", "followUp");
       return;
@@ -198,4 +199,9 @@ function players(observation: Observation | undefined, self: string | undefined)
 }
 
 const round = (p: Vec3Like) => `${Math.floor(p.x)} ${Math.floor(p.y)} ${Math.floor(p.z)}`;
+/** Around sunrise: from just before the night ends (23460) to a little after (1000). */
+const isSunrise = (day: number) => {
+  const t = ((day % 24_000) + 24_000) % 24_000;
+  return t >= 23_460 || t < 1_000;
+};
 const short = (id: string) => id.replace(/^minecraft:/, "").replace(/_/g, " ");

@@ -360,9 +360,12 @@ public sealed interface AgentAction {
 	 * would see from its eyes ({@code yaw}/{@code pitch} in degrees, or towards {@code at}; {@code fov}, {@code distance});
 	 * {@code slice}, a vertical cut through the ground along the line {@code from} to {@code to} (their y, or
 	 * {@code bottom}/{@code top}, bound the height), showing what is above and below the surface. {@code marks} false
-	 * leaves the numbered reference points out of a look (a picture for a person rather than for the agent).
+	 * leaves the numbered reference points out of a look (a picture for a person rather than for the agent); {@code width}
+	 * and {@code height} size a look in pixels (384 x 216 by default; fewer rays, quicker); {@code steady} faces it the way
+	 * the body faces, a little down, instead of the way the head turns (a picture that does not jitter while it works).
 	 */
-	record View(String mode, Double yaw, Double pitch, IntPos at, IntPos from, IntPos to, int fov, int distance, Integer bottom, Integer top, boolean marks)
+	record View(String mode, Double yaw, Double pitch, IntPos at, IntPos from, IntPos to, int fov, int distance, Integer bottom, Integer top, boolean marks,
+		int width, int height, boolean steady)
 		implements AgentAction {
 		@Override
 		public String type() {
@@ -381,7 +384,7 @@ public sealed interface AgentAction {
 	 * mining in the dark, replanting, taking away its own leftovers when idle). Null leaves a setting as it is.
 	 */
 	record ReflexPolicy(Integer fleeAtHealth, Integer fleeWhenShotAtHealth, Integer fleeFromPackOf, String escape, Boolean fleeWhenTwoHitsFromDeath,
-			Integer unarmedFleeFrom, Integer unarmedFleeAtHealth, Boolean torches, Boolean replant, Boolean cleanUpWhenIdle, Integer eatAtFood, Boolean defendPlayers, Boolean closeDoors, boolean reset) implements AgentAction {
+			Integer unarmedFleeFrom, Integer unarmedFleeAtHealth, Boolean torches, Boolean replant, Boolean cleanUpWhenIdle, Integer eatAtFood, Boolean defendPlayers, Boolean closeDoors, Integer stopWhenHurtAtHealth, boolean reset) implements AgentAction {
 		@Override
 		public String type() {
 			return "reflex_policy";
@@ -436,7 +439,11 @@ public sealed interface AgentAction {
 	}
 
 	/** Open a container, then list it ({@code mode} contents), or move an item in (deposit) or out (withdraw). */
-	record ContainerAction(String mode, IntPos position, String item, Integer count, long timeoutMs) implements AgentAction {
+	/**
+	 * container_contents, deposit_item, withdraw_item. {@code item} is one item, or several (a comma list, #tags,
+	 * @tools/@armor/@food/@blocks/@all) moved at once; {@code keep} names what of those stays where it is.
+	 */
+	record ContainerAction(String mode, IntPos position, String item, Integer count, java.util.List<String> keep, long timeoutMs) implements AgentAction {
 		@Override
 		public String type() {
 			return mode;
@@ -676,7 +683,8 @@ public sealed interface AgentAction {
 				yield new ReflexPolicy(optionalInt(json, "fleeAtHealth", 0, 20), optionalInt(json, "fleeWhenShotAtHealth", 0, 20),
 					optionalInt(json, "fleeFromPackOf", 2, 99), escape, optionalBoolean(json, "fleeWhenTwoHitsFromDeath"), optionalInt(json, "unarmedFleeFrom", 1, 99),
 					optionalInt(json, "unarmedFleeAtHealth", 0, 20), optionalBoolean(json, "torches"), optionalBoolean(json, "replant"),
-					optionalBoolean(json, "cleanUpWhenIdle"), optionalInt(json, "eatAtFood", 0, 19), optionalBoolean(json, "defendPlayers"), optionalBoolean(json, "closeDoors"), Boolean.TRUE.equals(optionalBoolean(json, "reset")));
+					optionalBoolean(json, "cleanUpWhenIdle"), optionalInt(json, "eatAtFood", 0, 19), optionalBoolean(json, "defendPlayers"), optionalBoolean(json, "closeDoors"), optionalInt(json, "stopWhenHurtAtHealth", 0, 20),
+					Boolean.TRUE.equals(optionalBoolean(json, "reset")));
 			}
 			case "view" -> {
 				String mode = has(json, "mode") ? stringField(json, "mode").strip().toLowerCase(java.util.Locale.ROOT) : "look";
@@ -689,7 +697,8 @@ public sealed interface AgentAction {
 				yield new View(mode, optionalDouble(json, "yaw"), optionalDouble(json, "pitch"), has(json, "at") ? IntPos.parse(json, "at") : null,
 					has(json, "from") ? IntPos.parse(json, "from") : null, has(json, "to") ? IntPos.parse(json, "to") : null,
 					intField(json, "fov", 70, 30, 110), intField(json, "distance", 48, 8, 96), optionalInt(json, "bottom", -64, 320), optionalInt(json, "top", -64, 320),
-					!Boolean.FALSE.equals(optionalBoolean(json, "marks")));
+					!Boolean.FALSE.equals(optionalBoolean(json, "marks")), intField(json, "width", 384, 16, 384), intField(json, "height", 216, 9, 216),
+					Boolean.TRUE.equals(optionalBoolean(json, "steady")));
 			}
 			case "map" -> {
 				String mode = has(json, "mode") ? stringField(json, "mode").strip().toLowerCase(java.util.Locale.ROOT) : "surface";
@@ -710,9 +719,12 @@ public sealed interface AgentAction {
 			case "drop_item" -> new DropItem(itemName(json, "item"), optionalInt(json, "count", 1, 4096), timeout(json));
 			case "drop_inventory" -> new DropInventory(optionalItem(json, "item"), timeout(json));
 			case "find_container" -> new FindContainer(optionalItem(json, "container"), intField(json, "radius", 32, 1, 128), intField(json, "count", 8, 1, 64));
-			case "container_contents" -> new ContainerAction(type, IntPos.parse(json, "position"), null, null, timeout(json));
+			case "container_contents" -> new ContainerAction(type, IntPos.parse(json, "position"), null, null, java.util.List.of(), timeout(json));
 			case "deposit_item", "withdraw_item" ->
-				new ContainerAction(type, IntPos.parse(json, "position"), itemName(json, "item"), optionalInt(json, "count", 1, 4096), timeout(json));
+				new ContainerAction(type, IntPos.parse(json, "position"),
+					// several items (a comma list, #tags, @classes) are matched later; one is checked as an item id now
+					stringField(json, "item").matches(".*[,#@].*") ? stringField(json, "item").strip() : itemName(json, "item"),
+					optionalInt(json, "count", 1, 4096), matchList(json, "keep"), timeout(json));
 			case "craft_item" -> new CraftItem(itemName(json, "item"), intField(json, "count", 1, 1, 576), optionalBoolean(json, "useCraftingTable"),
 				intField(json, "radius", 32, 1, 64), timeout(json, 60_000));
 			case "eat" -> new Eat(optionalItem(json, "item"), timeout(json, 10_000));

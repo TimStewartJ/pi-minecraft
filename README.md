@@ -57,7 +57,7 @@ docs/           # durable design docs
 - Items and mobs: `minecraft_use_item` (throw, drink, draw a bow), `minecraft_interact_entity` (shear, breed, milk,
   name, leash, ride), `minecraft_trade` (list a villager's offers or trade), `minecraft_fish`
 - Containers: `minecraft_find_container`, `minecraft_container_contents`, `minecraft_deposit_item`,
-  `minecraft_withdraw_item`
+  `minecraft_withdraw_item` (one item, or many in one opening: `dirt, andesite`, `#logs`, `@all` with `keep`)
 - Combat: `minecraft_attack_entity`
 - Pockets: `minecraft_tidy_inventory` (make room now, or put things away at a chest keeping tools, food and a working
   stock) and `minecraft_inventory_rules` (see or change what to carry and what may be thrown away; remembered). See
@@ -164,7 +164,23 @@ keeps 10 uses so it never breaks), the backend crafts a new one from what is car
 when the block needs it; planks, sticks and a crafting table as needed, the table taken back afterwards) and carries
 on; a job a fight interrupts carries on by itself when the fight went well (up to 6 fights); while mining in the dark
 underground the body puts down carried torches; after dying, `minecraft_status` has `lastDeath` (where, and how long
-the items last) and Pi is told to fetch them with `minecraft_pick_up_items`.
+the items last) and Pi is told to fetch them with `minecraft_pick_up_items` (and what armor it wore).
+What hurt it is told by name (the mod's `hurt` event: a fall and how far, an arrow and who shot it, fire, drowning, a
+cactus): an action's result lists the hits outside fights during it (`[hurt during this: fell 7 blocks (-5); health
+12/20]`), and one that brings health to the agent's own limit stops the action and says why (`stopWhenHurtAtHealth`, 8
+by default, one of its reflex settings). `minecraft_status` has `protection` (armor points worn, a shield in the off
+hand). Running from shooters that can see it, the combat reflex heads for the nearest spot they cannot see (a wall, a
+tree, a rise within a right angle of straight away) rather than straight across open ground.
+
+Long jobs (`src/pi/idle.ts`): an agent tends to end its turn after each piece of a long job and wait to be told "go
+on" (on the live server, 2026-11-12, Dobby dug one quarry strip per in-game day and stood idle for half the session). The
+system prompt carries the players' wish that a job with no fixed end goes on, turn after turn, until it is done or they
+say otherwise, with progress told in chat on the way; and an agent idle 60 s with requests behind it is reminded:
+how long it has been idle, the latest requests and how long ago, its open job and its last words. Facts only: whether
+there is more to do is its call. A reminder that leads to no work (only looking and talking) makes the next one wait
+four times longer, and after three it stops until someone asks for something new; nothing is said while it sleeps,
+fights or has nothing asked. The notebook shows each note's length and the room left, so a note is rewritten short
+rather than refused for being too long.
 ## Play with it locally (one command)
 
 ```powershell
@@ -215,7 +231,15 @@ task, pockets, who is online and asleep), `/look` draws what it sees (`/look nor
 it (`/map 48`), both in the terminal's own coloured characters from the same pictures the agent gets, `/help` lists the
 commands, `/stop` stops everything, and any other `/command` runs on the local server (`/time set day`). While a
 `/command` is typed the bottom line shows what fits (commands with what they do, or the words that can come next,
-players online for a player) and Tab completes it (`src/pi/console-commands.ts`). What Pi prints goes to `pi.out.log`
+players online for a player) and Tab completes it (`src/pi/console-commands.ts`). `/stream` puts what it sees and its
+map, live and side by side, in a panel above the status line (`/stream look`, `map`, `both`, `off`; `/stream 10` for
+10 frames a second; `/stream stats` says what it costs); the panel takes about 40 % of the window, only rows that
+changed are redrawn, and below 60 x 24 it is left out. It defaults to 10 frames a second, measured on this PC
+(2026-11-12): a view sized for the panel (about 53 x 30 pixels) takes 2-4 ms on the client thread and the map 10 ms,
+and a fixed walk took the same time with a stream at 2, 5, 10 or 20 frames a second as without. In the console, 10
+asked gave 9.2 a second with none dropped (a frame 22 ms to fetch and draw, about 15 KB to the terminal while it
+moves); 20 asked gave only 16, with frames dropped, because every picture waits for a game tick (20 a second) and
+the map shares them. 5 is lighter but visibly jerkier. What Pi prints goes to `pi.out.log`
 beside the other logs; everything is in `.pi\agent\logs\npc.jsonl` as before. `--raw` brings back the old console
 (every log line as JSON).
 

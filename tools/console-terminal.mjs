@@ -1,7 +1,8 @@
 // The launcher's terminal: lines scroll up as usual, and the bottom stays put: a status footer and the "> " prompt
 // where you type (one or more rows, as long as what you type). Printing clears the bottom, writes the lines and draws
 // the footer and the prompt again with what you were typing. While a line can be completed (a /command), the footer
-// row shows what fits instead, and Tab completes it. Without a terminal (a file or a pipe) it only writes lines.
+// row shows what fits instead, and Tab completes it. A panel (the /stream pictures) can sit above the footer: its rows
+// are redrawn in place, only those that changed. Without a terminal (a file or a pipe) it only writes lines.
 import readline from "node:readline";
 
 const PROMPT = "> ";
@@ -33,6 +34,10 @@ export function createTerminal({ onLine, onInterrupt, complete, hint, input = pr
   let footer = "";
   let hintText;
   const shown = () => hintText ?? footer;
+  /** Rows above the footer redrawn in place (the /stream panel); none by default. */
+  let panel = [];
+  /** Bytes written for the panel since asked (to measure what a stream costs the terminal). */
+  let panelBytes = 0;
   /** Whether the footer and the prompt are on screen, the cursor in the prompt. */
   let drawn = false;
   // no readline completer: under Node 24 in a Windows console it leaves Tab as a tab character, and its list of
@@ -42,10 +47,10 @@ export function createTerminal({ onLine, onInterrupt, complete, hint, input = pr
   /** Rows from the cursor up to the footer: the cursor's row in the prompt, plus one. */
   const upToFooter = () => (rl ? rl.getCursorPos().rows : 0) + 1;
 
-  /** Takes the footer and the prompt off the screen; `up`: rows from the cursor to the footer. */
+  /** Takes the panel, the footer and the prompt off the screen; `up`: rows from the cursor to the footer. */
   function clearBottom(up = upToFooter()) {
     if (!tty || !drawn) return;
-    readline.moveCursor(output, 0, -up);
+    readline.moveCursor(output, 0, -(up + panel.length));
     readline.cursorTo(output, 0);
     readline.clearScreenDown(output);
     drawn = false;
@@ -55,7 +60,7 @@ export function createTerminal({ onLine, onInterrupt, complete, hint, input = pr
   function drawBottom() {
     if (!tty) return;
     const line = rl?.line ?? "";
-    output.write(`${shown()}\n${PROMPT}${line}`);
+    output.write(`${panel.map((row) => `${row}\n`).join("")}${shown()}\n${PROMPT}${line}`);
     if (rl) {
       const end = width(PROMPT + line);
       const at = rl.getCursorPos();
@@ -72,7 +77,14 @@ export function createTerminal({ onLine, onInterrupt, complete, hint, input = pr
     onLine(line);
   });
   rl?.on("SIGINT", onInterrupt);
-  if (tty) output.on("resize", () => print([]));
+  if (tty) {
+    output.on("resize", () => {
+      // the panel was sized for the old width: off until it is drawn again for the new one
+      clearBottom();
+      panel = [];
+      drawBottom();
+    });
+  }
   // Tab (readline has put a tab character in by now): out again, and what is before the cursor completed instead
   if (tty && complete && rl) {
     input.on("keypress", (_text, key) => {
@@ -137,8 +149,39 @@ export function createTerminal({ onLine, onInterrupt, complete, hint, input = pr
       footer = text;
       if (hintText === undefined) rewriteFooter();
     },
+    /**
+     * The panel's rows (each must fit the width: a wrapped row would break the bottom). The same number of rows as
+     * before: only the rows that changed are rewritten, in place; another number redraws the bottom.
+     */
+    setPanel(lines) {
+      if (!tty) return;
+      if (lines.length !== panel.length || !drawn) {
+        clearBottom();
+        panel = [...lines];
+        drawBottom();
+        return;
+      }
+      let out = "";
+      for (let i = 0; i < lines.length; i++) {
+        if (lines[i] === panel[i]) continue;
+        // save the cursor, go up to the row, rewrite it, come back
+        out += `\x1b7\x1b[${upToFooter() + lines.length - i}A\r\x1b[2K${lines[i]}\x1b8`;
+      }
+      panel = [...lines];
+      if (out) {
+        panelBytes += Buffer.byteLength(out);
+        output.write(out);
+      }
+    },
+    /** Bytes the panel has written since the last call. */
+    takePanelBytes() {
+      const bytes = panelBytes;
+      panelBytes = 0;
+      return bytes;
+    },
     close() {
       clearBottom();
+      panel = [];
       rl?.close();
     },
   };

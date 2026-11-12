@@ -155,6 +155,35 @@ export class ConsoleView {
     return line;
   }
 
+  /**
+   * How /stream divides a panel `rows` high (a caption row, then pictures): the eyes 16:9, the map square, side by side,
+   * as large as the width lets them; undefined when the window is too small for it.
+   */
+  streamLayout(rows: number, show: { look: boolean; map: boolean }): { pictureRows: number; lookColumns: number; mapColumns: number } | undefined {
+    const width = this.options.width() - 1;
+    const gap = show.look && show.map ? 3 : 0;
+    // per picture row: the eyes take 2 x 16/9 columns, the map 2
+    const perRow = (show.look ? (2 * 16) / 9 : 0) + (show.map ? 2 : 0);
+    const pictureRows = Math.min(rows - 1, Math.floor((width - 2 - gap) / perRow));
+    if (pictureRows < 6) return undefined;
+    return { pictureRows, lookColumns: show.look ? Math.round((pictureRows * 2 * 16) / 9) : 0, mapColumns: show.map ? pictureRows * 2 : 0 };
+  }
+
+  /** The /stream panel: what the NPC sees and the land around it, side by side, under one caption row. */
+  streamPanel(layout: { pictureRows: number; lookColumns: number; mapColumns: number }, look?: { image: RgbImage; caption: string }, map?: { image: RgbImage; caption: string }): string[] {
+    const blank = (columns: number) => Array.from({ length: layout.pictureRows }, () => " ".repeat(columns));
+    const lookLines = layout.lookColumns ? (look ? pictureLines(look.image, layout.lookColumns, { color: this.options.color, rows: layout.pictureRows }) : blank(layout.lookColumns)) : [];
+    const mapLines = layout.mapColumns ? (map ? pictureLines(map.image, layout.mapColumns, { color: this.options.color, rows: layout.pictureRows }) : blank(layout.mapColumns)) : [];
+    const cut = (text: string, columns: number) => (text.length > columns ? `${text.slice(0, columns - 1)}…` : text.padEnd(columns));
+    const both = layout.lookColumns > 0 && layout.mapColumns > 0;
+    const caption = [layout.lookColumns ? cut(look?.caption ?? "eyes", layout.lookColumns) : "", layout.mapColumns ? cut(map?.caption ?? "map", layout.mapColumns) : ""].filter(Boolean);
+    const lines = [` ${this.paint("2", caption.join(both ? "   " : ""))}`];
+    for (let i = 0; i < layout.pictureRows; i++) {
+      lines.push(` ${[lookLines[i], mapLines[i]].filter((part) => part !== undefined).join(both ? this.paint("2", " │ ") : "")}`);
+    }
+    return lines;
+  }
+
   /** A picture from the NPC's eyes or its map, with what it shows, drawn in the terminal's own characters. */
   picture(image: RgbImage, caption: string, legend?: string): string[] {
     // as wide as fits, and no taller than the window less the caption, the legend, the footer and the prompt
@@ -258,6 +287,8 @@ export class ConsoleView {
         return ["☠", entry.tone === "bad" ? "91" : "2"];
       case "error":
         return ["✗", "91"];
+      case "hurt":
+        return ["✚", entry.tone === "bad" ? "91" : "33"];
       case "time":
         return /morning|out of bed/i.test(entry.text) && !/still dark/i.test(entry.text) ? ["☀", "93"] : ["☾", "94"];
       default:

@@ -307,6 +307,40 @@ final class Combat {
 		Check.equal("dirt pillar blocks", dirtPlaced, 0);
 	}
 
+	/**
+	 * Running from a skeleton with a long wall off to one side: straight away is open ground, so it veers behind the wall
+	 * (out of the archer's sight) rather than sprinting across the open under its arrows. The wall is long enough to give
+	 * cover wherever the skeleton strafes to.
+	 */
+	static void archerRunsToCover(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.WOODEN_SWORD));
+		s.combatNight();
+		java.util.List<net.minecraft.core.BlockPos> wall = new java.util.ArrayList<>();
+		for (int z = 1; z <= 14; z++) {
+			for (int y = 0; y < 3; y++) {
+				wall.add(s.area.offset(-3, y, z));
+			}
+		}
+		s.setBlocks(net.minecraft.world.level.block.Blocks.STONE, wall.toArray(net.minecraft.core.BlockPos[]::new));
+		s.server.runOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).setHealth(5));
+		s.ctx.waitFor(mc -> mc.player.getHealth() <= 5, 100);
+		long after = s.lastEventSeq();
+		boolean[] behindWall = {false};
+		s.atNormalSpeed(() -> {
+			s.spawn(EntityTypes.SKELETON, 10, 0, new ItemStack(Items.BOW));
+			for (int waited = 0; waited < 1200 && s.findEvent(after, "guardian_ended") == null; waited += 5) {
+				net.minecraft.world.phys.Vec3 at = s.ctx.computeOnClient(mc -> mc.player.position());
+				double x = at.x - s.area.getX();
+				double z = at.z - s.area.getZ();
+				behindWall[0] |= x <= -4 && z >= 1.5 && z <= 14.5;
+				s.ctx.waitTicks(5);
+			}
+		});
+		s.setBlocks(net.minecraft.world.level.block.Blocks.AIR, wall.toArray(net.minecraft.core.BlockPos[]::new));
+		Check.that(behindWall[0], "it never got behind the wall while running from the skeleton: %s", s.findEvent(after, "guardian_ended"));
+	}
+
 	/** A creeper and only a stone pickaxe: the pickaxe is better than a fist, so it fights (hit and back off) rather than running for ever. */
 	static void creeperWithPickaxe(PiAgentClientGameTests.Scenarios s) {
 		s.goToArea();

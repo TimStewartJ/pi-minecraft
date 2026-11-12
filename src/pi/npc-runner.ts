@@ -17,6 +17,7 @@ import { ReflexStore, describeReflexes } from "./reflexes.js";
 import { buildNpcSystemPrompt } from "./npc-prompt.js";
 import { personalityVoice, resolvePersonality } from "./personalities.js";
 import { SurvivalWatchdog } from "./survival-watchdog.js";
+import { IdleWatch } from "./idle.js";
 import { NightWatch } from "./night.js";
 import { SleepRuleStore } from "./sleep-rule.js";
 import { createMinecraftTools } from "./tools.js";
@@ -261,6 +262,9 @@ async function main(): Promise<void> {
   let router: ChatRouter | undefined;
 
   let streamedText = false;
+  // what it last said or wrote, and the reminder for when it stops with work behind it (set up below)
+  let lastWords: string | undefined;
+  let idle: IdleWatch | undefined;
   // a model request that never answers would leave the NPC standing there for good: notice it and carry on
   let lastSessionEvent = Date.now();
   let toolsRunning = 0;
@@ -283,11 +287,17 @@ async function main(): Promise<void> {
         .map((part) => (part.type === "text" ? part.text : ""))
         .join("")
         .trim();
-      if (text) logger.info("agent_text", { text: text.slice(0, 2_000) });
+      if (text) {
+        logger.info("agent_text", { text: text.slice(0, 2_000) });
+        lastWords = text;
+      }
     }
     if (event.type === "tool_execution_start") {
       logger.info("tool_start", { name: event.toolName, id: event.toolCallId, args: event.args });
       router?.toolStarted(event.toolName, event.args);
+      idle?.toolStarted(event.toolName);
+      const said = event.toolName === "minecraft_say" && typeof (event.args as { message?: unknown })?.message === "string" ? (event.args as { message: string }).message : undefined;
+      if (said) lastWords = said;
     }
     if (event.type === "tool_execution_end") {
       const details: Record<string, JsonValue> = { name: event.toolName, id: event.toolCallId, isError: event.isError };
@@ -302,6 +312,7 @@ async function main(): Promise<void> {
     }
     if (event.type === "agent_end") {
       logger.info("agent_end");
+      idle?.turnEnded();
       const stats = session.getSessionStats();
       logger.info("session_stats", {
         model: session.model?.id ?? null,
@@ -354,6 +365,9 @@ async function main(): Promise<void> {
   });
   // what the server's sleeping messages taught about it: beside the notebook, kept across restarts
   const sleepFile = process.env.PI_MINECRAFT_SLEEP_FILE?.trim() || (memory ? memory.file.replace(/\.json$/i, "") + ".sleep.json" : undefined);
+  idle = new IdleWatch({ backend, session, queue, logger, requests: () => chat.recentRequests(), lastWords: () => lastWords });
+  const idleTimer = setInterval(() => idle?.check(), 5_000);
+  idleTimer.unref();
   const night = new NightWatch({ backend, session, queue, logger, sleepRule: new SleepRuleStore(sleepFile), lastRequest: () => chat.lastRequest() });
   for await (const event of backend.events()) {
     logEvent(event);
@@ -374,6 +388,7 @@ async function main(): Promise<void> {
   }
   watchdog.stop();
   clearInterval(stallTimer);
+  clearInterval(idleTimer);
   controlServer?.close();
 }
 

@@ -5,9 +5,12 @@ import com.google.gson.JsonObject;
 import dev.timstewart.piagent.ActionResult;
 import dev.timstewart.piagent.AgentAction;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Predicate;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
@@ -23,6 +26,8 @@ import net.minecraft.world.level.block.state.BlockState;
  * container_contents, deposit_item and withdraw_item: walk into reach, open the container with a right-click, then
  * list it or move items with shift-clicks (whole stacks) and right-clicks (single items), as a player would. The
  * result counts what actually arrived once the server has synced the container. The container is always closed.
+ * Several items at once ({@code item} a comma list, #tags or @classes, and {@code keep} what stays): one opening, every
+ * matching stack shift-clicked across.
  */
 final class ContainerTask implements Task {
 	private static final int OPEN_LIMIT_TICKS = 40;
@@ -39,6 +44,10 @@ final class ContainerTask implements Task {
 	private int before;
 	private int requested;
 	private boolean madeRoom;
+	/** Several items at once: what moves, and the counts on the receiving side before. */
+	private Predicate<ItemStack> batch;
+	private Map<Item, Integer> batchBefore;
+	private final List<String> unknown = new ArrayList<>();
 
 	ContainerTask(ActionRunner runner, AgentAction.ContainerAction action) {
 		this.action = action;
@@ -59,7 +68,14 @@ final class ContainerTask implements Task {
 				if (!Observer.isStorageContainer(state)) {
 					return ActionResult.fail(action.type(), BuiltInRegistries.BLOCK.getKey(state.getBlock()) + " at " + target.toShortString() + " is not a storage container");
 				}
-				if (action.item() != null) {
+				if (action.item() != null && (action.item().matches(".*[,#@].*") || !action.keep().isEmpty())) {
+					Predicate<ItemStack> wanted = Housekeeping.matcher(action.item(), unknown);
+					Predicate<ItemStack> keep = action.keep().isEmpty() ? stack -> false : Housekeeping.matcher(String.join(",", action.keep()), unknown);
+					if (!unknown.isEmpty()) {
+						return ActionResult.fail(action.type(), "unknown item names: " + String.join(", ", unknown));
+					}
+					batch = stack -> !stack.isEmpty() && wanted.test(stack) && !keep.test(stack);
+				} else if (action.item() != null) {
 					Optional<Item> resolved = Inventories.resolveItem(action.item());
 					if (resolved.isEmpty()) {
 						return ActionResult.fail(action.type(), "unknown item " + action.item());
@@ -99,6 +115,9 @@ final class ContainerTask implements Task {
 					return null;
 				}
 				AbstractContainerMenu menu = player.containerMenu;
+				if (batch != null) {
+					return startBatch(mc, player, menu);
+				}
 				if (item == null) {
 					return ActionResult.ok(action.type(), "listed the container at " + target.toShortString(), contents(menu, player));
 				}
@@ -131,6 +150,9 @@ final class ContainerTask implements Task {
 				if (menu == player.inventoryMenu) {
 					return ActionResult.fail(action.type(), "the container closed before the items could be checked");
 				}
+				if (batch != null) {
+					return finishBatch(menu, player);
+				}
 				int after = countIn(menu, player, false, item);
 				int moved = depositing() ? after - before : before - after;
 				JsonObject data = contents(menu, player);
@@ -146,6 +168,62 @@ final class ContainerTask implements Task {
 			}
 		}
 		return null;
+	}
+
+	/** Several items: shift-clicks every matching stack from the giving side; the counts are compared once synced. */
+	private ActionResult startBatch(Minecraft mc, LocalPlayer player, AbstractContainerMenu menu) {
+		batchBefore = counts(menu, player, depositing());
+		int stacks = 0;
+		for (int from : slots(menu, player, !depositing())) {
+			if (batch.test(menu.slots.get(from).getItem())) {
+				Inventories.click(mc, player, from, 0, ContainerInput.QUICK_MOVE);
+				stacks++;
+			}
+		}
+		if (stacks == 0) {
+			return ActionResult.fail(action.type(), "nothing matching " + action.item() + (action.keep().isEmpty() ? "" : " (keeping " + String.join(", ", action.keep()) + ")")
+				+ (depositing() ? " in the inventory" : " in the container"), contents(menu, player));
+		}
+		next(Phase.SETTLING);
+		return null;
+	}
+
+	private ActionResult finishBatch(AbstractContainerMenu menu, LocalPlayer player) {
+		Map<Item, Integer> after = counts(menu, player, depositing());
+		JsonObject movedJson = new JsonObject();
+		List<String> parts = new ArrayList<>();
+		for (Map.Entry<Item, Integer> entry : after.entrySet()) {
+			int moved = entry.getValue() - batchBefore.getOrDefault(entry.getKey(), 0);
+			if (moved > 0) {
+				movedJson.addProperty(Inventories.id(entry.getKey()), moved);
+				parts.add(moved + " " + Inventories.id(entry.getKey()));
+			}
+		}
+		int left = 0;
+		for (int from : slots(menu, player, !depositing())) {
+			if (batch.test(menu.slots.get(from).getItem())) {
+				left += menu.slots.get(from).getItem().getCount();
+			}
+		}
+		JsonObject data = contents(menu, player);
+		data.add(depositing() ? "deposited" : "withdrawn", movedJson);
+		if (parts.isEmpty()) {
+			return ActionResult.fail(action.type(), (depositing() ? "the container" : "the inventory") + " has no room", data);
+		}
+		String message = (depositing() ? "deposited " : "withdrew ") + String.join(", ", parts) + (left > 0 ? " (no room for " + left + " more)" : "");
+		return ActionResult.ok(action.type(), message, data);
+	}
+
+	/** Item counts on the container side ({@code container} true) or the inventory side. */
+	private static Map<Item, Integer> counts(AbstractContainerMenu menu, LocalPlayer player, boolean container) {
+		Map<Item, Integer> counts = new LinkedHashMap<>();
+		for (int index : slots(menu, player, container)) {
+			ItemStack stack = menu.slots.get(index).getItem();
+			if (!stack.isEmpty()) {
+				counts.merge(stack.getItem(), stack.getCount(), Integer::sum);
+			}
+		}
+		return counts;
 	}
 
 	/**

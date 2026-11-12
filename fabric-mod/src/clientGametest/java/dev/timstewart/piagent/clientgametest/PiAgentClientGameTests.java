@@ -7,6 +7,8 @@ import dev.timstewart.piagent.AgentConfig;
 import dev.timstewart.piagent.client.AgentHttpServer;
 import dev.timstewart.piagent.client.PiAgentClient;
 import java.io.IOException;
+import java.net.http.HttpResponse;
+import java.util.concurrent.CompletableFuture;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -87,6 +89,7 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 			new Scenario("craft", Scenarios::craft),
 			new Scenario("craft-by-hand", Gathering::craftByHand),
 			new Scenario("chest", Scenarios::chest),
+			new Scenario("hurt-report", Scenarios::hurtReport),
 			new Scenario("drop-and-look", Scenarios::dropAndLook),
 			new Scenario("eat", Scenarios::eat),
 			new Scenario("attack-and-retreat", Scenarios::attackAndRetreat),
@@ -102,6 +105,7 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 			new Scenario("reflex-policy", Combat::reflexPolicy),
 			new Scenario("trident-drowned", Combat::tridentDrowned),
 			new Scenario("low-health-archer-runs", Combat::lowHealthArcherRuns),
+			new Scenario("archer-runs-to-cover", Combat::archerRunsToCover),
 			new Scenario("fight-interrupts-actions", Combat::fightInterruptsActions),
 			new Scenario("wear-armor", Hazards::wearArmor),
 			new Scenario("escape-lava", Hazards::escapeLava),
@@ -594,6 +598,60 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 			Check.that(!nothing.ok() && nothing.message().contains("no minecraft:diamond in the container"), "withdraw what is not there: %s", nothing.json());
 			Api.Response notChest = s.api.act("{\"type\":\"container_contents\",\"position\":{\"x\":%d,\"y\":%d,\"z\":%d}}", chest.getX(), GROUND - 1, chest.getZ());
 			Check.that(!notChest.ok() && notChest.message().contains("not a storage container"), "contents of grass: %s", notChest.json());
+
+			// several items in one opening: everything but tools and food, then two of them back
+			s.giveOnly(new ItemStack(Items.DIRT, 30), new ItemStack(Items.ANDESITE, 12), new ItemStack(Items.COBBLESTONE, 9), new ItemStack(Items.STONE_PICKAXE),
+				new ItemStack(Items.BREAD, 3));
+			Api.Response batch = s.api.act("{\"type\":\"deposit_item\"," + at + ",\"item\":\"@all\",\"keep\":[\"@tools\",\"@food\"]}");
+			Check.that(batch.ok() && batch.data().getAsJsonObject("deposited").get("minecraft:dirt").getAsInt() == 30
+				&& batch.data().getAsJsonObject("deposited").get("minecraft:andesite").getAsInt() == 12, "deposit all but tools and food: %s", batch.json());
+			Check.equal("dirt carried after the batch", s.serverCount(Items.DIRT), 0);
+			Check.equal("pickaxe kept", s.serverCount(Items.STONE_PICKAXE), 1);
+			Check.equal("bread kept", s.serverCount(Items.BREAD), 3);
+			Check.equal("cobblestone in the chest after the batch", s.chestCount(chest, Items.COBBLESTONE), 13 + 9);
+			Api.Response back = s.api.act("{\"type\":\"withdraw_item\"," + at + ",\"item\":\"dirt, andesite\"}");
+			Check.that(back.ok() && back.message().contains("30 minecraft:dirt") && back.message().contains("12 minecraft:andesite"), "withdraw two at once: %s", back.json());
+			Check.equal("cobblestone stays in the chest", s.chestCount(chest, Items.COBBLESTONE), 22);
+			Api.Response none = s.api.act("{\"type\":\"deposit_item\"," + at + ",\"item\":\"#logs\"}");
+			Check.that(!none.ok() && none.message().contains("nothing matching #logs"), "deposit what is not carried: %s", none.json());
+		}
+
+		/**
+		 * What hurt it is told, by name: a hit outside a fight goes on the result of the action running then, and one that
+		 * brings health to the agent's limit (stopWhenHurtAtHealth, 8 by default) stops the action, saying why.
+		 */
+		static void hurtReport(Scenarios s) {
+			s.goToArea();
+			s.giveOnly();
+			s.server.runOnServer(srv -> npc(srv).setHealth(20f));
+			s.ctx.waitFor(mc -> mc.player.getHealth() >= 20f, 40);
+			BlockPos far = s.area.offset(30, 0, 0);
+			s.atNormalSpeed(() -> {
+				long after = s.lastEventSeq();
+				CompletableFuture<HttpResponse<String>> walk = s.api.actLater("{\"type\":\"move_to\",\"position\":{\"x\":%d,\"y\":%d,\"z\":%d},\"timeoutMs\":60000}",
+					far.getX(), far.getY(), far.getZ());
+				s.ctx.waitTicks(10);
+				s.command("damage @p 3 minecraft:cactus");
+				Api.Response walked = s.api.await(walk);
+				Check.that(walked.ok() && walked.message().contains("[hurt during this: cactus (-3.0); health "), "a hit on the way: %s", walked.json());
+				JsonObject hurt = s.findEvent(after, "hurt");
+				Check.that(hurt != null && hurt.get("cause").getAsString().equals("cactus") && !hurt.get("inFight").getAsBoolean(), "hurt event: %s", hurt);
+
+				CompletableFuture<HttpResponse<String>> back = s.api.actLater("{\"type\":\"move_to\",\"position\":{\"x\":%d,\"y\":%d,\"z\":%d},\"timeoutMs\":60000}",
+					s.area.getX(), GROUND, s.area.getZ());
+				s.ctx.waitTicks(10);
+				s.command("damage @p 14 minecraft:fall");
+				Api.Response stopped = s.api.await(back);
+				Check.that(!stopped.ok() && stopped.message().startsWith("stopped: hurt while doing this (a fall (-14.0))") && stopped.message().contains("limit 8"),
+					"stopped at the limit: %s", stopped.json());
+			});
+			// healed and fed, with full saturation: the exhaustion all this healing left would otherwise eat into the food
+			// level of the next scenarios
+			s.server.runOnServer(srv -> {
+				npc(srv).setHealth(20f);
+				npc(srv).getFoodData().setFoodLevel(20);
+				npc(srv).getFoodData().setSaturation(20f);
+			});
 		}
 
 		static void dropAndLook(Scenarios s) {

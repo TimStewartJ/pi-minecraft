@@ -60,6 +60,7 @@ final class MapImage {
 	}
 
 	static ActionResult render(ClientLevel level, LocalPlayer player, AgentAction.MapImage action) {
+		long started = System.nanoTime();
 		int radius = action.radius();
 		int size = radius * 2 + 1;
 		int scale = radius <= 24 ? 8 : radius <= 40 ? 6 : 4;
@@ -201,6 +202,7 @@ final class MapImage {
 		data.add("marks", marks);
 		data.addProperty("mimeType", "image/png");
 		data.addProperty("image", Base64.getEncoder().encodeToString(map.png()));
+		data.addProperty("renderMs", Math.round((System.nanoTime() - started) / 100_000.0) / 10.0);
 		return ActionResult.ok(action.type(), "map of " + size + "x" + size + " blocks around " + center.toShortString() + " (" + action.mode() + ", north up, "
 			+ scale + " px per block): " + holes.size() + " basins, " + changedHere + " changed spots, " + players.size() + " players", data);
 	}

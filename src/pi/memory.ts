@@ -62,7 +62,7 @@ export class NpcMemory {
       this.save();
       return "deleted";
     }
-    if (text.length > MAX_NOTE_LENGTH) throw new Error(`a note is at most ${MAX_NOTE_LENGTH} characters; split it or keep only what matters`);
+    if (text.length > MAX_NOTE_LENGTH) throw new Error(`a note is at most ${MAX_NOTE_LENGTH} characters and this one has ${text.length}; split it or keep only what matters`);
     if (!(key in this.notes) && Object.keys(this.notes).length >= MAX_NOTES) {
       throw new Error(`the notebook is full (${MAX_NOTES} notes): delete or merge stale notes first`);
     }
@@ -72,11 +72,13 @@ export class NpcMemory {
     return "saved";
   }
 
-  /** The notes as lines for a prompt, or a line saying there are none. */
+  /** The notes as lines for a prompt, or a line saying there are none; the last line says how much room is left. */
   render(): string {
     const notes = this.list();
-    if (notes.length === 0) return "(no notes yet)";
-    return notes.map((note) => `- ${note.key} (${note.updated.slice(0, 16).replace("T", " ")}): ${note.text}`).join("\n");
+    if (notes.length === 0) return `(no notes yet; room for ${MAX_NOTES} notes of up to ${MAX_NOTE_LENGTH} characters each)`;
+    const lines = notes.map((note) => `- ${note.key} (${note.updated.slice(0, 16).replace("T", " ")}, ${note.text.length}/${MAX_NOTE_LENGTH} characters): ${note.text}`);
+    lines.push(`(${notes.length} of ${MAX_NOTES} notes used; a note holds up to ${MAX_NOTE_LENGTH} characters)`);
+    return lines.join("\n");
   }
 
   private save(): void {

@@ -28,10 +28,19 @@ const TRIAGE_TIMEOUT_MS = 20_000;
 /** Tools that take time in the world (an interrupt stops them); say, observe and the like are left to finish. */
 const MOVING_TOOLS = /^minecraft_(?!say|observe|status|inventory|count_item|find_block|find_container|remember|look_at|cancel|inventory_rules)/;
 const LATE_CANCEL_MS = 400;
+/** How many of the latest requests are kept. */
+const RECENT_REQUESTS = 4;
+
+export interface Request {
+  from?: string | undefined;
+  text: string;
+  at: number;
+}
 
 export class ChatRouter {
   private task: string | undefined;
-  private request: { from?: string | undefined; text: string; at: number } | undefined;
+  /** The requests addressed to the NPC lately, oldest first (the last few). */
+  private readonly requests: Request[] = [];
   private activity: { tool: string; args: unknown; startedAt: number } | undefined;
   private readonly recentChat: string[] = [];
   /**
@@ -69,12 +78,22 @@ export class ChatRouter {
   /** A request addressed to the NPC (not a server message or chat between others) is what it was last asked to do. */
   private noteRequest(prompt: string): void {
     const { from, text } = summarizePrompt(prompt);
-    if (from === "you" || (from && from !== "server" && /^Relevance: direct$/m.test(prompt))) this.request = { from, text, at: this.now() };
+    if (from === "you" || (from && from !== "server" && /^Relevance: direct$/m.test(prompt))) this.addRequest({ from, text, at: this.now() });
+  }
+
+  private addRequest(request: Request): void {
+    this.requests.push(request);
+    if (this.requests.length > RECENT_REQUESTS) this.requests.shift();
   }
 
   /** The last thing a player (or someone outside the game) asked, and when. */
-  lastRequest(): { from?: string | undefined; text: string; at: number } | undefined {
-    return this.request;
+  lastRequest(): Request | undefined {
+    return this.requests.at(-1);
+  }
+
+  /** The last few requests, oldest first. */
+  recentRequests(): Request[] {
+    return [...this.requests];
   }
 
   toolStarted(tool: string, args: unknown): void {
@@ -163,7 +182,7 @@ export class ChatRouter {
         expandPromptTemplates: false,
         streamingBehavior: "steer",
       });
-      if (event.username) this.request = { from: event.username, text: event.message, at: this.now() };
+      if (event.username) this.addRequest({ from: event.username, text: event.message, at: this.now() });
     } catch (error) {
       this.deps.logger.error("chat_interrupt_failed", { message: error instanceof Error ? error.message : String(error) });
       this.deps.queue.enqueue(createChatPrompt(event, observation));

@@ -35,8 +35,6 @@ import net.minecraft.world.phys.Vec3;
  * The client has no renderer (headless), so these are drawn here. Client thread.
  */
 final class Views {
-	private static final int LOOK_WIDTH = 384;
-	private static final int LOOK_HEIGHT = 216;
 	private static final int DAY_SKY = 0xFF9DC3FF;
 	private static final int NIGHT_SKY = 0xFF141C33;
 	private static final int WATER = 0xFF3F76E4;
@@ -67,6 +65,9 @@ final class Views {
 	}
 
 	private static ActionResult look(ClientLevel level, LocalPlayer player, AgentAction.View view) {
+		long started = System.nanoTime();
+		int W = view.width();
+		int H = view.height();
 		Vec3 eye = player.getEyePosition();
 		Vec3 forward;
 		if (view.at() != null) {
@@ -76,34 +77,34 @@ final class Views {
 			}
 			forward = forward.normalize();
 		} else {
-			double yaw = Math.toRadians(view.yaw() != null ? view.yaw() : player.getYRot());
-			double pitch = Math.toRadians(view.pitch() != null ? view.pitch() : player.getXRot());
+			double yaw = Math.toRadians(view.yaw() != null ? view.yaw() : view.steady() ? player.yBodyRot : player.getYRot());
+			double pitch = Math.toRadians(view.pitch() != null ? view.pitch() : view.steady() ? 12 : player.getXRot());
 			forward = new Vec3(-Math.sin(yaw) * Math.cos(pitch), -Math.sin(pitch), Math.cos(yaw) * Math.cos(pitch));
 		}
 		Vec3 worldUp = Math.abs(forward.y) > 0.99 ? new Vec3(0, 0, 1) : new Vec3(0, 1, 0);
 		Vec3 right = forward.cross(worldUp).normalize();
 		Vec3 up = right.cross(forward).normalize();
 		double tanH = Math.tan(Math.toRadians(view.fov()) / 2);
-		double tanV = tanH * LOOK_HEIGHT / LOOK_WIDTH;
+		double tanV = tanH * H / W;
 		int sky = level.isBrightOutside() ? DAY_SKY : NIGHT_SKY;
-		Canvas canvas = new Canvas(LOOK_WIDTH, LOOK_HEIGHT, sky);
-		double[] depth = new double[LOOK_WIDTH * LOOK_HEIGHT];
-		long[] seen = new long[LOOK_WIDTH * LOOK_HEIGHT];
-		for (int py = 0; py < LOOK_HEIGHT; py++) {
-			for (int px = 0; px < LOOK_WIDTH; px++) {
-				Vec3 dir = ray(forward, right, up, tanH, tanV, px, py);
+		Canvas canvas = new Canvas(W, H, sky);
+		double[] depth = new double[W * H];
+		long[] seen = new long[W * H];
+		for (int py = 0; py < H; py++) {
+			for (int px = 0; px < W; px++) {
+				Vec3 dir = ray(forward, right, up, tanH, tanV, px, py, W, H);
 				Hit hit = cast(level, eye, dir, view.distance(), sky);
-				int i = py * LOOK_WIDTH + px;
+				int i = py * W + px;
 				depth[i] = hit == null ? Double.MAX_VALUE : hit.distance;
 				seen[i] = hit == null ? Long.MIN_VALUE : hit.pos.asLong() * 8 + hit.face;
 				canvas.pixels[i] = hit == null ? sky : fog(hit.color, sky, hit.distance / view.distance());
 			}
 		}
 		// edges between blocks (and faces) darkened, as the game's own shading separates them
-		for (int py = 0; py < LOOK_HEIGHT - 1; py++) {
-			for (int px = 0; px < LOOK_WIDTH - 1; px++) {
-				int i = py * LOOK_WIDTH + px;
-				if (seen[i] != Long.MIN_VALUE && (seen[i] != seen[i + 1] || seen[i] != seen[i + LOOK_WIDTH])) {
+		for (int py = 0; py < H - 1; py++) {
+			for (int px = 0; px < W - 1; px++) {
+				int i = py * W + px;
+				if (seen[i] != Long.MIN_VALUE && (seen[i] != seen[i + 1] || seen[i] != seen[i + W])) {
 					canvas.pixels[i] = Canvas.shade(canvas.pixels[i], 0.8);
 				}
 			}
@@ -114,9 +115,9 @@ final class Views {
 		for (double fy : new double[] {0.2, 0.5, 0.8}) {
 			for (double fx : new double[] {0.1, 0.3, 0.5, 0.7, 0.9}) {
 				n++;
-				int px = (int) (fx * LOOK_WIDTH);
-				int py = (int) (fy * LOOK_HEIGHT);
-				Hit hit = cast(level, eye, ray(forward, right, up, tanH, tanV, px, py), view.distance(), sky);
+				int px = (int) (fx * W);
+				int py = (int) (fy * H);
+				Hit hit = cast(level, eye, ray(forward, right, up, tanH, tanV, px, py, W, H), view.distance(), sky);
 				JsonObject point = new JsonObject();
 				point.addProperty("n", n);
 				if (hit == null) {
@@ -155,15 +156,19 @@ final class Views {
 		legend.addProperty("numbers", "points 1-15: the block under each is listed in points");
 		legend.addProperty("boxes", "white players, red hostile mobs, yellow other creatures, cyan items; a thin box is behind something");
 		data.add("legend", legend);
+		data.addProperty("width", W);
+		data.addProperty("height", H);
 		data.addProperty("mimeType", "image/png");
 		data.addProperty("image", Base64.getEncoder().encodeToString(canvas.png()));
+		// how long the picture took on the client thread (rays, drawing, PNG)
+		data.addProperty("renderMs", Math.round((System.nanoTime() - started) / 100_000.0) / 10.0);
 		return ActionResult.ok(view.type(), "view from " + BlockPos.containing(eye).toShortString() + " looking " + facing.get("towards").getAsString() + ", "
 			+ facing.get("pitch").getAsString() + " (fov " + view.fov() + ", up to " + view.distance() + " blocks): " + entities.size() + " players, mobs or items in view", data);
 	}
 
-	private static Vec3 ray(Vec3 forward, Vec3 right, Vec3 up, double tanH, double tanV, int px, int py) {
-		double sx = (2.0 * (px + 0.5) / LOOK_WIDTH - 1) * tanH;
-		double sy = (1 - 2.0 * (py + 0.5) / LOOK_HEIGHT) * tanV;
+	private static Vec3 ray(Vec3 forward, Vec3 right, Vec3 up, double tanH, double tanV, int px, int py, int W, int H) {
+		double sx = (2.0 * (px + 0.5) / W - 1) * tanH;
+		double sy = (1 - 2.0 * (py + 0.5) / H) * tanV;
 		return forward.add(right.scale(sx)).add(up.scale(sy)).normalize();
 	}
 
@@ -268,11 +273,11 @@ final class Views {
 			if (Math.abs(sx) > 1.05 || Math.abs(sy) > 1.05) {
 				continue;
 			}
-			int cx = (int) ((sx + 1) / 2 * LOOK_WIDTH);
-			int cy = (int) ((1 - sy) / 2 * LOOK_HEIGHT);
-			int w = Math.max(3, (int) (box.getXsize() / (ahead * tanH) * LOOK_WIDTH / 2));
-			int h = Math.max(3, (int) (box.getYsize() / (ahead * tanV) * LOOK_HEIGHT / 2));
-			int at = Math.max(0, Math.min(LOOK_HEIGHT - 1, cy)) * LOOK_WIDTH + Math.max(0, Math.min(LOOK_WIDTH - 1, cx));
+			int cx = (int) ((sx + 1) / 2 * canvas.width);
+			int cy = (int) ((1 - sy) / 2 * canvas.height);
+			int w = Math.max(3, (int) (box.getXsize() / (ahead * tanH) * canvas.width / 2));
+			int h = Math.max(3, (int) (box.getYsize() / (ahead * tanV) * canvas.height / 2));
+			int at = Math.max(0, Math.min(canvas.height - 1, cy)) * canvas.width + Math.max(0, Math.min(canvas.width - 1, cx));
 			boolean hidden = depth[at] < distance - 0.6;
 			int color = entity instanceof Player ? PLAYER : entity instanceof Enemy ? HOSTILE
 				: entity instanceof LivingEntity ? CREATURE : ITEM;

@@ -559,14 +559,17 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
     defineTool({
       name: "minecraft_deposit_item",
       label: "Minecraft Deposit Item",
-      description: "Deposit an inventory item into a storage container at coordinates.",
+      description: "Deposit items into a storage container at coordinates: one item, or many in one opening (item: \"dirt, andesite, cobblestone\" or \"@all\" with keep: [\"@tools\", \"@food\"]). Says what went in and what had no room.",
       promptSnippet: "minecraft_deposit_item: put a named item/count into a nearby chest or storage container.",
       parameters: Type.Object({
         x: Type.Number(),
         y: Type.Number(),
         z: Type.Number(),
-        item: Type.String({ description: "Minecraft item registry name or display name." }),
-        count: Type.Optional(Type.Number({ description: "Number of items to deposit. Defaults to all matching items." })),
+        item: Type.String({
+          description: "An item name, or several at once in one trip: a comma list (dirt, andesite, cobblestone), #tags (#logs) or @tools/@armor/@food/@blocks/@all.",
+        }),
+        count: Type.Optional(Type.Number({ description: "Number of items to deposit (one item only). Defaults to all matching items." })),
+        keep: Type.Optional(Type.Array(Type.String(), { description: "What of those stays where it is, for example @tools, @food, torch." })),
         timeoutMs: Type.Optional(Type.Number({ description: "Timeout in milliseconds. Default 30000." })),
       }),
       executionMode: "sequential",
@@ -577,6 +580,7 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
             position: { x: params.x, y: params.y, z: params.z },
             item: params.item,
             count: allIfNotPositive(params.count),
+            keep: params.keep,
             timeoutMs: params.timeoutMs,
           },
           signal,
@@ -587,14 +591,17 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
     defineTool({
       name: "minecraft_withdraw_item",
       label: "Minecraft Withdraw Item",
-      description: "Withdraw an item from a storage container at coordinates into the NPC inventory.",
+      description: "Withdraw items from a storage container at coordinates into the inventory: one item, or several in one opening (a comma list, #tags or @classes, with keep for what stays).",
       promptSnippet: "minecraft_withdraw_item: take a named item/count from a chest or storage container.",
       parameters: Type.Object({
         x: Type.Number(),
         y: Type.Number(),
         z: Type.Number(),
-        item: Type.String({ description: "Minecraft item registry name or display name." }),
-        count: Type.Optional(Type.Number({ description: "Number of items to withdraw. Defaults to all matching items." })),
+        item: Type.String({
+          description: "An item name, or several at once in one trip: a comma list (dirt, andesite, cobblestone), #tags (#logs) or @tools/@armor/@food/@blocks/@all.",
+        }),
+        count: Type.Optional(Type.Number({ description: "Number of items to withdraw (one item only). Defaults to all matching items." })),
+        keep: Type.Optional(Type.Array(Type.String(), { description: "What of those stays where it is, for example @tools, @food, torch." })),
         timeoutMs: Type.Optional(Type.Number({ description: "Timeout in milliseconds. Default 30000." })),
       }),
       executionMode: "sequential",
@@ -605,6 +612,7 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
             position: { x: params.x, y: params.y, z: params.z },
             item: params.item,
             count: allIfNotPositive(params.count),
+            keep: params.keep,
             timeoutMs: params.timeoutMs,
           },
           signal,
@@ -1104,6 +1112,9 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
         closeDoors: Type.Optional(Type.Boolean({ description: "Shut the doors and gates you walk through. Default true." })),
         defendPlayers: Type.Optional(Type.Boolean({ description: "The combat reflex also fights monsters going for other players nearby. Default true." })),
         eatAtFood: Type.Optional(Type.Number({ description: "Eat by yourself at this food level or less (20 is full; 0 never). Default 6." })),
+        stopWhenHurtAtHealth: Type.Optional(
+          Type.Number({ description: "Stop the action running when something other than a fight (a fall, fire, drowning, a cactus) hurts you during it down to this health or less; the result says what hurt you (0 never). Default 8." }),
+        ),
         replaceWornTools: Type.Optional(Type.Boolean({ description: "When a gathering tool wears out mid-job, craft a new one from what you carry and carry on. Default true." })),
         carryOnAfterFights: Type.Optional(Type.Boolean({ description: "When a fight interrupts an action and goes well, carry on with it. Default true." })),
         reset: Type.Optional(Type.Boolean({ description: "Back to the defaults (then apply any values given)." })),
@@ -1170,7 +1181,7 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
         name: "minecraft_remember",
         label: "Minecraft Remember",
         description:
-          "Write a note in your notebook, which survives restarts (you see it at the start of every session; it is all you know of the past then). Same key replaces the note; an empty note deletes it. Returns the whole notebook.",
+          "Write a note in your notebook, which survives restarts (you see it at the start of every session; it is all you know of the past then). Same key replaces the note; an empty note deletes it. A note holds up to 500 characters (the notebook shows each note's length): keep one note per subject and rewrite it short rather than growing it. Returns the whole notebook.",
         promptSnippet: "minecraft_remember: keep a note that survives restarts.",
         parameters: Type.Object({
           key: Type.String({ description: "Short name, for example home, chest_kitchen, job_wall, steve_likes." }),

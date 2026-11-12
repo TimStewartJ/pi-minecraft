@@ -76,6 +76,8 @@ export interface NpcStatus {
   time?: { day: number; dark: boolean } | undefined;
   /** Lying asleep in a bed. */
   sleeping?: boolean | undefined;
+  /** Armor points worn (0-20; each cuts damage by about 4 %) and whether a shield is in the off hand. */
+  protection?: { armor: number; shield: boolean } | undefined;
   /** Where the NPC last died: what it carried lies there until the items vanish. */
   lastDeath?: DeathInfo | undefined;
   /** Blocks the NPC put down only for itself and left standing (taken away by minecraft_clean_up). */
@@ -248,6 +250,22 @@ export type MinecraftEvent =
     }
   | SleepStatusEvent
   | {
+      /** Health lost to one hit, with what the game says caused it (fall, arrow, drown, in_fire...). */
+      type: "hurt";
+      timestamp: number;
+      cause: string;
+      /** Who or what dealt it, if anyone. */
+      by?: string | undefined;
+      amount: number;
+      health: number;
+      /** For a fall: how many blocks. */
+      fell?: number | undefined;
+      /** It happened while the combat reflex was fighting (which reports fights itself). */
+      inFight: boolean;
+      /** The hit in plain words: "fell 7 blocks (-5)". */
+      text: string;
+    }
+  | {
       type: "error";
       timestamp: number;
       message: string;
@@ -307,6 +325,7 @@ export type MinecraftAction =
       replant?: boolean | undefined;
       cleanUpWhenIdle?: boolean | undefined;
       eatAtFood?: number | undefined;
+      stopWhenHurtAtHealth?: number | undefined;
       defendPlayers?: boolean | undefined;
       closeDoors?: boolean | undefined;
       replaceWornTools?: boolean | undefined;
@@ -319,8 +338,9 @@ export type MinecraftAction =
   | { type: "area_policy"; areas?: AreaSpec[] | undefined; onlyMineInMineAreas?: boolean | undefined }
   | { type: "find_container"; container?: string | undefined; radius?: number | undefined; count?: number | undefined }
   | { type: "container_contents"; position: Vec3Like; timeoutMs?: number | undefined }
-  | { type: "deposit_item"; position: Vec3Like; item: string; count?: number | undefined; timeoutMs?: number | undefined }
-  | { type: "withdraw_item"; position: Vec3Like; item: string; count?: number | undefined; timeoutMs?: number | undefined }
+  /** item: one item, or several (comma list, #tags, @tools/@armor/@food/@blocks/@all) moved at once; keep: what of those stays. */
+  | { type: "deposit_item"; position: Vec3Like; item: string; count?: number | undefined; keep?: string[] | undefined; timeoutMs?: number | undefined }
+  | { type: "withdraw_item"; position: Vec3Like; item: string; count?: number | undefined; keep?: string[] | undefined; timeoutMs?: number | undefined }
   | { type: "equip_item"; item: string; destination?: string | undefined; timeoutMs?: number | undefined }
   | { type: "place_block"; position: Vec3Like; item?: string | undefined; timeoutMs?: number | undefined }
   /** Right-click a block, optionally holding an item (bucket, flint and steel, bone meal, seeds, hoe) against one face. */
@@ -404,6 +424,11 @@ export type MinecraftAction =
       top?: number | undefined;
       /** false: no numbered reference points in a look (a picture for a person, not the agent). */
       marks?: boolean | undefined;
+      /** A look's size in pixels (384 x 216 by default). */
+      width?: number | undefined;
+      height?: number | undefined;
+      /** Face the way the body faces, a little down, rather than the way the head turns. */
+      steady?: boolean | undefined;
     }
   | {
       type: "craft_item";

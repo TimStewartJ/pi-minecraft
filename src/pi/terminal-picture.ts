@@ -71,10 +71,10 @@ function paeth(a: number, b: number, c: number): number {
  * The picture as terminal lines `columns` wide: each character is two pixels, the upper one the colour of "▀", the lower
  * one its background, each the average of the picture's pixels it covers. Without colour, shades of grey as characters.
  */
-export function pictureLines(image: RgbImage, columns: number, options: { color: boolean; indent?: number }): string[] {
-  const cols = Math.max(8, Math.min(columns, image.width));
-  // terminal cells are about twice as tall as wide: two pixel rows a line keeps the picture's shape
-  const rows = Math.max(2, Math.round((cols * image.height) / image.width / 2) * 2);
+export function pictureLines(image: RgbImage, columns: number, options: { color: boolean; indent?: number; rows?: number }): string[] {
+  const cols = Math.max(options.rows ? 1 : 8, Math.min(columns, image.width));
+  // terminal cells are about twice as tall as wide: two pixel rows a line keeps the picture's shape (or exactly `rows` lines)
+  const rows = options.rows ? options.rows * 2 : Math.max(2, Math.round((cols * image.height) / image.width / 2) * 2);
   const pad = " ".repeat(options.indent ?? 0);
   const lines: string[] = [];
   for (let row = 0; row < rows; row += 2) {

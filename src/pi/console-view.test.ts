@@ -99,7 +99,7 @@ describe("ConsoleView", () => {
   it("shows what fits a typed /command on the bottom line, as much as the width takes, and lists every command in /help", () => {
     const remote = { local: false, players: ["Dobby"] };
     const wide = new ConsoleView({ color: false, width: () => 120 });
-    expect(wide.hint(completeCommand("/s", remote).suggestions)).toBe(" /status how it is: health, place, task, pockets, who is online   /stop stop the NPC (and the local server)");
+    expect(wide.hint(completeCommand("/s", remote).suggestions)).toBe(" /status how it is: health, place, task, pockets, who is online …");
     expect(wide.hint(completeCommand("/look ", remote).suggestions)).toBe(" north  east  south  west  up  down");
     expect(wide.hint(completeCommand("/fly", remote).suggestions)).toBe(" no such command here: /help lists them");
     const narrow = new ConsoleView({ color: false, width: () => 40 }).hint(completeCommand("/", remote).suggestions);
@@ -117,6 +117,23 @@ describe("ConsoleView", () => {
     expect(picture).toHaveLength(23);
     expect(displayWidth(picture[0] ?? "")).toBe(2 + 46);
     expect(lines.length).toBeLessThanOrEqual(30 - 4);
+  });
+
+  it("lays out /stream: the eyes 16:9 and the map square side by side, as large as the width lets them, under a caption row", () => {
+    const wide = new ConsoleView({ color: false, width: () => 120 });
+    const layout = wide.streamLayout(16, { look: true, map: true });
+    expect(layout).toEqual({ pictureRows: 15, lookColumns: 53, mapColumns: 30 });
+    const sky = { width: 160, height: 90, rgb: new Uint8Array(160 * 90 * 3).fill(200) };
+    const land = { width: 64, height: 64, rgb: new Uint8Array(64 * 64 * 3).fill(60) };
+    const lines = wide.streamPanel(layout!, { image: sky, caption: "eyes · facing west · 5 fps" }, { image: land, caption: "map 24 · north up" });
+    expect(lines).toHaveLength(16);
+    expect(lines[0]).toBe(` ${"eyes · facing west · 5 fps".padEnd(53)}   map 24 · north up${" ".repeat(13)}`);
+    // every row fits the window: a wrapped row would break the bottom of the console
+    for (const line of lines) expect(displayWidth(line)).toBeLessThan(120);
+    expect(lines[1]).toBe(` ${"#".repeat(53)} │ ${":".repeat(30)}`);
+    // narrow: the map alone still fits; too narrow for anything
+    expect(new ConsoleView({ color: false, width: () => 40 }).streamLayout(16, { look: false, map: true })).toEqual({ pictureRows: 15, lookColumns: 0, mapColumns: 30 });
+    expect(new ConsoleView({ color: false, width: () => 20 }).streamLayout(16, { look: true, map: true })).toBeUndefined();
   });
 
   it("colours only when asked", () => {

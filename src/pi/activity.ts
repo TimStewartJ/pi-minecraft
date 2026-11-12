@@ -7,7 +7,7 @@ import type { NpcLogger } from "./logger.js";
  * What a happening is about, for how a person watching sees it: a fight or an escape, eating, a death, joining and
  * leaving, the time of day and sleep, an error, or anything else.
  */
-export type EventKind = "fight" | "escape" | "eat" | "death" | "connection" | "time" | "error" | "info";
+export type EventKind = "fight" | "escape" | "eat" | "death" | "hurt" | "connection" | "time" | "error" | "info";
 
 /** What happened, for people watching (the dashboard, the console): chat, how chat was sorted, actions, and what happened to the body. */
 export type FeedEntry =
@@ -122,6 +122,9 @@ export class ActivityFeed {
         if (text && !repeats) this.add({ type: "chat", from: this.npcName(), text, channel: "direct", self: true });
         return;
       }
+      case "idle_notice":
+        this.add({ type: "event", kind: "info", tone: "info", text: `Idle ${typeof d.idleSec === "number" ? `${d.idleSec} s` : "a while"}: reminded of the latest requests` });
+        return;
       case "model_stalled":
         this.add({ type: "event", kind: "error", tone: "warn", text: "The model stopped answering; carried on" });
         return;
@@ -166,6 +169,10 @@ export class ActivityFeed {
         this.add({ type: "event", kind, tone: d.outcome === "died" ? "bad" : "info", text: str(d.summary) ?? "Fight over" });
         return;
       }
+      case "hurt":
+        // fights are told by the combat reflex; this is the rest (falls, fire, drowning...)
+        if (d.inFight !== true) this.add({ type: "event", kind: "hurt", tone: typeof d.health === "number" && d.health <= 8 ? "bad" : "warn", text: `Hurt: ${str(d.text) ?? "?"}, health ${typeof d.health === "number" ? Math.round(d.health) : "?"}` });
+        return;
       case "death":
         this.add({ type: "event", kind: "death", tone: "bad", text: "Died" });
         return;

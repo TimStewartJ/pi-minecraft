@@ -29,6 +29,11 @@ final class StatusSnapshot {
 			if (!player.getMainHandItem().isEmpty()) {
 				json.addProperty("heldItem", Inventories.id(player.getMainHandItem().getItem()));
 			}
+			// what protects it: armor points worn (0 to 20; each cuts damage by about 4 %) and a shield in the off hand
+			JsonObject protection = new JsonObject();
+			protection.addProperty("armor", player.getArmorValue());
+			protection.addProperty("shield", player.getOffhandItem().is(net.minecraft.world.item.Items.SHIELD));
+			json.add("protection", protection);
 			if (mc.level != null) {
 				net.minecraft.core.BlockPos feet = player.blockPosition();
 				// the time of day, and whether it is dark outside: what decides whether a bed can be slept in (night, or a

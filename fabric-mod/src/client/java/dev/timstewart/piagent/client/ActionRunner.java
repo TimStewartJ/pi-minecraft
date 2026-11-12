@@ -56,6 +56,8 @@ public final class ActionRunner {
 		final CompletableFuture<ActionResult> result;
 		/** System.nanoTime() after which the action times out: timeouts are real time, whatever the tick rate. */
 		final long deadlineNanos;
+		/** Wall clock when it started: the hurts since then are this action's. */
+		final long startedMs = System.currentTimeMillis();
 		final Vec3 start;
 		Task task;
 		int tick;
@@ -554,6 +556,9 @@ public final class ActionRunner {
 				if (policy.closeDoors() != null) {
 					Habits.closeDoors = policy.closeDoors();
 				}
+				if (policy.stopWhenHurtAtHealth() != null) {
+					Habits.stopWhenHurtAtHealth = policy.stopWhenHurtAtHealth();
+				}
 				if (policy.fleeAtHealth() != null) {
 					Guardian.Policy.fleeAtHealth = policy.fleeAtHealth();
 				}
@@ -706,6 +711,15 @@ public final class ActionRunner {
 			}
 			end(mc, ActionResult.fail(run.action.type(), "timed out after " + run.action.timeoutMs() + " ms"));
 			return;
+		}
+		// hurt by something other than a fight (a fall, fire, drowning...) down to the agent's limit: stop and say what
+		if (Habits.stopWhenHurtAtHealth > 0 && player.getHealth() <= Habits.stopWhenHurtAtHealth) {
+			List<Hurts.Hurt> hurts = Hurts.since(run.startedMs);
+			if (!hurts.isEmpty()) {
+				end(mc, ActionResult.fail(run.action.type(), "stopped: hurt while doing this (" + Hurts.describe(hurts) + "); health " + Math.round(player.getHealth())
+					+ "/20, at or below your limit " + Habits.stopWhenHurtAtHealth + " (stopWhenHurtAtHealth)"));
+				return;
+			}
 		}
 		if (run.action instanceof AgentAction.CollectBlock && run.tick % 20 == 0 && housekeeping != null) {
 			ActionResult full = inventoryFull(player, run);
@@ -1129,8 +1143,18 @@ public final class ActionRunner {
 					PiAgentClient.LOG.warn("pi-agent: cleaning up {} failed", run.action.type(), e);
 				}
 			}
-			run.result.complete(result);
+			run.result.complete(withHurts(mc, run, result));
 		}
+	}
+
+	/** What hurt the player during the action (outside fights), added to its result. */
+	private static ActionResult withHurts(Minecraft mc, Running run, ActionResult result) {
+		List<Hurts.Hurt> hurts = Hurts.since(run.startedMs);
+		if (hurts.isEmpty() || (result.message() != null && result.message().startsWith("stopped: hurt"))) {
+			return result;
+		}
+		String health = mc.player == null ? "" : "; health " + Math.round(mc.player.getHealth()) + "/20";
+		return new ActionResult(result.ok(), result.action(), (result.message() == null ? "" : result.message()) + " [hurt during this: " + Hurts.describe(hurts) + health + "]", result.data());
 	}
 
 	private void stopNavigation() {

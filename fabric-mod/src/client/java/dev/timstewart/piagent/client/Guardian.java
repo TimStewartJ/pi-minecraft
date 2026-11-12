@@ -157,6 +157,11 @@ final class Guardian {
 	private float lastHealth;
 	private float hardestHit;
 	private int ticks;
+	/** While running from shooters: the way to cover, and when it was chosen. */
+	private Vec3 coverDir;
+	private int coverAt;
+	/** The last cover decision logged (logged when it changes). */
+	private String coverLogged;
 	private int calmTicks;
 	private boolean weaponChosen;
 	private boolean fled;
@@ -951,6 +956,10 @@ final class Guardian {
 		fleeNav = false;
 		fleeFrom = null;
 		fleeAway = null;
+		// the way to cover is worked out afresh for this escape (the tick count starts over with each engagement)
+		coverDir = null;
+		coverAt = 0;
+		coverLogged = null;
 	}
 
 	/**
@@ -964,6 +973,29 @@ final class Guardian {
 		}
 		center = center.scale(1.0 / engaging.size());
 		Vec3 toThreats = center.subtract(player.position()).multiply(1, 0, 1);
+		// shooters that can see it: run where something solid comes between them soonest, not straight across the open
+		List<Mob> shooters = new ArrayList<>();
+		for (Threat threat : engaging) {
+			if (threat.ranged() && threat.mob().hasLineOfSight(player)) {
+				shooters.add(threat.mob());
+			}
+		}
+		if (!shooters.isEmpty() && toThreats.lengthSqr() > 1e-6) {
+			if (coverDir == null || ticks - coverAt >= 10) {
+				Vec3 away = toThreats.scale(-1);
+				coverDir = coverDirection(mc.level, player, shooters, away);
+				coverAt = ticks;
+				double turned = Math.toDegrees(Math.atan2(away.x * coverDir.z - away.z * coverDir.x, away.x * coverDir.x + away.z * coverDir.z));
+				String decision = Math.abs(turned) < 1 ? "straight away (no cover near)" : "turned " + Math.round(turned) + " degrees for cover";
+				if (!decision.equals(coverLogged)) {
+					coverLogged = decision;
+					PiAgentClient.LOG.info("pi-agent guardian: running from {} shooter(s), {}", shooters.size(), decision);
+				}
+			}
+			toThreats = coverDir.scale(-toThreats.length());
+		} else {
+			coverDir = null;
+		}
 		fleeAway = toThreats;
 		Navigator nav = runner.navigator();
 		if (fleeNav) {
@@ -992,6 +1024,40 @@ final class Guardian {
 				fleeNav = true;
 			}
 		}
+	}
+
+	/**
+	 * Of the ways within a right angle of straight away from the shooters, the one nearest straight away whose spot 4, 7 or
+	 * 10 blocks out (walkable: within 3 blocks of the height it stands at) none of them can see: a wall, a tree, a rise
+	 * between them. Straight away when nothing nearby gives cover.
+	 */
+	static Vec3 coverDirection(net.minecraft.client.multiplayer.ClientLevel level, LocalPlayer player, List<Mob> shooters, Vec3 away) {
+		Vec3 flat = new Vec3(away.x, 0, away.z).normalize();
+		for (int degrees : new int[] {0, 30, -30, 60, -60, 90, -90}) {
+			double r = Math.toRadians(degrees);
+			Vec3 dir = new Vec3(flat.x * Math.cos(r) - flat.z * Math.sin(r), 0, flat.x * Math.sin(r) + flat.z * Math.cos(r));
+			for (double distance : new double[] {4, 7, 10}) {
+				Vec3 spot = player.position().add(dir.scale(distance));
+				int ground = level.getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, Mth.floor(spot.x), Mth.floor(spot.z));
+				if (Math.abs(ground - player.getY()) > 3) {
+					continue;
+				}
+				Vec3 eye = new Vec3(spot.x, ground + player.getEyeHeight(), spot.z);
+				boolean hidden = true;
+				for (Mob shooter : shooters) {
+					net.minecraft.world.phys.BlockHitResult hit = level.clip(new net.minecraft.world.level.ClipContext(shooter.getEyePosition(), eye,
+						net.minecraft.world.level.ClipContext.Block.COLLIDER, net.minecraft.world.level.ClipContext.Fluid.NONE, shooter));
+					if (hit.getType() == HitResult.Type.MISS) {
+						hidden = false;
+						break;
+					}
+				}
+				if (hidden) {
+					return dir;
+				}
+			}
+		}
+		return flat;
 	}
 
 	// ---- eating -----------------------------------------------------------------------------------------------------

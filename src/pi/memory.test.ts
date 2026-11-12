@@ -15,7 +15,7 @@ describe("NpcMemory", () => {
   it("keeps notes across instances (restarts), replaces by key and deletes with an empty note", () => {
     const file = tempFile();
     const memory = new NpcMemory(file, fixedNow);
-    expect(memory.render()).toBe("(no notes yet)");
+    expect(memory.render()).toBe("(no notes yet; room for 40 notes of up to 500 characters each)");
     expect(memory.set("Home", "house at -42 70 81, bed inside")).toBe("saved");
     expect(memory.set("chest kitchen", "18 cobblestone, 14 planks")).toBe("saved");
     expect(memory.set("home", "house at -42 70 81, bed inside")).toBe("unchanged");
@@ -23,7 +23,7 @@ describe("NpcMemory", () => {
     const reloaded = new NpcMemory(file, fixedNow);
     expect(reloaded.list().map((note) => note.key)).toEqual(["chest_kitchen", "home"]);
     expect(reloaded.render()).toBe(
-      "- chest_kitchen (2026-10-24 05:00): 18 cobblestone, 14 planks\n- home (2026-10-24 05:00): house at -42 70 81, bed inside",
+      "- chest_kitchen (2026-10-24 05:00, 25/500 characters): 18 cobblestone, 14 planks\n- home (2026-10-24 05:00, 30/500 characters): house at -42 70 81, bed inside\n(2 of 40 notes used; a note holds up to 500 characters)",
     );
     expect(reloaded.set("chest_kitchen", "  ")).toBe("deleted");
     expect(new NpcMemory(file).list().map((note) => note.key)).toEqual(["home"]);
@@ -61,7 +61,7 @@ describe("personalities and the system prompt", () => {
     expect(prompt).toContain("You are Alex");
     expect(prompt).toContain("Alex will fetch the logs at once!");
     expect(prompt).not.toContain("{name}");
-    expect(prompt).toContain("- home (2026-10-24 05:00): house at -42 70 81");
+    expect(prompt).toContain("- home (2026-10-24 05:00, 18/500 characters): house at -42 70 81");
     expect(prompt).toContain("does not change what you agree to do");
     expect(buildNpcSystemPrompt({ name: "Alex", personality: resolvePersonality(undefined) })).not.toContain("<notes>");
   });
@@ -72,7 +72,7 @@ describe("personalities and the system prompt", () => {
     const file = tempFile();
     const remember = createMinecraftTools(backend, { memory: new NpcMemory(file, fixedNow) }).find((tool) => tool.name === "minecraft_remember");
     const result = await remember?.execute("call", { key: "home", note: "bed at 1 64 2" }, undefined, undefined, undefined as never);
-    expect(result?.content[0]).toMatchObject({ type: "text", text: "Note home saved. Notebook:\n- home (2026-10-24 05:00): bed at 1 64 2" });
+    expect(result?.content[0]).toMatchObject({ type: "text", text: "Note home saved. Notebook:\n- home (2026-10-24 05:00, 13/500 characters): bed at 1 64 2\n(1 of 40 notes used; a note holds up to 500 characters)" });
     expect(JSON.parse(readFileSync(file, "utf8")).notes.home.text).toBe("bed at 1 64 2");
   });
 });

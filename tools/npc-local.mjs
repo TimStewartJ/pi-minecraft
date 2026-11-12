@@ -20,7 +20,8 @@
 // marked) with a status line at the bottom. Type a line to send the NPC a message, read when it is free; !text
 // interrupts what it is doing; /cancel stops the action running now; /status says how it is; /look draws what it sees
 // and /map the land around it (in the terminal's own characters); /help lists all; /stop stops everything; any other
-// line starting with / is a server command (local server only). Tab completes a /command; what fits shows below. The same messages show
+// line starting with / is a server command (local server only). Tab completes a /command; what fits shows below.
+// /stream shows what it sees and its map live, side by side, above the status line (/stream off stops it). The same messages show
 // on the dashboard. The server listens on 127.0.0.1 only and runs in offline mode, so
 // only this PC can join and any name works. Logs: .headless\npc-local\ (server.log, client.log); Pi's in .pi\agent\logs.
 // The NPC's notebook (minecraft_remember, kept across restarts) belongs to the world: .headless\npc-local\memory\<name>.json.
@@ -465,6 +466,103 @@ async function picture(pathname) {
   return { image: decodePng(new Uint8Array(await response.arrayBuffer())), caption: decodeURIComponent(response.headers.get("x-caption") ?? "") };
 }
 
+/** Frames a second for /stream unless told otherwise (measured: see the README's console section). */
+const STREAM_FPS = 10;
+/** The map changes slowly: fetched at most this often while streaming. */
+const STREAM_MAP_MS = 1_000;
+/** /stream: what the NPC sees and its map, live, in a panel above the status line. */
+const stream = { on: false, show: { look: true, map: true }, fps: STREAM_FPS, timer: undefined, busy: false, look: undefined, map: undefined, mapAt: 0, startedAt: 0, frames: 0, skipped: 0, ms: [] };
+
+function startStream() {
+  clearInterval(stream.timer);
+  stream.on = true;
+  stream.startedAt = Date.now();
+  stream.frames = 0;
+  stream.skipped = 0;
+  stream.ms = [];
+  term.takePanelBytes();
+  stream.timer = setInterval(() => void streamFrame(), Math.round(1000 / stream.fps));
+  void streamFrame();
+}
+
+function stopStream() {
+  clearInterval(stream.timer);
+  stream.on = false;
+  stream.look = undefined;
+  stream.map = undefined;
+  term.setPanel([]);
+}
+
+/** One frame: the view sized to the panel, the map now and then, laid side by side. A frame still on its way is not doubled. */
+async function streamFrame() {
+  if (!stream.on) return;
+  if (stream.busy) {
+    stream.skipped++;
+    return;
+  }
+  stream.busy = true;
+  const began = performance.now();
+  try {
+    const rows = process.stdout.rows || 40;
+    const columns = process.stdout.columns || 80;
+    const layout = rows >= 24 && columns >= 60 ? view.streamLayout(Math.floor(rows * 0.42), stream.show) : undefined;
+    if (!layout) {
+      term.setPanel(view.system("stream: the window is too small (60 x 24 at least)"));
+      return;
+    }
+    if (layout.lookColumns) {
+      const { image, caption } = await picture(`/api/view?w=${layout.lookColumns}&h=${layout.pictureRows * 2}&steady=1`);
+      const facing = /looking ([a-z-]+)/.exec(caption)?.[1];
+      stream.look = { image, caption: `eyes${facing ? ` · facing ${facing}` : ""} · ${stream.fps} fps` };
+    }
+    if (layout.mapColumns && (!stream.map || Date.now() - stream.mapAt >= STREAM_MAP_MS)) {
+      const { image } = await picture("/api/map?radius=24");
+      stream.map = { image, caption: "map 24 · north up" };
+      stream.mapAt = Date.now();
+    }
+    if (!stream.on) return;
+    term.setPanel(view.streamPanel(layout, stream.look, stream.map));
+    stream.frames++;
+    stream.ms.push(performance.now() - began);
+    if (stream.ms.length > 300) stream.ms.shift();
+  } catch (error) {
+    // the NPC is away or Pi is restarting: the last frame stays, and it carries on when it can
+    if (!stream.look && !stream.map) term.setPanel(view.system(`stream: waiting (${error.message})`));
+  } finally {
+    stream.busy = false;
+  }
+}
+
+/** /stream [look|map|both|off|stats|fps]. */
+function streamCommand(argument) {
+  if (argument === "off") {
+    if (!stream.on) return log("the stream is not on");
+    stopStream();
+    return log("stream off");
+  }
+  if (argument === "stats") {
+    if (!stream.on) return log("the stream is not on");
+    const seconds = (Date.now() - stream.startedAt) / 1000;
+    const sorted = [...stream.ms].sort((a, b) => a - b);
+    const at = (q) => sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * q))] ?? 0;
+    const bytes = term.takePanelBytes();
+    return log(
+      `stream: ${stream.frames} frames in ${seconds.toFixed(0)} s = ${(stream.frames / seconds).toFixed(1)} fps (asked ${stream.fps}), ${stream.skipped} skipped while one was on its way; a frame takes ${at(0.5).toFixed(0)} ms (90 % within ${at(0.9).toFixed(0)} ms) to fetch and draw; the terminal got ${(bytes / Math.max(1, stream.frames) / 1024).toFixed(1)} KB a frame`,
+    );
+  }
+  if (argument && /^\d+$/.test(argument)) {
+    const fps = Number(argument);
+    if (fps < 1 || fps > 20) return log("/stream takes 1 to 20 frames a second (the game itself moves 20 times a second)", "bad");
+    stream.fps = fps;
+  } else if (argument === "look" || argument === "map" || argument === "both") {
+    stream.show = { look: argument !== "map", map: argument !== "look" };
+  } else if (argument) {
+    return log("/stream takes look, map, both, off, stats or frames a second", "bad");
+  }
+  startStream();
+  if (!argument) log(`stream on: ${stream.fps} frames a second; /stream off stops it`);
+}
+
 /** /look [direction] and /map [radius]: the NPC's own pictures, drawn here. */
 async function showPicture(text) {
   const [command, argument] = text.slice(1).split(/\s+/);
@@ -494,7 +592,7 @@ async function onConsoleLine(line) {
   if (text === "/stop") return void shutdown(0);
   if (text === "/help") return term.print(view.help());
   const piRunning = Boolean(runner) && runner.exitCode === null;
-  const ownCommand = /^\/(cancel|status|look|map)(\s|$)/.test(text);
+  const ownCommand = /^\/(cancel|status|look|map|stream)(\s|$)/.test(text);
   if (ownCommand || !text.startsWith("/")) {
     if (!piRunning) return log(flag("no-pi") ? "Pi is not running (--no-pi); only /commands work here" : "Pi is not running yet");
   }
@@ -516,6 +614,7 @@ async function onConsoleLine(line) {
     return;
   }
   if (/^\/(look|map)(\s|$)/.test(text)) return showPicture(text);
+  if (/^\/stream(\s|$)/.test(text)) return streamCommand(text.split(/\s+/)[1]);
   if (text.startsWith("/")) {
     if (remote) return log(`no server console on a remote server; /help lists what works here`);
     if (!rcon) return log("the server is still starting; try again in a moment");
@@ -556,6 +655,9 @@ async function shutdown(code = 0, hurry = false) {
   rcon?.close();
   rmSync(stateFile, { force: true });
   log("stopped");
+  // no frame drawn into a closed terminal
+  clearInterval(stream.timer);
+  stream.on = false;
   term?.close();
   process.exit(code);
 }

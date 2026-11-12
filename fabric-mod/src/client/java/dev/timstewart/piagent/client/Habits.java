@@ -17,6 +17,11 @@ final class Habits {
 	static volatile boolean defendPlayers = true;
 	/** Shut the doors and gates it walks through. */
 	static volatile boolean closeDoors = true;
+	/**
+	 * Stop the action running when something other than a fight (a fall, drowning, fire, a cactus...) has hurt the player
+	 * during it and health is at this or less (0: never); the result says what hurt it.
+	 */
+	static volatile int stopWhenHurtAtHealth = 8;
 
 	private Habits() {
 	}
@@ -28,6 +33,7 @@ final class Habits {
 		eatAtFood = 6;
 		defendPlayers = true;
 		closeDoors = true;
+		stopWhenHurtAtHealth = 8;
 	}
 
 	static JsonObject toJson() {
@@ -38,6 +44,7 @@ final class Habits {
 		json.addProperty("eatAtFood", eatAtFood);
 		json.addProperty("defendPlayers", defendPlayers);
 		json.addProperty("closeDoors", closeDoors);
+		json.addProperty("stopWhenHurtAtHealth", stopWhenHurtAtHealth);
 		return json;
 	}
 }

@@ -41,6 +41,8 @@ POST /observe   {"radius":12,"maxBlocks":64,"maxEntities":32,"maxPlayers":32}
 GET  /events?after=<seq>&waitMs=10000
                 long poll: chat (kind chat, whisper or system; a player's chat has `speaker`: where
                 they stood, facing, and the block or entity their eyes pointed at, `Pointing.java`),
+                hurt (each drop in health: `cause` as the game names the damage, `by`, `amount`, `health`,
+                `fell` blocks for a fall, `inFight`, `text`; an action's result also lists the hits during it),
                 player_joined, player_left, guardian_started, guardian_ended, sleep_status (what the server
                 says when anyone gets into or out of a bed: `enough`, `asleep` and `needed` when it says
                 them, `never` when sleeping cannot pass the night there, `active`: non-spectators online)
@@ -68,7 +70,7 @@ the last 500 events with increasing `seq` numbers and sets `dropped` when a call
 | `fish` | hold a fishing rod, pick a cast that lands in open water by simulating the bobber's flight (vanilla speed, gravity, drag), wait for the bite (synced to the client), reel in; `count` catches |
 | `smelt` | walk to the nearest furnace, smoker or blast furnace (or `position`; with no furnace there and one carried, it is put down there and stays), take out finished items, put `count` in, add fuel (named, else the best carried: coal, then wood, then anything that burns) and top it up, wait for the output and take it (`wait: false` loads it and leaves). Something that does not smelt is taken back out. With no furnace near, one carried (furnace, smoker, blast furnace) is put down next to the player and, with a pickaxe, taken back afterwards |
 | `build` | up to 512 `{x, y, z, block}` (`air` clears a spot; the last entry for a spot wins). A block may name its state in Minecraft syntax (`oak_stairs[facing=north,half=top]`, `oak_log[axis=x]`, `oak_slab[type=top]`, `furnace[facing=west]`): `Placement` asks the block what it would become (`getStateForPlacement`) for every neighbor face, hit height and facing, and places the way that gives the wanted state, turning first (the server takes the rotation); when no neighbor allows it, a temporary scaffold block is put where one would and taken away afterwards; the right block the wrong way round is replaced. Doors and tall plants are one entry (an upper half or a second door right above is dropped, its spot kept free), and two bed entries side by side make one bed facing from the first to the second. It stands outside the structure when it can; if it still ends up shut in, it opens a gap at feet and head height, steps out and closes it again from outside. Fails up front, building nothing, without the materials. Clears top down, then places bottom up from the nearest; walks to a ground spot in reach of each block; a block with nothing to place against gets a scaffold column of dirt or cobblestone carried (not needed by the build); a block out of reach from the ground is placed from a pillar beside it, or from an open column up to five blocks out (out from under eaves); a floor the build laid on the ground is stood on like the ground; a stand spot walking could not reach is not tried again from that height; up on a pillar with nothing more in reach it steps off onto what is walkable at that height (a roof, the build's own top, hopping a one-block gap), works from there, and goes back onto the pillar to come down; Baritone's own dig-and-climb fallback is off meanwhile. Scaffolding and pillars come down again and the drops around the build are picked up. Natural terrain and plants in the way are dug out; anything else is reported and skipped |
-| `container_contents`, `deposit_item`, `withdraw_item`, `find_container` | open with a right-click, shift-click whole stacks, right-click single items, close; counts what the server synced |
+| `container_contents`, `deposit_item`, `withdraw_item`, `find_container` | open with a right-click, shift-click whole stacks, right-click single items, close; counts what the server synced. `item` may name several (a comma list, #tags, @tools/@armor/@food/@blocks/@all, with `keep` for what stays): one opening, every matching stack shift-clicked, the result says how many of each moved |
 | `craft_item` | recipe book placement, then shift-click the result, once per craft (2x2 inventory grid, or a crafting table within `radius`, opened); only unlocked recipes |
 | `equip_item` | hotbar select or number-key swap for the hand, F-key swap for the off-hand, pick up and click for armor |
 | `drop_item`, `drop_inventory` | hold each stack and press the drop key |
@@ -164,7 +166,8 @@ Drops are approached to within a block (an item can lie where a player cannot st
 (up to 64 blocks the agent chose, mined in that order) and reports `brokeWithoutPickingUp`. `reflex_policy`
 (`fleeAtHealth`, `fleeWhenShotAtHealth`, `fleeFromPackOf`, `escape` either/pillar/run, `fleeWhenTwoHitsFromDeath`,
 `unarmedFleeFrom`, `unarmedFleeAtHealth`, `reset`) sets when the guardian gets away (defaults 6, 10, 4, either, true, 2,
-11), and the habits (`Habits.java`): `eatAtFood` (6; 0 never), `torches`, `replant`, `cleanUpWhenIdle`, `defendPlayers`, `closeDoors` (`Doors.java`: a door
+11), and the habits (`Habits.java`): `eatAtFood` (6; 0 never), `stopWhenHurtAtHealth` (8; 0 never: the running action
+stops when something other than a fight hurt the player during it down to this health, saying what, `Hurts.java`), `torches`, `replant`, `cleanUpWhenIdle`, `defendPlayers`, `closeDoors` (`Doors.java`: a door
 or gate it saw shut and that opened as it walked through is shut again once it is past, unless another player is next
 to it) (all on). The
 TypeScript backend keeps two more habits from the same action: `replaceWornTools` and `carryOnAfterFights` (on).
@@ -173,14 +176,14 @@ they would spill (`spillsAt`) and `spillsAtEdgeOfView`. Ledger and litter entrie
 world's hashed seed (`BiomeManagerAccessor`). `build` takes `onlyEmpty`, `followGround` and `preview` (previews of build and undo answer at once without stopping
 the running action). `map` (`radius` 8-64, default 24; `mode` surface/ground/height; `MapImage.java`) draws a PNG (base64
 in `data.image`). `view` (`Views.java`) draws from block data too: `mode` look (`yaw`, `pitch` or `at`; `fov` 30-110,
-default 70; `distance` 8-96, default 48) ray-casts a 384x216 first-person picture with 15 numbered reference points
+default 70; `distance` 8-96, default 48; `width`/`height` up to the default 384x216; `steady`: the way the body faces, 12° down, for a picture that does not jitter; `marks` false leaves the numbers out) ray-casts a first-person picture with 15 numbered reference points
 (`data.points`) and visible players, mobs and items (`data.entities`); `mode` slice (`from`, `to`, optional
 `bottom`/`top`) draws a vertical cut up to 96x64 blocks with each column's top block (`data.columns`); `mode` heights
 (`from`, `to`, up to 32x32) gives `data.grid`, each column's top height above `data.baseY` with `*` where air lies within 4
 blocks under the top; `mode` blocks (`from`, `to`, up to 4096 blocks) lists every block of the box with its full state as
 `data.legend` (a letter per state, `waterlogged=false` left out) and `data.grid` (layers top down, rows z, columns x;
 `.` air, `~` water), for reading a build exactly. `Canvas.java` holds
-the drawing helpers and PNG encoder. `/status` has `changes` (`spots`, `byKind`, `job`).
+the drawing helpers and PNG encoder; `map` and a look report `renderMs` (time on the client thread). `/status` has `changes` (`spots`, `byKind`, `job`) and `protection` (`armor` points worn, `shield` in the off hand).
 
 `Litter.java` lists the blocks the bot put down only for itself and left standing: escape pillars, and the pillar or
 scaffolding of a tree or build that stopped early. `clean_up` (`radius`, default 32) digs them away (from on top when

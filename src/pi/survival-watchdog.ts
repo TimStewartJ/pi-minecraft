@@ -32,6 +32,8 @@ export class SurvivalWatchdog {
   private readonly holds = new Set<string>();
   private dead = false;
   private deathMessage: string | undefined;
+  /** Armor points and shield while last alive. */
+  private worn: { armor: number; shield: boolean } | undefined;
   private deathTimer: NodeJS.Timeout | undefined;
   private lastReportAt = 0;
   /** The current engagement interrupted one of Pi's actions: the tool result carries the report. */
@@ -75,6 +77,10 @@ export class SurvivalWatchdog {
         return;
       case "chat":
         if (this.isOwnDeathMessage(event)) this.deathMessage = event.message;
+        return;
+      case "health":
+        // what it wore while alive (at death the armor is already on the ground)
+        if (event.health > 0) this.worn = this.backend.status().protection;
         return;
       case "death":
         this.onDeath();
@@ -125,7 +131,8 @@ export class SurvivalWatchdog {
       const status = this.backend.status();
       const position = status.position;
       const where = position ? ` at ${Math.round(position.x)} ${Math.round(position.y)} ${Math.round(position.z)}` : "";
-      void this.prompt(`[survival] You died${cause} and respawned${where}. ${describeDeathSpot(status.lastDeath)}`, "survival_death_reported");
+      const worn = this.worn ? ` You wore armor worth ${this.worn.armor} of 20 points${this.worn.shield ? " and held a shield" : ""}.` : "";
+      void this.prompt(`[survival] You died${cause} and respawned${where}.${worn} ${describeDeathSpot(status.lastDeath)}`, "survival_death_reported");
     }, ms);
     this.deathTimer.unref?.();
   }

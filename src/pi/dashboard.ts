@@ -131,14 +131,24 @@ export class Dashboard {
    * What the NPC sees from its eyes (the same picture minecraft_view gives the agent), as PNG with what the mod says
    * about it. `towards`: a compass direction, up or down; otherwise the way it faces now.
    */
-  async view(towards?: string): Promise<{ png: Buffer; caption: string } | undefined> {
+  async view(towards?: string, size: { width?: number; height?: number; steady?: boolean } = {}): Promise<{ png: Buffer; caption: string; renderMs?: number } | undefined> {
     if (!this.deps.backend.status().spawned) return undefined;
     const yaw = towards ? COMPASS_YAW[towards] : undefined;
     const pitch = towards === "up" ? -60 : towards === "down" ? 60 : towards && yaw !== undefined ? 0 : undefined;
-    const result = await this.deps.backend.act({ type: "view", mode: "look", marks: false, ...(yaw !== undefined ? { yaw } : {}), ...(pitch !== undefined ? { pitch } : {}) });
+    const result = await this.deps.backend.act({
+      type: "view",
+      mode: "look",
+      marks: false,
+      ...(yaw !== undefined ? { yaw } : {}),
+      ...(pitch !== undefined ? { pitch } : {}),
+      ...(size.width ? { width: size.width } : {}),
+      ...(size.height ? { height: size.height } : {}),
+      ...(size.steady && !towards ? { steady: true } : {}),
+    });
     const image = result.ok && typeof result.data === "object" && result.data !== null && !Array.isArray(result.data) ? result.data.image : undefined;
     if (typeof image !== "string") return undefined;
-    return { png: Buffer.from(image, "base64"), caption: result.message ?? "" };
+    const data = result.data as Record<string, unknown>;
+    return { png: Buffer.from(image, "base64"), caption: result.message ?? "", ...(typeof data.renderMs === "number" ? { renderMs: data.renderMs } : {}) };
   }
 
   /** The NPC's map of the land around it (the same picture minecraft_map gives the agent), as PNG. */

@@ -140,6 +140,7 @@ interface ModStatus {
   light?: NpcStatus["light"];
   time?: NpcStatus["time"];
   sleeping?: boolean;
+  protection?: NpcStatus["protection"];
   lastDeath?: NpcStatus["lastDeath"];
   litter?: NpcStatus["litter"];
   changes?: NpcStatus["changes"];
@@ -162,6 +163,12 @@ interface ModEvent {
   killed?: Record<string, number>;
   speaker?: unknown;
   enough?: boolean;
+  cause?: string;
+  by?: string;
+  amount?: number;
+  fell?: number;
+  inFight?: boolean;
+  text?: string;
   never?: boolean;
   asleep?: number;
   needed?: number;
@@ -259,6 +266,7 @@ export class FabricBackend implements MinecraftBackend {
     if (this.last?.light !== undefined) status.light = this.last.light;
     if (this.last?.time !== undefined) status.time = this.last.time;
     if (this.last?.sleeping !== undefined) status.sleeping = this.last.sleeping;
+    if (this.last?.protection !== undefined) status.protection = this.last.protection;
     if (this.last?.lastDeath !== undefined) status.lastDeath = this.last.lastDeath;
     if (this.last?.litter !== undefined) status.litter = this.last.litter;
     if (this.last?.changes !== undefined) status.changes = this.last.changes;
@@ -795,6 +803,12 @@ export class FabricBackend implements MinecraftBackend {
     if ((event.type === "player_joined" || event.type === "player_left") && typeof event.username === "string") {
       return { type: event.type, timestamp, username: event.username };
     }
+    if (event.type === "hurt" && typeof event.cause === "string" && typeof event.amount === "number" && typeof event.health === "number") {
+      const hurt: MinecraftEvent = { type: "hurt", timestamp, cause: event.cause, amount: event.amount, health: event.health, inFight: event.inFight === true, text: event.text ?? event.cause };
+      if (typeof event.by === "string") hurt.by = event.by;
+      if (typeof event.fell === "number") hurt.fell = event.fell;
+      return hurt;
+    }
     if (event.type === "sleep_status" && typeof event.enough === "boolean") {
       const sleep: MinecraftEvent = { type: "sleep_status", timestamp, enough: event.enough };
       if (event.never === true) sleep.never = true;
@@ -993,7 +1007,7 @@ function toModAction(action: MinecraftAction): Record<string, JsonValue> {
       for (const key of ["fleeWhenTwoHitsFromDeath", "torches", "replant", "cleanUpWhenIdle", "defendPlayers", "closeDoors"] as const) {
         if (typeof action[key] === "boolean") body[key] = action[key];
       }
-      for (const key of ["unarmedFleeFrom", "unarmedFleeAtHealth", "eatAtFood"] as const) {
+      for (const key of ["unarmedFleeFrom", "unarmedFleeAtHealth", "eatAtFood", "stopWhenHurtAtHealth"] as const) {
         if (typeof action[key] === "number") body[key] = action[key];
       }
       if (action.reset) body.reset = true;
@@ -1102,6 +1116,9 @@ function toModAction(action: MinecraftAction): Record<string, JsonValue> {
       if (action.bottom !== undefined) body.bottom = Math.floor(action.bottom);
       if (action.top !== undefined) body.top = Math.floor(action.top);
       if (action.marks === false) body.marks = false;
+      if (action.width !== undefined) body.width = clamp(action.width, 16, 384) ?? 384;
+      if (action.height !== undefined) body.height = clamp(action.height, 9, 216) ?? 216;
+      if (action.steady) body.steady = true;
       return body;
     }
     case "map":
@@ -1138,8 +1155,11 @@ function toModAction(action: MinecraftAction): Record<string, JsonValue> {
     case "find_container":
       return withOptional(withOptional(withOptional({ type: "find_container" }, "container", action.container), "radius", clamp(action.radius, 1, 128)), "count", clamp(action.count, 1, 64));
     case "deposit_item":
-    case "withdraw_item":
-      return withOptional({ type: action.type, position: { ...action.position }, item: action.item, timeoutMs: actionTimeout(action) }, "count", action.count);
+    case "withdraw_item": {
+      const body = withOptional({ type: action.type, position: { ...action.position }, item: action.item, timeoutMs: actionTimeout(action) }, "count", action.count);
+      if (action.keep?.length) body.keep = [...action.keep];
+      return body;
+    }
     case "craft_item": {
       const body = withOptional(withOptional({ type: "craft_item", item: action.item, timeoutMs: actionTimeout(action) }, "count", action.count), "radius", clamp(action.radius, 1, 64));
       if (action.useCraftingTable !== undefined) body.useCraftingTable = action.useCraftingTable;

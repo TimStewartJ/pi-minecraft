@@ -1,0 +1,116 @@
+import { describe, expect, it } from "vitest";
+import type { MinecraftBackend } from "../backend/types.js";
+import type { NpcStatus } from "../protocol/types.js";
+import { IdleWatch, type IdleRequest } from "./idle.js";
+
+function setup(options: { requests?: IdleRequest[]; status?: Partial<NpcStatus> } = {}) {
+  let now = 10_000_000;
+  const queued: string[] = [];
+  const session = { isStreaming: false };
+  const requests = options.requests ?? [
+    { from: "thimble", text: "continue the quarry dobby", at: now - 3 * 3_600_000 },
+    { from: "you", text: "how is it going and why did you stop", at: now - 40 * 60_000 },
+  ];
+  const status: NpcStatus = { connected: true, spawned: true, host: "", port: 0, health: 20, sleeping: false, guardian: { enabled: true, state: "idle" } as never, ...options.status };
+  const watch = new IdleWatch({
+    backend: { status: () => status } as unknown as MinecraftBackend,
+    session,
+    queue: {
+      enqueue: (prompt, opts) => {
+        expect(opts?.notice).toBe(true);
+        queued.push(prompt);
+      },
+      status: () => ({ queued: 0, running: false }),
+    },
+    logger: { info: () => {}, error: () => {} },
+    requests: () => requests,
+    lastWords: () => "Dobby cleared another 44 blocks and stored the drops, master.",
+    now: () => now,
+  });
+  return { watch, queued, session, requests, advance: (ms: number) => (now += ms), now: () => now, status };
+}
+
+describe("IdleWatch", () => {
+  it("reminds an agent that stopped after a piece of a long job (the live server: a quarry strip, then 6 min idle) with the facts", () => {
+    const { watch, queued, advance } = setup({ status: { changes: { spots: 3, job: "quarry_strip_z70" } } });
+    watch.toolStarted("minecraft_collect_block");
+    watch.turnEnded();
+    advance(59_000);
+    watch.check();
+    expect(queued).toEqual([]);
+    advance(1_000);
+    watch.check();
+    expect(queued).toEqual([
+      [
+        "[idle] Your last turn ended 60 s ago and nothing has happened since; no one has asked anything new.",
+        'Latest requests, newest first: you, 41 min ago: "how is it going and why did you stop"; thimble, 3 h ago: "continue the quarry dobby".',
+        "Your open job: quarry_strip_z70.",
+        'Your last words: "Dobby cleared another 44 blocks and stored the drops, master."',
+      ].join("\n"),
+    ]);
+    // once per idle spell
+    advance(120_000);
+    watch.check();
+    expect(queued).toHaveLength(1);
+  });
+
+  it("waits longer each time a reminder leads to no work, stops after three, and starts over when something new is asked", () => {
+    const { watch, queued, advance, requests, now } = setup();
+    watch.turnEnded();
+    const remindAfter = (ms: number) => {
+      advance(ms - 1_000);
+      watch.check();
+      const before = queued.length;
+      advance(1_000);
+      watch.check();
+      return queued.length > before;
+    };
+    expect(remindAfter(60_000)).toBe(true);
+    // it only looked and talked: nothing left to do, it seems
+    watch.toolStarted("minecraft_status");
+    watch.toolStarted("minecraft_say");
+    watch.turnEnded();
+    expect(watch.nextDelayMs()).toBe(240_000);
+    expect(remindAfter(240_000)).toBe(true);
+    watch.turnEnded();
+    expect(remindAfter(960_000)).toBe(true);
+    watch.turnEnded();
+    expect(watch.nextDelayMs()).toBeUndefined();
+    advance(10 * 3_600_000);
+    watch.check();
+    expect(queued).toHaveLength(3);
+
+    requests.push({ from: "thimble", text: "now build a wall", at: now() });
+    watch.check();
+    expect(watch.nextDelayMs()).toBe(60_000);
+    // it works on the new request, stops, and a reminder that leads to work resets the wait too
+    watch.toolStarted("minecraft_build");
+    watch.turnEnded();
+    expect(remindAfter(60_000)).toBe(true);
+    watch.toolStarted("minecraft_build");
+    watch.turnEnded();
+    expect(watch.nextDelayMs()).toBe(60_000);
+  });
+
+  it("says nothing with no request behind it, while busy, asleep, dead or in a fight", () => {
+    const none = setup({ requests: [] });
+    none.watch.turnEnded();
+    none.advance(600_000);
+    none.watch.check();
+    expect(none.queued).toEqual([]);
+
+    for (const status of [{ sleeping: true }, { health: 0 }, { guardian: { enabled: true, state: "fight" } as never }]) {
+      const quiet = setup({ status });
+      quiet.watch.turnEnded();
+      quiet.advance(600_000);
+      quiet.watch.check();
+      expect(quiet.queued).toEqual([]);
+    }
+    const busy = setup();
+    busy.watch.turnEnded();
+    busy.session.isStreaming = true;
+    busy.advance(600_000);
+    busy.watch.check();
+    expect(busy.queued).toEqual([]);
+  });
+});

@@ -225,12 +225,27 @@ async function serveDashboard(dashboard: Dashboard, path: string, url: URL, resp
       sendJson(response, 400, { ok: false, error: "towards: north, east, south, west, up or down" });
       return true;
     }
-    const view = await dashboard.view(towards);
+    const number = (name: string) => {
+      const value = Number(url.searchParams.get(name) ?? NaN);
+      return Number.isFinite(value) ? value : undefined;
+    };
+    const size: { width?: number; height?: number; steady?: boolean } = {};
+    const w = number("w");
+    const h = number("h");
+    if (w !== undefined) size.width = w;
+    if (h !== undefined) size.height = h;
+    if (url.searchParams.get("steady") === "1") size.steady = true;
+    const view = await dashboard.view(towards, size);
     if (!view) {
       sendJson(response, 503, { ok: false, error: "No view: the NPC is not in the world" });
       return true;
     }
-    response.writeHead(200, { "content-type": "image/png", "cache-control": "no-store", "x-caption": encodeURIComponent(view.caption) });
+    response.writeHead(200, {
+      "content-type": "image/png",
+      "cache-control": "no-store",
+      "x-caption": encodeURIComponent(view.caption),
+      ...(view.renderMs !== undefined ? { "x-render-ms": String(view.renderMs) } : {}),
+    });
     response.end(view.png);
     return true;
   }

@@ -131,6 +131,10 @@ describe("NightWatch", () => {
     expect(busy.followUps).toEqual([
       '[morning] You got out of bed: it is light again (time 6 of 24000).\nThe last request before that: thimble, 3 min ago: "continue the quarry dobby".\nYour open job: quarry.',
     ]);
+    // the sky still reads dark for a moment after a skipped night (the live server, 19:46: woke at time 0, dark): still the morning
+    const race = setup({ streaming: true });
+    await race.watch.handle({ type: "woke", timestamp: 0, day: 0, dark: true });
+    expect(race.followUps).toEqual(["[morning] You got out of bed: it is light again (time 0 of 24000)."]);
   });
 
   it("learns how many must sleep from what the server says, tells it at nightfall, and tells an NPC awake at night when others wait in bed", async () => {
