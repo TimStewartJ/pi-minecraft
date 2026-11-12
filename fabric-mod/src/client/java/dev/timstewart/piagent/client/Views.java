@@ -128,6 +128,9 @@ final class Views {
 					point.addProperty("distance", Math.round(hit.distance));
 				}
 				points.add(point);
+				if (!view.marks()) {
+					continue;
+				}
 				canvas.fill(px - 2, py, 5, 1, 0xFFFFFFFF);
 				canvas.fill(px, py - 2, 1, 5, 0xFFFFFFFF);
 				canvas.text(Integer.toString(n), px + 3, py + 2, 0xFFFFFFFF);

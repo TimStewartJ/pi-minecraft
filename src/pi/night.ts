@@ -1,8 +1,16 @@
 import type { MinecraftBackend } from "../backend/types.js";
-import type { JsonValue, MinecraftEvent, Observation, Vec3Like } from "../protocol/types.js";
+import type { JsonValue, MinecraftEvent, Observation, SleepStatusEvent, Vec3Like } from "../protocol/types.js";
 import type { NpcLogger } from "./logger.js";
+import { describeSleepRule, type SleepRuleStore } from "./sleep-rule.js";
 
-type TimeEvent = Extract<MinecraftEvent, { type: "dusk" | "dawn" | "slept" | "woke" }>;
+type TimeEvent = Extract<MinecraftEvent, { type: "dusk" | "dawn" | "slept" | "woke" }> | SleepStatusEvent;
+
+/** The last thing a player asked of the NPC, for the morning notice. */
+export interface LastRequest {
+  from?: string | undefined;
+  text: string;
+  at: number;
+}
 
 export interface NightWatchDependencies {
   backend: MinecraftBackend;
@@ -10,8 +18,13 @@ export interface NightWatchDependencies {
     readonly isStreaming: boolean;
     prompt(text: string, options?: { expandPromptTemplates?: boolean; streamingBehavior?: "steer" | "followUp" }): Promise<void>;
   };
-  queue: { enqueue(prompt: string): void };
+  /** Prompts for an idle agent; a notice does not replace the request it is working on. */
+  queue: { enqueue(prompt: string, options?: { notice?: boolean }): void };
   logger: NpcLogger;
+  /** What the server's sleeping messages taught about this server (kept across restarts). */
+  sleepRule?: SleepRuleStore | undefined;
+  /** The last request a player made, if any. */
+  lastRequest?: () => LastRequest | undefined;
   now?: () => number;
 }
 
@@ -22,12 +35,18 @@ const BED_RADIUS = 48;
 const NIGHT_FROM = 12_000;
 
 /**
- * Tells the agent when it gets dark (beds work from then on) and when it gets out of bed, with the facts that bear on
- * the night: where it is, the beds near it, whether it carries one, who is online and asleep. What to do about it is the
- * agent's call; nothing here decides it. Busy, it hears this after its current action; idle, it is a new prompt.
+ * Tells the agent when it gets dark (beds work from then on), when someone else is in bed waiting for the night to
+ * pass, and when it gets out of bed, with the facts that bear on the night: where it is, the beds near it, whether it
+ * carries one, who is online and asleep, how many must sleep on this server, and in the morning what it was asked to do.
+ * What to do about it is the agent's call; nothing here decides it. Busy, it hears this after its current action
+ * (the morning after its current turn); idle, it is a new prompt. Nothing it is told is dropped for being busy.
  */
 export class NightWatch {
   private lastDusk = Number.NEGATIVE_INFINITY;
+  /** Players asleep as the server last said, this night (to know how many it took when it says only "enough"). */
+  private asleepTonight = 0;
+  /** The last "a of k asleep" the agent was told of, this night (each is told once). */
+  private toldTonight = "";
 
   constructor(private readonly deps: NightWatchDependencies) {}
 
@@ -36,22 +55,70 @@ export class NightWatch {
   }
 
   async handle(event: TimeEvent): Promise<void> {
+    if (event.type === "sleep_status") {
+      await this.sleepStatus(event);
+      return;
+    }
+    if (event.type === "dusk" || event.type === "dawn") {
+      this.asleepTonight = 0;
+      this.toldTonight = "";
+    }
     const status = this.deps.backend.status();
     if (!status.spawned || (status.health ?? 1) <= 0) return;
     if (event.type === "dusk") {
       if (status.sleeping || this.now() - this.lastDusk < DUSK_QUIET_MS) return;
       this.lastDusk = this.now();
-      await this.tell(await this.duskNotice(event.day), "dusk");
+      await this.tell(await this.duskNotice(event.day), "dusk", "steer");
       return;
     }
-    // getting up while acting is the agent's own doing (it asked the body to move); idle, it is news
-    if (event.type === "woke" && !this.deps.session.isStreaming) {
-      const day = event.day ?? status.time?.day;
-      const text = event.dark
-        ? `[night] You are out of bed and it is still dark${day === undefined ? "" : ` (time ${day} of 24000)`}: something woke you or got you up.`
-        : `[morning] You got out of bed: it is light again${day === undefined ? "" : ` (time ${day} of 24000)`}.`;
-      await this.tell(text, "woke");
+    if (event.type !== "woke") return;
+    const day = event.day ?? status.time?.day;
+    const at = day === undefined ? "" : ` (time ${day} of 24000)`;
+    if (!event.dark) {
+      // the morning, whatever the agent is doing: it hears it when its turn is over
+      await this.tell(`[morning] You got out of bed: it is light again${at}.${this.before()}`, "woke", "followUp");
+      return;
     }
+    // getting up in the dark while acting is the agent's own doing (it asked the body to move); idle, it is news
+    if (!this.deps.session.isStreaming) {
+      await this.tell(`[night] You are out of bed and it is still dark${at}: something woke you or got you up.`, "woke", "steer");
+    }
+  }
+
+  /** What the server said about sleeping: learned for later nights, and news when someone else waits in bed. */
+  private async sleepStatus(event: SleepStatusEvent): Promise<void> {
+    const { sleepRule, logger } = this.deps;
+    // when it says only "enough", it took at most one more than were asleep before (it speaks at every change)
+    const asleepAtLeast = event.asleep ?? this.asleepTonight + 1;
+    if (sleepRule?.learn(event, asleepAtLeast)) {
+      logger.info("sleep_rule_learned", { rule: { ...sleepRule.get() } as unknown as JsonValue, from: event as unknown as JsonValue });
+    }
+    if (event.asleep !== undefined) this.asleepTonight = event.asleep;
+    const status = this.deps.backend.status();
+    if (!status.spawned || status.sleeping || !status.time?.dark || event.enough || event.never) return;
+    if (event.asleep === undefined || event.needed === undefined || event.asleep < 1) return;
+    const key = `${event.asleep}/${event.needed}`;
+    if (key === this.toldTonight) return;
+    this.toldTonight = key;
+    const more = event.needed - event.asleep;
+    await this.tell(
+      `[night] The game says ${event.asleep} of the ${event.needed} players needed for the night to pass ${event.asleep === 1 ? "is" : "are"} asleep: ${more} more ${more === 1 ? "has" : "have"} to sleep for the night to pass. You are awake.`,
+      "sleepers",
+      "steer",
+    );
+  }
+
+  /** What the agent was doing before it slept: the last request and its open job. */
+  private before(): string {
+    const lines: string[] = [];
+    const request = this.deps.lastRequest?.();
+    if (request) {
+      const ago = Math.max(0, Math.round((this.now() - request.at) / 60_000));
+      lines.push(`The last request before that: ${request.from ? `${request.from}, ` : ""}${ago < 1 ? "just now" : `${ago} min ago`}: "${request.text}".`);
+    }
+    const job = this.deps.backend.status().changes?.job;
+    if (job) lines.push(`Your open job: ${job}.`);
+    return lines.length ? `\n${lines.join("\n")}` : "";
   }
 
   /** The facts at nightfall, in one message. */
@@ -73,6 +140,11 @@ export class NightWatch {
     const carried = (observation?.inventory ?? []).filter((item) => /_bed$/.test(item.name));
     lines.push(carried.length ? `You carry ${carried.map((item) => `${item.count} ${short(item.name)}`).join(", ")}.` : "You carry no bed.");
     lines.push(players(observation, status.username));
+    if (observation) {
+      // who the server counts: everyone online but spectators (the tab list), the NPC included
+      const active = 1 + observation.players.filter((player) => player.username !== status.username && player.gamemode !== "spectator").length;
+      lines.push(describeSleepRule(this.deps.sleepRule?.get(), active));
+    }
     return lines.join("\n");
   }
 
@@ -95,16 +167,19 @@ export class NightWatch {
     return beds;
   }
 
-  private async tell(text: string, kind: string): Promise<void> {
+  /**
+   * steer: busy, the agent reads it once its current action is done (not an interruption); followUp: once its whole
+   * turn is done. Idle, it is a new prompt either way.
+   */
+  private async tell(text: string, kind: string, busy: "steer" | "followUp"): Promise<void> {
     const { session, queue, logger } = this.deps;
     try {
       if (session.isStreaming) {
-        // not an interruption: the agent reads it once its current action is done
-        await session.prompt(text, { expandPromptTemplates: false, streamingBehavior: "steer" });
+        await session.prompt(text, { expandPromptTemplates: false, streamingBehavior: busy });
       } else {
-        queue.enqueue(text);
+        queue.enqueue(text, { notice: true });
       }
-      logger.info("night_notice", { kind, busy: session.isStreaming });
+      logger.info("night_notice", { kind, busy: session.isStreaming ? busy : false });
     } catch (error) {
       logger.error("night_notice_failed", { kind, message: error instanceof Error ? error.message : String(error) });
     }

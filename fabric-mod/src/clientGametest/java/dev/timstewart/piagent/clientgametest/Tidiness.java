@@ -313,13 +313,30 @@ final class Tidiness {
 		s.command("time set 13000");
 		s.ctx.waitFor(mc -> mc.level.isDarkOutside(), 100);
 		Check.that(s.api.get("/status").json().getAsJsonObject("time").get("dark").getAsBoolean(), "status time after dark: %s", s.api.get("/status").json());
+		long beforeSleep = s.lastEventSeq();
 		Api.Response slept = s.api.act(bed);
 		Check.that(slept.ok() && slept.message().contains("asleep"), "a bed after dark: %s", slept.json());
+		// alone on the server, the bot is all it takes: the server says so, in the result and as an event
+		Check.that(slept.message().contains("enough players are asleep for the night to pass"), "the server's word on sleeping: %s", slept.json());
+		JsonObject notice = s.findEvent(beforeSleep, "sleep_status");
+		Check.that(notice != null && notice.get("enough").getAsBoolean() && notice.get("active").getAsInt() == 1, "sleep_status event: %s", notice);
 		Check.that(s.api.get("/status").json().get("sleeping").getAsBoolean(), "status says asleep: %s", s.api.get("/status").json());
 
 		Api.Response walked = s.api.act("{\"type\":\"move_to\",\"position\":{\"x\":%d,\"y\":%d,\"z\":%d},\"timeoutMs\":20000}", s.area.getX() - 3, GROUND, s.area.getZ());
 		Check.that(walked.ok(), "walk away from the bed: %s", walked.json());
 		Check.that(!s.api.get("/status").json().get("sleeping").getAsBoolean(), "still asleep after walking: %s", s.api.get("/status").json());
+
+		// a server where sleeping never skips the night says nothing; the result says that too
+		s.command("gamerule players_sleeping_percentage 101");
+		s.command("time set 13000");
+		s.ctx.waitFor(mc -> mc.level.isDarkOutside(), 100);
+		try {
+			Api.Response never = s.api.act(bed);
+			Check.that(never.ok() && never.message().contains("sleeping never skips the night"), "a bed where sleep never skips the night: %s", never.json());
+			Check.that(s.api.act("{\"type\":\"move_to\",\"position\":{\"x\":%d,\"y\":%d,\"z\":%d},\"timeoutMs\":20000}", s.area.getX() - 3, GROUND, s.area.getZ()).ok(), "walk away again");
+		} finally {
+			s.command("gamerule players_sleeping_percentage 100");
+		}
 		s.command("time set 1000");
 		s.setBlocks(Blocks.AIR, head, foot);
 	}

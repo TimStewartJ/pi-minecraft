@@ -1,6 +1,6 @@
 import type { ChatEvent, MinecraftBackend } from "../backend/types.js";
 import type { JsonValue, Observation } from "../protocol/types.js";
-import { createChatPrompt, createInterruptPrompt } from "./chat-prompts.js";
+import { createChatPrompt, createInterruptPrompt, summarizePrompt } from "./chat-prompts.js";
 import { isStopCommand, type TriageContext, type TriageDecision } from "./chat-triage.js";
 import type { NpcLogger } from "./logger.js";
 
@@ -31,6 +31,7 @@ const LATE_CANCEL_MS = 400;
 
 export class ChatRouter {
   private task: string | undefined;
+  private request: { from?: string | undefined; text: string; at: number } | undefined;
   private activity: { tool: string; args: unknown; startedAt: number } | undefined;
   private readonly recentChat: string[] = [];
   /**
@@ -62,6 +63,18 @@ export class ChatRouter {
   /** The runner reports what the agent does, so triage knows the task and the running action. */
   promptStarted(task: string): void {
     this.task = task;
+    this.noteRequest(task);
+  }
+
+  /** A request addressed to the NPC (not a server message or chat between others) is what it was last asked to do. */
+  private noteRequest(prompt: string): void {
+    const { from, text } = summarizePrompt(prompt);
+    if (from === "you" || (from && from !== "server" && /^Relevance: direct$/m.test(prompt))) this.request = { from, text, at: this.now() };
+  }
+
+  /** The last thing a player (or someone outside the game) asked, and when. */
+  lastRequest(): { from?: string | undefined; text: string; at: number } | undefined {
+    return this.request;
   }
 
   toolStarted(tool: string, args: unknown): void {
@@ -150,6 +163,7 @@ export class ChatRouter {
         expandPromptTemplates: false,
         streamingBehavior: "steer",
       });
+      if (event.username) this.request = { from: event.username, text: event.message, at: this.now() };
     } catch (error) {
       this.deps.logger.error("chat_interrupt_failed", { message: error instanceof Error ? error.message : String(error) });
       this.deps.queue.enqueue(createChatPrompt(event, observation));

@@ -1,5 +1,7 @@
 import type { FeedEntry } from "./activity.js";
+import { CONSOLE_COMMANDS, type Suggestion } from "./console-commands.js";
 import type { DashboardState } from "./dashboard.js";
+import { pictureLines, type RgbImage } from "./terminal-picture.js";
 
 type ActionEntry = Extract<FeedEntry, { type: "action" }>;
 
@@ -8,6 +10,8 @@ export interface ConsoleViewOptions {
   color: boolean;
   /** Terminal width in columns. */
   width: () => number;
+  /** Terminal height in rows (pictures fit in it); 40 when not known. */
+  height?: () => number;
   now?: () => number;
   /** Finished actions are shown together once none has finished for this long. */
   quietMs?: number;
@@ -81,7 +85,7 @@ export class ConsoleView {
       "",
       ` ${this.paint("1;93", npc)}  ${this.paint("2", `on ${about}`)}`,
       ` Dashboard  ${this.paint("4;96", dashboardUrl)}`,
-      this.paint("2", ` Type to talk to ${npc}.  !text interrupts.  /cancel  /status  /stop  /help`),
+      this.paint("2", ` Type to talk to ${npc}.  !text interrupts.  /look  /map  /status  /cancel  /stop  /help  (Tab completes)`),
       this.paint("2", ` ${"─".repeat(Math.max(10, Math.min(this.options.width() - 2, 78)))}`),
       "",
     ];
@@ -121,14 +125,47 @@ export class ConsoleView {
   }
 
   help(): string[] {
-    return [
+    const typed: Array<[string, string]> = [
       ["text", "a message to the NPC, read when it is free"],
       ["!text", "a message that interrupts what it is doing"],
-      ["/cancel", "stop the action running now"],
-      ["/status", "how it is: health, place, task, pockets, who is online"],
-      ["/stop", "stop the NPC (and the local server)"],
+      ...CONSOLE_COMMANDS.map((command): [string, string] => [`/${command.template.replace(/\|/g, " | ")}`, command.about]),
       ["/other", "any other /command runs on the local server (not on a remote one)"],
-    ].flatMap(([command, text]) => this.wrap(text ?? "", 13, 13, `  ${this.paint("1", (command ?? "").padEnd(11))}`));
+      ["Tab", "completes a /command; what fits shows on the bottom line as you type"],
+    ];
+    const column = Math.max(...typed.map(([command]) => command.length)) + 4;
+    return typed.flatMap(([command, text]) => this.wrap(text, column, column, `  ${this.paint("1", command.padEnd(column - 2))}`));
+  }
+
+  /**
+   * The bottom line while a /command is typed: the commands that fit with what each does, or the words that can come
+   * next; as many as the width takes.
+   */
+  hint(suggestions: Suggestion[]): string {
+    if (suggestions.length === 0) return this.fit(this.paint("2", " no such command here: /help lists them"));
+    const width = Math.max(20, this.options.width() - 1);
+    let line = "";
+    for (const [i, suggestion] of suggestions.entries()) {
+      const item = suggestion.usage
+        ? `${this.paint("1;96", suggestion.usage)} ${this.paint("2", suggestion.about ?? "")}`
+        : this.paint(suggestion.word.startsWith("<") ? "2;3" : "1;96", suggestion.word);
+      const next = `${line}${i === 0 ? " " : this.paint("2", suggestion.usage ? "   " : "  ")}${item}`;
+      if (displayWidth(next) > width - 2) return `${line}${this.paint("2", " …")}`;
+      line = next;
+    }
+    return line;
+  }
+
+  /** A picture from the NPC's eyes or its map, with what it shows, drawn in the terminal's own characters. */
+  picture(image: RgbImage, caption: string, legend?: string): string[] {
+    // as wide as fits, and no taller than the window less the caption, the legend, the footer and the prompt
+    const rows = Math.max(8, (this.options.height?.() ?? 40) - 7);
+    const byHeight = Math.floor((rows * 2 * image.width) / image.height);
+    const columns = Math.max(16, Math.min(this.options.width() - 4, 120, byHeight));
+    return [
+      ...this.wrap(caption, TIME_WIDTH, TIME_WIDTH, `${this.time(this.now())}  `, (part) => this.paint("2", part)),
+      ...pictureLines(image, columns, { color: this.options.color, indent: 2 }),
+      ...(legend ? this.wrap(legend, 2, 2, "  ", (part) => this.paint("2", part)) : []),
+    ];
   }
 
   /** A message of the launcher's own. */

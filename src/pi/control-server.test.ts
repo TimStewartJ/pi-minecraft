@@ -54,6 +54,7 @@ function setup(token?: string) {
     act: async (action: MinecraftAction) => {
       acts.push(action);
       if (action.type === "map") return { ok: true, action: "map", data: { image: Buffer.from("png!").toString("base64"), mimeType: "image/png" } };
+      if (action.type === "view") return { ok: true, action: "view", message: "view from 1 64 2 looking north, level", data: { image: Buffer.from("look!").toString("base64") } };
       return { ok: true, action: action.type, message: "cancelled wait of 300 s after 4 s" };
     },
   } as unknown as MinecraftBackend;
@@ -93,7 +94,7 @@ function setup(token?: string) {
 
 describe("dashboard", () => {
   it("serves the page, the state and the map", async () => {
-    const { url, ready } = setup();
+    const { url, ready, acts } = setup();
     await ready;
     const page = await fetch(`${url()}/`);
     expect(page.headers.get("content-type")).toContain("text/html");
@@ -116,6 +117,14 @@ describe("dashboard", () => {
     const map = await fetch(`${url()}/api/map?radius=500&mode=ground`);
     expect(map.headers.get("content-type")).toBe("image/png");
     expect(Buffer.from(await map.arrayBuffer()).toString()).toBe("png!");
+
+    // what it sees, a given way: the picture, and what the mod says about it
+    const view = await fetch(`${url()}/api/view?towards=north`);
+    expect(view.headers.get("content-type")).toBe("image/png");
+    expect(decodeURIComponent(view.headers.get("x-caption") ?? "")).toBe("view from 1 64 2 looking north, level");
+    expect(Buffer.from(await view.arrayBuffer()).toString()).toBe("look!");
+    expect(acts.at(-1)).toEqual({ type: "view", mode: "look", marks: false, yaw: 180, pitch: 0 });
+    expect((await fetch(`${url()}/api/view?towards=sideways`)).status).toBe(400);
   });
 
   it("takes messages and stop commands from the page, but not from other sites", async () => {

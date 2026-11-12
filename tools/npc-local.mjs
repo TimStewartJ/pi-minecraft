@@ -18,8 +18,9 @@
 //
 // The console shows what the NPC hears, says and does (chat in full, actions in short, fights, nightfall and failures
 // marked) with a status line at the bottom. Type a line to send the NPC a message, read when it is free; !text
-// interrupts what it is doing; /cancel stops the action running now; /status says how it is; /help lists all; /stop
-// stops everything; any other line starting with / is a server command (local server only). The same messages show
+// interrupts what it is doing; /cancel stops the action running now; /status says how it is; /look draws what it sees
+// and /map the land around it (in the terminal's own characters); /help lists all; /stop stops everything; any other
+// line starting with / is a server command (local server only). Tab completes a /command; what fits shows below. The same messages show
 // on the dashboard. The server listens on 127.0.0.1 only and runs in offline mode, so
 // only this PC can join and any name works. Logs: .headless\npc-local\ (server.log, client.log); Pi's in .pi\agent\logs.
 // The NPC's notebook (minecraft_remember, kept across restarts) belongs to the world: .headless\npc-local\memory\<name>.json.
@@ -92,6 +93,11 @@ const rawConsole = flag("raw");
 /** The readable console: the terminal (footer and prompt) and what draws the lines; set up in main. */
 let term;
 let view;
+/** From dist/pi (built by npm run build): /command completion, and decoding the NPC's pictures. */
+let completeCommand;
+let decodePng;
+/** Pi's last /api/state, for who is online (completing <player>). */
+let lastState;
 /** Logs to the console and to launcher.log (kept across runs, for unattended sessions). */
 function log(message, tone = "info") {
   if (term && view) term.print(view.system(message, tone));
@@ -424,6 +430,7 @@ function followPi() {
     busy = true;
     try {
       const state = await control("/api/state");
+      lastState = state;
       const lines = [];
       if (!headerShown) {
         headerShown = true;
@@ -442,6 +449,44 @@ function followPi() {
   }, 1_000).unref();
 }
 
+/** What completes a /command here: server commands only where this launcher hosts the server. */
+function completionContext() {
+  const online = (lastState?.world?.players ?? []).map((player) => player.name);
+  return { local: !remote, players: [...new Set([npcName, ...online])] };
+}
+
+/** A picture from Pi's control API (the NPC's view or map) and its caption; throws with why not. */
+async function picture(pathname) {
+  const response = await fetch(`http://127.0.0.1:${controlPort}${pathname}`, {
+    headers: process.env.PI_MINECRAFT_CONTROL_TOKEN ? { "x-pi-minecraft-token": process.env.PI_MINECRAFT_CONTROL_TOKEN } : {},
+    signal: AbortSignal.timeout(20_000),
+  });
+  if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error ?? `answered ${response.status}`);
+  return { image: decodePng(new Uint8Array(await response.arrayBuffer())), caption: decodeURIComponent(response.headers.get("x-caption") ?? "") };
+}
+
+/** /look [direction] and /map [radius]: the NPC's own pictures, drawn here. */
+async function showPicture(text) {
+  const [command, argument] = text.slice(1).split(/\s+/);
+  try {
+    if (command === "look") {
+      const towards = argument && ["north", "east", "south", "west", "up", "down"].includes(argument) ? argument : undefined;
+      if (argument && !towards) return log("/look takes north, east, south, west, up or down", "bad");
+      const { image, caption } = await picture(`/api/view${towards ? `?towards=${towards}` : ""}`);
+      term.print(view.picture(image, caption.replace(/^view/, `${npcName}'s view`)));
+      return;
+    }
+    const radius = argument ? Number(argument) : 32;
+    if (!Number.isFinite(radius) || radius < 8 || radius > 64) return log("/map takes a radius from 8 to 64 blocks", "bad");
+    const { image } = await picture(`/api/map?radius=${Math.round(radius)}`);
+    term.print(
+      view.picture(image, `the land ${Math.round(radius)} blocks around ${npcName}, north up`, `red: ${npcName}, white: other players, blue: protected areas, yellow: mine areas, green: named places`),
+    );
+  } catch (error) {
+    log(`no picture: ${error.message}`, "bad");
+  }
+}
+
 /** One line typed in the readable console. */
 async function onConsoleLine(line) {
   const text = line.trim();
@@ -449,7 +494,8 @@ async function onConsoleLine(line) {
   if (text === "/stop") return void shutdown(0);
   if (text === "/help") return term.print(view.help());
   const piRunning = Boolean(runner) && runner.exitCode === null;
-  if (text === "/cancel" || text === "/status" || !text.startsWith("/")) {
+  const ownCommand = /^\/(cancel|status|look|map)(\s|$)/.test(text);
+  if (ownCommand || !text.startsWith("/")) {
     if (!piRunning) return log(flag("no-pi") ? "Pi is not running (--no-pi); only /commands work here" : "Pi is not running yet");
   }
   if (text === "/cancel") {
@@ -469,6 +515,7 @@ async function onConsoleLine(line) {
     }
     return;
   }
+  if (/^\/(look|map)(\s|$)/.test(text)) return showPicture(text);
   if (text.startsWith("/")) {
     if (remote) return log(`no server console on a remote server; /help lists what works here`);
     if (!rcon) return log("the server is still starting; try again in a moment");
@@ -574,11 +621,15 @@ async function main() {
   if (!rawConsole) {
     // the readable console (built from src/pi/console-view.ts by npm run build, which npc:local runs first)
     const { ConsoleView } = await import(new URL("../dist/pi/console-view.js", import.meta.url).href);
-    view = new ConsoleView({ color: Boolean(process.stdout.isTTY) && !process.env.NO_COLOR, width: () => process.stdout.columns || 100 });
+    ({ completeCommand } = await import(new URL("../dist/pi/console-commands.js", import.meta.url).href));
+    ({ decodePng } = await import(new URL("../dist/pi/terminal-picture.js", import.meta.url).href));
+    view = new ConsoleView({ color: Boolean(process.stdout.isTTY) && !process.env.NO_COLOR, width: () => process.stdout.columns || 100, height: () => process.stdout.rows || 40 });
     term = createTerminal({
       // a line that fails says why; it never takes the launcher (and with it the supervision of the stack) down
       onLine: (line) => void onConsoleLine(line).catch((error) => log(`that did not work: ${error.message}`, "bad")),
       onInterrupt: () => void shutdown(0),
+      complete: (line) => completeCommand(line, completionContext()).line,
+      hint: (line) => (line.startsWith("/") ? view.hint(completeCommand(line, completionContext()).suggestions) : undefined),
     });
     if (!flag("no-pi")) followPi();
   }

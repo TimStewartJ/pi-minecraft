@@ -13,6 +13,8 @@ export const DASHBOARD_PAGE = new URL("../../ui/dashboard.html", import.meta.url
 const OBSERVE_CACHE_MS = 2_000;
 const MAP_CACHE_MS = 3_000;
 const MAX_MAP_RADIUS = 64;
+/** Minecraft yaw for a compass direction (0 faces south, 90 west). */
+const COMPASS_YAW: Record<string, number> = { south: 0, west: 90, north: 180, east: -90 };
 
 export interface DashboardSession {
   readonly isStreaming: boolean;
@@ -123,6 +125,20 @@ export class Dashboard {
       notes: memory?.list().map((note) => ({ key: note.key, text: note.text, updated: note.updated })) ?? [],
       feed: feed.list(),
     };
+  }
+
+  /**
+   * What the NPC sees from its eyes (the same picture minecraft_view gives the agent), as PNG with what the mod says
+   * about it. `towards`: a compass direction, up or down; otherwise the way it faces now.
+   */
+  async view(towards?: string): Promise<{ png: Buffer; caption: string } | undefined> {
+    if (!this.deps.backend.status().spawned) return undefined;
+    const yaw = towards ? COMPASS_YAW[towards] : undefined;
+    const pitch = towards === "up" ? -60 : towards === "down" ? 60 : towards && yaw !== undefined ? 0 : undefined;
+    const result = await this.deps.backend.act({ type: "view", mode: "look", marks: false, ...(yaw !== undefined ? { yaw } : {}), ...(pitch !== undefined ? { pitch } : {}) });
+    const image = result.ok && typeof result.data === "object" && result.data !== null && !Array.isArray(result.data) ? result.data.image : undefined;
+    if (typeof image !== "string") return undefined;
+    return { png: Buffer.from(image, "base64"), caption: result.message ?? "" };
   }
 
   /** The NPC's map of the land around it (the same picture minecraft_map gives the agent), as PNG. */

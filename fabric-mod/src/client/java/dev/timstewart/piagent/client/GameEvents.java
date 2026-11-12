@@ -12,10 +12,13 @@ import net.minecraft.client.multiplayer.PlayerInfo;
 import net.minecraft.network.chat.ChatType;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.PlayerChatMessage;
+import net.minecraft.network.chat.contents.TranslatableContents;
+import net.minecraft.world.level.GameType;
 
 /**
- * Turns what the player hears and sees into agent events: chat (public, whispers to the player, server messages) and
- * players joining or leaving the tab list. The player's own messages are skipped.
+ * Turns what the player hears and sees into agent events: chat (public, whispers to the player, server messages), the
+ * server's word on sleeping (who is asleep and how many must be for the night to pass) and players joining or leaving
+ * the tab list. The player's own messages are skipped.
  */
 final class GameEvents {
 	private final EventLog log;
@@ -31,9 +34,15 @@ final class GameEvents {
 		ClientReceiveMessageEvents.GAME.register((message, overlay) -> {
 			// overlay messages are the action bar, not chat: kept for the action that caused one (a bed's refusal)
 			if (overlay) {
+				TranslatableContents translatable = message.getContents() instanceof TranslatableContents contents ? contents : null;
 				lastOverlay = message.getString();
-				lastOverlayKey = message.getContents() instanceof net.minecraft.network.chat.contents.TranslatableContents translatable ? translatable.getKey() : null;
+				lastOverlayKey = translatable == null ? null : translatable.getKey();
 				lastOverlayAt = System.currentTimeMillis();
+				SleepNotice sleep = translatable == null ? null : SleepNotice.of(translatable, Minecraft.getInstance(), lastOverlayAt);
+				if (sleep != null) {
+					lastSleep = sleep;
+					log.add("sleep_status", sleep.json());
+				}
 			} else {
 				log.add("chat", chat("system", null, message.getString()));
 			}
@@ -43,6 +52,88 @@ final class GameEvents {
 	private static volatile String lastOverlay;
 	private static volatile String lastOverlayKey;
 	private static volatile long lastOverlayAt;
+	private static volatile SleepNotice lastSleep;
+
+	/**
+	 * What the server said about sleeping, which it says to everyone in the world whenever someone gets into or out of a
+	 * bed: enough players are asleep for the night to pass, or how many are asleep and how many are needed. How many are
+	 * needed is a server setting (the playersSleepingPercentage game rule) that a player cannot read otherwise.
+	 *
+	 * @param asleep players asleep, or -1 when the server only said there are enough
+	 * @param needed players needed asleep for the night to pass, or -1 when not said
+	 * @param active players in the tab list who are not spectators (the bot included): who the server counts, as far as
+	 * a player can tell (it counts only those in the same world)
+	 */
+	record SleepNotice(boolean enough, boolean never, int asleep, int needed, int active, long at) {
+		static SleepNotice of(TranslatableContents message, Minecraft mc, long at) {
+			int active = activePlayers(mc);
+			return switch (message.getKey()) {
+				case "sleep.skipping_night" -> new SleepNotice(true, false, -1, -1, active, at);
+				// the server is set so that sleeping never passes the night (said only to who lies down)
+				case "sleep.not_possible" -> new SleepNotice(false, true, -1, -1, active, at);
+				case "sleep.players_sleeping" -> {
+					Object[] args = message.getArgs();
+					int asleep = args.length > 0 ? number(args[0]) : -1;
+					int needed = args.length > 1 ? number(args[1]) : -1;
+					yield asleep < 0 || needed < 0 ? null : new SleepNotice(asleep >= needed, false, asleep, needed, active, at);
+				}
+				default -> null;
+			};
+		}
+
+		/** The notice in plain words: what it means for the night. */
+		String describe() {
+			if (never) {
+				return "the game says no amount of rest can pass this night: on this server sleeping never skips the night";
+			}
+			if (asleep < 0) {
+				return "the game says enough players are asleep for the night to pass";
+			}
+			return "the game says " + asleep + " of the " + needed + " players needed for the night to pass " + (asleep == 1 ? "is" : "are") + " asleep";
+		}
+
+		JsonObject json() {
+			JsonObject json = new JsonObject();
+			json.addProperty("enough", enough);
+			if (never) {
+				json.addProperty("never", true);
+			}
+			if (asleep >= 0) {
+				json.addProperty("asleep", asleep);
+				json.addProperty("needed", needed);
+			}
+			json.addProperty("active", active);
+			return json;
+		}
+
+		private static int number(Object arg) {
+			String text = arg instanceof Number n ? Integer.toString(n.intValue()) : arg instanceof Component c ? c.getString() : String.valueOf(arg);
+			try {
+				return Integer.parseInt(text.trim());
+			} catch (NumberFormatException e) {
+				return -1;
+			}
+		}
+
+		private static int activePlayers(Minecraft mc) {
+			if (mc.getConnection() == null) {
+				return 0;
+			}
+			int active = 0;
+			for (PlayerInfo info : mc.getConnection().getOnlinePlayers()) {
+				if (info.getGameMode() != GameType.SPECTATOR) {
+					active++;
+				}
+			}
+			return active;
+		}
+	}
+
+	/** The server's latest word on sleeping since {@code sinceMillis}, or null. */
+	static SleepNotice sleepSince(long sinceMillis) {
+		SleepNotice sleep = lastSleep;
+		return sleep != null && sleep.at() >= sinceMillis ? sleep : null;
+	}
 
 	/** The latest action bar message shown since {@code sinceMillis}, or null. */
 	static String overlaySince(long sinceMillis) {

@@ -18,28 +18,30 @@ import { buildNpcSystemPrompt } from "./npc-prompt.js";
 import { personalityVoice, resolvePersonality } from "./personalities.js";
 import { SurvivalWatchdog } from "./survival-watchdog.js";
 import { NightWatch } from "./night.js";
+import { SleepRuleStore } from "./sleep-rule.js";
 import { createMinecraftTools } from "./tools.js";
 
 class ChatPromptQueue {
-  private readonly queue: string[] = [];
+  /** Prompts waiting, each marked whether it is a notice (nightfall, morning) rather than a request. */
+  private readonly queue: Array<{ prompt: string; notice: boolean }> = [];
   private running = false;
   private suspended = false;
 
   constructor(
     private readonly session: Awaited<ReturnType<typeof createAgentSession>>["session"],
     private readonly logger: NpcLogger,
-    /** Told which prompt the agent is about to work on. */
-    private readonly onSend?: (prompt: string) => void,
+    /** Told which prompt the agent is about to work on, and whether it is a notice rather than a request. */
+    private readonly onSend?: (prompt: string, notice: boolean) => void,
   ) {}
 
-  enqueue(prompt: string): void {
-    this.queue.push(prompt);
+  enqueue(prompt: string, options: { notice?: boolean } = {}): void {
+    this.queue.push({ prompt, notice: options.notice === true });
     this.logger.info("chat_prompt_queued", { queueLength: this.queue.length });
     void this.pump();
   }
 
   clear(): string[] {
-    const cleared = this.queue.splice(0);
+    const cleared = this.queue.splice(0).map((entry) => entry.prompt);
     this.logger.info("chat_prompt_cleared", { count: cleared.length });
     return cleared;
   }
@@ -71,13 +73,14 @@ class ChatPromptQueue {
     try {
       while (this.queue.length > 0) {
         if (this.suspended) return;
-        const prompt = this.queue.shift();
-        if (!prompt) continue;
+        const entry = this.queue.shift();
+        if (!entry) continue;
+        const { prompt, notice } = entry;
         const options = this.session.isStreaming
           ? { expandPromptTemplates: false, streamingBehavior: "followUp" as const }
           : { expandPromptTemplates: false };
         this.logger.info("chat_prompt_sent", { queuedRemaining: this.queue.length, streaming: this.session.isStreaming });
-        this.onSend?.(prompt);
+        this.onSend?.(prompt, notice);
         await this.session.prompt(prompt, options);
       }
     } catch (error) {
@@ -311,7 +314,10 @@ async function main(): Promise<void> {
   });
 
   logger.info("runner_start", { agentDir: piRuntime.agentDir, sessionDir: piRuntime.sessionDir });
-  const queue = new ChatPromptQueue(session, logger, (prompt) => router?.promptStarted(prompt));
+  // a notice (nightfall, morning, a stalled model) is not a request: the request being worked on stays what it was
+  const queue = new ChatPromptQueue(session, logger, (prompt, notice) => {
+    if (!notice) router?.promptStarted(prompt);
+  });
   router = new ChatRouter({
     backend,
     session,
@@ -328,7 +334,7 @@ async function main(): Promise<void> {
     lastSessionEvent = Date.now();
     void session
       .abort()
-      .then(() => queue.enqueue("(Your last request to the model got no answer for several minutes and was cancelled. Nothing else changed: carry on from where you were.)"))
+      .then(() => queue.enqueue("(Your last request to the model got no answer for several minutes and was cancelled. Nothing else changed: carry on from where you were.)", { notice: true }))
       .catch((error: unknown) => logger.error("stall_abort_failed", { message: error instanceof Error ? error.message : String(error) }));
   }, 10_000);
   stallTimer.unref();
@@ -346,12 +352,14 @@ async function main(): Promise<void> {
       queue.clear();
     },
   });
-  const night = new NightWatch({ backend, session, queue, logger });
+  // what the server's sleeping messages taught about it: beside the notebook, kept across restarts
+  const sleepFile = process.env.PI_MINECRAFT_SLEEP_FILE?.trim() || (memory ? memory.file.replace(/\.json$/i, "") + ".sleep.json" : undefined);
+  const night = new NightWatch({ backend, session, queue, logger, sleepRule: new SleepRuleStore(sleepFile), lastRequest: () => chat.lastRequest() });
   for await (const event of backend.events()) {
     logEvent(event);
     logger.info("minecraft_event", event as unknown as JsonValue);
     watchdog.handleEvent(event);
-    if (event.type === "dusk" || event.type === "dawn" || event.type === "slept" || event.type === "woke") {
+    if (event.type === "dusk" || event.type === "dawn" || event.type === "slept" || event.type === "woke" || event.type === "sleep_status") {
       void night.handle(event).catch((error: unknown) => logger.error("night_notice_failed", { message: error instanceof Error ? error.message : String(error) }));
     }
     // a restarted client starts with the built-in rules: give it the NPC's own again

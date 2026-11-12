@@ -39,6 +39,9 @@ final class ActivateTask implements Task {
 	private String bedName = "bed";
 	/** How long to wait for the server to put the player in a bed (or say why not). */
 	private static final int BED_TICKS = 40;
+	/** Once asleep, how long to wait for the server's word on how many must sleep (it never comes in single player). */
+	private static final int SLEEP_NOTICE_TICKS = 10;
+	private int asleepTicks;
 
 	ActivateTask(ActionRunner runner, AgentAction.ActivateBlock action) {
 		this.action = action;
@@ -105,11 +108,23 @@ final class ActivateTask implements Task {
 		// a bed: the answer is whether the server put the player in it, or what it said instead
 		if (clickedBed && !usedInAir) {
 			if (player.isSleeping()) {
+				// the server says how the night stands as it puts the player in bed; give its word a moment to arrive
+				GameEvents.SleepNotice sleep = GameEvents.sleepSince(clickedAt);
+				if (sleep == null && ++asleepTicks < SLEEP_NOTICE_TICKS) {
+					return null;
+				}
 				JsonObject data = new JsonObject();
 				data.addProperty("sleeping", true);
 				data.addProperty("time", Math.floorMod(mc.level.getDefaultClockTime(), 24_000L));
-				String said = GameEvents.overlaySince(clickedAt);
-				return ActionResult.ok(action.type(), "lying in the " + bedName + " at " + target.toShortString() + ", asleep" + (said == null ? "" : " (the game says: " + said + ")"), data);
+				String said;
+				if (sleep != null) {
+					data.add("sleep", sleep.json());
+					said = "; " + sleep.describe();
+				} else {
+					String other = GameEvents.overlaySince(clickedAt);
+					said = other == null ? "; the game said nothing about how many players must sleep" : " (the game says: " + other + ")";
+				}
+				return ActionResult.ok(action.type(), "lying in the " + bedName + " at " + target.toShortString() + ", asleep" + said, data);
 			}
 			if (!(mc.level.getBlockState(target).getBlock() instanceof net.minecraft.world.level.block.BedBlock)) {
 				return ActionResult.fail(action.type(), "the " + bedName + " exploded when used: beds blow up outside the Overworld");

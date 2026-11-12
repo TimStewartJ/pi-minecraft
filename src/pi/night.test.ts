@@ -1,11 +1,16 @@
 import { describe, expect, it } from "vitest";
 import type { MinecraftBackend } from "../backend/types.js";
 import type { MinecraftAction, NpcStatus } from "../protocol/types.js";
-import { NightWatch } from "./night.js";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { NightWatch, type LastRequest } from "./night.js";
+import { SleepRuleStore } from "./sleep-rule.js";
 
-function setup(options: { streaming?: boolean; status?: Partial<NpcStatus> } = {}) {
+function setup(options: { streaming?: boolean; status?: Partial<NpcStatus>; sleepRule?: SleepRuleStore; lastRequest?: LastRequest } = {}) {
   let now = 1_000_000;
   const steered: string[] = [];
+  const followUps: string[] = [];
   const queued: string[] = [];
   const acts: MinecraftAction[] = [];
   const status: NpcStatus = {
@@ -48,15 +53,22 @@ function setup(options: { streaming?: boolean; status?: Partial<NpcStatus> } = {
     session: {
       isStreaming: options.streaming ?? false,
       prompt: async (text, opts) => {
-        expect(opts?.streamingBehavior).toBe("steer");
-        steered.push(text);
+        (opts?.streamingBehavior === "followUp" ? followUps : steered).push(text);
       },
     },
-    queue: { enqueue: (prompt) => queued.push(prompt) },
+    queue: {
+      enqueue: (prompt, opts) => {
+        // whatever it says is a notice, not a request
+        expect(opts?.notice).toBe(true);
+        queued.push(prompt);
+      },
+    },
     logger: { info: () => {}, error: () => {} },
+    sleepRule: options.sleepRule,
+    lastRequest: () => options.lastRequest,
     now: () => now,
   });
-  return { watch, steered, queued, acts, advance: (ms: number) => (now += ms), status };
+  return { watch, steered, followUps, queued, acts, advance: (ms: number) => (now += ms), status };
 }
 
 describe("NightWatch", () => {
@@ -71,6 +83,7 @@ describe("NightWatch", () => {
     expect(text).toContain("Beds within 48 blocks: red bed at -1155 67 -137, 6 blocks away; blue bed at -1130 64 -150, 22 blocks away.");
     expect(text).toContain("You carry 1 white bed.");
     expect(text).toContain("Other players online: thimble (24 blocks away, asleep), OtherPlayer (out of sight).");
+    expect(text).toContain("How many players must be asleep for the night to pass is a server setting not seen here yet");
     // facts only: no instruction to sleep
     expect(text).not.toMatch(/you should|go to bed|sleep now/i);
   });
@@ -101,8 +114,50 @@ describe("NightWatch", () => {
     await idle.watch.handle({ type: "woke", timestamp: 0, day: 18_000, dark: true });
     expect(idle.queued[1]).toContain("[night] You are out of bed and it is still dark");
 
-    const busy = setup({ streaming: true });
-    await busy.watch.handle({ type: "woke", timestamp: 0, day: 30, dark: false });
+    // getting up in the dark while acting is its own doing
+    const acting = setup({ streaming: true });
+    await acting.watch.handle({ type: "woke", timestamp: 0, day: 18_000, dark: true });
+    expect([...acting.steered, ...acting.followUps]).toEqual([]);
+  });
+
+  it("never drops the morning: woken while still busy (the live server, 2026-11-12), it hears it after its turn, with what it was asked and its open job", async () => {
+    const busy = setup({
+      streaming: true,
+      status: { changes: { spots: 3, job: "quarry" } },
+      lastRequest: { from: "thimble", text: "continue the quarry dobby", at: 1_000_000 - 180_000 },
+    });
+    await busy.watch.handle({ type: "woke", timestamp: 0, day: 6, dark: false });
     expect(busy.steered).toEqual([]);
+    expect(busy.followUps).toEqual([
+      '[morning] You got out of bed: it is light again (time 6 of 24000).\nThe last request before that: thimble, 3 min ago: "continue the quarry dobby".\nYour open job: quarry.',
+    ]);
+  });
+
+  it("learns how many must sleep from what the server says, tells it at nightfall, and tells an NPC awake at night when others wait in bed", async () => {
+    const file = path.join(mkdtempSync(path.join(tmpdir(), "night-")), "Dobby.sleep.json");
+    const awake = setup({ sleepRule: new SleepRuleStore(file) });
+    // someone gets into bed: 1 of 2 needed with 3 online
+    await awake.watch.handle({ type: "sleep_status", timestamp: 0, enough: false, asleep: 1, needed: 2, active: 3 });
+    expect(awake.queued).toEqual(["[night] The game says 1 of the 2 players needed for the night to pass is asleep: 1 more has to sleep for the night to pass. You are awake."]);
+    // said again (the same numbers): not repeated; someone getting up (0 asleep): not news
+    await awake.watch.handle({ type: "sleep_status", timestamp: 0, enough: false, asleep: 1, needed: 2, active: 3 });
+    await awake.watch.handle({ type: "sleep_status", timestamp: 0, enough: false, asleep: 0, needed: 2, active: 3 });
+    expect(awake.queued).toHaveLength(1);
+    await awake.watch.handle({ type: "dusk", timestamp: 0, day: 12_600 });
+    expect(awake.queued[1]).toContain("With 3 players online, 2 have to be asleep for the night to pass (learned from what the game said: 3 players online, 2 needed asleep");
+
+    // asleep itself, it hears nothing; and a later restart remembers what was learned
+    const asleep = setup({ status: { sleeping: true }, sleepRule: new SleepRuleStore(file) });
+    await asleep.watch.handle({ type: "sleep_status", timestamp: 0, enough: false, asleep: 1, needed: 2, active: 3 });
+    expect(asleep.queued).toEqual([]);
+  });
+
+  it("from \"enough\" alone counts one more than were asleep before (the live server: the NPC alone with two online)", async () => {
+    const file = path.join(mkdtempSync(path.join(tmpdir(), "night-")), "Dobby.sleep.json");
+    const store = new SleepRuleStore(file);
+    const lone = setup({ status: { sleeping: true }, sleepRule: store });
+    await lone.watch.handle({ type: "dusk", timestamp: 0, day: 12_542 });
+    await lone.watch.handle({ type: "sleep_status", timestamp: 0, enough: true, active: 2 });
+    expect(store.get()).toMatchObject({ above: -1, atMost: 50 });
   });
 });

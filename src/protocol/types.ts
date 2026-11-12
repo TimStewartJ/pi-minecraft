@@ -35,7 +35,8 @@ export interface SerializedPlayer {
   username: string;
   uuid?: string | undefined;
   ping?: number | undefined;
-  gamemode?: number | undefined;
+  /** Game mode as the tab list shows it: "survival", "creative", "adventure" or "spectator". */
+  gamemode?: string | undefined;
   position?: Vec3Like | undefined;
   distance?: number | undefined;
   /** Seen lying in a bed (only for players the NPC can see). */
@@ -182,6 +183,26 @@ export interface Observation {
   notes?: string[] | undefined;
 }
 
+/**
+ * What the server said about sleeping, as it says it to everyone in the world whenever someone gets into or out of a
+ * bed: enough players are asleep for the night to pass, or how many are asleep and how many are needed (a server
+ * setting a player cannot read otherwise).
+ */
+export interface SleepStatusEvent {
+  type: "sleep_status";
+  timestamp: number;
+  /** Enough players are asleep for the night to pass. */
+  enough: boolean;
+  /** The server is set so that sleeping never passes the night. */
+  never?: boolean | undefined;
+  /** Players asleep; absent when the server only said there are enough. */
+  asleep?: number | undefined;
+  /** Players needed asleep for the night to pass; absent when not said. */
+  needed?: number | undefined;
+  /** Players in the tab list who are not spectators, the NPC included: who the server counts, as far as a player can tell. */
+  active?: number | undefined;
+}
+
 export type MinecraftEvent =
   | {
       type: "connected" | "login" | "spawned" | "respawned" | "disconnected" | "death";
@@ -225,6 +246,7 @@ export type MinecraftEvent =
       day?: number | undefined;
       dark?: boolean | undefined;
     }
+  | SleepStatusEvent
   | {
       type: "error";
       timestamp: number;
@@ -380,6 +402,8 @@ export type MinecraftAction =
       distance?: number | undefined;
       bottom?: number | undefined;
       top?: number | undefined;
+      /** false: no numbered reference points in a look (a picture for a person, not the agent). */
+      marks?: boolean | undefined;
     }
   | {
       type: "craft_item";

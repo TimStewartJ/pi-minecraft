@@ -190,6 +190,15 @@ export class ActivityFeed {
       case "woke":
         this.add({ type: "event", kind: "time", tone: "info", text: d.dark === true ? "Out of bed, still dark" : "Out of bed" });
         return;
+      case "sleep_status": {
+        // nobody asleep is someone getting up (the server says so too); not news
+        if (d.never === true) this.add({ type: "event", kind: "time", tone: "warn", text: "Sleeping never passes the night here" });
+        else if (d.enough === true) this.add({ type: "event", kind: "time", tone: "info", text: "Enough asleep: the night passes" });
+        else if (typeof d.asleep === "number" && d.asleep > 0 && typeof d.needed === "number") {
+          this.add({ type: "event", kind: "time", tone: "info", text: `${d.asleep} of ${d.needed} needed asleep` });
+        }
+        return;
+      }
     }
   }
 

@@ -418,6 +418,23 @@ describe("FabricBackend", () => {
     expect(backend.status()).toMatchObject({ time: { day: 0, dark: false }, sleeping: false });
   });
 
+  it("notices getting into bed when an observation sees it before the next poll, and passes on the server's word on sleeping", async () => {
+    const mod = await fakeMod();
+    mod.status = { ...mod.status, time: { day: 12_600, dark: true }, sleeping: false };
+    const backend = backendFor(mod, { pollIntervalMs: 60_000 });
+    await backend.connect();
+    const isNight = (event: MinecraftEvent) => ["slept", "woke", "sleep_status"].includes(event.type);
+    mod.status = { ...mod.status, sleeping: true };
+    await backend.observe();
+    mod.addEvent({ type: "sleep_status", enough: false, asleep: 1, needed: 2, active: 3 });
+    mod.addEvent({ type: "sleep_status", enough: true, active: 3 });
+    expect(await nextEvents(backend, 3, isNight)).toMatchObject([
+      { type: "slept", dark: true },
+      { type: "sleep_status", enough: false, asleep: 1, needed: 2, active: 3 },
+      { type: "sleep_status", enough: true, active: 3 },
+    ]);
+  });
+
   it("streams chat and player events that arrive after connecting, and decides which chat reaches Pi", async () => {
     const mod = await fakeMod();
     mod.addEvent({ type: "chat", kind: "public", username: "Alex", message: "from before the agent connected" });

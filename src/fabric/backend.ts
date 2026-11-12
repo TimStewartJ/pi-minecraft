@@ -161,6 +161,11 @@ interface ModEvent {
   seconds?: number;
   killed?: Record<string, number>;
   speaker?: unknown;
+  enough?: boolean;
+  never?: boolean;
+  asleep?: number;
+  needed?: number;
+  active?: number;
 }
 
 class HttpError extends Error {
@@ -277,8 +282,8 @@ export class FabricBackend implements MinecraftBackend {
       unknown
     >;
     if (raw.status && typeof raw.status === "object") {
-      this.last = raw.status as ModStatus;
-      this.reachable = true;
+      // the same path as a poll: a change seen here (getting into bed, nightfall) is an event too
+      this.statusArrived(raw.status as ModStatus);
     }
     const observation: Observation = {
       status: this.status(),
@@ -730,11 +735,7 @@ export class FabricBackend implements MinecraftBackend {
     try {
       await this.resolveConfig();
       const next = (await this.request("/status", { method: "GET" }, this.options.requestTimeoutMs ?? 10_000)) as ModStatus;
-      const wasReachable = this.reachable;
-      this.reachable = true;
-      this.lastError = undefined;
-      this.emitChanges(wasReachable ? this.last : undefined, next);
-      this.last = next;
+      this.statusArrived(next);
     } catch (error) {
       this.lastError = errorMessage(error);
       if (this.reachable) {
@@ -794,6 +795,14 @@ export class FabricBackend implements MinecraftBackend {
     if ((event.type === "player_joined" || event.type === "player_left") && typeof event.username === "string") {
       return { type: event.type, timestamp, username: event.username };
     }
+    if (event.type === "sleep_status" && typeof event.enough === "boolean") {
+      const sleep: MinecraftEvent = { type: "sleep_status", timestamp, enough: event.enough };
+      if (event.never === true) sleep.never = true;
+      if (typeof event.asleep === "number") sleep.asleep = event.asleep;
+      if (typeof event.needed === "number") sleep.needed = event.needed;
+      if (typeof event.active === "number") sleep.active = event.active;
+      return sleep;
+    }
     const kind = event.kind === "eat" || event.kind === "escape" ? event.kind : "fight";
     if (event.type === "guardian_started") {
       return { type: event.type, timestamp, kind, reason: event.reason ?? "", health: event.health, interrupted: event.interrupted };
@@ -819,6 +828,18 @@ export class FabricBackend implements MinecraftBackend {
     const words = [this.last?.username, ...(this.options.wakeWords ?? [])].filter((word): word is string => Boolean(word));
     const normalized = message.toLowerCase();
     return words.some((word) => normalized.includes(word.toLowerCase()));
+  }
+
+  /**
+   * Every status the mod sends (a poll, an observation) comes through here, so no change between two snapshots goes
+   * unnoticed: whatever took the newer snapshot, the events of what changed are raised.
+   */
+  private statusArrived(next: ModStatus): void {
+    const wasReachable = this.reachable;
+    this.reachable = true;
+    this.lastError = undefined;
+    this.emitChanges(wasReachable ? this.last : undefined, next);
+    this.last = next;
   }
 
   private emitChanges(previous: ModStatus | undefined, next: ModStatus): void {
@@ -1080,6 +1101,7 @@ function toModAction(action: MinecraftAction): Record<string, JsonValue> {
       if (action.distance !== undefined) body.distance = clamp(action.distance, 8, 96) ?? 48;
       if (action.bottom !== undefined) body.bottom = Math.floor(action.bottom);
       if (action.top !== undefined) body.top = Math.floor(action.top);
+      if (action.marks === false) body.marks = false;
       return body;
     }
     case "map":

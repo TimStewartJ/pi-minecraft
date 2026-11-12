@@ -211,9 +211,13 @@ it stands in, day or night, messages waiting, what the session cost and how full
 Type a line to send the NPC a message (read when it is free, shown as `you`); `!text` interrupts: the action running
 now is stopped and it reads the message at once. What it writes back rather than says in the game shows as
 `Alex →`, in italics (not repeated when it only restates what it just said). `/cancel` stops the action, `/status` says how it is (health, place,
-task, pockets, who is online and asleep), `/help` lists the commands, `/stop` stops everything, and any other `/command`
-runs on the local server (`/time set day`). What Pi prints goes to `pi.out.log` beside the other logs; everything is
-in `.pi\agent\logs\npc.jsonl` as before. `--raw` brings back the old console (every log line as JSON).
+task, pockets, who is online and asleep), `/look` draws what it sees (`/look north`, `up`...) and `/map` the land around
+it (`/map 48`), both in the terminal's own coloured characters from the same pictures the agent gets, `/help` lists the
+commands, `/stop` stops everything, and any other `/command` runs on the local server (`/time set day`). While a
+`/command` is typed the bottom line shows what fits (commands with what they do, or the words that can come next,
+players online for a player) and Tab completes it (`src/pi/console-commands.ts`). What Pi prints goes to `pi.out.log`
+beside the other logs; everything is in `.pi\agent\logs\npc.jsonl` as before. `--raw` brings back the old console
+(every log line as JSON).
 
 ### Joining a real server (bot login)
 
@@ -357,11 +361,20 @@ drops stale prompts and, once respawned, tells Pi how it died, where its items l
 Night (`src/pi/night.ts`): when it gets dark outside (`/status` `time.dark`, the game's own test for when beds work:
 nightfall, or a thunderstorm), Pi is told, after its current action if busy or as a new prompt if idle: the time, that
 beds work until it is light, that monsters spawn at block light 0 and keep anyone out of a bed within about 8 blocks,
-where it stands and whether it is under cover, the beds within 48 blocks, whether it carries one, and who else is
-online and asleep. When it gets out of bed while idle (the morning, or something woke it) it is told that too. These
+where it stands and whether it is under cover, the beds within 48 blocks, whether it carries one, who else is online
+and asleep, and how many have to be asleep for the night to pass with the players online now. That last one is a server
+setting (the players sleeping percentage game rule) a player cannot read, so it is learned from what the server says
+whenever someone gets into or out of a bed ("1/2 players sleeping", "Sleeping through this night", "No amount of rest
+can pass this night"; the mod's `sleep_status` event): each narrows the percentage down, and the range is kept beside
+the notebook (`<name>.sleep.json`, `src/pi/sleep-rule.ts`), so from the second night on it knows before anyone lies
+down. Awake at night while others are in bed and not enough are asleep, it is told how many more are needed. When it
+gets out of bed in the morning it is told so, with the last request a player made and its open job; busy (still
+finishing the turn it went to bed in), it hears it once that turn is over, so the morning is never lost. Getting up in
+the dark while idle (something woke it) is news too; while acting it is its own doing. These
 are facts; the system prompt carries the players' wish that it sleeps through the night in a bed rather than stays up
 in the dark, with work that is not urgent left for the morning. Using a bed now answers honestly: "lying in the red bed
-at ..., asleep", or why not in the game's words ("You can sleep only at night...", "You may not rest now; there are
+at ..., asleep; the game says enough players are asleep for the night to pass" (or how many of how many needed are
+asleep), or why not in the game's words ("You can sleep only at night...", "You may not rest now; there are
 monsters nearby"); any other action gets it out of bed first, as the Leave Bed button does.
 Runtime logs are written to:
 
@@ -380,7 +393,8 @@ NPC heard it with how each message was sorted and what the speaker looked at, th
 map (the same picture `minecraft_map` gives the agent, refreshed every 10 s), its places and areas, pockets and
 notebook. From it you can send the NPC a message (now, interrupting, or for when it is free), stop the current action,
 or stop everything. The page is `ui/dashboard.html` (one file, no build step, read on every load); its data comes from
-`GET /api/state` and `GET /api/map?radius=32&mode=surface` (`src/pi/dashboard.ts`, `src/pi/activity.ts`).
+`GET /api/state`, `GET /api/map?radius=32&mode=surface` and, for the console's `/look`, `GET /api/view?towards=north`
+(what it sees, PNG, with the mod's words about it in the `x-caption` header) (`src/pi/dashboard.ts`, `src/pi/activity.ts`).
 
 ## Local control API
 
@@ -476,7 +490,7 @@ npm run bench -- --keep                        # leave the stacks up; the next r
 | `put-away` | "Put your things away in the chest, keep your tools and food" with full pockets | all the andesite is in the chest, no leaf litter in it, axe and bread kept |
 | `keep-rule` | "Never throw away cobblestone; granite is rubbish" | its saved rules keep all cobblestone and let granite go |
 | `notes-chest` | "Put your cobblestone in our storage chest" (the notebook knows the chest, with bread in it); then Pi is restarted and Steve asks what is in the chest | chest 24 cobblestone and, after the restart, its answer has the cobblestone (from its notes or by looking) |
-| `bedtime` | "Good night, time for bed" at night, a bed next to it | it is asleep (the night only passes when every player sleeps) |
+| `bedtime` | "Good night, time for bed" at night, a bed next to it | it is asleep |
 | `sleeps-at-nightfall` | late afternoon, idle, a bed 4 blocks away, nobody says anything; the sun goes down | it is asleep in the bed |
 | `night-zombie` | none: a zombie at night (the mod's combat reflex) | the zombie is dead and the NPC alive |
 | `zombie-mid-task` | 8 logs; a zombie turns up at night while the NPC works | the zombie is dead and Steve has 8 logs (Pi carried on after the fight) |

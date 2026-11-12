@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ActivityFeed } from "./activity.js";
+import { completeCommand } from "./console-commands.js";
 import { ConsoleView, displayWidth } from "./console-view.js";
 import type { DashboardState } from "./dashboard.js";
 
@@ -93,6 +94,29 @@ describe("ConsoleView", () => {
     expect(new ConsoleView({ color: false, width: () => 160 }).footer({ ...state, body: { ...state.body, sleeping: true }, now: { task: null, action: null } } as DashboardState)).toContain(
       "· asleep ·",
     );
+  });
+
+  it("shows what fits a typed /command on the bottom line, as much as the width takes, and lists every command in /help", () => {
+    const remote = { local: false, players: ["Dobby"] };
+    const wide = new ConsoleView({ color: false, width: () => 120 });
+    expect(wide.hint(completeCommand("/s", remote).suggestions)).toBe(" /status how it is: health, place, task, pockets, who is online   /stop stop the NPC (and the local server)");
+    expect(wide.hint(completeCommand("/look ", remote).suggestions)).toBe(" north  east  south  west  up  down");
+    expect(wide.hint(completeCommand("/fly", remote).suggestions)).toBe(" no such command here: /help lists them");
+    const narrow = new ConsoleView({ color: false, width: () => 40 }).hint(completeCommand("/", remote).suggestions);
+    expect(narrow).toBe(" /cancel stop the action running now …");
+    expect(displayWidth(narrow)).toBeLessThan(40);
+    const help = wide.help().join("\n");
+    for (const command of ["/look north | east | south | west | up | down", "/map <radius>", "/cancel", "/stop", "Tab"]) expect(help).toContain(command);
+  });
+
+  it("draws a picture as large as the window takes, a square map no taller than the window", () => {
+    const image = { width: 64, height: 64, rgb: new Uint8Array(64 * 64 * 3).fill(120) };
+    const lines = new ConsoleView({ color: false, width: () => 100, height: () => 30, now: () => 0 }).picture(image, "the land 32 blocks around Alex, north up", "red: Alex");
+    const picture = lines.filter((line) => line.startsWith("  ") && !line.includes("red:"));
+    // 30 rows less caption, legend, footer and prompt: 23 lines of two pixel rows, as many columns as that keeps square
+    expect(picture).toHaveLength(23);
+    expect(displayWidth(picture[0] ?? "")).toBe(2 + 46);
+    expect(lines.length).toBeLessThanOrEqual(30 - 4);
   });
 
   it("colours only when asked", () => {

@@ -359,9 +359,10 @@ public sealed interface AgentAction {
 	 * A picture of part of the world from the blocks the client has, no verdicts drawn in: {@code look}, what the player
 	 * would see from its eyes ({@code yaw}/{@code pitch} in degrees, or towards {@code at}; {@code fov}, {@code distance});
 	 * {@code slice}, a vertical cut through the ground along the line {@code from} to {@code to} (their y, or
-	 * {@code bottom}/{@code top}, bound the height), showing what is above and below the surface.
+	 * {@code bottom}/{@code top}, bound the height), showing what is above and below the surface. {@code marks} false
+	 * leaves the numbered reference points out of a look (a picture for a person rather than for the agent).
 	 */
-	record View(String mode, Double yaw, Double pitch, IntPos at, IntPos from, IntPos to, int fov, int distance, Integer bottom, Integer top)
+	record View(String mode, Double yaw, Double pitch, IntPos at, IntPos from, IntPos to, int fov, int distance, Integer bottom, Integer top, boolean marks)
 		implements AgentAction {
 		@Override
 		public String type() {
@@ -687,7 +688,8 @@ public sealed interface AgentAction {
 				}
 				yield new View(mode, optionalDouble(json, "yaw"), optionalDouble(json, "pitch"), has(json, "at") ? IntPos.parse(json, "at") : null,
 					has(json, "from") ? IntPos.parse(json, "from") : null, has(json, "to") ? IntPos.parse(json, "to") : null,
-					intField(json, "fov", 70, 30, 110), intField(json, "distance", 48, 8, 96), optionalInt(json, "bottom", -64, 320), optionalInt(json, "top", -64, 320));
+					intField(json, "fov", 70, 30, 110), intField(json, "distance", 48, 8, 96), optionalInt(json, "bottom", -64, 320), optionalInt(json, "top", -64, 320),
+					!Boolean.FALSE.equals(optionalBoolean(json, "marks")));
 			}
 			case "map" -> {
 				String mode = has(json, "mode") ? stringField(json, "mode").strip().toLowerCase(java.util.Locale.ROOT) : "surface";

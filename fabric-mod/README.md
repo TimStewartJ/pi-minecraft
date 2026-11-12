@@ -41,7 +41,9 @@ POST /observe   {"radius":12,"maxBlocks":64,"maxEntities":32,"maxPlayers":32}
 GET  /events?after=<seq>&waitMs=10000
                 long poll: chat (kind chat, whisper or system; a player's chat has `speaker`: where
                 they stood, facing, and the block or entity their eyes pointed at, `Pointing.java`),
-                player_joined, player_left, guardian_started, guardian_ended
+                player_joined, player_left, guardian_started, guardian_ended, sleep_status (what the server
+                says when anyone gets into or out of a bed: `enough`, `asleep` and `needed` when it says
+                them, `never` when sleeping cannot pass the night there, `active`: non-spectators online)
 POST /act       {"type":"collect_block","block":"oak_log","count":3,"radius":32,"timeoutMs":120000}
 ```
 

@@ -989,6 +989,17 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 			return api.get("/events?after=0&waitMs=0").json().get("last").getAsLong();
 		}
 
+		/** The first event of a type after a sequence number, or null. */
+		JsonObject findEvent(long after, String type) {
+			for (JsonElement e : api.get("/events?after=" + after + "&waitMs=0").json().getAsJsonArray("events")) {
+				JsonObject event = e.getAsJsonObject();
+				if (event.get("type").getAsString().equals(type)) {
+					return event;
+				}
+			}
+			return null;
+		}
+
 		/** The guardian's next {@code guardian_ended} event after a sequence number, waiting up to {@code ticks}. */
 		JsonObject waitForGuardianEnd(long after, int ticks) {
 			for (int waited = 0; waited <= ticks; waited += 5) {

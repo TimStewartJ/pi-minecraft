@@ -219,6 +219,21 @@ async function serveDashboard(dashboard: Dashboard, path: string, url: URL, resp
     response.end(png);
     return true;
   }
+  if (path === "/api/view") {
+    const towards = url.searchParams.get("towards") ?? undefined;
+    if (towards !== undefined && !["north", "east", "south", "west", "up", "down"].includes(towards)) {
+      sendJson(response, 400, { ok: false, error: "towards: north, east, south, west, up or down" });
+      return true;
+    }
+    const view = await dashboard.view(towards);
+    if (!view) {
+      sendJson(response, 503, { ok: false, error: "No view: the NPC is not in the world" });
+      return true;
+    }
+    response.writeHead(200, { "content-type": "image/png", "cache-control": "no-store", "x-caption": encodeURIComponent(view.caption) });
+    response.end(view.png);
+    return true;
+  }
   return false;
 }
 

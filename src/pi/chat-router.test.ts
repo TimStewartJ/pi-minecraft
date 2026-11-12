@@ -45,6 +45,16 @@ function setup(options: { busy?: boolean; decision?: TriageDecision | Error; end
 const chat = (message: string): ChatEvent => ({ type: "chat", timestamp: 1, kind: "public", username: "thimble", message, addressedToBot: /alex/i.test(message) });
 
 describe("ChatRouter", () => {
+  it("remembers the last request addressed to it, not ambient chat or server messages, including one that interrupted", async () => {
+    const { router } = setup({ decision: { decision: "interrupt", reason: "new task" } });
+    expect(router.lastRequest()).toMatchObject({ from: "thimble", text: "get 32 logs" });
+    router.promptStarted("Minecraft public chat received.\nFrom: Steve\nMessage: nice weather\nRelevance: ambient global");
+    router.promptStarted("Minecraft system chat received.\nFrom: server\nMessage: Respawn point set\nRelevance: direct");
+    expect(router.lastRequest()).toMatchObject({ from: "thimble", text: "get 32 logs" });
+    await router.handle(chat("Alex, continue the quarry"));
+    expect(router.lastRequest()).toMatchObject({ from: "thimble", text: "Alex, continue the quarry" });
+  });
+
   it("prompts the agent directly while it is idle, without triage", async () => {
     const { router, enqueued, acts, logged } = setup({ busy: false, decision: { decision: "ignore" } });
     await router.handle(chat("Alex, come here"));
