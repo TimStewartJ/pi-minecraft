@@ -134,6 +134,8 @@
   .line .name.self { color: var(--gold); }
   .line.system { color: var(--yellow); }
   .line.whisper { color: var(--gray); font-style: italic; }
+  .line.direct .name { color: #7fd8ff; }
+  .line.direct .name.self { color: var(--gold); }
   .line.warn { color: var(--yellow); }
   .line.bad { color: var(--red); }
   .line.info { color: var(--gray); }
@@ -161,6 +163,7 @@
   /* map */
   .map-frame { padding: 6px; aspect-ratio: 1 / 1; display: grid; place-items: center; cursor: pointer; }
   .map-frame img { width: 100%; height: 100%; object-fit: contain; image-rendering: pixelated; display: block; }
+  .map-frame img[hidden], .map-frame .empty[hidden] { display: none; }
   .map-frame .empty { text-align: center; padding: 20px; }
   .map-tools { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px; align-items: center; }
   .legend { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 8px; font-size: 12.5px; }
@@ -454,6 +457,9 @@ function renderState(state) {
   } else if (guardian && guardian.state !== "idle") {
     kind = "fighting";
     text = guardian.state === "eat" ? "Eating" : ["flee", "escape", "pillar", "descend"].includes(guardian.state) ? "Escaping" : "Fighting";
+  } else if (state.body.sleeping) {
+    kind = "idle";
+    text = "Asleep";
   } else if (state.now.action) {
     kind = "working";
     text = "Working";
@@ -492,10 +498,10 @@ function renderBody(state) {
   $("slots").textContent = body.slots ? `${body.slots.free} of ${body.slots.total} free` : "–";
   const game = state.world.game;
   $("world").textContent = game
-    ? [game.isDay === false ? "night" : "day", game.isRaining ? "rain" : null, game.dimension && !/overworld/.test(game.dimension) ? pretty(game.dimension) : null].filter(Boolean).join(", ")
+    ? [(state.body.time ? state.body.time.dark : game.isDay === false) ? "night" : "day", game.isRaining ? "rain" : null, game.dimension && !/overworld/.test(game.dimension) ? pretty(game.dimension) : null].filter(Boolean).join(", ")
     : "–";
   $("players").textContent = state.world.players.length
-    ? state.world.players.map((p) => `${p.name}${p.distance !== null ? ` (${Math.round(p.distance)} blocks)` : ""}`).join(", ")
+    ? state.world.players.map((p) => `${p.name}${p.distance !== null ? ` (${Math.round(p.distance)} blocks${p.sleeping ? ", asleep" : ""})` : ""}`).join(", ")
     : "nobody";
   // a recent death: what it carried lies there until the items vanish
   const death = body.lastDeath;
@@ -523,7 +529,7 @@ function renderNow(state) {
   const action = state.now.action;
   if (action) {
     actionStarted = Date.now() - action.seconds * 1000;
-    box.replaceChildren(el("span", "tool", pretty(action.tool)), el("span", "brief", action.brief), el("span", "timer", duration(action.seconds)));
+    box.replaceChildren(el("span", "tool", action.label || pretty(action.tool)), el("span", "brief", action.brief), el("span", "timer", duration(action.seconds)));
   } else {
     actionStarted = null;
     box.replaceChildren(el("span", "idle", state.mind.busy ? "Deciding what to do next" : "Not acting"));
@@ -571,7 +577,7 @@ function renderFeed(feed) {
     const item = el("li", `slot${entry.error ? " failed" : ""}${entry.running ? " running" : ""}`);
     item.title = `${clock(entry.t)} ${entry.tool} ${entry.brief}`;
     const ms = entry.running ? "…" : entry.ms !== undefined ? `${(entry.ms / 1000).toFixed(entry.ms < 10000 ? 1 : 0)} s` : "";
-    item.append(el("span", "tool", pretty(entry.tool)), el("span", "brief", entry.brief), el("span", "ms", ms));
+    item.append(el("span", "tool", entry.label || pretty(entry.tool)), el("span", "brief", entry.brief), el("span", "ms", ms));
     if (entry.error) item.append(el("span", "err", entry.error));
     return item;
   }));
@@ -589,7 +595,8 @@ function feedLine(entry) {
       line.append(document.createTextNode(entry.text));
       return [line];
     }
-    line.append(el("span", `name${entry.self ? " self" : ""}`, entry.channel === "whisper" ? `${entry.from} whispers: ` : `<${entry.from}> `), document.createTextNode(entry.text));
+    const said = entry.channel === "whisper" ? `${entry.from} whispers: ` : entry.channel === "direct" ? (entry.self ? `${entry.from} → you: ` : `${entry.interrupt ? "you (interrupting)" : "you"} → ${npcName}: `) : `<${entry.from}> `;
+    line.append(el("span", `name${entry.self ? " self" : ""}`, said), document.createTextNode(entry.text));
     const out = [line];
     if (entry.pointing) {
       const look = entry.pointing.indexOf("looking at");

@@ -32,12 +32,24 @@ final class ActivateTask implements Task {
 	private String usedItem;
 	private boolean usedInAir;
 	private int settleTicks;
+	/** When the click was made: an action bar message after it is the game's answer to it (a bed's refusal). */
+	private long clickedAt;
+	/** The click was on a bed (it may be gone afterwards: beds explode outside the Overworld). */
+	private boolean clickedBed;
+	private String bedName = "bed";
+	/** How long to wait for the server to put the player in a bed (or say why not). */
+	private static final int BED_TICKS = 40;
 
 	ActivateTask(ActionRunner runner, AgentAction.ActivateBlock action) {
 		this.action = action;
 		this.target = new BlockPos(action.position().x(), action.position().y(), action.position().z());
-		this.reach = new Reach(runner, target);
+		// the game lets a player into a bed only from within about 3 blocks of it, closer than arm's reach
+		Minecraft mc = Minecraft.getInstance();
+		boolean bed = mc.level != null && mc.level.getBlockState(target).getBlock() instanceof net.minecraft.world.level.block.BedBlock;
+		this.reach = bed ? new Reach(runner, target, BED_FEET_RANGE) : new Reach(runner, target);
 	}
+
+	private static final double BED_FEET_RANGE = 2;
 
 	@Override
 	public ActionResult tick(Minecraft mc, LocalPlayer player) {
@@ -72,6 +84,11 @@ final class ActivateTask implements Task {
 					usedItem = player.getMainHandItem().isEmpty() ? null : Inventories.id(player.getMainHandItem().getItem());
 					heldBefore = item == null ? 0 : Inventories.count(player, item);
 					Direction face = action.face() == null ? BlockUse.visibleFace(mc.level, player, target) : Direction.byName(action.face());
+					clickedAt = System.currentTimeMillis();
+					if (mc.level.getBlockState(target).getBlock() instanceof net.minecraft.world.level.block.BedBlock) {
+						clickedBed = true;
+						bedName = BuiltInRegistries.BLOCK.getKey(mc.level.getBlockState(target).getBlock()).getPath().replace('_', ' ');
+					}
 					result = BlockUse.use(mc, player, target, face);
 					if (result instanceof InteractionResult.Pass && usedItem != null) {
 						// nothing happened with the block: use the item where the player looks (a bucket on water)
@@ -84,6 +101,24 @@ final class ActivateTask implements Task {
 		}
 		if (++settleTicks < SETTLE_TICKS) {
 			return null;
+		}
+		// a bed: the answer is whether the server put the player in it, or what it said instead
+		if (clickedBed && !usedInAir) {
+			if (player.isSleeping()) {
+				JsonObject data = new JsonObject();
+				data.addProperty("sleeping", true);
+				data.addProperty("time", Math.floorMod(mc.level.getDefaultClockTime(), 24_000L));
+				String said = GameEvents.overlaySince(clickedAt);
+				return ActionResult.ok(action.type(), "lying in the " + bedName + " at " + target.toShortString() + ", asleep" + (said == null ? "" : " (the game says: " + said + ")"), data);
+			}
+			if (!(mc.level.getBlockState(target).getBlock() instanceof net.minecraft.world.level.block.BedBlock)) {
+				return ActionResult.fail(action.type(), "the " + bedName + " exploded when used: beds blow up outside the Overworld");
+			}
+			String refused = GameEvents.bedRefusalSince(clickedAt);
+			if (refused == null && settleTicks < BED_TICKS) {
+				return null;
+			}
+			return ActionResult.fail(action.type(), "did not lie down in the " + bedName + ": " + (refused == null ? "the game gave no reason" : refused));
 		}
 		JsonObject data = new JsonObject();
 		data.add("activated", Observer.block(mc.level, target));

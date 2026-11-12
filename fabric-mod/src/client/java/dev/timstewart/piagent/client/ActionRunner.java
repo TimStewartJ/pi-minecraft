@@ -269,6 +269,14 @@ public final class ActionRunner {
 			result.complete(ActionResult.fail(action.type(), "not in a world"));
 			return;
 		}
+		// in bed and asked to do something else: get up first, as the Leave Bed button does
+		if (player.isSleeping() && !(action instanceof AgentAction.ActivateBlock)) {
+			mc.getConnection().send(new net.minecraft.network.protocol.game.ServerboundPlayerCommandPacket(player,
+				net.minecraft.network.protocol.game.ServerboundPlayerCommandPacket.Action.STOP_SLEEPING));
+			if (mc.gui.screen() instanceof net.minecraft.client.gui.screens.InBedChatScreen) {
+				mc.gui.setScreen(null);
+			}
+		}
 		if (navigator() != null) {
 			// digging a way through is the agent's decision, per walk
 			// (collect_block breaks its way to buried blocks, but climbing or bridging to one out of walking reach is the agent's call too)

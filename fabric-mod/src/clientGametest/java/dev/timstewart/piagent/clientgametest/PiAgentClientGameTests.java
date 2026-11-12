@@ -138,6 +138,7 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 			new Scenario("worn-tool-stops", Tidiness::wornToolStops),
 			new Scenario("torch-while-mining", Tidiness::torchWhileMining),
 			new Scenario("torch-and-bed", Tidiness::torchAndBed),
+			new Scenario("sleep-in-bed", Tidiness::sleepInBed),
 			new Scenario("ledger-and-undo", Mess::ledgerAndUndo),
 			new Scenario("fill-holes-by-building", Mess::fillHoles),
 			new Scenario("follow-ground-and-only-empty", Mess::followGroundAndOnlyEmpty),

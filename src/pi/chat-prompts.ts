@@ -42,18 +42,21 @@ function oneLine(text: string): string {
   return flat.length > 200 ? `${flat.slice(0, 200)}...` : flat;
 }
 
-/** How a message typed outside the game (the dashboard, the launcher's console) reaches the agent. */
-export function createExternalPrompt(text: string): string {
-  return `${EXTERNAL_PROMPT_HEADER}\n\n${text}`;
+/** How a message typed outside the game (the console, the dashboard) reaches the agent; note, if any, goes before it. */
+export function createExternalPrompt(text: string, note?: string): string {
+  return `${EXTERNAL_PROMPT_HEADER}${note ? ` ${note}` : ""}\n\n${text}`;
 }
 
 const EXTERNAL_PROMPT_HEADER = "External control prompt received outside Minecraft chat.";
 
-/** Who asked for what in a prompt the agent was given: a chat message, a dashboard message, or the text itself. */
+/** Who asked for what in a prompt the agent was given: a chat message, a message from outside the game, or the text itself. */
 export function summarizePrompt(prompt: string): { from?: string | undefined; text: string } {
   const message = /^Message: (.*)$/m.exec(prompt)?.[1];
   if (message !== undefined) return { from: /^From: (.*)$/m.exec(prompt)?.[1], text: message.trim() };
-  if (prompt.startsWith(EXTERNAL_PROMPT_HEADER)) return { from: "you", text: prompt.slice(EXTERNAL_PROMPT_HEADER.length).replace(/\s+/g, " ").trim() };
+  if (prompt.startsWith(EXTERNAL_PROMPT_HEADER)) {
+    const blank = prompt.indexOf("\n\n");
+    return { from: "you", text: (blank >= 0 ? prompt.slice(blank + 2) : prompt.slice(EXTERNAL_PROMPT_HEADER.length)).replace(/\s+/g, " ").trim() };
+  }
   return { text: prompt.replace(/\s+/g, " ").trim() };
 }
 

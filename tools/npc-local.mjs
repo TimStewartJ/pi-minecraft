@@ -14,9 +14,13 @@
 //   npm run npc:local -- --no-pi               server and NPC only (drive it through the mod API or tests)
 //   npm run npc:local -- --server=mc.example.org --name=Dobby   join a remote server instead (no local world)
 //   npm run npc:local -- --stop                stop a stack a crashed launcher left behind
+//   npm run npc:local -- --raw                 the old console: every log line of Pi as JSON
 //
-// In this console: a line starting with / is a server command (/time set day, /give ...); any other line is a
-// prompt to Pi (as the control API's /prompt). The server listens on 127.0.0.1 only and runs in offline mode, so
+// The console shows what the NPC hears, says and does (chat in full, actions in short, fights, nightfall and failures
+// marked) with a status line at the bottom. Type a line to send the NPC a message, read when it is free; !text
+// interrupts what it is doing; /cancel stops the action running now; /status says how it is; /help lists all; /stop
+// stops everything; any other line starting with / is a server command (local server only). The same messages show
+// on the dashboard. The server listens on 127.0.0.1 only and runs in offline mode, so
 // only this PC can join and any name works. Logs: .headless\npc-local\ (server.log, client.log); Pi's in .pi\agent\logs.
 // The NPC's notebook (minecraft_remember, kept across restarts) belongs to the world: .headless\npc-local\memory\<name>.json.
 //
@@ -28,10 +32,11 @@
 // messages; client.prev.log is the client log from before the last restart.
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, createWriteStream, existsSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
 import { clientSecret } from "./bot-login.mjs";
+import { createTerminal } from "./console-terminal.mjs";
 import { Rcon } from "./live/rcon.mjs";
 import {
   agentAct,
@@ -82,9 +87,15 @@ const thinking = option("thinking", process.env.PI_MINECRAFT_THINKING ?? "");
 const memoryFile = path.join(work, "memory", `${npcName}.json`);
 const controlPort = Number(process.env.PI_MINECRAFT_CONTROL_PORT ?? 3334);
 const consoleLog = createLog("npc");
+/** --raw: the old console (every log line of Pi as JSON) instead of the readable one. */
+const rawConsole = flag("raw");
+/** The readable console: the terminal (footer and prompt) and what draws the lines; set up in main. */
+let term;
+let view;
 /** Logs to the console and to launcher.log (kept across runs, for unattended sessions). */
-function log(message) {
-  consoleLog(message);
+function log(message, tone = "info") {
+  if (term && view) term.print(view.system(message, tone));
+  else consoleLog(message);
   try {
     appendFileSync(path.join(work, "launcher.log"), `${new Date().toISOString()} ${message}\n`);
   } catch {
@@ -292,6 +303,8 @@ function restartClient(why) {
 }
 
 function printReady() {
+  // the readable console shows a header of its own once Pi answers
+  if (view && !flag("no-pi")) return;
   console.log(
     [
       "",
@@ -353,31 +366,121 @@ function launchRunner() {
       PI_MINECRAFT_MEMORY_FILE: memoryFile,
       ...(personality ? { PI_MINECRAFT_PERSONALITY: personality } : {}),
       ...(thinking ? { PI_MINECRAFT_THINKING: thinking } : {}),
+      ...(view ? { PI_MINECRAFT_CONSOLE: "quiet" } : {}),
     },
     stdio: ["ignore", "pipe", "pipe"],
     detached: true,
     windowsHide: true,
   });
-  relay(runner.stdout, "[pi] ");
-  relay(runner.stderr, "[pi!] ");
+  if (view) {
+    // the console shows Pi through its activity feed; what Pi prints goes to a file, and its errors are shown too
+    const out = createWriteStream(path.join(work, "pi.out.log"), { flags: "a" });
+    runner.stdout.pipe(out);
+    runner.stderr.setEncoding("utf8");
+    runner.stderr.on("data", (chunk) => {
+      out.write(chunk);
+      for (const line of chunk.split(/\r?\n/).filter((text) => text.trim())) log(`Pi: ${line}`, "bad");
+    });
+  } else {
+    relay(runner.stdout, "[pi] ");
+    relay(runner.stderr, "[pi!] ");
+  }
   pi.startedAt = Date.now();
   pi.pending = false;
   state.runnerPid = runner.pid;
   saveState();
 }
 
-async function prompt(text) {
+/** A request to Pi's control API; the parsed answer, or throws with why not. */
+async function control(pathname, body) {
+  const response = await fetch(`http://127.0.0.1:${controlPort}${pathname}`, {
+    method: body === undefined ? "GET" : "POST",
+    headers: { "content-type": "application/json", ...(process.env.PI_MINECRAFT_CONTROL_TOKEN ? { "x-pi-minecraft-token": process.env.PI_MINECRAFT_CONTROL_TOKEN } : {}) },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    signal: AbortSignal.timeout(10_000),
+  });
+  const json = await response.json().catch(() => ({}));
+  if (!response.ok || json.ok === false) throw new Error(json.error ?? `answered ${response.status}`);
+  return json;
+}
+
+async function prompt(text, mode = "queue") {
   try {
-    const response = await fetch(`http://127.0.0.1:${controlPort}/prompt`, {
-      method: "POST",
-      headers: { "content-type": "application/json", ...(process.env.PI_MINECRAFT_CONTROL_TOKEN ? { "x-pi-minecraft-token": process.env.PI_MINECRAFT_CONTROL_TOKEN } : {}) },
-      body: JSON.stringify({ text }),
-      signal: AbortSignal.timeout(10_000),
-    });
-    log(response.ok ? "(sent to Pi)" : `Pi's control API answered ${response.status}: ${await response.text()}`);
+    const answer = await control("/prompt", { text, mode });
+    // the readable console shows the message itself (from Pi's feed); the old one says it went
+    if (!view) log("(sent to Pi)");
+    else if (mode === "steer" && answer.cancelled) log(`stopped ${answer.cancelled.replace(/^cancelled /, "")} so ${npcName} reads this now`);
   } catch (error) {
-    log(`could not reach Pi: ${error.message}`);
+    log(`could not reach Pi: ${error.message}`, "bad");
   }
+}
+
+/** Keeps the readable console up to date from Pi's /api/state: new lines once a second, the footer, the header once. */
+function followPi() {
+  let headerShown = false;
+  let busy = false;
+  setInterval(async () => {
+    if (busy || stopping) return;
+    busy = true;
+    try {
+      const state = await control("/api/state");
+      const lines = [];
+      if (!headerShown) {
+        headerShown = true;
+        lines.push(...view.header(state, `http://127.0.0.1:${controlPort}/`));
+      }
+      lines.push(...view.feed(state.feed), ...view.tick());
+      if (lines.length) term.print(lines);
+      term.setFooter(view.footer(state));
+    } catch {
+      const due = view.tick();
+      if (due.length) term.print(due);
+      term.setFooter(view.footer(undefined));
+    } finally {
+      busy = false;
+    }
+  }, 1_000).unref();
+}
+
+/** One line typed in the readable console. */
+async function onConsoleLine(line) {
+  const text = line.trim();
+  if (!text) return;
+  if (text === "/stop") return void shutdown(0);
+  if (text === "/help") return term.print(view.help());
+  const piRunning = Boolean(runner) && runner.exitCode === null;
+  if (text === "/cancel" || text === "/status" || !text.startsWith("/")) {
+    if (!piRunning) return log(flag("no-pi") ? "Pi is not running (--no-pi); only /commands work here" : "Pi is not running yet");
+  }
+  if (text === "/cancel") {
+    try {
+      const answer = await control("/command", { command: "cancel" });
+      log(answer.result?.message ?? "cancelled");
+    } catch (error) {
+      log(`could not cancel: ${error.message}`, "bad");
+    }
+    return;
+  }
+  if (text === "/status") {
+    try {
+      term.print(view.status(await control("/api/state")));
+    } catch (error) {
+      log(`no status: ${error.message}`, "bad");
+    }
+    return;
+  }
+  if (text.startsWith("/")) {
+    if (remote) return log(`no server console on a remote server; /help lists what works here`);
+    if (!rcon) return log("the server is still starting; try again in a moment");
+    rcon.command(text.slice(1)).then((out) => log(out.trim() || "(done)"), (error) => log(`command failed: ${error.message}`, "bad"));
+    return;
+  }
+  if (text.startsWith("!")) {
+    const message = text.slice(1).trim();
+    if (message) await prompt(message, "steer");
+    return;
+  }
+  await prompt(text);
 }
 
 /**
@@ -406,6 +509,7 @@ async function shutdown(code = 0, hurry = false) {
   rcon?.close();
   rmSync(stateFile, { force: true });
   log("stopped");
+  term?.close();
   process.exit(code);
 }
 
@@ -467,6 +571,17 @@ async function main() {
   process.on("SIGTERM", () => void shutdown(0));
   // the console window was closed: without this, the NPC client (a separate process) stays in the world on its own
   process.on("SIGHUP", () => void shutdown(0, true));
+  if (!rawConsole) {
+    // the readable console (built from src/pi/console-view.ts by npm run build, which npc:local runs first)
+    const { ConsoleView } = await import(new URL("../dist/pi/console-view.js", import.meta.url).href);
+    view = new ConsoleView({ color: Boolean(process.stdout.isTTY) && !process.env.NO_COLOR, width: () => process.stdout.columns || 100 });
+    term = createTerminal({
+      // a line that fails says why; it never takes the launcher (and with it the supervision of the stack) down
+      onLine: (line) => void onConsoleLine(line).catch((error) => log(`that did not work: ${error.message}`, "bad")),
+      onInterrupt: () => void shutdown(0),
+    });
+    if (!flag("no-pi")) followPi();
+  }
   try {
     await preflight();
     await prepareClient(log);
@@ -477,7 +592,7 @@ async function main() {
     return;
   }
   // the client starts from the supervision loop, which also keeps it (and Pi, after the first join) running
-  readConsole();
+  if (!view) readConsole();
   await supervise();
 }
 

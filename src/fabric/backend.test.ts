@@ -403,6 +403,21 @@ describe("FabricBackend", () => {
     expect((await nextEvents(backend, 1)).map((event) => event.type)).toEqual(["disconnected"]);
   });
 
+  it("turns nightfall, morning and getting into or out of bed into events", async () => {
+    const mod = await fakeMod();
+    mod.status = { ...mod.status, time: { day: 11_900, dark: false }, sleeping: false };
+    const backend = backendFor(mod);
+    await backend.connect();
+    const isTime = (event: MinecraftEvent) => ["dusk", "dawn", "slept", "woke"].includes(event.type);
+    mod.status = { ...mod.status, time: { day: 12_550, dark: true } };
+    expect(await nextEvents(backend, 1, isTime)).toMatchObject([{ type: "dusk", day: 12_550 }]);
+    mod.status = { ...mod.status, sleeping: true };
+    expect(await nextEvents(backend, 1, isTime)).toMatchObject([{ type: "slept" }]);
+    mod.status = { ...mod.status, time: { day: 0, dark: false }, sleeping: false };
+    expect(await nextEvents(backend, 2, isTime)).toMatchObject([{ type: "dawn", day: 0 }, { type: "woke", day: 0, dark: false }]);
+    expect(backend.status()).toMatchObject({ time: { day: 0, dark: false }, sleeping: false });
+  });
+
   it("streams chat and player events that arrive after connecting, and decides which chat reaches Pi", async () => {
     const mod = await fakeMod();
     mod.addEvent({ type: "chat", kind: "public", username: "Alex", message: "from before the agent connected" });

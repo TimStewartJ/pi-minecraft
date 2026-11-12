@@ -38,6 +38,8 @@ export interface SerializedPlayer {
   gamemode?: number | undefined;
   position?: Vec3Like | undefined;
   distance?: number | undefined;
+  /** Seen lying in a bed (only for players the NPC can see). */
+  sleeping?: boolean | undefined;
 }
 
 export interface SerializedBlock {
@@ -69,6 +71,10 @@ export interface NpcStatus {
   areas?: { protect: number; mine: number; place?: number | undefined; onlyMineInMineAreas: boolean; standingIn?: string | undefined } | undefined;
   /** Light at the feet: block light (0 = monsters can spawn), sky light (0 = underground), and the light right now. */
   light?: { block: number; sky: number; now: number } | undefined;
+  /** Time of day (0-23999; 0 is sunrise, about 13000 nightfall) and whether it is dark outside, which is when beds work. */
+  time?: { day: number; dark: boolean } | undefined;
+  /** Lying asleep in a bed. */
+  sleeping?: boolean | undefined;
   /** Where the NPC last died: what it carried lies there until the items vanish. */
   lastDeath?: DeathInfo | undefined;
   /** Blocks the NPC put down only for itself and left standing (taken away by minecraft_clean_up). */
@@ -205,6 +211,20 @@ export type MinecraftEvent =
       oxygen?: number | undefined;
     }
   | GuardianEvent
+  | {
+      /** dusk: it got dark outside (night, or a thunderstorm), so beds work; dawn: light again. */
+      type: "dusk" | "dawn";
+      timestamp: number;
+      /** Time of day, 0-23999. */
+      day: number;
+    }
+  | {
+      /** The NPC lay down in a bed, or got up (woken by the morning, by being hurt, or by being told to move). */
+      type: "slept" | "woke";
+      timestamp: number;
+      day?: number | undefined;
+      dark?: boolean | undefined;
+    }
   | {
       type: "error";
       timestamp: number;

@@ -1,23 +1,59 @@
 import type { JsonValue } from "../protocol/types.js";
 import { describeSpeaker } from "./chat-prompts.js";
+import { describeCall } from "./describe-call.js";
 import type { NpcLogger } from "./logger.js";
 
-/** What happened, for people watching (the dashboard): chat, how chat was sorted, actions, and what happened to the body. */
+/**
+ * What a happening is about, for how a person watching sees it: a fight or an escape, eating, a death, joining and
+ * leaving, the time of day and sleep, an error, or anything else.
+ */
+export type EventKind = "fight" | "escape" | "eat" | "death" | "connection" | "time" | "error" | "info";
+
+/** What happened, for people watching (the dashboard, the console): chat, how chat was sorted, actions, and what happened to the body. */
 export type FeedEntry =
-  | { seq: number; t: number; type: "chat"; from: string; text: string; channel: "public" | "whisper" | "system"; self: boolean; pointing?: string }
+  | {
+      seq: number;
+      t: number;
+      type: "chat";
+      from: string;
+      text: string;
+      /** direct: typed to the NPC from outside the game (the console or the dashboard), or (self) its written answer, not said in the game. */
+      channel: "public" | "whisper" | "system" | "direct";
+      self: boolean;
+      pointing?: string;
+      /** A direct message that interrupted what the NPC was doing. */
+      interrupt?: boolean;
+    }
   | { seq: number; t: number; type: "triage"; from: string; decision: string; reason?: string }
-  | { seq: number; t: number; type: "action"; tool: string; brief: string; running: boolean; id?: string; ms?: number; error?: string }
-  | { seq: number; t: number; type: "event"; tone: "info" | "warn" | "bad"; text: string };
+  | {
+      seq: number;
+      t: number;
+      type: "action";
+      tool: string;
+      /** The call in plain words: a verb ... */
+      label: string;
+      /** ... and what it is about. */
+      brief: string;
+      at?: { x: number; y: number; z: number };
+      running: boolean;
+      id?: string;
+      ms?: number;
+      error?: string;
+    }
+  | { seq: number; t: number; type: "event"; kind: EventKind; tone: "info" | "warn" | "bad"; text: string };
 
 type NewEntry = FeedEntry extends infer E ? (E extends FeedEntry ? Omit<E, "seq" | "t"> : never) : never;
 
 const MAX_ENTRIES = 200;
-const BRIEF_LENGTH = 90;
 
 /** The latest entries of what the NPC did and heard, in memory only (the log file keeps everything). */
 export class ActivityFeed {
   private readonly entries: FeedEntry[] = [];
   private seq = 0;
+  /** What it said lately, to know the server's echo of it. */
+  private readonly said: Array<{ text: string; t: number }> = [];
+  /** What it said lately (kept after the echo), to know a written answer that only repeats it. */
+  private readonly spoken: Array<{ text: string; t: number }> = [];
 
   constructor(
     /** The NPC's own name, to tell its chat from other people's. */
@@ -43,10 +79,21 @@ export class ActivityFeed {
       }
       case "tool_start": {
         const tool = (str(d.name) ?? "?").replace(/^minecraft_/, "");
-        // what it says is in the chat already
-        if (tool === "say") return;
+        // what it says goes in the chat: the game does not always echo a player's own messages back
+        if (tool === "say") {
+          const text = isRecord(d.args) ? str(d.args.message) : undefined;
+          if (text) {
+            this.add({ type: "chat", from: this.npcName(), text, channel: "public", self: true });
+            for (const list of [this.said, this.spoken]) {
+              list.push({ text, t: this.now() });
+              if (list.length > 20) list.shift();
+            }
+          }
+          return;
+        }
         const id = str(d.id);
-        this.add({ type: "action", tool, brief: brief(d.args), running: true, ...(id ? { id } : {}) });
+        const call = describeCall(tool, d.args);
+        this.add({ type: "action", tool, label: call.label, brief: call.detail, running: true, ...(call.at ? { at: call.at } : {}), ...(id ? { id } : {}) });
         return;
       }
       case "tool_end": {
@@ -63,14 +110,25 @@ export class ActivityFeed {
         return;
       }
       case "control_prompt_queued":
-      case "control_prompt_sent":
-        this.add({ type: "event", tone: "info", text: "Message from the dashboard" });
+      case "control_prompt_sent": {
+        const text = str(d.text);
+        if (text) this.add({ type: "chat", from: "you", text, channel: "direct", self: false, ...(d.mode === "steer" ? { interrupt: true } : {}) });
         return;
+      }
+      case "agent_text": {
+        const text = str(d.text)?.trim();
+        // a written answer that repeats what it just said in the game is on screen already
+        const repeats = this.spoken.some((said) => said.text.trim() === text && this.now() - said.t < 120_000);
+        if (text && !repeats) this.add({ type: "chat", from: this.npcName(), text, channel: "direct", self: true });
+        return;
+      }
       case "model_stalled":
-        this.add({ type: "event", tone: "warn", text: "The model stopped answering; carried on" });
+        this.add({ type: "event", kind: "error", tone: "warn", text: "The model stopped answering; carried on" });
         return;
       default:
-        if (level === "error") this.add({ type: "event", tone: "bad", text: `${event.replace(/_/g, " ")}${str(d.message) ? `: ${firstLine(str(d.message) ?? "")}` : ""}` });
+        if (level === "error") {
+          this.add({ type: "event", kind: "error", tone: "bad", text: `${event.replace(/_/g, " ")}${str(d.message) ? `: ${firstLine(str(d.message) ?? "")}` : ""}` });
+        }
     }
   }
 
@@ -79,7 +137,17 @@ export class ActivityFeed {
       case "chat": {
         const from = str(d.username) ?? "Server";
         const channel = d.kind === "whisper" || d.kind === "system" ? d.kind : "public";
-        const entry: NewEntry = { type: "chat", from, text: str(d.message) ?? "", channel, self: from === this.npcName() };
+        const text = str(d.message) ?? "";
+        const self = from === this.npcName();
+        // the server's echo of something it said: shown already, from its say
+        if (self) {
+          const echo = this.said.findIndex((said) => said.text === text && this.now() - said.t < 60_000);
+          if (echo >= 0) {
+            this.said.splice(echo, 1);
+            return;
+          }
+        }
+        const entry: NewEntry = { type: "chat", from, text, channel, self };
         if (isRecord(d.speaker)) {
           const pointing = describeSpeaker({ type: "chat", timestamp: 0, kind: channel, username: from, message: "", addressedToBot: false, speaker: d.speaker as never });
           if (pointing) entry.pointing = pointing;
@@ -87,23 +155,40 @@ export class ActivityFeed {
         this.add(entry);
         return;
       }
-      case "guardian_started":
-        this.add({ type: "event", tone: "warn", text: `${d.kind === "eat" ? "Eating" : d.kind === "escape" ? "Escaping" : "Fighting"}: ${str(d.reason) ?? ""}` });
+      case "guardian_started": {
+        const kind = d.kind === "eat" ? "eat" : d.kind === "escape" ? "escape" : "fight";
+        const verb = kind === "eat" ? "Eating" : kind === "escape" ? "Escaping" : "Fighting";
+        this.add({ type: "event", kind, tone: kind === "eat" ? "info" : "warn", text: `${verb}: ${str(d.reason) ?? ""}` });
         return;
-      case "guardian_ended":
-        this.add({ type: "event", tone: d.outcome === "died" ? "bad" : "info", text: str(d.summary) ?? "Fight over" });
+      }
+      case "guardian_ended": {
+        const kind = d.kind === "eat" ? "eat" : d.kind === "escape" || ["escaped", "sheltered"].includes(String(d.outcome)) ? "escape" : "fight";
+        this.add({ type: "event", kind, tone: d.outcome === "died" ? "bad" : "info", text: str(d.summary) ?? "Fight over" });
         return;
+      }
       case "death":
-        this.add({ type: "event", tone: "bad", text: "Died" });
+        this.add({ type: "event", kind: "death", tone: "bad", text: "Died" });
         return;
       case "respawned":
-        this.add({ type: "event", tone: "info", text: "Respawned" });
+        this.add({ type: "event", kind: "death", tone: "info", text: "Respawned" });
         return;
       case "disconnected":
-        this.add({ type: "event", tone: "bad", text: `Left the server${str(d.reason) ? `: ${str(d.reason)}` : ""}` });
+        this.add({ type: "event", kind: "connection", tone: "bad", text: `Left the server${str(d.reason) ? `: ${str(d.reason)}` : ""}` });
         return;
       case "spawned":
-        this.add({ type: "event", tone: "info", text: "In the world" });
+        this.add({ type: "event", kind: "connection", tone: "info", text: "In the world" });
+        return;
+      case "dusk":
+        this.add({ type: "event", kind: "time", tone: "info", text: typeof d.day === "number" && d.day < 12_000 ? "Dark: a thunderstorm" : "Night falls" });
+        return;
+      case "dawn":
+        this.add({ type: "event", kind: "time", tone: "info", text: "Morning" });
+        return;
+      case "slept":
+        this.add({ type: "event", kind: "time", tone: "info", text: "Asleep in bed" });
+        return;
+      case "woke":
+        this.add({ type: "event", kind: "time", tone: "info", text: d.dark === true ? "Out of bed, still dark" : "Out of bed" });
         return;
     }
   }
@@ -126,30 +211,6 @@ export function tapLogger(logger: NpcLogger, feed: ActivityFeed): NpcLogger {
       feed.record(event, details, "error");
     },
   };
-}
-
-/** A tool's arguments in a few words: "block=oak_log count=12", positions as "x y z", lists by length. */
-export function brief(args: JsonValue | undefined): string {
-  if (!isRecord(args)) return "";
-  const parts: string[] = [];
-  for (const [key, value] of Object.entries(args)) {
-    // how long it may take says nothing about what it does; models fill unused fields with 0
-    if (key === "timeoutMs" || (value === 0 && !/^[xyz]$/.test(key))) continue;
-    const text = briefValue(value);
-    if (text !== undefined) parts.push(`${key}=${text}`);
-  }
-  const joined = parts.join(" ");
-  return joined.length > BRIEF_LENGTH ? `${joined.slice(0, BRIEF_LENGTH - 1)}…` : joined;
-}
-
-function briefValue(value: JsonValue | undefined): string | undefined {
-  if (value === undefined || value === null || value === "" || value === false) return undefined;
-  if (typeof value === "string") return value.length > 40 ? `${value.slice(0, 39)}…` : value.replace(/^minecraft:/, "");
-  if (typeof value === "number" || typeof value === "boolean") return String(value);
-  if (Array.isArray(value)) return value.length === 0 ? undefined : `[${value.length}]`;
-  const { x, y, z } = value as Record<string, JsonValue | undefined>;
-  if (typeof x === "number" && typeof y === "number" && typeof z === "number") return x === 0 && y === 0 && z === 0 ? undefined : `${x},${y},${z}`;
-  return "{…}";
 }
 
 function isRecord(value: unknown): value is Record<string, JsonValue> {

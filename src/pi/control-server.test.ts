@@ -36,6 +36,7 @@ afterEach(() => servers.splice(0).forEach((server) => server.close()));
 function setup(token?: string) {
   const acts: MinecraftAction[] = [];
   const enqueued: string[] = [];
+  const prompted: string[] = [];
   const backend = {
     status: () => ({ connected: true, spawned: true, host: "mc.example.org", port: 25565, username: "Dobby", health: 18, food: 20, heldItem: "minecraft:iron_axe" }),
     observe: async () => ({
@@ -61,6 +62,11 @@ function setup(token?: string) {
     model: { id: "gpt-6.1-terra" },
     thinkingLevel: "medium",
     pendingMessageCount: 0,
+    prompt: async (text: string) => {
+      prompted.push(text);
+      // an idle agent's turn takes a while
+      if (!session.isStreaming) await new Promise((resolve) => setTimeout(resolve, 5_000));
+    },
     getSessionStats: () => ({ toolCalls: 3, tokens: { total: 1234 }, cost: 0.01 }),
     getContextUsage: () => ({ tokens: 40_000, contextWindow: 1_000_000 }),
     getSteeringMessages: () => [],
@@ -82,7 +88,7 @@ function setup(token?: string) {
   servers.push(server);
   const url = () => `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const ready = server.listening ? Promise.resolve() : new Promise((resolve) => server.once("listening", resolve));
-  return { acts, enqueued, url, ready };
+  return { acts, enqueued, prompted, url, ready, idle: () => (session.isStreaming = false) };
 }
 
 describe("dashboard", () => {
@@ -100,7 +106,7 @@ describe("dashboard", () => {
     expect(state.body).toMatchObject({ health: 18, held: "iron_axe" });
     expect(state.mind).toMatchObject({ busy: true, model: "gpt-6.1-terra", context: 40_000, contextBudget: 150_000, waiting: 2 });
     expect(state.now.task).toEqual({ from: "thimble", text: "bake the potatoes" });
-    expect(state.now.action).toMatchObject({ tool: "wait", brief: "ms=300000", seconds: 4 });
+    expect(state.now.action).toMatchObject({ tool: "wait", label: "wait", brief: "300 s", seconds: 4 });
     expect(state.inventory).toEqual([
       { name: "torch", count: 20 },
       { name: "potato", count: 15 },
@@ -113,7 +119,7 @@ describe("dashboard", () => {
   });
 
   it("takes messages and stop commands from the page, but not from other sites", async () => {
-    const { url, ready, acts, enqueued } = setup();
+    const { url, ready, acts, enqueued, prompted } = setup();
     await ready;
     const post = (path: string, body: unknown, origin?: string) =>
       fetch(`${url()}${path}`, { method: "POST", headers: { "content-type": "application/json", ...(origin ? { origin } : {}) }, body: JSON.stringify(body) });
@@ -123,8 +129,26 @@ describe("dashboard", () => {
     const stopped = (await (await post("/command", { command: "cancel" }, url())).json()) as { result: { message: string } };
     expect(stopped.result.message).toBe("cancelled wait of 300 s after 4 s");
 
+    // an interrupting message stops the action first and says so
+    const steered = (await (await post("/prompt", { text: "stop and come here", mode: "steer" }, url())).json()) as { cancelled: string };
+    expect(steered.cancelled).toBe("cancelled wait of 300 s after 4 s");
+    expect(prompted.at(-1)).toBe(
+      "External control prompt received outside Minecraft chat. Your current action was stopped so you could read this (cancelled wait of 300 s after 4 s).\n\nstop and come here",
+    );
+
     expect((await post("/abort", {}, "https://evil.example")).status).toBe(403);
-    expect(acts.map((action) => action.type)).toEqual(["cancel"]);
+    expect(acts.map((action) => action.type)).toEqual(["cancel", "cancel"]);
+  });
+
+  it("answers an interrupting message to an idle agent at once, without waiting for the agent's turn", async () => {
+    const { url, ready, prompted, idle } = setup();
+    await ready;
+    idle();
+    const started = Date.now();
+    const answer = await fetch(`${url()}/prompt`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: "come here", mode: "steer" }) });
+    expect(answer.status).toBe(200);
+    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(prompted.at(-1)).toBe("External control prompt received outside Minecraft chat.\n\ncome here");
   });
 
   it("with a token, takes it once from the link and keeps it as a cookie", async () => {

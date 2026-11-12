@@ -196,6 +196,9 @@ final class Observer {
 			if (entity != null) {
 				json.add("position", ActionRunner.vec(entity.position()));
 				json.addProperty("distance", entity.position().distanceTo(self.position()));
+				if (entity.isSleeping()) {
+					json.addProperty("sleeping", true);
+				}
 			}
 			players.add(json);
 		}

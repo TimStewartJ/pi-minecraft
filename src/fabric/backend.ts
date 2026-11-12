@@ -138,6 +138,8 @@ interface ModStatus {
   inventory?: InventoryStatus;
   areas?: NpcStatus["areas"];
   light?: NpcStatus["light"];
+  time?: NpcStatus["time"];
+  sleeping?: boolean;
   lastDeath?: NpcStatus["lastDeath"];
   litter?: NpcStatus["litter"];
   changes?: NpcStatus["changes"];
@@ -250,6 +252,8 @@ export class FabricBackend implements MinecraftBackend {
     if (this.last?.inventory !== undefined) status.inventory = this.last.inventory;
     if (this.last?.areas !== undefined) status.areas = this.last.areas;
     if (this.last?.light !== undefined) status.light = this.last.light;
+    if (this.last?.time !== undefined) status.time = this.last.time;
+    if (this.last?.sleeping !== undefined) status.sleeping = this.last.sleeping;
     if (this.last?.lastDeath !== undefined) status.lastDeath = this.last.lastDeath;
     if (this.last?.litter !== undefined) status.litter = this.last.litter;
     if (this.last?.changes !== undefined) status.changes = this.last.changes;
@@ -828,6 +832,13 @@ export class FabricBackend implements MinecraftBackend {
     }
     if (previous?.health !== undefined && previous.health > 0 && next.health <= 0) this.push({ type: "death", timestamp: now });
     if (previous?.health !== undefined && previous.health <= 0 && next.health > 0) this.push({ type: "respawned", timestamp: now });
+    // nightfall and morning as the game decides them (dark outside is when beds work), and getting into and out of bed
+    if (previous?.time && next.time && previous.time.dark !== next.time.dark) {
+      this.push({ type: next.time.dark ? "dusk" : "dawn", timestamp: now, day: next.time.day });
+    }
+    if (previous?.sleeping !== undefined && next.sleeping !== undefined && previous.sleeping !== next.sleeping) {
+      this.push({ type: next.sleeping ? "slept" : "woke", timestamp: now, day: next.time?.day, dark: next.time?.dark });
+    }
   }
 
   private push(event: MinecraftEvent): void {

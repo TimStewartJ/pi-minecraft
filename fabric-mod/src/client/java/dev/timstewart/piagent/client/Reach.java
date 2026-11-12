@@ -14,14 +14,30 @@ final class Reach {
 
 	private final ActionRunner runner;
 	private final BlockPos target;
+	/** Feet within this many blocks of the block, level with it, as well as within reach (a bed needs that); 0 for reach only. */
+	private final double feetRange;
 	private boolean navStarted;
 	private boolean navDone;
 	private boolean triedNear;
 	private String failure;
 
 	Reach(ActionRunner runner, BlockPos target) {
+		this(runner, target, 0);
+	}
+
+	Reach(ActionRunner runner, BlockPos target, double feetRange) {
 		this.runner = runner;
 		this.target = target;
+		this.feetRange = feetRange;
+	}
+
+	private boolean closeEnough(LocalPlayer player) {
+		if (feetRange <= 0) {
+			return true;
+		}
+		double dx = player.getX() - (target.getX() + 0.5);
+		double dz = player.getZ() - (target.getZ() + 0.5);
+		return Math.sqrt(dx * dx + dz * dz) <= feetRange && Math.abs(player.getY() - target.getY()) <= 1.5;
 	}
 
 	/** Feet within this distance of a block: from there a player's eyes are within reach of it (standing under a ceiling block four up). */
@@ -63,7 +79,7 @@ final class Reach {
 	}
 
 	Status tick(Minecraft mc, LocalPlayer player) {
-		if (inReach(player, target)) {
+		if (inReach(player, target) && closeEnough(player)) {
 			stop(mc);
 			return Status.IN_REACH;
 		}
@@ -74,7 +90,11 @@ final class Reach {
 		if (nav != null && !navDone) {
 			if (!navStarted) {
 				navStarted = true;
-				nav.goToReach(target);
+				if (feetRange > 0) {
+					nav.goTo(target, feetRange);
+				} else {
+					nav.goToReach(target);
+				}
 				return Status.RUNNING;
 			}
 			Navigator.State state = nav.poll();
@@ -101,7 +121,7 @@ final class Reach {
 			failure = target.toShortString() + " is out of vertical reach" + (nav == null ? " and pathfinding is not installed" : "");
 			return Status.FAILED;
 		}
-		ActionRunner.walkToward(mc, player, center, Math.sqrt(reach * reach - dy * dy));
+		ActionRunner.walkToward(mc, player, center, feetRange > 0 ? feetRange : Math.sqrt(reach * reach - dy * dy));
 		return Status.RUNNING;
 	}
 

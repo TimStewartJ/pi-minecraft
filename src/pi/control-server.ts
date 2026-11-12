@@ -127,18 +127,27 @@ function controlStatus(deps: ControlServerDependencies) {
 
 async function handlePrompt(deps: ControlServerDependencies, body: unknown): Promise<unknown> {
   const request = parseControlPromptRequest(body);
-  const prompt = createExternalPrompt(request.text);
+  const text = request.text.slice(0, 2_000);
   if (request.mode === "steer") {
-    await deps.session.prompt(
-      prompt,
-      deps.session.isStreaming ? { expandPromptTemplates: false, streamingBehavior: "steer" } : { expandPromptTemplates: false },
-    );
-    deps.logger.info("control_prompt_sent", { mode: "steer" });
-    return { ok: true, mode: "steer", session: { isStreaming: deps.session.isStreaming } };
+    // an interruption: what it is doing now stops (a long wait or walk would otherwise hold the message back), then it reads this
+    const busy = deps.session.isStreaming;
+    const cancelled = busy ? await deps.backend.act({ type: "cancel" }).catch(() => undefined) : undefined;
+    const stopped = cancelled?.ok && cancelled.message && !/^nothing was running/.test(cancelled.message) ? cancelled.message : undefined;
+    deps.logger.info("control_prompt_sent", { mode: "steer", text, cancelled: stopped ?? null });
+    const prompt = createExternalPrompt(text, stopped ? `Your current action was stopped so you could read this (${stopped}).` : undefined);
+    // into the running turn; an idle agent starts a turn with it, which is not waited for (it can take minutes)
+    if (deps.session.isStreaming) {
+      await deps.session.prompt(prompt, { expandPromptTemplates: false, streamingBehavior: "steer" });
+    } else {
+      void deps.session
+        .prompt(prompt, { expandPromptTemplates: false })
+        .catch((error: unknown) => deps.logger.error("control_prompt_failed", { message: error instanceof Error ? error.message : String(error) }));
+    }
+    return { ok: true, mode: "steer", cancelled: stopped ?? null, session: { isStreaming: deps.session.isStreaming } };
   }
 
-  deps.queue.enqueue(prompt);
-  deps.logger.info("control_prompt_queued", { mode: "queue", queue: deps.queue.status().queued });
+  deps.queue.enqueue(createExternalPrompt(text));
+  deps.logger.info("control_prompt_queued", { mode: "queue", text, queue: deps.queue.status().queued });
   return { ok: true, mode: "queue", queue: deps.queue.status() };
 }
 

@@ -17,6 +17,7 @@ import { ReflexStore, describeReflexes } from "./reflexes.js";
 import { buildNpcSystemPrompt } from "./npc-prompt.js";
 import { personalityVoice, resolvePersonality } from "./personalities.js";
 import { SurvivalWatchdog } from "./survival-watchdog.js";
+import { NightWatch } from "./night.js";
 import { createMinecraftTools } from "./tools.js";
 
 class ChatPromptQueue {
@@ -89,7 +90,11 @@ class ChatPromptQueue {
   }
 }
 
+/** PI_MINECRAFT_CONSOLE=quiet: the launcher draws its own console from the activity feed, so nothing is printed here. */
+const quietConsole = process.env.PI_MINECRAFT_CONSOLE?.trim().toLowerCase() === "quiet";
+
 function logEvent(event: MinecraftEvent): void {
+  if (quietConsole) return;
   if (event.type === "chat") {
     console.log(`[minecraft:${event.kind}] ${event.username ?? "server"}: ${event.message}`);
     return;
@@ -167,9 +172,9 @@ function toolErrorText(result: unknown): string {
 async function main(): Promise<void> {
   const piRuntime = loadPiRuntimeOptionsFromEnv();
   const backend = createBackendFromEnv(process.env);
-  // everything logged also feeds what the dashboard shows
+  // everything logged also feeds what the dashboard and the launcher's console show
   const feed = new ActivityFeed(() => backend.status().username ?? "npc");
-  const logger = tapLogger(createNpcLogger(piRuntime.agentDir), feed);
+  const logger = tapLogger(createNpcLogger(piRuntime.agentDir, { echo: !quietConsole }), feed);
   // connect first: the system prompt names the NPC
   logger.info("minecraft_connecting");
   await backend.connect();
@@ -261,13 +266,21 @@ async function main(): Promise<void> {
     if (event.type === "tool_execution_start") toolsRunning++;
     if (event.type === "tool_execution_end") toolsRunning = Math.max(0, toolsRunning - 1);
     if (event.type === "agent_end") toolsRunning = 0;
-    if (event.type === "message_update" && event.assistantMessageEvent.type === "text_delta") {
+    if (event.type === "message_update" && event.assistantMessageEvent.type === "text_delta" && !quietConsole) {
       process.stdout.write(event.assistantMessageEvent.delta);
       streamedText = true;
     }
     if (event.type === "message_end" && streamedText) {
       process.stdout.write("\n");
       streamedText = false;
+    }
+    // what the agent wrote as text, not said in the game: an answer to a message typed outside it, shown there
+    if (event.type === "message_end" && event.message.role === "assistant" && Array.isArray(event.message.content)) {
+      const text = event.message.content
+        .map((part) => (part.type === "text" ? part.text : ""))
+        .join("")
+        .trim();
+      if (text) logger.info("agent_text", { text: text.slice(0, 2_000) });
     }
     if (event.type === "tool_execution_start") {
       logger.info("tool_start", { name: event.toolName, id: event.toolCallId, args: event.args });
@@ -333,10 +346,14 @@ async function main(): Promise<void> {
       queue.clear();
     },
   });
+  const night = new NightWatch({ backend, session, queue, logger });
   for await (const event of backend.events()) {
     logEvent(event);
     logger.info("minecraft_event", event as unknown as JsonValue);
     watchdog.handleEvent(event);
+    if (event.type === "dusk" || event.type === "dawn" || event.type === "slept" || event.type === "woke") {
+      void night.handle(event).catch((error: unknown) => logger.error("night_notice_failed", { message: error instanceof Error ? error.message : String(error) }));
+    }
     // a restarted client starts with the built-in rules: give it the NPC's own again
     if (event.type === "spawned") {
       void applyInventory();

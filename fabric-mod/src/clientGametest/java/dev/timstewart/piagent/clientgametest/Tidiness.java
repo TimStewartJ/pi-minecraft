@@ -288,4 +288,39 @@ final class Tidiness {
 		Check.that(taken.ok(), "take the bed back: %s", taken.json());
 		Check.equal("bed carried again", s.serverCount(Items.BED.pick(net.minecraft.world.item.DyeColor.RED)), 1);
 	}
+
+	/**
+	 * A bed by day says why not (the game's own words); after dark the NPC lies down, the status says it is asleep and
+	 * dark, and a walk gets it out of bed first.
+	 */
+	static void sleepInBed(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		// within arm's reach but not within the game's 3 blocks for getting into a bed: the body walks closer first
+		BlockPos foot = s.area.offset(5, 0, 0);
+		BlockPos head = foot.east();
+		s.command("setblock %d %d %d minecraft:red_bed[facing=east,part=foot]", foot.getX(), foot.getY(), foot.getZ());
+		s.command("setblock %d %d %d minecraft:red_bed[facing=east,part=head]", head.getX(), head.getY(), head.getZ());
+		s.waitForBlock(head, Blocks.BED.pick(net.minecraft.world.item.DyeColor.RED));
+		s.command("time set 1000");
+		s.ctx.waitFor(mc -> mc.level.isBrightOutside(), 100);
+		JsonObject day = s.api.get("/status").json().getAsJsonObject("time");
+		Check.that(day != null && !day.get("dark").getAsBoolean(), "status time by day: %s", day);
+
+		String bed = "{\"type\":\"activate_block\",\"position\":{\"x\":%d,\"y\":%d,\"z\":%d}}".formatted(foot.getX(), foot.getY(), foot.getZ());
+		Api.Response refused = s.api.act(bed);
+		Check.that(!refused.ok() && refused.message().contains("did not lie down") && !refused.message().contains("no reason"), "a bed by day: %s", refused.json());
+
+		s.command("time set 13000");
+		s.ctx.waitFor(mc -> mc.level.isDarkOutside(), 100);
+		Check.that(s.api.get("/status").json().getAsJsonObject("time").get("dark").getAsBoolean(), "status time after dark: %s", s.api.get("/status").json());
+		Api.Response slept = s.api.act(bed);
+		Check.that(slept.ok() && slept.message().contains("asleep"), "a bed after dark: %s", slept.json());
+		Check.that(s.api.get("/status").json().get("sleeping").getAsBoolean(), "status says asleep: %s", s.api.get("/status").json());
+
+		Api.Response walked = s.api.act("{\"type\":\"move_to\",\"position\":{\"x\":%d,\"y\":%d,\"z\":%d},\"timeoutMs\":20000}", s.area.getX() - 3, GROUND, s.area.getZ());
+		Check.that(walked.ok(), "walk away from the bed: %s", walked.json());
+		Check.that(!s.api.get("/status").json().get("sleeping").getAsBoolean(), "still asleep after walking: %s", s.api.get("/status").json());
+		s.command("time set 1000");
+		s.setBlocks(Blocks.AIR, head, foot);
+	}
 }

@@ -7,7 +7,9 @@ export interface NpcLogger {
   error(event: string, details?: JsonValue): void;
 }
 
-export function createNpcLogger(agentDir: string): NpcLogger {
+/** echo: also print each line (off when the launcher draws its own console from the activity feed). */
+export function createNpcLogger(agentDir: string, options: { echo?: boolean } = {}): NpcLogger {
+  const echo = options.echo ?? true;
   const logDir = path.join(agentDir, "logs");
   const logFile = path.join(logDir, "npc.jsonl");
   fs.mkdirSync(logDir, { recursive: true });
@@ -20,6 +22,7 @@ export function createNpcLogger(agentDir: string): NpcLogger {
       details,
     };
     fs.appendFileSync(logFile, `${JSON.stringify(entry)}\n`, "utf8");
+    if (!echo) return;
     const suffix = details === undefined ? "" : ` ${JSON.stringify(details)}`;
     const line = `[pi-minecraft:${level}] ${event}${suffix}`;
     if (level === "error") {

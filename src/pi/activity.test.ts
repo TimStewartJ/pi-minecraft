@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ActivityFeed, brief, tapLogger } from "./activity.js";
+import { ActivityFeed, tapLogger } from "./activity.js";
 
 describe("ActivityFeed", () => {
   it("keeps chat (with what the speaker looked at), how chat was sorted, and actions with how they ended", () => {
@@ -31,10 +31,11 @@ describe("ActivityFeed", () => {
     expect(feed.list()).toMatchObject([
       { seq: 1, t: 1_000, type: "chat", from: "thimble", self: false, pointing: expect.stringContaining("looking at chest at 5 64 2") },
       { type: "triage", decision: "interrupt", reason: "new task" },
-      { t: 2_000, type: "action", tool: "deposit_item", brief: "x=5 y=64 z=2 item=poplar_fence count=4", running: false, ms: 700, error: "no minecraft:poplar_fence in the inventory" },
+      { type: "chat", from: "Dobby", self: true, text: "Yes!" },
+      { t: 2_000, type: "action", tool: "deposit_item", label: "put away", brief: "4 poplar fence at 5 64 2", running: false, ms: 700, error: "no minecraft:poplar_fence in the inventory" },
       { type: "chat", from: "Dobby", self: true },
-      { type: "event", tone: "warn", text: "Fighting: zombie coming at it" },
-      { type: "event", tone: "bad", text: "chat prompt failed: model unavailable" },
+      { type: "event", kind: "fight", tone: "warn", text: "Fighting: zombie coming at it" },
+      { type: "event", kind: "error", tone: "bad", text: "chat prompt failed: model unavailable" },
     ]);
   });
 
@@ -44,8 +45,8 @@ describe("ActivityFeed", () => {
     feed.record("tool_start", { name: "minecraft_find_block", id: "b", args: { block: "furnace" } }, "info");
     feed.record("tool_end", { name: "minecraft_find_block", id: "a", isError: true, error: "none near", durationMs: 5 }, "info");
     expect(feed.list()).toMatchObject([
-      { brief: "block=chest", running: false, error: "none near" },
-      { brief: "block=furnace", running: true },
+      { label: "find", brief: "chest", running: false, error: "none near" },
+      { brief: "furnace", running: true },
     ]);
   });
 
@@ -56,9 +57,37 @@ describe("ActivityFeed", () => {
     expect(feed.list()[0]).toMatchObject({ text: "50" });
   });
 
-  it("sums up arguments in a few words", () => {
-    expect(brief({ block: "minecraft:oak_log", count: 12, area: "", from: { x: 0, y: 0, z: 0 }, positions: [1, 2], dig: false })).toBe("block=oak_log count=12 positions=[2]");
-    expect(brief({ note: "x".repeat(200) }).length).toBeLessThanOrEqual(90);
-    expect(brief(undefined)).toBe("");
+  it("shows what it says once, though the server echoes it, and its written answers as answers to you", () => {
+    let now = 1_000;
+    const feed = new ActivityFeed(() => "Alex", () => now);
+    feed.record("tool_start", { name: "minecraft_say", id: "a", args: { message: "Hello!" } }, "info");
+    now = 2_000;
+    feed.record("minecraft_event", { type: "chat", kind: "public", username: "Alex", message: "Hello!", addressedToBot: true }, "info");
+    feed.record("minecraft_event", { type: "chat", kind: "public", username: "Alex", message: "Hello!", addressedToBot: true }, "info");
+    feed.record("agent_text", { text: "No bed nearby, so I sheltered in the hut." }, "info");
+    // a written answer that only repeats what was just said is not shown twice
+    feed.record("agent_text", { text: "Hello! " }, "info");
+    expect(feed.list()).toMatchObject([
+      { type: "chat", from: "Alex", self: true, channel: "public", text: "Hello!", t: 1_000 },
+      // a second, later "Hello!" from the game is not an echo of the one said
+      { type: "chat", from: "Alex", self: true, channel: "public", text: "Hello!", t: 2_000 },
+      { type: "chat", from: "Alex", self: true, channel: "direct", text: "No bed nearby, so I sheltered in the hut." },
+    ]);
+  });
+
+  it("shows messages typed from outside the game as yours, and the night as it comes", () => {
+    const feed = new ActivityFeed(() => "Dobby");
+    feed.record("control_prompt_queued", { mode: "queue", text: "bring me logs" }, "info");
+    feed.record("control_prompt_sent", { mode: "steer", text: "stop that" }, "info");
+    feed.record("minecraft_event", { type: "dusk", day: 12_600 }, "info");
+    feed.record("minecraft_event", { type: "slept" }, "info");
+    feed.record("minecraft_event", { type: "woke", day: 0, dark: false }, "info");
+    expect(feed.list()).toMatchObject([
+      { type: "chat", from: "you", channel: "direct", text: "bring me logs" },
+      { type: "chat", from: "you", channel: "direct", text: "stop that", interrupt: true },
+      { type: "event", kind: "time", text: "Night falls" },
+      { type: "event", kind: "time", text: "Asleep in bed" },
+      { type: "event", kind: "time", text: "Out of bed" },
+    ]);
   });
 });

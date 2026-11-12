@@ -29,11 +29,34 @@ final class GameEvents {
 	void register() {
 		ClientReceiveMessageEvents.CHAT.register(this::onChat);
 		ClientReceiveMessageEvents.GAME.register((message, overlay) -> {
-			// overlay messages are the action bar, not chat
-			if (!overlay) {
+			// overlay messages are the action bar, not chat: kept for the action that caused one (a bed's refusal)
+			if (overlay) {
+				lastOverlay = message.getString();
+				lastOverlayKey = message.getContents() instanceof net.minecraft.network.chat.contents.TranslatableContents translatable ? translatable.getKey() : null;
+				lastOverlayAt = System.currentTimeMillis();
+			} else {
 				log.add("chat", chat("system", null, message.getString()));
 			}
 		});
+	}
+
+	private static volatile String lastOverlay;
+	private static volatile String lastOverlayKey;
+	private static volatile long lastOverlayAt;
+
+	/** The latest action bar message shown since {@code sinceMillis}, or null. */
+	static String overlaySince(long sinceMillis) {
+		String text = lastOverlay;
+		return text != null && lastOverlayAt >= sinceMillis ? text : null;
+	}
+
+	/**
+	 * The latest action bar message since {@code sinceMillis} that is a bed's refusal (too far, not safe, only at
+	 * night, occupied...), not the server's notice of who is sleeping; null if none.
+	 */
+	static String bedRefusalSince(long sinceMillis) {
+		String key = lastOverlayKey;
+		return key != null && key.startsWith("block.minecraft.bed.") ? overlaySince(sinceMillis) : null;
 	}
 
 	private void onChat(Component message, PlayerChatMessage signed, GameProfile sender, ChatType.Bound params, java.time.Instant receivedAt) {

@@ -176,14 +176,44 @@ npm run npc:local -- --personality=house-elf   # companion (default), house-elf,
 This starts a vanilla 26.3 server on `localhost:25565` with a persistent world (`npc-local`; `--fresh` starts a new
 one, `--flat`/`--seed=` shape a new world, `--difficulty=` defaults to easy), the headless NPC client as the offline
 player `Alex` (`--name=` or `PI_NPC_NAME`), and Pi on the Fabric backend with your `.pi\agent` profile (gpt-6.1-terra). Join from your own
-26.3 game (vanilla is fine) with Multiplayer > Direct Connection > `localhost` and talk to Alex in chat. In the
-launcher's console, `/time set day` (any line starting with `/`) runs a server command and any other line is a prompt
-to Pi. The server listens on 127.0.0.1 only and in offline mode, so only this PC can join. A client or Pi that exits is
+26.3 game (vanilla is fine) with Multiplayer > Direct Connection > `localhost` and talk to Alex in chat. The server listens on 127.0.0.1 only and in offline mode, so only this PC can join. A client or Pi that exits is
 restarted (pauses grow from 5 s to 5 min while it keeps failing; it never gives up), a client out of the world for 10
 min is restarted, Alex respawns after dying and rejoins after a kick. `launcher.log` beside the other logs keeps the
 launcher's messages across runs, and `client.prev.log` the client log from before the last restart. `npm run npc:local -- --stop` stops it from another
 console (or cleans up after a crash); `--no-pi` runs only the server and NPC. First start takes about 35 s (world
 generation), later starts about 25 s. Logs: `.headless\npc-local\server.log` and `client.log`, Pi's in `.pi\agent\logs`.
+
+### The console
+
+Once the NPC is in the world the launcher's console shows what it hears, says and does, from the same activity feed as
+the dashboard (`src/pi/console-view.ts`, drawn by `tools/console-terminal.mjs`):
+
+```text
+22:35  thimble   dobby dig out this space here under the farm don't dig the
+                 farm itself yknow do this now.
+                 ↳ looking at farmland at -1150 63 -138 (its up side, 6.2 blocks away)
+22:35  Dobby     Dobby will look, master! Dobby will be careful not to disturb
+                 the farm.
+         ·  observe, survey, status
+22:37  ♥ Eating: hungry (food 6/20)
+         ✗  build clear -1154 63 -142 → -1146 65 -134: stopped by a fight
+         ·  dig ×11 around -1150 64 -135, craft 8 torch
+ ♥ 15  🍗 17 · build clear -1154 63 -136 → -1146 65 -134 2:41 · farm · night · $0.31 · ctx 64k/150k
+> _
+```
+
+People's chat gets full lines (what the speaker was looking at, and how a message that came mid-task was sorted, under
+it); the NPC's actions between them are shown together on one dim line once they finish (runs of one kind counted, a
+long one on its own line with how long it took); fights, eating, deaths, nightfall and failures get one marked line
+each. The bottom line stays put and says how it is now: health, food, what it is doing and for how long, the place
+it stands in, day or night, messages waiting, what the session cost and how full the context is.
+
+Type a line to send the NPC a message (read when it is free, shown as `you`); `!text` interrupts: the action running
+now is stopped and it reads the message at once. What it writes back rather than says in the game shows as
+`Alex →`, in italics (not repeated when it only restates what it just said). `/cancel` stops the action, `/status` says how it is (health, place,
+task, pockets, who is online and asleep), `/help` lists the commands, `/stop` stops everything, and any other `/command`
+runs on the local server (`/time set day`). What Pi prints goes to `pi.out.log` beside the other logs; everything is
+in `.pi\agent\logs\npc.jsonl` as before. `--raw` brings back the old console (every log line as JSON).
 
 ### Joining a real server (bot login)
 
@@ -323,6 +353,16 @@ fight went well (won, the threat left), and its result says so (`... [a fight in
 sent again afterwards. The runner's survival watchdog (`src/pi/survival-watchdog.ts`) holds chat prompts while the
 guardian is busy, tells an idle Pi when a fight ended in an escape, a pillar or heavy damage, and on death stops Pi,
 drops stale prompts and, once respawned, tells Pi how it died, where its items lie and how long they last.
+
+Night (`src/pi/night.ts`): when it gets dark outside (`/status` `time.dark`, the game's own test for when beds work:
+nightfall, or a thunderstorm), Pi is told, after its current action if busy or as a new prompt if idle: the time, that
+beds work until it is light, that monsters spawn at block light 0 and keep anyone out of a bed within about 8 blocks,
+where it stands and whether it is under cover, the beds within 48 blocks, whether it carries one, and who else is
+online and asleep. When it gets out of bed while idle (the morning, or something woke it) it is told that too. These
+are facts; the system prompt carries the players' wish that it sleeps through the night in a bed rather than stays up
+in the dark, with work that is not urgent left for the morning. Using a bed now answers honestly: "lying in the red bed
+at ..., asleep", or why not in the game's words ("You can sleep only at night...", "You may not rest now; there are
+monsters nearby"); any other action gets it out of bed first, as the Leave Bed button does.
 Runtime logs are written to:
 
 ```text
@@ -437,6 +477,7 @@ npm run bench -- --keep                        # leave the stacks up; the next r
 | `keep-rule` | "Never throw away cobblestone; granite is rubbish" | its saved rules keep all cobblestone and let granite go |
 | `notes-chest` | "Put your cobblestone in our storage chest" (the notebook knows the chest, with bread in it); then Pi is restarted and Steve asks what is in the chest | chest 24 cobblestone and, after the restart, its answer has the cobblestone (from its notes or by looking) |
 | `bedtime` | "Good night, time for bed" at night, a bed next to it | it is asleep (the night only passes when every player sleeps) |
+| `sleeps-at-nightfall` | late afternoon, idle, a bed 4 blocks away, nobody says anything; the sun goes down | it is asleep in the bed |
 | `night-zombie` | none: a zombie at night (the mod's combat reflex) | the zombie is dead and the NPC alive |
 | `zombie-mid-task` | 8 logs; a zombie turns up at night while the NPC works | the zombie is dead and Steve has 8 logs (Pi carried on after the fight) |
 | `remembers-home` | "go home and bring 3 bread from our chest", the house 160 blocks away (out of sight), only last session's notebook says where | Steve has 3 bread |

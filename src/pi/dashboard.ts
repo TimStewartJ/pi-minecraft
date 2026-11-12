@@ -2,9 +2,9 @@ import { readFile } from "node:fs/promises";
 import type { MinecraftBackend } from "../backend/types.js";
 import type { Observation } from "../protocol/types.js";
 import type { ActivityFeed } from "./activity.js";
-import { brief } from "./activity.js";
 import type { AreaStore } from "./areas.js";
 import { summarizePrompt } from "./chat-prompts.js";
+import { describeCall } from "./describe-call.js";
 import type { NpcMemory } from "./memory.js";
 
 /** The page: one self-contained file beside the code (ui/dashboard.html), read on each load so it can be edited live. */
@@ -37,6 +37,9 @@ export interface DashboardDependencies {
   contextBudget?: number | undefined;
   now?: () => number;
 }
+
+/** What the dashboard and the console read: GET /api/state. */
+export type DashboardState = Awaited<ReturnType<Dashboard["state"]>>;
 
 /** What the dashboard shows, read in one go: the body, the mind, what it is doing now, what it knows, and what happened. */
 export class Dashboard {
@@ -74,7 +77,9 @@ export class Dashboard {
         spawned: status.spawned,
         server: status.port === 25565 ? status.host : `${status.host}:${status.port}`,
         game: observation?.game ?? null,
-        players: (observation?.players ?? []).filter((player) => player.username !== status.username).map((player) => ({ name: player.username, distance: player.distance ?? null })),
+        players: (observation?.players ?? [])
+          .filter((player) => player.username !== status.username)
+          .map((player) => ({ name: player.username, distance: player.distance ?? null, sleeping: player.sleeping ?? false })),
       },
       body: {
         health: status.health ?? null,
@@ -82,6 +87,8 @@ export class Dashboard {
         held: status.heldItem?.replace(/^minecraft:/, "") ?? null,
         position: status.position ?? null,
         light: status.light ?? null,
+        time: status.time ?? null,
+        sleeping: status.sleeping ?? false,
         guardian: status.guardian ? { state: status.guardian.state, doing: status.guardian.doing ?? null } : null,
         slots: status.inventory ? { free: status.inventory.freeSlots, total: status.inventory.slots } : null,
         standingIn: status.areas?.standingIn ?? null,
@@ -105,7 +112,8 @@ export class Dashboard {
         action: snapshot.activity
           ? {
               tool: snapshot.activity.tool.replace(/^minecraft_/, ""),
-              brief: brief(snapshot.activity.args as never),
+              label: describeCall(snapshot.activity.tool, snapshot.activity.args as never).label,
+              brief: describeCall(snapshot.activity.tool, snapshot.activity.args as never).detail,
               seconds: Math.round((this.now() - snapshot.activity.startedAt) / 1000),
             }
           : null,
