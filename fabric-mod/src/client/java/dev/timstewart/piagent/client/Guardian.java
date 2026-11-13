@@ -44,6 +44,7 @@ import net.minecraft.world.item.Items;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
@@ -1188,10 +1189,15 @@ final class Guardian {
 		return null;
 	}
 
-	/** Fire where its feet or head are. */
+	/** Fire touching its body: the player's box is wider than a block, so fire in a neighbouring block burns it too. */
 	private static boolean inFire(LocalPlayer player) {
-		BlockPos feet = player.blockPosition();
-		return player.level().getBlockState(feet).is(BlockTags.FIRE) || player.level().getBlockState(feet.above()).is(BlockTags.FIRE);
+		AABB box = player.getBoundingBox().deflate(0.001);
+		for (BlockPos pos : BlockPos.betweenClosed(BlockPos.containing(box.minX, box.minY, box.minZ), BlockPos.containing(box.maxX, box.maxY, box.maxZ))) {
+			if (player.level().getBlockState(pos).is(BlockTags.FIRE)) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	/** Get out of lava, fire or water: head for the nearest dry spot to stand on, swimming (jump held) all the way. */
@@ -1542,7 +1548,7 @@ final class Guardian {
 			case "died" -> parts.add("died fighting");
 			case "gave_up" -> parts.add("stopped defending after 90 s without an end to the fight");
 			case "ate" -> parts.add("ate because it was hungry");
-			case "safe" -> parts.add(reason.contains("lava") ? "got out of the lava" : "got out of the water for air");
+			case "safe" -> parts.add(reason.contains("lava") ? "got out of the lava" : reason.contains("fire") ? "got out of the fire" : "got out of the water for air");
 			case "sheltered" -> parts.add("pillared " + PILLAR_HEIGHT + " blocks up out of reach at "
 				+ pillarBase.getX() + " " + (pillarBase.getY() + PILLAR_HEIGHT) + " " + pillarBase.getZ());
 			case "escaped" -> parts.add("ran away");

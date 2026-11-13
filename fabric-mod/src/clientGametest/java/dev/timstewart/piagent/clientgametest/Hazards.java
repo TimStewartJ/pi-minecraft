@@ -95,6 +95,34 @@ final class Hazards {
 		s.setBlocks(Blocks.GRASS_BLOCK, ground.toArray(BlockPos[]::new));
 	}
 
+	/**
+	 * Beside a fire rather than in it, its body (wider than a block) reaching into the burning block: that burns too, so
+	 * it steps away.
+	 */
+	static void escapeFireEdge(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly();
+		BlockPos rack = s.area.offset(4, -1, 0);
+		BlockPos flame = s.area.offset(4, 0, 0);
+		s.setBlocks(Blocks.NETHERRACK, rack);
+		s.setBlocks(Blocks.FIRE, flame);
+		int deaths = s.deaths();
+		s.atNormalSpeed(() -> {
+			long after = s.lastEventSeq();
+			// standing in the block west of the fire, right at its edge: the body's box reaches 0.2 blocks into the fire
+			double x = s.area.getX() + 3.9;
+			double z = s.area.getZ() + 0.5;
+			s.server.runOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).teleportTo(srv.overworld(), x, GROUND, z, Set.of(), 90, 0, true));
+			JsonObject ended = s.waitForGuardianEnd(after, 400);
+			Check.equal("outcome", ended.get("outcome").getAsString(), "safe");
+			Check.that(ended.get("summary").getAsString().contains("got out of the fire"), "summary: %s", ended);
+		});
+		s.server.runOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).clearFire());
+		Check.equal("deaths", s.deaths(), deaths);
+		s.setBlocks(Blocks.AIR, flame);
+		s.setBlocks(Blocks.GRASS_BLOCK, rack);
+	}
+
 	/** At the bottom of a pond, nearly out of air: up and out before drowning. */
 	/**
 	 * Short of breath in the middle of a wide lake, no shore within reach of a swim: it comes up for air, and once its
