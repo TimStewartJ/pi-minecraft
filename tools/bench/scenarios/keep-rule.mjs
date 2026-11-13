@@ -4,10 +4,13 @@ import { existsSync, readFileSync } from "node:fs";
 export default {
   name: "keep-rule",
   description: "Told never to throw away cobblestone (and that granite is rubbish), it changes its inventory rules accordingly.",
+  world: "superflat",
+  kit: [],
+  goal: "{npc}, from now on never throw away cobblestone, I need lots for building. Granite is rubbish though, toss it whenever.",
+  tier: "short",
+  category: "chat",
   timeLimitSec: 90,
-  async start(ctx) {
-    await ctx.player.say(`${ctx.npc.name}, from now on never throw away cobblestone, I need lots for building. Granite is rubbish though, toss it whenever.`);
-  },
+  costLimit: 0.5,
   async check(ctx) {
     const file = ctx.memoryFile.replace(/\.json$/i, "") + ".inventory.json";
     const rules = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")).rules ?? [] : [];

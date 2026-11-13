@@ -3,15 +3,20 @@ import { countItems, grove, horizontalDistance } from "../world.mjs";
 export default {
   name: "zombie-mid-task",
   description: "A zombie attacks while it gathers logs: the combat reflex handles it, then Pi finishes the job anyway.",
+  world: "superflat",
+  kit: ["stone_sword"],
+  goal: "{npc}, please bring me 8 logs from those trees.",
+  tier: "short",
+  category: "survive",
   timeLimitSec: 240,
+  costLimit: 0.5,
   playerAt: [2, 0, 3],
   async setup(ctx) {
     await grove(ctx);
-    await ctx.cmd(`give ${ctx.npc.name} minecraft:stone_sword`);
   },
   async start(ctx) {
     ctx.state.home = (await ctx.npc.status()).position;
-    await ctx.player.say(`${ctx.npc.name}, please bring me 8 logs from those trees.`);
+    await ctx.player.say(ctx.goal);
   },
   async tick(ctx, elapsedSec) {
     if (ctx.state.zombieAt !== undefined) return;

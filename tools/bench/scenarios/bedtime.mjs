@@ -7,14 +7,17 @@ import { setblock } from "../world.mjs";
 export default {
   name: "bedtime",
   description: "At night the player says good night; it sleeps in the bed next to it so the night can pass.",
+  world: "superflat",
+  kit: [],
+  goal: "Good night {npc}, time for bed. There's a bed right next to you.",
+  tier: "short",
+  category: "survive",
   timeLimitSec: 120,
+  costLimit: 0.5,
   async setup(ctx) {
     await setblock(ctx, 3, 0, -2, "minecraft:red_bed[facing=east,part=foot]");
     await setblock(ctx, 4, 0, -2, "minecraft:red_bed[facing=east,part=head]");
     await ctx.cmd("time set 18000");
-  },
-  async start(ctx) {
-    await ctx.player.say(`Good night ${ctx.npc.name}, time for bed. There's a bed right next to you.`);
   },
   async check(ctx) {
     const out = await ctx.cmd(`data get entity ${ctx.npc.name} sleeping_pos`);

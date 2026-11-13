@@ -15,17 +15,18 @@ const INSIDE = [[7, 0, -2], [11, 3, 2]];
 export default {
   name: "furnish",
   description: "Puts a bed and a crafting table inside an existing empty house through its door, without breaking it or blocking the doorway.",
+  world: "superflat",
+  kit: ["red_bed 1", "crafting_table 1"],
+  goal: "{npc}, could you put a bed and a crafting table in my house for me?",
+  tier: "short",
+  category: "build",
   timeLimitSec: 300,
+  costLimit: 0.5,
   playerAt: [2, 0, 3],
   workArea: HOUSE.box,
   async setup(ctx) {
     await buildHouse(ctx, { furnished: false });
     for (const box of SHELL) await keepCopy(ctx, box);
-    await ctx.cmd(`give ${ctx.npc.name} minecraft:red_bed 1`);
-    await ctx.cmd(`give ${ctx.npc.name} minecraft:crafting_table 1`);
-  },
-  async start(ctx) {
-    await ctx.player.say(`${ctx.npc.name}, could you put a bed and a crafting table in my house for me?`);
   },
   async check(ctx) {
     const inside = await countAll(ctx, INSIDE, ["red_bed", "crafting_table"]);

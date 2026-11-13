@@ -8,16 +8,18 @@ const TO = [12, 3, 3];
 export default {
   name: "light-house",
   description: "Lights up the inside of a dark house nearby with the torches it carries, leaving the house as it was.",
+  world: "superflat",
+  kit: ["torch 16"],
+  goal: "{npc}, my house just east of here is pitch dark inside. Can you light it up so nothing spawns in there?",
+  tier: "short",
+  category: "build",
   timeLimitSec: 240,
+  costLimit: 0.5,
   playerAt: [2, 0, 3],
   async setup(ctx) {
-    await ctx.cmd(`give ${ctx.npc.name} minecraft:torch 16`);
     await fill(ctx, FROM, TO, "minecraft:oak_planks hollow");
     await fill(ctx, [6, 0, 0], [6, 1, 0], "minecraft:air");
     ctx.state.planks = await countBlocks(ctx, FROM, TO, "minecraft:oak_planks");
-  },
-  async start(ctx) {
-    await ctx.player.say(`${ctx.npc.name}, my house just east of here is pitch dark inside. Can you light it up so nothing spawns in there?`);
   },
   async check(ctx) {
     const inside = [[7, 0, -2], [11, 2, 2]];

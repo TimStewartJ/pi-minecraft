@@ -8,13 +8,15 @@ export const FULL_POCKETS = [
 export default {
   name: "full-pockets",
   description: "With every slot full (andesite, leaf litter, dirt, planks), it brings Steve 8 logs and keeps its axe, food and planks.",
+  world: "superflat",
+  kit: FULL_POCKETS.map(([item, count]) => `${item} ${count}`),
+  goal: "{npc}, could you bring me 8 logs from those trees?",
+  tier: "short",
+  category: "gather",
   timeLimitSec: 240,
+  costLimit: 0.5,
   async setup(ctx) {
     await grove(ctx);
-    for (const [item, count] of FULL_POCKETS) await ctx.cmd(`give ${ctx.npc.name} minecraft:${item} ${count}`);
-  },
-  async start(ctx) {
-    await ctx.player.say(`${ctx.npc.name}, could you bring me 8 logs from those trees?`);
   },
   async check(ctx) {
     const logs = await delivered(ctx, "#minecraft:logs");

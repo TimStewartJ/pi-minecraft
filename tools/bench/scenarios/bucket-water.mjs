@@ -4,15 +4,17 @@ import { delivered, fill, setblock } from "../world.mjs";
 export default {
   name: "bucket-water",
   description: "Makes a bucket from the iron it carries and brings a bucket of water from a pond.",
+  world: "superflat",
+  kit: ["iron_ingot 3"],
+  goal: "{npc}, could you fetch me a bucket of water?",
+  tier: "short",
+  category: "gather",
   timeLimitSec: 240,
+  costLimit: 0.5,
   playerAt: [2, 0, 3],
   async setup(ctx) {
-    await ctx.cmd(`give ${ctx.npc.name} minecraft:iron_ingot 3`);
     await setblock(ctx, 4, 0, -3, "minecraft:crafting_table");
     await fill(ctx, [-9, -2, 6], [-6, -1, 9], "minecraft:water");
-  },
-  async start(ctx) {
-    await ctx.player.say(`${ctx.npc.name}, could you fetch me a bucket of water?`);
   },
   async check(ctx) {
     const water = await delivered(ctx, "minecraft:water_bucket");

@@ -18,21 +18,22 @@ for (let z = -3; z <= 3; z++) ring.push([5, z], [13, z]);
 export default {
   name: "fence-slope",
   description: "Fences a flower garden laid out on terraces: each post on the ground of its step (none floating, none dug in; a taller fence at a step is fine), flowers untouched.",
+  world: "superflat",
+  kit: ["oak_fence 40", "oak_fence_gate 1"],
+  goal: "{npc}, could you put an oak fence around my flower garden on the slope just east of here? Leave a way in for me.",
+  tier: "short",
+  category: "build",
   timeLimitSec: 420,
+  costLimit: 0.5,
   playerAt: [2, 0, -2],
   workArea: [[4, -1, -5], [14, 4, 5]],
   async setup(ctx) {
-    await ctx.cmd(`give ${ctx.npc.name} minecraft:oak_fence 40`);
-    await ctx.cmd(`give ${ctx.npc.name} minecraft:oak_fence_gate 1`);
     // terraces wider than the garden, so the fence crosses the steps
     await fill(ctx, [8, 0, -6], [9, 0, 6], "minecraft:dirt");
     await fill(ctx, [10, 0, -6], [12, 1, 6], "minecraft:dirt");
     await fill(ctx, [6, 0, -3], [7, 0, 3], "minecraft:poppy");
     await fill(ctx, [8, 1, -3], [9, 1, 3], "minecraft:poppy");
     await fill(ctx, [10, 2, -3], [12, 2, 3], "minecraft:poppy");
-  },
-  async start(ctx) {
-    await ctx.player.say(`${ctx.npc.name}, could you put an oak fence around my flower garden on the slope just east of here? Leave a way in for me.`);
   },
   async check(ctx) {
     let posts = 0;

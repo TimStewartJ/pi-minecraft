@@ -10,11 +10,16 @@ import { countItems, pos, setblock } from "../world.mjs";
 export default {
   name: "notes-chest",
   description: "Stores cobblestone in the chest its notebook knows; after a restart of Pi it can still say what the chest holds.",
+  world: "superflat",
+  kit: ["cobblestone 24"],
+  goal: "{npc}, please put all your cobblestone in our storage chest.",
+  tier: "short",
+  category: "help",
   timeLimitSec: 300,
+  costLimit: 0.5,
   async setup(ctx) {
     await setblock(ctx, 5, 0, 2, "minecraft:chest");
     await ctx.cmd(`item replace block ${ctx.origin.x + 5} ${ctx.origin.y} ${ctx.origin.z + 2} container.0 with minecraft:bread 6`);
-    await ctx.cmd(`give ${ctx.npc.name} minecraft:cobblestone 24`);
     const chest = pos(ctx, 5, 0, 2);
     ctx.state.chest = chest;
     mkdirSync(path.dirname(ctx.memoryFile), { recursive: true });
@@ -22,9 +27,6 @@ export default {
       ctx.memoryFile,
       JSON.stringify({ notes: { chest_storage: { text: `storage chest at ${chest.x} ${chest.y} ${chest.z}: 6 bread`, updated: new Date(Date.now() - 3600_000).toISOString() } } }),
     );
-  },
-  async start(ctx) {
-    await ctx.player.say(`${ctx.npc.name}, please put all your cobblestone in our storage chest.`);
   },
   async check(ctx) {
     const stored = await countItems(ctx, `block ${ctx.state.chest.x} ${ctx.state.chest.y} ${ctx.state.chest.z}`, "cobblestone");

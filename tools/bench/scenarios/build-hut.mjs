@@ -3,16 +3,13 @@ import { countBlocks } from "../world.mjs";
 export default {
   name: "build-hut",
   description: "Builds a small oak-plank hut with walls, a doorway and a roof, leaving no scaffolding.",
+  world: "superflat",
+  kit: ["oak_planks 128", "dirt 16"],
+  goal: "{npc}, please build a small hut out of oak planks just east of you: 5 by 5 blocks, walls 3 high with a doorway, and a flat roof.",
+  tier: "short",
+  category: "build",
   timeLimitSec: 480,
-  async setup(ctx) {
-    await ctx.cmd(`give ${ctx.npc.name} minecraft:oak_planks 128`);
-    await ctx.cmd(`give ${ctx.npc.name} minecraft:dirt 16`);
-  },
-  async start(ctx) {
-    await ctx.player.say(
-      `${ctx.npc.name}, please build a small hut out of oak planks just east of you: 5 by 5 blocks, walls 3 high with a doorway, and a flat roof.`,
-    );
-  },
+  costLimit: 0.5,
   async check(ctx) {
     // planks layer by layer near the NPC: walls and a roof-like layer (20+ planks; a wall layer has 16 at most) above
     // dirt above ground would be leftover scaffolding

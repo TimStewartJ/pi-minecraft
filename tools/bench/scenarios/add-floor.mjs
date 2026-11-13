@@ -9,20 +9,19 @@ const ABOVE = [[4, 4, -6], [14, 12, 6]];
 export default {
   name: "add-floor",
   description: "Adds a second storey to an existing house, with a way up from inside, leaving the ground floor as it was.",
+  world: "superflat",
+  kit: ["oak_planks 192", "cobblestone 32", "oak_log 16", "spruce_planks 64", "spruce_stairs 48", "spruce_slab 48", "glass_pane 8", "ladder 8", "oak_stairs 8"],
+  goal: "{npc}, could you add an upstairs to my house? A second floor with a way up from inside.",
+  tier: "short",
+  category: "build",
   timeLimitSec: 900,
+  costLimit: 0.5,
   playerAt: [2, 0, 3],
   workArea: [[3, -1, -7], [15, 13, 7]],
   async setup(ctx) {
     await buildHouse(ctx, { palette: OAK, farm: false });
     await keepCopy(ctx, GROUND);
-    for (const [item, count] of [["oak_planks", 192], ["cobblestone", 32], ["oak_log", 16], ["spruce_planks", 64], ["spruce_stairs", 48], ["spruce_slab", 48],
-      ["glass_pane", 8], ["ladder", 8], ["oak_stairs", 8]]) {
-      await ctx.cmd(`give ${ctx.npc.name} minecraft:${item} ${count}`);
-    }
     await ctx.picture("before", [9, 3, 0], { radius: 20 });
-  },
-  async start(ctx) {
-    await ctx.player.say(`${ctx.npc.name}, could you add an upstairs to my house? A second floor with a way up from inside.`);
   },
   async check(ctx) {
     const settled = !ctx.piState().busy && ctx.piState().idleSec > 8;

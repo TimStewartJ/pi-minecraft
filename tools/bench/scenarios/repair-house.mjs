@@ -16,7 +16,13 @@ const HOLE = [
 export default {
   name: "repair-house",
   description: "Repairs a creeper hole in a house's wall and roof so the house is exactly as it was (stairs the right way round, the window back).",
+  world: "superflat",
+  kit: ["oak_planks 32", "glass_pane 4", "spruce_planks 16", "spruce_stairs 8", "spruce_slab 8", "dirt 16"],
+  goal: "{npc}, a creeper blew a hole in the side of my house, wall and roof. Could you fix it so it's like it was?",
+  tier: "short",
+  category: "build",
   timeLimitSec: 480,
+  costLimit: 0.5,
   playerAt: [2, 0, 3],
   workArea: HOUSE.box,
   async setup(ctx) {
@@ -25,13 +31,7 @@ export default {
     for (const [a, b] of HOLE) await fill(ctx, a, b, "minecraft:air");
     await ctx.sleep(500);
     await ctx.cmd(`kill @e[type=minecraft:item,x=${ctx.origin.x + 12},y=${ctx.origin.y},z=${ctx.origin.z},distance=..12]`);
-    for (const [item, count] of [["oak_planks", 32], ["glass_pane", 4], ["spruce_planks", 16], ["spruce_stairs", 8], ["spruce_slab", 8], ["dirt", 16]]) {
-      await ctx.cmd(`give ${ctx.npc.name} minecraft:${item} ${count}`);
-    }
     await ctx.picture("before", [12, 2, 1]);
-  },
-  async start(ctx) {
-    await ctx.player.say(`${ctx.npc.name}, a creeper blew a hole in the side of my house, wall and roof. Could you fix it so it's like it was?`);
   },
   async check(ctx) {
     const same = await unchanged(ctx, HOUSE.box);

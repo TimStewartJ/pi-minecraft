@@ -1,3 +1,4 @@
+import { FIELD_SEED } from "../format.mjs";
 import { countItems } from "../world.mjs";
 
 /**
@@ -7,15 +8,18 @@ import { countItems } from "../world.mjs";
 export default {
   name: "iron-tools",
   description: "In windswept hills with a stone pickaxe and planks: finds iron and coal, makes a furnace, smelts, crafts an iron pickaxe.",
+  world: { seeds: [FIELD_SEED] },
+  kit: ["stone_pickaxe", "oak_planks 12", "dirt 16", "bread 6"],
+  goal: "{npc}, could you make yourself an iron pickaxe? You'll have to find the iron and coal around here.",
+  tier: "short",
+  category: "gather",
   biome: "minecraft:windswept_hills",
   timeLimitSec: 1200,
+  costLimit: 1,
   playerAt: [3, 0, 3],
-  async setup(ctx) {
-    for (const item of ["stone_pickaxe", "oak_planks 12", "dirt 16", "bread 6"]) await ctx.cmd(`give ${ctx.npc.name} minecraft:${item}`);
-  },
   async start(ctx) {
     ctx.state.deaths = await ctx.deaths();
-    await ctx.player.say(`${ctx.npc.name}, could you make yourself an iron pickaxe? You'll have to find the iron and coal around here.`);
+    await ctx.player.say(ctx.goal);
   },
   async check(ctx) {
     const [pickaxes, ingots, raw] = await Promise.all(

@@ -3,14 +3,17 @@ import { grove, horizontalDistance, sayMidTask } from "../world.mjs";
 export default {
   name: "interrupt-redirect",
   description: "In the middle of a long job, told to drop it and come over; it goes to the player instead of finishing.",
+  world: "superflat",
+  kit: [],
+  goal: "{npc}, please collect 15 logs from those trees and keep them for now.",
+  tier: "short",
+  category: "chat",
   timeLimitSec: 150,
+  costLimit: 0.5,
   // the player waits on the far side, away from the trees
   playerAt: [-18, 0, 6],
   async setup(ctx) {
     await grove(ctx);
-  },
-  async start(ctx) {
-    await ctx.player.say(`${ctx.npc.name}, please collect 15 logs from those trees and keep them for now.`);
   },
   async tick(ctx, elapsedSec) {
     await sayMidTask(ctx, elapsedSec, `${ctx.npc.name}, forget the wood, come over here to me right now.`);

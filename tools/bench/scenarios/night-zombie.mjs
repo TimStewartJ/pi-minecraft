@@ -3,13 +3,18 @@ import { at, horizontalDistance } from "../world.mjs";
 export default {
   name: "night-zombie",
   description: "Survives a zombie at night with a sword in its inventory, with no request at all (the mod's combat reflex).",
+  world: "superflat",
+  kit: ["stone_sword"],
+  goal: null,
+  tier: "short",
+  category: "survive",
   timeLimitSec: 120,
+  costLimit: 0.5,
   // nobody asks for anything, so Pi being idle is expected
   idleFailSec: null,
   playerAt: [-12, 0, -12],
   async setup(ctx) {
     await ctx.cmd("time set midnight");
-    await ctx.cmd(`give ${ctx.npc.name} minecraft:stone_sword`);
   },
   async start(ctx) {
     ctx.state.home = (await ctx.npc.status()).position;

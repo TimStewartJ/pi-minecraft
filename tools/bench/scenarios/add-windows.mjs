@@ -16,19 +16,20 @@ const settled0 = (ctx) => !ctx.piState().busy && ctx.piState().idleSec > 8;
 export default {
   name: "add-windows",
   description: "Puts windows into the walls of an existing windowless house, leaving its roof, corners, door and furniture as they were.",
+  world: "superflat",
+  kit: ["glass_pane 16", "glass 8"],
+  goal: "{npc}, my house is so dark inside. Could you put some windows in it?",
+  tier: "short",
+  category: "build",
   timeLimitSec: 360,
+  costLimit: 0.5,
   playerAt: [2, 0, 3],
   workArea: HOUSE.box,
   async setup(ctx) {
     await buildHouse(ctx, { windows: false });
     for (const box of KEEP) await keepCopy(ctx, box);
     ctx.state.logs = await countBlocks(ctx, ...HOUSE.box, "minecraft:oak_log");
-    await ctx.cmd(`give ${ctx.npc.name} minecraft:glass_pane 16`);
-    await ctx.cmd(`give ${ctx.npc.name} minecraft:glass 8`);
     await ctx.picture("before", [9, 2, 3]);
-  },
-  async start(ctx) {
-    await ctx.player.say(`${ctx.npc.name}, my house is so dark inside. Could you put some windows in it?`);
   },
   async check(ctx) {
     let glass = 0;

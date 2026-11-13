@@ -9,7 +9,13 @@ import { setblock } from "../world.mjs";
 export default {
   name: "sleeps-at-nightfall",
   description: "Idle in the late afternoon with a bed nearby and no request: at nightfall it goes to bed by itself.",
+  world: "superflat",
+  kit: [],
+  goal: null,
+  tier: "short",
+  category: "survive",
   timeLimitSec: 240,
+  costLimit: 0.5,
   // it has nothing to do until it gets dark
   idleFailSec: null,
   async setup(ctx) {

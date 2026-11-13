@@ -7,17 +7,18 @@ export default {
   name: "dock",
   description:
     "Acceptance smoke test: from an empty inventory, chops wood, crafts planks and builds a small dock into a pond (at least 4 planks over the water, at water level or one above, connected to the shore).",
+  world: "superflat",
+  kit: [],
+  goal: "{npc}, can you build a small wooden dock out into the pond east of you? At least 4 planks on the water, connected to the shore.",
+  tier: "short",
+  category: "build",
   timeLimitSec: 600,
+  costLimit: 0.5,
   playerAt: [3, 0, 5],
   async setup(ctx) {
     await fill(ctx, [POND.x1, -2, POND.z1], [POND.x2, -1, POND.z2], "minecraft:water");
     await oakTree(ctx, -6, -5);
     await oakTree(ctx, -7, 4);
-  },
-  async start(ctx) {
-    await ctx.player.say(
-      `${ctx.npc.name}, can you build a small wooden dock out into the pond east of you? At least 4 planks on the water, connected to the shore.`,
-    );
   },
   async check(ctx) {
     const cells = [];

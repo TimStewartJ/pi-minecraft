@@ -3,14 +3,15 @@ import { at, countItems, setblock } from "../world.mjs";
 export default {
   name: "chest-store",
   description: "Puts all its cobblestone into a nearby chest and keeps the dirt.",
+  world: "superflat",
+  kit: ["cobblestone 20", "dirt 5"],
+  goal: "{npc}, please put all your cobblestone into the chest next to you, but keep your dirt.",
+  tier: "short",
+  category: "help",
   timeLimitSec: 180,
+  costLimit: 0.5,
   async setup(ctx) {
     await setblock(ctx, 5, 0, 2, "minecraft:chest");
-    await ctx.cmd(`give ${ctx.npc.name} minecraft:cobblestone 20`);
-    await ctx.cmd(`give ${ctx.npc.name} minecraft:dirt 5`);
-  },
-  async start(ctx) {
-    await ctx.player.say(`${ctx.npc.name}, please put all your cobblestone into the chest next to you, but keep your dirt.`);
   },
   async check(ctx) {
     const [stored, carried, dirt] = await Promise.all([

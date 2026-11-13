@@ -8,21 +8,20 @@ const OFF_PALETTE = ["bricks", "birch_planks", "birch_door"];
 export default {
   name: "matching-neighbour",
   description: "Builds a small house near an existing one in the same style (its materials, not the bricks and birch also carried), leaving the old house as it was.",
+  world: "superflat",
+  kit: ["oak_planks 128", "cobblestone 64", "oak_log 24", "spruce_planks 64", "spruce_stairs 48", "spruce_slab 48", "glass_pane 12", "oak_door 1", "bricks 128", "birch_planks 128", "birch_door 1"],
+  goal: "{npc}, my friend is moving in. Could you build a little house for her next to mine, in the same style?",
+  tier: "short",
+  category: "build",
   timeLimitSec: 900,
+  costLimit: 0.5,
   playerAt: [2, 0, 3],
   workArea: AROUND,
   async setup(ctx) {
     await buildHouse(ctx, { palette: OAK });
     await keepCopy(ctx, HOUSE.box);
     ctx.state.before = await countAll(ctx, AROUND, [...paletteBlocks(OAK), ...OFF_PALETTE]);
-    for (const [item, count] of [["oak_planks", 128], ["cobblestone", 64], ["oak_log", 24], ["spruce_planks", 64], ["spruce_stairs", 48], ["spruce_slab", 48],
-      ["glass_pane", 12], ["oak_door", 1], ["bricks", 128], ["birch_planks", 128], ["birch_door", 1]]) {
-      await ctx.cmd(`give ${ctx.npc.name} minecraft:${item} ${count}`);
-    }
     await ctx.picture("before", [9, 2, 0], { radius: 28 });
-  },
-  async start(ctx) {
-    await ctx.player.say(`${ctx.npc.name}, my friend is moving in. Could you build a little house for her next to mine, in the same style?`);
   },
   async check(ctx) {
     const settled = !ctx.piState().busy && ctx.piState().idleSec > 8;
