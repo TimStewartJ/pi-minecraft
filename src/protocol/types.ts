@@ -62,6 +62,8 @@ export interface NpcStatus {
   health?: number | undefined;
   food?: number | undefined;
   position?: Vec3Like | undefined;
+  /** The dimension the NPC is in, for example minecraft:overworld or minecraft:the_nether. */
+  dimension?: string | undefined;
   /** Registry id of the item in the main hand, if any. */
   heldItem?: string | undefined;
   /** What the mod's combat reflex is doing: "idle", or busy with a fight, an escape or a meal. */
@@ -72,7 +74,10 @@ export interface NpcStatus {
   areas?: { protect: number; mine: number; place?: number | undefined; onlyMineInMineAreas: boolean; standingIn?: string | undefined } | undefined;
   /** Light at the feet: block light (0 = monsters can spawn), sky light (0 = underground), and the light right now. */
   light?: { block: number; sky: number; now: number } | undefined;
-  /** Time of day (0-23999; 0 is sunrise, about 13000 nightfall) and whether it is dark outside, which is when beds work. */
+  /**
+   * Time of day (0-23999; 0 is sunrise, about 13000 nightfall) and whether it is dark outside, which is when beds work.
+   * Absent where time stands still (the Nether, the End): there is no day or night there.
+   */
   time?: { day: number; dark: boolean } | undefined;
   /** Lying asleep in a bed. */
   sleeping?: boolean | undefined;
@@ -205,6 +210,20 @@ export interface SleepStatusEvent {
   active?: number | undefined;
 }
 
+/** The NPC is in another dimension than before: where it was last seen in the old one, and where it is now. */
+export interface DimensionEvent {
+  type: "dimension";
+  timestamp: number;
+  from: string;
+  to: string;
+  /** Its last known position in the dimension it left. */
+  fromPosition?: Vec3Like | undefined;
+  /** Where it arrived. */
+  toPosition?: Vec3Like | undefined;
+  /** It came back to life in this dimension after dying in the other (the game's respawn, not a crossing it made). */
+  respawn?: boolean | undefined;
+}
+
 export type MinecraftEvent =
   | {
       type: "connected" | "login" | "spawned" | "respawned" | "disconnected" | "death";
@@ -249,6 +268,7 @@ export type MinecraftEvent =
       dark?: boolean | undefined;
     }
   | SleepStatusEvent
+  | DimensionEvent
   | {
       /** Health lost to one hit, with what the game says caused it (fall, arrow, drown, in_fire...). */
       type: "hurt";
@@ -449,7 +469,8 @@ export type MinecraftAction =
   | { type: "disconnect" };
 
 /** An area the agent decided about: protect (leave it as it is) or mine (digging welcome). */
-export type AreaSpec = { name: string; kind: "protect" | "mine" | "place"; from: Vec3Like; to: Vec3Like; note?: string | undefined };
+/** An area of the agent's; `dimension` is where it lies (absent: the overworld). */
+export type AreaSpec = { name: string; kind: "protect" | "mine" | "place"; dimension?: string | undefined; from: Vec3Like; to: Vec3Like; note?: string | undefined };
 
 export type BlockFace = "up" | "down" | "north" | "south" | "east" | "west";
 

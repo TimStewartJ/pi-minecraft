@@ -1,13 +1,14 @@
 import type { JsonValue } from "../protocol/types.js";
 import { describeSpeaker } from "./chat-prompts.js";
 import { describeCall } from "./describe-call.js";
+import { dimensionName } from "./dimensions.js";
 import type { NpcLogger } from "./logger.js";
 
 /**
  * What a happening is about, for how a person watching sees it: a fight or an escape, eating, a death, joining and
- * leaving, the time of day and sleep, an error, or anything else.
+ * leaving, the time of day and sleep, going to another dimension, an error, or anything else.
  */
-export type EventKind = "fight" | "escape" | "eat" | "death" | "hurt" | "connection" | "time" | "error" | "info";
+export type EventKind = "fight" | "escape" | "eat" | "death" | "hurt" | "connection" | "time" | "travel" | "error" | "info";
 
 /** What happened, for people watching (the dashboard, the console): chat, how chat was sorted, actions, and what happened to the body. */
 export type FeedEntry =
@@ -188,6 +189,17 @@ export class ActivityFeed {
       case "dusk":
         this.add({ type: "event", kind: "time", tone: "info", text: typeof d.day === "number" && d.day < 12_000 ? "Dark: a thunderstorm" : "Night falls" });
         return;
+      case "dimension": {
+        const end = (dimension: JsonValue | undefined, position: JsonValue | undefined) =>
+          `${dimensionName(str(dimension))}${isRecord(position) && typeof position.x === "number" && typeof position.y === "number" && typeof position.z === "number" ? ` ${Math.floor(position.x)} ${Math.floor(position.y)} ${Math.floor(position.z)}` : ""}`;
+        this.add({
+          type: "event",
+          kind: "travel",
+          tone: "info",
+          text: d.respawn === true ? `Respawned in ${end(d.to, d.toPosition)}` : `Changed dimension: ${end(d.from, d.fromPosition)} → ${end(d.to, d.toPosition)}`,
+        });
+        return;
+      }
       case "dawn":
         this.add({ type: "event", kind: "time", tone: "info", text: "Morning" });
         return;

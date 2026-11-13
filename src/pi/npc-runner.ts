@@ -13,7 +13,8 @@ import { ActivityFeed, tapLogger } from "./activity.js";
 import { Dashboard } from "./dashboard.js";
 import { NpcMemory } from "./memory.js";
 import { InventoryPolicyStore } from "./inventory-policy.js";
-import { AreaStore, describeAreas } from "./areas.js";
+import { AreaStore, areasIn, describeAreas } from "./areas.js";
+import { CrossingStore, DimensionWatch } from "./dimensions.js";
 import { ReflexStore, describeReflexes } from "./reflexes.js";
 import { buildNpcSystemPrompt } from "./npc-prompt.js";
 import { personalityVoice, resolvePersonality } from "./personalities.js";
@@ -133,7 +134,8 @@ async function main(): Promise<void> {
   const areas = new AreaStore(areasFile);
   const applyAreas = async () => {
     const applied = await areas.apply(backend).catch((error: unknown) => ({ ok: false, message: error instanceof Error ? error.message : String(error) }));
-    logger.info("areas_applied", { file: areasFile ?? null, areas: areas.get().areas.length, ok: applied.ok, message: applied.ok ? null : (applied.message ?? null) });
+    const dimension = backend.status().dimension;
+    logger.info("areas_applied", { file: areasFile ?? null, areas: areas.get().areas.length, dimension: dimension ?? null, here: areasIn(areas.get(), dimension).length, ok: applied.ok, message: applied.ok ? null : (applied.message ?? null) });
   };
   await applyAreas();
   // when the combat reflex gets away instead of fighting: the NPC's own settings, re-sent after a rejoin too
@@ -144,6 +146,9 @@ async function main(): Promise<void> {
     logger.info("reflexes_applied", { file: reflexesFile ?? null, ok: applied.ok, message: applied.ok ? null : (applied.message ?? null) });
   };
   await applyReflexes();
+  // the crossings it has made between dimensions: beside the notebook, kept across restarts
+  const crossingsFile = process.env.PI_MINECRAFT_CROSSINGS_FILE?.trim() || (memory ? memory.file.replace(/\.json$/i, "") + ".crossings.json" : undefined);
+  const crossings = new CrossingStore(crossingsFile);
   logger.info("npc_identity", { name, personality: personality.id, memoryFile: memory?.file ?? null, notes: memory?.list().length ?? 0, areas: areas.get().areas.length });
   // the NPC's own standing instructions, not a coding agent's, and none of the repository's developer files
   const resourceLoader = new DefaultResourceLoader({
@@ -172,7 +177,7 @@ async function main(): Promise<void> {
   const { session } = await createAgentSession({
     agentDir: piRuntime.agentDir,
     noTools: "builtin",
-    customTools: createMinecraftTools(backend, { memory, inventory, areas, reflexes, usage, disabled }),
+    customTools: createMinecraftTools(backend, { memory, inventory, areas, reflexes, crossings, usage, disabled }),
     resourceLoader,
     sessionManager: SessionManager.create(process.cwd(), piRuntime.sessionDir),
   });
@@ -299,7 +304,7 @@ async function main(): Promise<void> {
     session,
     queue,
     logger,
-    dashboard: new Dashboard({ backend, session, queue, feed, router, areas, memory, personality: personality.id, contextBudget }),
+    dashboard: new Dashboard({ backend, session, queue, feed, router, areas, crossings, memory, personality: personality.id, contextBudget }),
   });
   const watchdog = new SurvivalWatchdog(backend, session, logger, {
     suspendPrompts: () => queue.suspend("survival_watchdog"),
@@ -314,12 +319,18 @@ async function main(): Promise<void> {
   const idleTimer = setInterval(() => idle?.check(), 5_000);
   idleTimer.unref();
   const night = new NightWatch({ backend, session, queue, logger, sleepRule: new SleepRuleStore(sleepFile), requests: () => chat.recentRequests() });
+  const dimensions = new DimensionWatch({ backend, queue, logger, crossings, areas: () => areas.get() });
   for await (const event of backend.events()) {
     logEvent(event);
     logger.info("minecraft_event", event as unknown as JsonValue);
     watchdog.handleEvent(event);
     if (event.type === "dusk" || event.type === "dawn" || event.type === "slept" || event.type === "woke" || event.type === "sleep_status") {
       void night.handle(event).catch((error: unknown) => logger.error("night_notice_failed", { message: error instanceof Error ? error.message : String(error) }));
+    }
+    // another dimension: its own areas apply there, and the agent hears where it went
+    if (event.type === "dimension") {
+      void applyAreas();
+      dimensions.handle(event);
     }
     // a restarted client starts with the built-in rules: give it the NPC's own again
     if (event.type === "spawned") {

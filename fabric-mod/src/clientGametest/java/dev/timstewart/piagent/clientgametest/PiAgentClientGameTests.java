@@ -135,6 +135,7 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 			new Scenario("pockets-craft-makes-room", Pockets::craftMakesRoom),
 			new Scenario("activate-lever", Scenarios::activateLever),
 			new Scenario("respawn", Scenarios::respawn),
+			new Scenario("dimension", Scenarios::dimension),
 			new Scenario("survey-and-areas", Tidiness::surveyAndAreas),
 			new Scenario("mine-area", Tidiness::mineArea),
 			new Scenario("pillar-cleaned-up", Tidiness::pillarCleanedUp),
@@ -745,6 +746,22 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 			s.ctx.waitFor(mc -> mc.player != null && !mc.player.isDeadOrDying() && mc.gui.screen() == null, 400);
 			Check.that(s.server.computeOnServer(srv -> npc(srv).isAlive()), "the server has no living NPC after respawning");
 			Check.that(s.api.get("/status").json().get("spawned").getAsBoolean(), "status after respawning");
+		}
+
+		static void dimension(Scenarios s) {
+			s.goToArea();
+			JsonObject home = s.api.get("/status").json();
+			Check.equal("dimension at home", home.get("dimension").getAsString(), "minecraft:overworld");
+			Check.that(home.has("time"), "no time of day in the overworld: %s", home);
+			// on the roof of the Nether: solid bedrock underfoot wherever the world is generated
+			s.server.runOnServer(srv -> npc(srv).teleportTo(srv.getLevel(net.minecraft.world.level.Level.NETHER), 0.5, 128, 0.5, Set.of(), 0, 0, true));
+			s.ctx.waitFor(mc -> mc.player != null && mc.level != null && mc.level.dimension().equals(net.minecraft.world.level.Level.NETHER) && mc.level.hasChunk(0, 0), 1200);
+			JsonObject there = s.api.get("/status").json();
+			Check.that(there.get("spawned").getAsBoolean(), "not spawned in the nether: %s", there);
+			Check.equal("dimension there", there.get("dimension").getAsString(), "minecraft:the_nether");
+			Check.that(!there.has("time"), "a time of day where time stands still: %s", there);
+			s.goToArea();
+			Check.equal("dimension back home", s.api.get("/status").json().get("dimension").getAsString(), "minecraft:overworld");
 		}
 
 		static void disconnect(Scenarios s) {

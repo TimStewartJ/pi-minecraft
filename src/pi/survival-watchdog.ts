@@ -2,6 +2,7 @@ import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import type { MinecraftBackend } from "../backend/types.js";
 import type { DeathInfo, GuardianEvent, MinecraftEvent } from "../protocol/types.js";
 import type { NpcLogger } from "./logger.js";
+import { OVERWORLD, spokenName } from "./dimensions.js";
 
 /** The parts of a Pi session the watchdog uses. */
 export type WatchdogSession = Pick<AgentSession, "isStreaming" | "abort" | "prompt">;
@@ -130,7 +131,9 @@ export class SurvivalWatchdog {
       this.release("death");
       const status = this.backend.status();
       const position = status.position;
-      const where = position ? ` at ${Math.round(position.x)} ${Math.round(position.y)} ${Math.round(position.z)}` : "";
+      // the dimension when it is not the obvious one (died elsewhere, or came back to life outside the overworld)
+      const dimension = status.dimension && (status.dimension !== OVERWORLD || (status.lastDeath && status.lastDeath.dimension !== status.dimension)) ? ` in ${spokenName(status.dimension)}` : "";
+      const where = position ? ` at ${Math.round(position.x)} ${Math.round(position.y)} ${Math.round(position.z)}${dimension}` : "";
       const worn = this.worn ? ` You wore armor worth ${this.worn.armor} of 20 points${this.worn.shield ? " and held a shield" : ""}.` : "";
       void this.prompt(`[survival] You died${cause} and respawned${where}.${worn} ${describeDeathSpot(status.lastDeath)}`, "survival_death_reported");
     }, ms);

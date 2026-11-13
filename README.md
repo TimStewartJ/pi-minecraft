@@ -94,7 +94,9 @@ cannot watch every block:
   **protect** and **mine**, each a box or a center and radius with a note, plus `onlyMineInMineAreas`; and named
   **places** (a box or a single spot: "the potato farm", "the dig site"), which only give a place a name and change
   nothing for the body. All three are outlined on `minecraft_map` (protect blue, mine yellow, places green), shown on the
-  dashboard, and listed in the system prompt at the start of a session.
+  dashboard, and listed in the system prompt at the start of a session. Each area lies in one dimension (where the agent
+  was when it set it, or the one it names; saved areas without one are the overworld's), its listing says which, and the
+  body gets only those of the dimension it is in, sent again whenever it changes dimension.
 - The body applies them: a guard on the game's own block breaking refuses any break inside a protected area while
   walking, digging a way, mining or felling (Baritone included); what the agent does on purpose (`dig_block`,
   `place_block`, `build`, `activate_block`...), the combat reflex and taking away the bot's own leftovers are not
@@ -220,9 +222,9 @@ the dashboard (`src/pi/console-view.ts`, drawn by `tools/console-terminal.mjs`):
 
 People's chat gets full lines (what the speaker was looking at, and how a message that came mid-task was sorted, under
 it); the NPC's actions between them are shown together on one dim line once they finish (runs of one kind counted, a
-long one on its own line with how long it took); fights, eating, deaths, nightfall and failures get one marked line
+long one on its own line with how long it took); fights, eating, deaths, nightfall, changing dimension and failures get one marked line
 each. The bottom line stays put and says how it is now: health, food, what it is doing and for how long, the place
-it stands in, day or night, messages waiting, what the session cost and how full the context is.
+it stands in, day or night (or the dimension, outside the overworld), messages waiting, what the session cost and how full the context is.
 
 Type a line to send the NPC a message (shown as `you`): idle, it starts a turn; busy, it reads it as soon as the action
 running now is done, not at the end of a job that may take hours. `!text` interrupts: the action running now is stopped
@@ -367,7 +369,7 @@ a `minecraft_wait` (it runs in Node, not in the mod) or an action waiting out a 
 waited, so an interrupt reaches the agent within seconds even during a long wait.
 
 Everything else that reaches the agent from outside its turn goes through one inbox (`src/pi/inbox.ts`): typed
-console lines, chat passed on "after", and the notices (nightfall, morning, idle, a stalled model). Idle, a message
+console lines, chat passed on "after", and the notices (nightfall, morning, another dimension, idle, a stalled model). Idle, a message
 starts a turn; busy, it is steered in and read once the current action is done (Pi reads steering after each round of
 tool calls). A newer notice of the same kind (another morning, another idle reminder) replaces one the agent has not
 read yet, so it never reads a stale pile. It holds everything while the guardian has the body and hands it over after.
@@ -409,7 +411,19 @@ are facts; the system prompt carries the players' wish that it sleeps through th
 in the dark, with work that is not urgent left for the morning. Using a bed now answers honestly: "lying in the red bed
 at ..., asleep; the game says enough players are asleep for the night to pass" (or how many of how many needed are
 asleep), or why not in the game's words ("You can sleep only at night...", "You may not rest now; there are
-monsters nearby"); any other action gets it out of bed first, as the Leave Bed button does.
+monsters nearby"); any other action gets it out of bed first, as the Leave Bed button does. All of this is the
+overworld's: elsewhere there is no day or night (`/status` has no `time` there) and nothing about nights or beds is
+told.
+
+Dimensions (`src/pi/dimensions.ts`): `/status` has `dimension`, and when it changes the backend raises a `dimension`
+event (from, to, the last position in the old one, the arrival). Pi is told through the inbox (key `dimension`):
+"[dimension] You changed dimension: you left the overworld at -1200 64 -90 and arrived in the_nether at -150 70 -11.",
+then what differs there ("There is no day or night in the_nether, and beds blow up when used outside the overworld.",
+or the time of day on arriving in the overworld), which of its areas apply there, and the crossings it has made, kept
+beside the notebook (`<name>.crossings.json`; `PI_MINECRAFT_CROSSINGS_FILE`): "Crossings you have made: overworld
+-1200 64 -90 ↔ the_nether -150 70 -11 (2 times, last 3 min ago)." `minecraft_status` ends with the same facts and the
+dashboard state has `body.dimension` and `crossings`. Coming back to life in another dimension after a death is not a
+crossing; the death report says where it respawned.
 Runtime logs are written to:
 
 ```text
@@ -476,7 +490,7 @@ If you want the stock Pi CLI and the NPC runner to share the same non-global pro
 | Command | What it runs | Time |
 | --- | --- | --- |
 | `npm run test:fast` | typecheck, vitest (backends, tools, config, against fake servers) and both mods' JUnit tests | ~5 s |
-| `npm run test:game` | the mod's Fabric client GameTest at 5x game speed (`-PtickRate=`; 20 is normal): a real 26.3 client and server in one Gradle run, 76 scenarios with a fake second player (chat, observe, Baritone paths, digging, collecting by name and tag, felling trees cleanly, harvesting and replanting crops, following, equipping, placing, crafting, chests, dropping, looking, eating, attacking, retreating, levers, shearing, breeding, milking, buckets, fire, farming, fishing, trading, smelting, building a hut, a floating block, a tower and oriented blocks (stairs, logs, slabs, door, bed, furnace), getting out of a box it shut itself in, smelting with a carried furnace, respawning, disconnecting; and the guardian against a zombie, a creeper, skeletons, zombie packs and on a ledge, defending another player, wearing armor, and getting out of lava and deep water; the survey finding a house, mining around it once it is protected, mining only in a mine area, digging out only when allowed and never through a protected box, an escape pillar taken away again, getting things back after dying, a worn-out tool, torches while mining in the dark, a wall torch and a bed; the change ledger with a job's review and undo, filling holes (a pond left alone), a fence following terraces and a pad that only fills, exposed stone found and collected before buried stone, trampled farmland noted, the map picture, and a tall tree felled climbing on its own logs), each checked on the server; the window never takes focus | about 9 min |
+| `npm run test:game` | the mod's Fabric client GameTest at 5x game speed (`-PtickRate=`; 20 is normal): a real 26.3 client and server in one Gradle run, 76 scenarios with a fake second player (chat, observe, Baritone paths, digging, collecting by name and tag, felling trees cleanly, harvesting and replanting crops, following, equipping, placing, crafting, chests, dropping, looking, eating, attacking, retreating, levers, shearing, breeding, milking, buckets, fire, farming, fishing, trading, smelting, building a hut, a floating block, a tower and oriented blocks (stairs, logs, slabs, door, bed, furnace), getting out of a box it shut itself in, smelting with a carried furnace, respawning, the status in the Nether, disconnecting; and the guardian against a zombie, a creeper, skeletons, zombie packs and on a ledge, defending another player, wearing armor, and getting out of lava and deep water; the survey finding a house, mining around it once it is protected, mining only in a mine area, digging out only when allowed and never through a protected box, an escape pillar taken away again, getting things back after dying, a worn-out tool, torches while mining in the dark, a wall torch and a bed; the change ledger with a job's review and undo, filling holes (a pond left alone), a fence following terraces and a pad that only fills, exposed stone found and collected before buried stone, trampled farmland noted, the map picture, and a tall tree felled climbing on its own logs), each checked on the server; the window never takes focus | about 9 min |
 | `npm run bench` / `npm run bench:field` | real-model scenarios (see Benchmark): the flat suite on purpose after prompt, tool or model changes; the field suite (natural terrain, a long day-in-the-life run) now and then | 8 min / 1 h |
 | `npm run test:live` | the whole NPC stack: builds and installs the mod and Baritone into the headless client, starts a fresh local vanilla 26.3 server, launches the headless client, then drives Pi's own tools and the survival reflexes through the Fabric backend at 5x game speed (`-- --tick-rate=`) (13 scenarios, including crafting a pickaxe at a placed table, a chest, hunting, eating, retreating, and rejoining after a kick) and checks results over RCON | ~75 s |
 | `npm run test:login` | the bot login end to end: a local Fabric 26.3 server in online mode with the whitelist and secure chat enforced, no free player slot, pi-bot-login and the client's content mods; the bot joins and chats with the right secret and is refused with a wrong one, another server's secret, another offline name, or when taken off the whitelist (`-- --with-account` also joins with your signed-in account on a plain client and checks it sees the bot's chat) | ~2.5 min |

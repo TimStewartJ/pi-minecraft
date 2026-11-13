@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -36,7 +36,44 @@ describe("areas", () => {
       to: { x: -1155, y: 67, z: -142 },
     });
     expect(() => toArea({ name: "spot", kind: "mine", center: { x: 0, y: 0, z: 0 } })).toThrow(/corners/);
-    expect(describeAreas({ areas: [toArea({ name: "farm", kind: "place", center: { x: 1, y: 2, z: 3 } })] })).toContain("- farm (place): 1 2 3");
+    expect(describeAreas({ areas: [toArea({ name: "farm", kind: "place", center: { x: 1, y: 2, z: 3 } })] })).toContain("- farm (place, overworld): 1 2 3");
+  });
+
+  it("keeps each area in its dimension and sends the body only those where it is", async () => {
+    const file = path.join(mkdtempSync(path.join(tmpdir(), "areas-")), "Alex.areas.json");
+    // saved before areas had a dimension: the overworld
+    writeFileSync(file, JSON.stringify({ areas: [{ name: "home", kind: "protect", from: { x: 0, y: 60, z: 0 }, to: { x: 9, y: 70, z: 9 } }] }));
+    const sent: MinecraftAction[] = [];
+    let dimension = "minecraft:the_nether";
+    const backend = {
+      status: () => ({ connected: true, spawned: true, host: "h", port: 1, dimension }),
+      act: async (action: MinecraftAction) => {
+        sent.push(action);
+        return { ok: true, action: action.type };
+      },
+    } as unknown as MinecraftBackend;
+    const store = new AreaStore(file);
+    expect(store.get().areas[0]?.dimension).toBe("minecraft:overworld");
+    // the same name in another dimension is another area
+    await store.change(backend, { set: [{ name: "home", kind: "place", center: { x: -150, y: 70, z: -11 } }] });
+    expect(sent.at(-1)).toMatchObject({ type: "area_policy", areas: [{ name: "home", kind: "place", from: { x: -150, y: 70, z: -11 } }] });
+    expect((sent.at(-1) as { areas: unknown[] }).areas).toHaveLength(1);
+    expect(store.get().areas.map((area) => `${area.name}:${area.dimension}`)).toEqual(["home:minecraft:overworld", "home:minecraft:the_nether"]);
+    expect(new AreaStore(file).get().areas).toHaveLength(2);
+    const listing = describeAreas(store.get(), dimension);
+    expect(listing).toContain("- home (protect, overworld): 0 60 0 to 9 70 9");
+    expect(listing).toContain("- home (place, the_nether): -150 70 -11");
+    expect(listing).toContain("You are in the_nether: only the areas there apply now.");
+    dimension = "minecraft:overworld";
+    await store.apply(backend);
+    expect(sent.at(-1)).toMatchObject({ areas: [{ name: "home", kind: "protect" }] });
+    expect(JSON.stringify(sent.at(-1))).not.toContain("dimension");
+    // removing by name removes the one where the NPC is; named for another dimension, it lands there
+    await store.change(backend, { remove: ["home"], set: [{ name: "pit", kind: "mine", dimension: "the_nether", center: { x: 0, y: 30, z: 0 }, radius: 3 }] });
+    expect(store.get().areas.map((area) => `${area.name}:${area.dimension}`)).toEqual(["home:minecraft:the_nether", "pit:minecraft:the_nether"]);
+    expect((sent.at(-1) as { areas: unknown[] }).areas).toEqual([]);
+    await store.change(backend, { remove: ["home"] });
+    expect(store.get().areas.map((area) => area.name)).toEqual(["pit"]);
   });
 
   it("replaces an area with the same name, removes by name, and keeps the mining rule", () => {

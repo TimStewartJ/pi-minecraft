@@ -35,7 +35,7 @@ Config: `config/pi-agent.json` in the game directory, created on first launch wi
 Every request needs the header `Authorization: Bearer <token>`.
 
 ```
-GET  /status    connection, player, health, food, position, current action, navigation, guardian
+GET  /status    connection, player, health, food, position, dimension, current action, navigation, guardian
 POST /observe   {"radius":12,"maxBlocks":64,"maxEntities":32,"maxPlayers":32}
                 status + inventory, notable nearby blocks, entities, players, time, weather, dimension
 GET  /events?after=<seq>&waitMs=10000
@@ -140,8 +140,10 @@ plants within two blocks of each other, whoever or whatever put them there: corn
 block they contain, `underground` meaning no sky light above, covering areas), scattered single such blocks, villagers,
 golems, animals with a name/owner/lead, players and natural resources. Infested blocks count as terrain. `area_policy` (`areas`: `{name, kind protect|mine|place, from,
 to, note}`, replacing the list; `onlyMineInMineAreas`) sets the agent's areas (a `place` is only a name, drawn green on
-the map); `/status` has `areas` (counts, the rule,
-`standingIn`), `time` (`day` 0-23999, `dark`: dark outside, which is when beds work) and `sleeping`. The guard refuses breaks inside protect areas except during deliberate actions (`dig_block`,
+the map; the mod has no notion of dimension for them: the TypeScript side sends only those of the dimension the bot is
+in, again after each change); `/status` has `areas` (counts, the rule,
+`standingIn`), `dimension` (`minecraft:overworld`, `minecraft:the_nether`, ...), `time` (`day` 0-23999, `dark`: dark
+outside, which is when beds work; left out where time stands still, the Nether and the End) and `sleeping`. The guard refuses breaks inside protect areas except during deliberate actions (`dig_block`,
 `place_block`, `build`, `activate_block`, `use_item`, `smelt`, `interact_entity`, `trade`, `clean_up`), the guardian, and the
 bot's own litter. `collect_block` (`area`: a mine area's name) mines with `AreaMineTask`: one block at a time, the
 handiest allowed one first (distance plus 24 for a buried block, 8 for one open only to a cave), Baritone digging a way

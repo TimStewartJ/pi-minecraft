@@ -1,6 +1,7 @@
 import type { MinecraftBackend } from "../backend/types.js";
-import type { JsonValue, MinecraftEvent, Observation, SleepStatusEvent, Vec3Like } from "../protocol/types.js";
+import type { JsonValue, MinecraftEvent, NpcStatus, Observation, SleepStatusEvent, Vec3Like } from "../protocol/types.js";
 import type { NpcLogger } from "./logger.js";
+import { dimensionId, OVERWORLD } from "./dimensions.js";
 import { describeSleepRule, type SleepRuleStore } from "./sleep-rule.js";
 
 type TimeEvent = Extract<MinecraftEvent, { type: "dusk" | "dawn" | "slept" | "woke" }> | SleepStatusEvent;
@@ -37,7 +38,8 @@ const NIGHT_FROM = 12_000;
  * carries one, who is online and asleep, how many must sleep on this server, and in the morning what it was asked to do.
  * What to do about it is the agent's call; nothing here decides it. Busy, it hears this after its current action;
  * idle, it is a new prompt. Nothing it is told is dropped for being busy, and a newer notice of the same kind
- * replaces one it has not read yet (a second morning, say, while it was in a long action).
+ * replaces one it has not read yet (a second morning, say, while it was in a long action). Only in the overworld: the
+ * other dimensions have no day or night.
  */
 export class NightWatch {
   private lastDusk = Number.NEGATIVE_INFINITY;
@@ -63,6 +65,8 @@ export class NightWatch {
     }
     const status = this.deps.backend.status();
     if (!status.spawned || (status.health ?? 1) <= 0) return;
+    // day and night are the overworld's: elsewhere there is none, and a bed blows up (the dimension notice says so)
+    if (!inOverworld(status)) return;
     if (event.type === "dusk") {
       if (status.sleeping || this.now() - this.lastDusk < DUSK_QUIET_MS) return;
       this.lastDusk = this.now();
@@ -94,7 +98,7 @@ export class NightWatch {
     }
     if (event.asleep !== undefined) this.asleepTonight = event.asleep;
     const status = this.deps.backend.status();
-    if (!status.spawned || status.sleeping || !status.time?.dark || event.enough || event.never) return;
+    if (!status.spawned || status.sleeping || !status.time?.dark || event.enough || event.never || !inOverworld(status)) return;
     if (event.asleep === undefined || event.needed === undefined || event.asleep < 1) return;
     const key = `${event.asleep}/${event.needed}`;
     if (key === this.toldTonight) return;
@@ -194,6 +198,8 @@ function players(observation: Observation | undefined, self: string | undefined)
 }
 
 const round = (p: Vec3Like) => `${Math.floor(p.x)} ${Math.floor(p.y)} ${Math.floor(p.z)}`;
+/** In the overworld, or nothing says otherwise (a body that does not report its dimension). */
+const inOverworld = (status: NpcStatus) => status.dimension === undefined || dimensionId(status.dimension) === OVERWORLD;
 /** Around sunrise: from just before the night ends (23460) to a little after (1000). */
 const isSunrise = (day: number) => {
   const t = ((day % 24_000) + 24_000) % 24_000;

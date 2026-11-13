@@ -3,6 +3,7 @@ import { AsyncQueue } from "../bridge/async-queue.js";
 import type { ChatEvent, MinecraftActionType, MinecraftBackend } from "../backend/types.js";
 import type {
   ActionResult,
+  DimensionEvent,
   GuardianReport,
   GuardianStatus,
   InventoryStatus,
@@ -64,6 +65,8 @@ const MAX_ACTION_TIMEOUT_MS = 300_000;
 const ACTION_GRACE_MS = 10_000;
 const MIN_RANGE = 0.5;
 const EVENT_WAIT_MS = 10_000;
+/** A dimension change this soon after a death in the old dimension is the respawn, not a crossing. */
+const RESPAWN_DEATH_SECONDS = 15;
 /**
  * While the mod's combat reflex (the guardian) has the body, actions wait for it: up to this long (real time) for a
  * fight, an escape or a meal to end, polling the status this often.
@@ -127,6 +130,7 @@ interface ModStatus {
   health?: number;
   food?: number;
   position?: Vec3Like;
+  dimension?: string;
   heldItem?: string;
   gameMode?: string;
   server?: string;
@@ -203,6 +207,8 @@ export class FabricBackend implements MinecraftBackend {
   private last: ModStatus | undefined;
   private reachable = false;
   private lastError: string | undefined;
+  /** The dimension of the latest snapshot that had one, and the NPC's last position there while alive. */
+  private place: { dimension: string; position: Vec3Like | undefined; dead: boolean } | undefined;
   private readonly localWaits = new Set<{ what: string; started: number; cancel: () => void }>();
 
   constructor(private readonly options: FabricBackendOptions = {}) {
@@ -259,6 +265,7 @@ export class FabricBackend implements MinecraftBackend {
     if (this.last?.health !== undefined) status.health = this.last.health;
     if (this.last?.food !== undefined) status.food = this.last.food;
     if (this.last?.position !== undefined) status.position = this.last.position;
+    if (this.last?.dimension !== undefined) status.dimension = this.last.dimension;
     if (this.last?.heldItem !== undefined) status.heldItem = this.last.heldItem;
     if (this.last?.guardian !== undefined) status.guardian = this.last.guardian;
     if (this.last?.inventory !== undefined) status.inventory = this.last.inventory;
@@ -867,13 +874,41 @@ export class FabricBackend implements MinecraftBackend {
     }
     if (previous?.health !== undefined && previous.health > 0 && next.health <= 0) this.push({ type: "death", timestamp: now });
     if (previous?.health !== undefined && previous.health <= 0 && next.health > 0) this.push({ type: "respawned", timestamp: now });
-    // nightfall and morning as the game decides them (dark outside is when beds work), and getting into and out of bed
-    if (previous?.time && next.time && previous.time.dark !== next.time.dark) {
+    const changedDimension = this.trackDimension(next, now);
+    // nightfall and morning as the game decides them (dark outside is when beds work), and getting into and out of bed;
+    // the time in another dimension says nothing about nightfall where the NPC was
+    if (!changedDimension && previous?.time && next.time && previous.time.dark !== next.time.dark) {
       this.push({ type: next.time.dark ? "dusk" : "dawn", timestamp: now, day: next.time.day });
     }
     if (previous?.sleeping !== undefined && next.sleeping !== undefined && previous.sleeping !== next.sleeping) {
       this.push({ type: next.sleeping ? "slept" : "woke", timestamp: now, day: next.time?.day, dark: next.time?.dark });
     }
+  }
+
+  /**
+   * Raises a dimension event when the NPC is in another dimension than in the last snapshot that had one (also across a
+   * lost connection), from its last position while alive in the old one. True when it changed.
+   */
+  private trackDimension(next: ModStatus, now: number): boolean {
+    if (!next.dimension) return false;
+    const alive = (next.health ?? 0) > 0;
+    const place = this.place;
+    if (place && place.dimension === next.dimension) {
+      if (alive) this.place = { dimension: next.dimension, position: next.position, dead: false };
+      else place.dead = true;
+      return false;
+    }
+    this.place = { dimension: next.dimension, position: next.position, dead: !alive };
+    if (!place) return false;
+    const event: DimensionEvent = { type: "dimension", timestamp: now, from: place.dimension, to: next.dimension };
+    if (place.position) event.fromPosition = place.position;
+    if (next.position) event.toPosition = next.position;
+    // died over there (seen dead, or a death there moments ago when it respawned between two snapshots)
+    const death = next.lastDeath;
+    const diedThere = death?.dimension === place.dimension && death.secondsAgo !== undefined && death.secondsAgo <= RESPAWN_DEATH_SECONDS;
+    if (place.dead || diedThere) event.respawn = true;
+    this.push(event);
+    return true;
   }
 
   private push(event: MinecraftEvent): void {
