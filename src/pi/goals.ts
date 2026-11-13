@@ -229,6 +229,11 @@ export class GoalStore {
     return goal.limit !== undefined && before < goal.limit && goal.spent >= goal.limit ? goal : undefined;
   }
 
+  /** Open steps (1-based) whose checks the world meets already: written now, such a check does not show the step's work. */
+  metBeforehand(goal: Goal, facts: GoalFacts): number[] {
+    return goal.steps.flatMap((step, i) => (step.status === "open" && step.check && evaluate(step.check, facts).met === true ? [i + 1] : []));
+  }
+
   /** One goal, its steps measured now (without facts, each check as written). */
   describe(goal: Goal, facts?: GoalFacts): string {
     const done = goal.steps.filter((step) => step.status === "done").length;

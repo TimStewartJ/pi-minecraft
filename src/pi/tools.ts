@@ -1305,7 +1305,11 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
             if (mode === "set") {
               if (!params.name) throw new Error("set needs a name");
               const goal = goals.set({ name: params.name, text: params.text, from: params.from, steps: params.steps });
-              return textResult(`Goal ${goal.name} set.\n${goals.describe(goal, facts)}`, goal);
+              const met = params.steps ? goals.metBeforehand(goal, facts) : [];
+              const note = met.length
+                ? `\nNote: the check of open step${met.length > 1 ? "s" : ""} ${met.join(", ")} is met already, before ${met.length > 1 ? "their" : "its"} work: as written it measures nothing that the step changes.`
+                : "";
+              return textResult(`Goal ${goal.name} set.\n${goals.describe(goal, facts)}${note}`, goal);
             }
             if (mode === "step") {
               if (!params.name || params.step === undefined) throw new Error("step needs a name and a step number");

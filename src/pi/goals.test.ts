@@ -52,6 +52,24 @@ describe("GoalStore", () => {
     expect(JSON.parse(readFileSync(store, "utf8")).goals).toHaveLength(1);
   });
 
+  it("names open steps whose checks the world meets already when they are written (they measure nothing the step changes)", () => {
+    const goals = new GoalStore(undefined, () => at);
+    const facts = { dimension: "minecraft:overworld", position: { x: 100, y: 64, z: 100 }, inventory: [{ name: "minecraft:crafting_table", count: 1 }] };
+    const goal = goals.set({
+      name: "trip",
+      text: "go somewhere and come back",
+      steps: [
+        { text: "get a table", check: { have: "crafting_table" } },
+        { text: "go there", check: { dimension: "the_nether" } },
+        { text: "come back", check: { dimension: "overworld", near: { x: 100, y: 64, z: 100 }, radius: 500 } },
+        { text: "tell them" },
+      ],
+    });
+    expect(goals.metBeforehand(goal, facts)).toEqual([1, 3]);
+    goals.mark("trip", 1, "done", facts);
+    expect(goals.metBeforehand(goals.get("trip")!, facts)).toEqual([3]);
+  });
+
   it("counts spend against the goal being worked on and says once when a player's limit is reached", () => {
     const goals = new GoalStore(undefined, () => at);
     goals.set({ name: "a", text: "first" });
