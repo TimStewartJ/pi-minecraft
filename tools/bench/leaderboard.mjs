@@ -120,6 +120,8 @@ export function normalizeRuns(lines, { info = new Map(), benchDir, exists = exis
     sessions.set(line.session, known);
   }
   const only = (set) => (set?.size === 1 ? [...set][0] : undefined);
+  // the held-out set was read (its scenarios are in info): a held-out run of a scenario not in it was retired
+  const heldoutKnown = [...info.values()].some((entry) => entry.suite === "heldout");
   return lines.map((line, index) => {
     const session = String(line.session ?? "");
     const group = groupOf(line, info);
@@ -163,7 +165,14 @@ export function normalizeRuns(lines, { info = new Map(), benchDir, exists = exis
       versionKey: `${commit ? `commit:${commit}` : `date:${date}`}${tools}`,
       version: `${commit ?? date}${tools}`,
       tickRate,
-      excluded: tickRate !== NORMAL_TICK_RATE ? `tick rate ${tickRate}` : /^setup failed/.test(String(line.reason ?? "")) ? "setup failed" : null,
+      excluded: tickRate !== NORMAL_TICK_RATE
+        ? `tick rate ${tickRate}`
+        : /^setup failed/.test(String(line.reason ?? ""))
+          ? "setup failed"
+          : // a held-out scenario no longer in the set (retired: seen while developing) no longer counts as held-out
+            group === "heldout" && heldoutKnown && !scenarioInfo
+            ? "retired"
+            : null,
       // held-out runs are never linked (their replays show the goal)
       replay: group !== "heldout" && dir && exists(path.join(benchDir, session, dir, "replay.html")) ? `${session}/${dir}/replay.html` : null,
     };
@@ -376,6 +385,8 @@ function notes(runs, unreadable) {
   }
   const setup = excluded.get("setup failed") ?? [];
   if (setup.length) items.push(`${setup.length} run${setup.length === 1 ? "" : "s"} whose setup failed (the agent never got the request) are left out.`);
+  const retired = excluded.get("retired") ?? [];
+  if (retired.length) items.push(`${retired.length} held-out run${retired.length === 1 ? "" : "s"} of scenarios since retired (seen while developing) are left out.`);
   const inferred = runs.filter((run) => run.modelFrom === "session" || run.modelFrom === "result.json").length;
   if (inferred) items.push(`${inferred} run${inferred === 1 ? "" : "s"} did not record the model in history.jsonl; it was taken from the run's result.json or the other runs of its session.`);
   const unknown = runs.filter((run) => run.model === "unknown").length;

@@ -55,6 +55,14 @@ describe("leaderboard runs", () => {
     expect(html).toContain("1 run whose setup failed");
   });
 
+  it("leaves out held-out runs of scenarios no longer in the held-out set (retired), only once that set is known", () => {
+    const line = { session: "heldout-20261003-100000", suite: "heldout", scenario: "gone-one", run: 1, pass: true, model: "m", tickRate: 20 };
+    const withSet = new Map([["kept-one", { suite: "heldout", tier: "short", category: "build", order: 0 }]]);
+    expect(normalizeRuns([line], { info: withSet, benchDir: fixtures })[0].excluded).toBe("retired");
+    expect(normalizeRuns([{ ...line, scenario: "kept-one" }], { info: withSet, benchDir: fixtures })[0].excluded).toBeNull();
+    expect(normalizeRuns([line], { info, benchDir: fixtures })[0].excluded).toBeNull();
+  });
+
   it("scores each model, thinking and harness version with a Wilson interval", () => {
     const flat = headlineRows(runs, "flat");
     expect(flat.map((row) => [row.agent, row.version, row.passed, row.runs])).toEqual([
