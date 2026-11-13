@@ -30,5 +30,9 @@ describe("requests across restarts", () => {
     );
     // nothing going on before: nothing to tell
     expect(restartNotice({ requests: [], now: 0 })).toBeUndefined();
+    // its recent deaths come last: a new session would otherwise walk back to where it was killed without knowing
+    expect(restartNotice({ requests: before, deaths: "Your deaths in the last 24 h: 1 death near 1 2 3 in the overworld: 5 min ago.", now: 1_000_000 + 600_000 })?.split("\n").at(-1)).toBe(
+      "Your deaths in the last 24 h: 1 death near 1 2 3 in the overworld: 5 min ago.",
+    );
   });
 });

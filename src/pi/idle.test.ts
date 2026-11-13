@@ -54,6 +54,27 @@ describe("IdleWatch", () => {
     expect(queued).toHaveLength(1);
   });
 
+  it("adds its recent deaths and who else is online when it has them", async () => {
+    let now = 10_000_000;
+    const queued: string[] = [];
+    const watch = new IdleWatch({
+      backend: { status: () => ({ connected: true, spawned: true, host: "", port: 0, health: 20 }) } as unknown as MinecraftBackend,
+      session: { isStreaming: false },
+      queue: { enqueue: (prompt) => queued.push(prompt), status: () => ({ queued: 0, running: false }) },
+      logger: { info: () => {}, error: () => {} },
+      requests: () => [{ from: "thimble", text: "continue the quarry", at: now - 3_600_000 }],
+      deaths: () => "Your deaths in the last 24 h: 2 deaths near -1211 55 -64 in the overworld: …",
+      players: async () => "No other players are online.",
+      now: () => now,
+    });
+    watch.turnEnded();
+    now += 60_000;
+    watch.check();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(queued).toHaveLength(1);
+    expect(queued[0]).toMatch(/\nYour deaths in the last 24 h: 2 deaths near -1211 55 -64 in the overworld: …\nNo other players are online\.$/);
+  });
+
   it("says how far the open job is toward its plan, measured from the world", () => {
     const { watch, queued, advance } = setup({ status: { changes: { spots: 182, job: "cellar", progress: { done: 182, total: 500, left: 318, leftLowestY: 54 } } } });
     watch.turnEnded();

@@ -2,11 +2,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { MinecraftBackend } from "../backend/types.js";
 import type { MinecraftEvent } from "../protocol/types.js";
 import type { NpcLogger } from "./logger.js";
-import { isDeathMessage, SurvivalWatchdog, type WatchdogSession } from "./survival-watchdog.js";
+import { DeathLog } from "./deaths.js";
+import { isDeathMessage, SurvivalWatchdog, type SurvivalWatchdogOptions, type WatchdogSession } from "./survival-watchdog.js";
 
 const quietLogger = { info: () => {}, error: () => {} } as unknown as NpcLogger;
 
-function setup(streaming = false) {
+function setup(streaming = false, extra: Partial<SurvivalWatchdogOptions> = {}) {
   const act = vi.fn(async () => ({ ok: true, action: "cancel" as const }));
   const backend = {
     act,
@@ -21,7 +22,7 @@ function setup(streaming = false) {
     }),
   } as unknown as MinecraftBackend;
   const session = { isStreaming: streaming, abort: vi.fn(async () => {}), prompt: vi.fn(async () => {}) };
-  const options = { suspendPrompts: vi.fn(), resumePrompts: vi.fn(), clearPrompts: vi.fn(), respawnSettleMs: 5, deathHoldMs: 1_000 };
+  const options = { suspendPrompts: vi.fn(), resumePrompts: vi.fn(), clearPrompts: vi.fn(), respawnSettleMs: 5, deathHoldMs: 1_000, ...extra };
   const watchdog = new SurvivalWatchdog(backend, session as unknown as WatchdogSession, quietLogger, options);
   watchdogs.push(watchdog);
   return { watchdog, session, options, act };
@@ -90,6 +91,22 @@ describe("SurvivalWatchdog", () => {
         " minecraft_pick_up_items with that spot collects them.",
     );
     expect(options.resumePrompts).toHaveBeenCalled();
+  });
+
+  it("records each death (cause, spot, what was still there, where it came back) and says when it died near the same spot before", async () => {
+    const deaths = new DeathLog(undefined);
+    const { watchdog, session } = setup(false, { deaths });
+    for (let i = 0; i < 2; i++) {
+      watchdog.handleEvent({ type: "chat", timestamp: 0, kind: "system", message: "Alex was shot by Pillager", addressedToBot: true });
+      watchdog.handleEvent({ type: "death", timestamp: 0 });
+      watchdog.handleEvent(ended("died", "died fighting; health 0/20, food 14/20; 5 pillagers still within 24 blocks (got away: shot at)", 0));
+      watchdog.handleEvent({ type: "respawned", timestamp: 0 });
+      await vi.waitFor(() => expect(session.prompt).toHaveBeenCalledTimes(i + 1));
+    }
+    expect(deaths.list()).toHaveLength(2);
+    expect(deaths.list()[0]).toMatchObject({ cause: "Alex was shot by Pillager", position: { x: 120, y: 58, z: -40 }, left: "5 pillagers still within 24 blocks", respawn: { x: 10.4, y: 64, z: -3.6 } });
+    expect(session.prompt.mock.calls[0]?.[0]).not.toContain("deaths within");
+    expect(session.prompt.mock.calls[1]?.[0]).toContain("That is 2 deaths within 32 blocks of that spot in the last 24 h.");
   });
 });
 

@@ -2,6 +2,7 @@ import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import type { MinecraftBackend } from "../backend/types.js";
 import type { DeathInfo, GuardianEvent, MinecraftEvent } from "../protocol/types.js";
 import type { NpcLogger } from "./logger.js";
+import { type DeathLog, leftAround, SAME_PLACE_BLOCKS } from "./deaths.js";
 import { OVERWORLD, spokenName } from "./dimensions.js";
 
 /** The parts of a Pi session the watchdog uses. */
@@ -18,6 +19,8 @@ export interface SurvivalWatchdogOptions {
   /** At most one fight report per this many ms: a long chase is several short escapes in a row. */
   reportIntervalMs?: number | undefined;
   abortTimeoutMs?: number | undefined;
+  /** Where its deaths are kept (across restarts); each death is recorded and the death notice says how many were near. */
+  deaths?: DeathLog | undefined;
 }
 
 /**
@@ -40,6 +43,9 @@ export class SurvivalWatchdog {
   /** The current engagement interrupted one of Pi's actions: the tool result carries the report. */
   private interruptedTool = false;
   private reason: string | undefined;
+  /** When it died, and what the combat reflex said at the end (recorded once it is back). */
+  private diedAt: number | undefined;
+  private diedSummary: string | undefined;
 
   constructor(
     private readonly backend: MinecraftBackend,
@@ -73,6 +79,7 @@ export class SurvivalWatchdog {
       case "guardian_ended":
         this.logger.info("guardian_ended", { kind: event.kind, outcome: event.outcome, summary: event.summary, seconds: event.seconds ?? null });
         this.release("guardian");
+        if (event.outcome === "died") this.diedSummary = event.summary;
         if (!this.dead && event.outcome !== "died" && this.shouldReport(event)) void this.report(event);
         this.interruptedTool = false;
         return;
@@ -112,6 +119,7 @@ export class SurvivalWatchdog {
   private onDeath(): void {
     if (this.dead) return;
     this.dead = true;
+    this.diedAt = Date.now();
     this.logger.info("survival_death");
     this.hold("death");
     this.options.clearPrompts?.();
@@ -126,7 +134,8 @@ export class SurvivalWatchdog {
       this.deathTimer = undefined;
       if (!this.dead) return;
       this.dead = false;
-      const cause = this.deathMessage ? ` (${this.deathMessage})` : "";
+      const message = this.deathMessage;
+      const cause = message ? ` (${message})` : "";
       this.deathMessage = undefined;
       this.release("death");
       const status = this.backend.status();
@@ -135,7 +144,25 @@ export class SurvivalWatchdog {
       const dimension = status.dimension && (status.dimension !== OVERWORLD || (status.lastDeath && status.lastDeath.dimension !== status.dimension)) ? ` in ${spokenName(status.dimension)}` : "";
       const where = position ? ` at ${Math.round(position.x)} ${Math.round(position.y)} ${Math.round(position.z)}${dimension}` : "";
       const worn = this.worn ? ` You wore armor worth ${this.worn.armor} of 20 points${this.worn.shield ? " and held a shield" : ""}.` : "";
-      void this.prompt(`[survival] You died${cause} and respawned${where}.${worn} ${describeDeathSpot(status.lastDeath)}`, "survival_death_reported");
+      const deaths = this.options.deaths;
+      let again = "";
+      if (deaths) {
+        const spot = status.lastDeath;
+        deaths.add({
+          at: this.diedAt ?? Date.now(),
+          cause: message,
+          position: spot?.position,
+          dimension: spot?.dimension,
+          left: leftAround(this.diedSummary),
+          respawn: position,
+          respawnDimension: status.dimension,
+        });
+        const near = deaths.countNear(spot?.position, spot?.dimension);
+        if (near >= 2) again = ` That is ${near} deaths within ${SAME_PLACE_BLOCKS} blocks of that spot in the last 24 h.`;
+      }
+      this.diedAt = undefined;
+      this.diedSummary = undefined;
+      void this.prompt(`[survival] You died${cause} and respawned${where}.${worn} ${describeDeathSpot(status.lastDeath)}${again}`, "survival_death_reported");
     }, ms);
     this.deathTimer.unref?.();
   }

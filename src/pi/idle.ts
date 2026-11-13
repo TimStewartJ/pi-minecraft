@@ -22,6 +22,10 @@ export interface IdleWatchDependencies {
   goal?: () => string | undefined;
   /** What the agent last said or wrote, if anything. */
   lastWords?: () => string | undefined;
+  /** Its recent deaths, if any (where, how, how often). */
+  deaths?: () => string | undefined;
+  /** Who else is online, in a line (looked up when a reminder is written). */
+  players?: () => Promise<string | undefined>;
   now?: () => number;
   /** Idle this long after a turn before the first reminder. Default 60 s. */
   delayMs?: number;
@@ -120,8 +124,13 @@ export class IdleWatch {
     if (status.guardian && status.guardian.state !== "idle") return;
     this.reminded = true;
     this.lastTurnEnd = undefined;
-    this.deps.queue.enqueue(this.notice(idle, requests, status.changes), { notice: true, key: "idle" });
-    this.deps.logger.info("idle_notice", { idleSec: Math.round(idle / 1000), misses: this.misses });
+    const notice = this.notice(idle, requests, status.changes);
+    const send = (players: string | undefined) => {
+      this.deps.queue.enqueue(players ? `${notice}\n${players}` : notice, { notice: true, key: "idle" });
+      this.deps.logger.info("idle_notice", { idleSec: Math.round(idle / 1000), misses: this.misses });
+    };
+    if (!this.deps.players) return send(undefined);
+    void this.deps.players().then(send, () => send(undefined));
   }
 
   private notice(idleMs: number, requests: IdleRequest[], changes: NpcStatus["changes"]): string {
@@ -137,6 +146,8 @@ export class IdleWatch {
     if (goal) lines.push(goal);
     const words = this.deps.lastWords?.();
     if (words) lines.push(`Your last words: "${words.length > 300 ? `${words.slice(0, 300)}…` : words}"`);
+    const deaths = this.deps.deaths?.();
+    if (deaths) lines.push(deaths);
     return lines.join("\n");
   }
 }

@@ -24,6 +24,8 @@ export interface NightWatchDependencies {
   sleepRule?: SleepRuleStore | undefined;
   /** Its goal's progress in one line, if it has one. */
   goal?: () => string | undefined;
+  /** Its recent deaths, if any (told in the morning with what it was doing). */
+  deaths?: () => string | undefined;
   /** The latest requests players made, oldest first. */
   requests?: () => LastRequest[];
   now?: () => number;
@@ -129,6 +131,8 @@ export class NightWatch {
     if (job) lines.push(job);
     const goal = this.deps.goal?.();
     if (goal) lines.push(goal);
+    const deaths = this.deps.deaths?.();
+    if (deaths) lines.push(deaths);
     return lines.length ? `\n${lines.join("\n")}` : "";
   }
 
@@ -191,7 +195,7 @@ export class NightWatch {
   }
 }
 
-function players(observation: Observation | undefined, self: string | undefined): string {
+export function players(observation: Observation | undefined, self: string | undefined): string {
   const others = (observation?.players ?? []).filter((player) => player.username !== self);
   if (!observation) return "Who else is online is unknown.";
   if (others.length === 0) return "No other players are online.";

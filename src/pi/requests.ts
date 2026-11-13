@@ -42,9 +42,9 @@ export class RequestLog {
  * the open job and the goal being worked on. Facts; what to pick up again is the agent's call. Undefined when there is
  * nothing to tell.
  */
-export function restartNotice(options: { requests: Request[]; job?: string | undefined; goal?: string | undefined; now: number }): string | undefined {
-  const { requests, job, goal, now } = options;
-  if (requests.length === 0 && !job && !goal) return undefined;
+export function restartNotice(options: { requests: Request[]; job?: string | undefined; goal?: string | undefined; deaths?: string | undefined; now: number }): string | undefined {
+  const { requests, job, goal, deaths, now } = options;
+  if (requests.length === 0 && !job && !goal && !deaths) return undefined;
   const lines = ["[restart] This is a new session: the conversation before it is gone (a restart or a crash). What you kept (notebook, goals, areas) is in your instructions."];
   if (requests.length) {
     const described = [...requests].reverse().map((request) => {
@@ -55,6 +55,7 @@ export function restartNotice(options: { requests: Request[]; job?: string | und
   }
   if (job) lines.push(`Your open job: ${job}.`);
   if (goal) lines.push(goal);
+  if (deaths) lines.push(deaths);
   return lines.join("\n");
 }
 

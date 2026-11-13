@@ -23,7 +23,8 @@ import { IdleWatch } from "./idle.js";
 import { RequestLog, restartNotice } from "./requests.js";
 import { type GoalFacts, GoalStore, limitNotice } from "./goals.js";
 import { Inbox } from "./inbox.js";
-import { NightWatch } from "./night.js";
+import { NightWatch, players } from "./night.js";
+import { DeathLog } from "./deaths.js";
 import { SleepRuleStore } from "./sleep-rule.js";
 import { createMinecraftTools, goalFacts } from "./tools.js";
 
@@ -154,6 +155,8 @@ async function main(): Promise<void> {
   // its goals and their steps: beside the notebook, kept across restarts
   const goalsFile = process.env.PI_MINECRAFT_GOALS_FILE?.trim() || (memory ? memory.file.replace(/\.json$/i, "") + ".goals.json" : undefined);
   const goals = new GoalStore(goalsFile);
+  // its deaths (where, how, what was still there): beside the notebook, kept across restarts
+  const deaths = new DeathLog(process.env.PI_MINECRAFT_DEATHS_FILE?.trim() || (memory ? memory.file.replace(/\.json$/i, "") + ".deaths.json" : undefined));
   logger.info("npc_identity", { name, personality: personality.id, memoryFile: memory?.file ?? null, notes: memory?.list().length ?? 0, areas: areas.get().areas.length });
   // the NPC's own standing instructions, not a coding agent's, and none of the repository's developer files
   const resourceLoader = new DefaultResourceLoader({
@@ -324,6 +327,7 @@ async function main(): Promise<void> {
     clearPrompts: () => {
       queue.clear();
     },
+    deaths,
   });
   // what the server's sleeping messages taught about it: beside the notebook, kept across restarts
   const sleepFile = process.env.PI_MINECRAFT_SLEEP_FILE?.trim() || (memory ? memory.file.replace(/\.json$/i, "") + ".sleep.json" : undefined);
@@ -348,10 +352,12 @@ async function main(): Promise<void> {
   session.subscribe((event) => {
     if (event.type === "tool_execution_end" || event.type === "agent_end") countSpend();
   });
-  idle = new IdleWatch({ backend, session, queue, logger, requests: () => chat.recentRequests(), lastWords: () => lastWords, goal: goalLine });
+  const deathLine = () => deaths.describe();
+  const whoIsOnline = async () => players(await backend.observe({ maxBlocks: 0, maxEntities: 0, maxPlayers: 16 }), backend.status().username);
+  idle = new IdleWatch({ backend, session, queue, logger, requests: () => chat.recentRequests(), lastWords: () => lastWords, goal: goalLine, deaths: deathLine, players: whoIsOnline });
   const idleTimer = setInterval(() => idle?.check(), 5_000);
   idleTimer.unref();
-  const night = new NightWatch({ backend, session, queue, logger, sleepRule: new SleepRuleStore(sleepFile), requests: () => chat.recentRequests(), goal: goalLine });
+  const night = new NightWatch({ backend, session, queue, logger, sleepRule: new SleepRuleStore(sleepFile), requests: () => chat.recentRequests(), goal: goalLine, deaths: deathLine });
   let toldRestart = false;
   const dimensions = new DimensionWatch({ backend, queue, logger, crossings, areas: () => areas.get() });
   for await (const event of backend.events()) {
@@ -376,7 +382,7 @@ async function main(): Promise<void> {
         toldRestart = true;
         void goalFacts(backend).then((facts) => {
           lastFacts = facts;
-          const notice = restartNotice({ requests: requestsBefore, job: backend.status().changes?.job, goal: goals.summary(facts), now: Date.now() });
+          const notice = restartNotice({ requests: requestsBefore, job: backend.status().changes?.job, goal: goals.summary(facts), deaths: deaths.describe(), now: Date.now() });
           if (!notice) return;
           logger.info("restart_notice", { requests: requestsBefore.length });
           queue.enqueue(notice, { notice: true, key: "restart" });
