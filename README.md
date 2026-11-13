@@ -489,7 +489,7 @@ If you want the stock Pi CLI and the NPC runner to share the same non-global pro
 
 | Command | What it runs | Time |
 | --- | --- | --- |
-| `npm run test:fast` | typecheck, vitest (backends, tools, config, against fake servers) and both mods' JUnit tests | ~5 s |
+| `npm run test:fast` | typecheck, vitest (backends, tools, config, against fake servers; every bench scenario against the scenario format, and the bench's scores) and both mods' JUnit tests | ~5 s |
 | `npm run test:game` | the mod's Fabric client GameTest at 5x game speed (`-PtickRate=`; 20 is normal): a real 26.3 client and server in one Gradle run, 76 scenarios with a fake second player (chat, observe, Baritone paths, digging, collecting by name and tag, felling trees cleanly, harvesting and replanting crops, following, equipping, placing, crafting, chests, dropping, looking, eating, attacking, retreating, levers, shearing, breeding, milking, buckets, fire, farming, fishing, trading, smelting, building a hut, a floating block, a tower and oriented blocks (stairs, logs, slabs, door, bed, furnace), getting out of a box it shut itself in, smelting with a carried furnace, respawning, the status in the Nether, disconnecting; and the guardian against a zombie, a creeper, skeletons, zombie packs and on a ledge, defending another player, wearing armor, and getting out of lava and deep water; the survey finding a house, mining around it once it is protected, mining only in a mine area, digging out only when allowed and never through a protected box, an escape pillar taken away again, getting things back after dying, a worn-out tool, torches while mining in the dark, a wall torch and a bed; the change ledger with a job's review and undo, filling holes (a pond left alone), a fence following terraces and a pad that only fills, exposed stone found and collected before buried stone, trampled farmland noted, the map picture, and a tall tree felled climbing on its own logs), each checked on the server; the window never takes focus | about 9 min |
 | `npm run bench` / `npm run bench:field` | real-model scenarios (see Benchmark): the flat suite on purpose after prompt, tool or model changes; the field suite (natural terrain, a long day-in-the-life run) now and then | 8 min / 1 h |
 | `npm run test:live` | the whole NPC stack: builds and installs the mod and Baritone into the headless client, starts a fresh local vanilla 26.3 server, launches the headless client, then drives Pi's own tools and the survival reflexes through the Fabric backend at 5x game speed (`-- --tick-rate=`) (13 scenarios, including crafting a pickaxe at a placed table, a chest, hunting, eating, retreating, and rejoining after a kick) and checks results over RCON | ~75 s |
@@ -517,10 +517,29 @@ npm run bench -- --scenario=dock --runs=5      # the acceptance smoke test, 5 ti
 npm run bench -- --model=claude-sonnet-5       # another model from the Pi profile (or provider/model)
 npm run bench -- --thinking=low                 # the model's reasoning effort (off, low, medium, high, xhigh, max)
 npm run bench -- --disable-tools=map           # without some tools (compare: the map on and off)
-npm run bench -- --list                        # scenarios and their time limits
+npm run bench -- --list                        # scenarios: tier, category, time and cost limits, world, kit size
+npm run bench -- --cost-limit=2                # every run's cost limit in USD (for a pricier model) instead of each scenario's
 npm run bench -- --runs=3 --parallel=3         # 3 stacks at once: every scenario 3 times in about one pass
 npm run bench -- --keep                        # leave the stacks up; the next run reuses them (--stop stops them)
 ```
+
+**Scenario format (v1).** A scenario is one file in `tools/bench/scenarios/` (field: `tools/bench/field/`) whose default
+export declares, checked when the scenarios load (a malformed one fails `--list`, every run and `npm run test:fast`;
+`tools/bench/format.mjs` has the rules):
+
+| Field | Required | What it is |
+| --- | --- | --- |
+| `name`, `description` | yes | the file's name; one line on what it is about |
+| `world` | yes | `"superflat"` (flat suite) or `{ seeds: [...] }` (field suite: the natural worlds it runs on by default) |
+| `kit` | yes | what the NPC is given before `setup`, as `give` arguments (`["oak_log 3"]`; `[]` for nothing). The harness gives it in order, so the first item is the one in hand |
+| `goal` | yes | the request as a player says it (`"{npc}, could you bring me 4 logs?"`; `{npc}`/`{player}` become the names), a list for a session of requests, or `null` when nobody asks for anything. Without a `start` the harness says it in chat; a `start` says `ctx.goal` itself (and fills in its own `{placeholders}`, such as coordinates) |
+| `check(ctx)` | yes | the finish check, asked of the world: `{ pass, done?, detail, metric? }` |
+| `timeLimitSec` | yes | the run stops as "timed out" |
+| `costLimit` | yes | USD of model use (the dashboard's running cost, read every check) after which the run stops as "cost limit": $0.50 for flat scenarios, $1 for field ones, $5 for long ones |
+| `tier` | yes | `short` (minutes), `long` (hours) or `open` (days) |
+| `category` | yes | `gather`, `build`, `help` (a player), `survive`, `explore`, `long-goal` or `chat` |
+| `setup`, `start`, `tick`, `after` | no | world building before Pi starts; anything else at the start; every check; a report at the end |
+| `playerAt`, `workArea`, `idleFailSec`, `biome`, `time` | no | where Steve stands; where the job may change things (mess); how long an idle Pi may sit before the run fails (`null`: never); the field suite's biome and time of day |
 
 | Scenario | The request | Passes when |
 | --- | --- | --- |
@@ -580,10 +599,21 @@ fail and why, time to success, model steps (requests to the model) and tool call
 the longest single tool call and the longest pause between calls, survival interventions, hurts, falls and nights
 slept, the most messages ever waiting to be read, what the NPC said in chat, and model tokens and cost. Steps, tokens
 and cost are read from the NPC's dashboard (`/api/state`) during the run, so a long job whose turn never ends is
-still counted. Output:
+still counted. Every run also records its seed (field suite), tier, category, cost limit and the NPC's deaths (from
+the server's deaths scoreboard, whatever the scenario checks).
+
+**Scores.** `summary.md` (and `summary.json`) starts with the suite: runs passed with the 95% Wilson interval of the
+pass rate (honest about small samples: 2/2 is 34-100%), total cost and deaths, and pass rates per tier and per
+category. Per scenario: tier, category, passed, success rate with its interval, median seconds of the passes, average
+model steps, tool calls and failed calls, average and total cost, and the times a scenario reports in its `metric`
+(any number field ending in `Sec`, such as `answerSec`, `chatAnswerSec`, `consoleAnswerSec` or `stopSec`, as medians).
+A second table has safety and mess: deaths, hurts, falls, spots changed, spots changed outside the work area (damage
+where the job had no business), blocks left for itself, the longest tool call, most messages waiting and tokens. With
+several seeds, each scenario's rate per seed follows. `history.jsonl` lines only gained fields.
+Output:
 `.headless\bench\<timestamp>\summary.md` (and `summary.json`, plus `result.json`, `pi.log` and the Pi session per
-run); `.headless\bench\history.jsonl` keeps one line per run across sessions. A scenario is one file in
-`tools/bench/scenarios/` (`setup`, `start`, optional `tick`, `check`; helpers in `tools/bench/world.mjs`). Besides the
+run); `.headless\bench\history.jsonl` keeps one line per run across sessions. Helpers for scenarios are in
+`tools/bench/world.mjs` (and `house.mjs`). Besides the
 player's chat, a scenario can type into the NPC's console like its owner (`ctx.console(text)`, queued; `"steer"`
 interrupts) and read its dashboard (`ctx.dashboard()`); the runner logs `prompt_read` when the model actually reads a
 message, which for a queued one can be long after it was sent.
@@ -622,8 +652,12 @@ flat suite of 42 runs costs under 10 cents).
 
 ### Field suite (natural terrain, occasionally)
 
-`npm run bench:field` runs the same harness on a natural world: a fixed seed (`FIELD_SEED` in `bench.mjs`), normal
-difficulty, day and night running, mobs spawning. Each run looks up its scenario's biome near its own patch of the
+`npm run bench:field` runs the same harness on a natural world: normal difficulty, day and night running, mobs
+spawning. Each scenario lists the seeds it runs on (`world: { seeds: [FIELD_SEED] }`, the fixed seed in
+`tools/bench/format.mjs`, so runs stay comparable); `--seeds=a,b,c` runs every chosen scenario on each of those worlds
+instead (`--runs=` times per seed), and the summary gives the pass rate across seeds and per seed. A server's world is
+made when it starts, so the bench starts its stacks once per seed, one seed after another (a minute or two each);
+`--keep` keeps the last seed's stacks, and a kept stack is reused only for the same seed. Each run looks up its scenario's biome near its own patch of the
 world (runs never share terrain), puts the NPC on open ground there and Steve a few blocks away (Steve gets
 resistance and regeneration: he is a prop, not measured). It is slower (natural chunks to generate, longer tasks) and
 noisier than the flat suite, so run it now and then: before a playtest, after bigger changes to movement, gathering,
@@ -633,6 +667,7 @@ can run next to the flat suite.
 ```powershell
 npm run bench:field -- --parallel=3                              # everything once (about an hour, mostly day-in-the-life)
 npm run bench:field -- --scenario=taiga-logs,coal-run --runs=3 --parallel=3
+npm run bench:field -- --scenario=taiga-logs --seeds=7413902651,12345,-998877 --runs=2   # 2 runs on each of 3 worlds
 ```
 
 | Scenario | Where | The request | Passes when |

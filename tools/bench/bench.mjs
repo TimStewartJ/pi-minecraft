@@ -15,13 +15,20 @@
 //   npm run bench -- --runs=3 --parallel=3         3 stacks (server + NPC + player each) running at once, ~3x faster
 //   npm run bench -- --tick-rate=40                a faster world (default 20: the model's thinking does not speed up)
 //   npm run bench -- --disable-tools=map           leave tools out of the NPC's kit (compare with and without)
-//   npm run bench -- --list                        list the scenarios
+//   npm run bench -- --list                        list the scenarios: tier, category, time and cost limits, world
+//   npm run bench -- --cost-limit=2                every run's cost limit in USD instead of each scenario's own
 //   npm run bench -- --keep                        leave server and clients running; the next --keep run reuses them
 //   npm run bench -- --stop                        stop a kept stack
 //
-// Field suite (npm run bench:field, or --suite=field): the same harness on a natural world (fixed seed, normal
-// difficulty, day and night, mobs) with scenarios in tools/bench/field: felling real trees, crossing rough terrain,
-// mining, nights in the woods, and day-in-the-life, a long session of everyday requests including a restart of Pi.
+// Scenarios are in format v1 (tools/bench/format.mjs: world, kit, goal, check, time and cost limits, tier, category),
+// checked when they are loaded. A run stops when its check passes or gives up, Pi ends its turn without finishing, time
+// runs out, or its model use costs more than the scenario's cost limit.
+//
+// Field suite (npm run bench:field, or --suite=field): the same harness on a natural world (normal difficulty, day and
+// night, mobs) with scenarios in tools/bench/field: felling real trees, crossing rough terrain, mining, nights in the
+// woods, and day-in-the-life, a long session of everyday requests including a restart of Pi. Each scenario lists the
+// seeds it runs on (FIELD_SEED by default); --seeds=a,b,c runs every scenario on each of those worlds instead. A
+// server's world is made when it starts, so the stacks are started once per seed, one seed after another.
 // Slower and more varied: run it now and then (before a playtest, after big changes), not after every change. It uses
 // its own stacks (ports 25640+, clients bench-npc-4+), so it can run next to the flat suite.
 //
@@ -30,14 +37,17 @@
 // scenario's workArea (where the job was meant to change things), plus blocks it put down for itself and left.
 //
 // Output: .headless\bench\<timestamp>\ (summary.md, summary.json, per run: result.json, pi.log, the Pi session) and
-// one line per run in .headless\bench\history.jsonl. Uses real model requests: run it on purpose, not per commit.
+// one line per run in .headless\bench\history.jsonl. The summary scores each scenario (pass rate with its 95% Wilson
+// interval, median time of the passes, steps, tool calls, cost, deaths, hurts, falls, mess, reply times) and the suite
+// (overall, per tier and per category). Uses real model requests: run it on purpose, not per commit.
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
-import { fileURLToPath, pathToFileURL } from "node:url";
 import { Rcon } from "../live/rcon.mjs";
+import { FIELD_SEED, kitCommands, loadScenarios, planJobs, renderGoal } from "./format.mjs";
+import { formatRate, scoreScenario, scoreSuite } from "./scores.mjs";
 import {
   agentAct,
   agentStatus,
@@ -76,31 +86,14 @@ const DEFAULT_IDLE_FAIL_SEC = 60;
 const SUITE = option("suite") ?? "flat";
 if (!["flat", "field"].includes(SUITE)) throw new Error(`unknown --suite=${SUITE} (flat or field)`);
 const FIELD = SUITE === "field";
-/** The field suite's world: a fixed seed, so runs are comparable (and every biome the scenarios ask for is nearby). */
-const FIELD_SEED = "7413902651";
 /** Field runs search for their biome this far apart, so each run gets untouched terrain. */
 const FIELD_SPACING = 2_500;
 /** The field suite's stacks are numbered from here: their own ports and client folders. */
 const STACK_BASE = FIELD ? 4 : 0;
-const FIELD_ORDER = ["forest-come-here", "taiga-logs", "stone-pickaxe", "coal-run", "night-forest", "iron-tools", "shelter-at-dusk", "beach-sand", "flower-bouquet", "dig-room", "long-job", "day-in-the-life"];
-const SCENARIO_ORDER = FIELD ? FIELD_ORDER : ["chat-hello", "come-here", "follow-me", "fetch-logs", "craft-pickaxe", "iron-pickaxe", "wheat-farm", "wool", "build-hut", "chest-store", "notes-chest", "full-pockets", "put-away", "keep-rule", "bedtime", "night-zombie", "zombie-mid-task", "hurt-eats", "remembers-home", "dock", "mine-where-told", "mine-near-house",
-  "interrupt-stop", "interrupt-redirect", "side-question", "ignore-chatter", "fence-slope", "stone-hillside", "fill-own-holes", "fill-craters", "undo-platform", "farm-expand", "cave-iron", "slope-crater", "tower-meet",
-  "bucket-water", "cook-dinner", "light-house", "sheep-count", "chest-question", "breed-cows", "bridge-ditch", "plant-saplings", "lost-pickaxe", "im-hungry", "build-home", "make-bed", "catch-fish",
-  "repair-house", "add-windows", "add-room", "add-floor", "furnish", "fence-farm", "matching-neighbour"];
 
 const benchDir = path.join(headless, "bench");
 const stateFile = path.join(benchDir, FIELD ? "state-field.json" : "state.json");
-const scenarioDir = path.join(path.dirname(fileURLToPath(import.meta.url)), FIELD ? "field" : "scenarios");
 const log = createLog("bench");
-
-async function loadScenarios() {
-  const scenarios = [];
-  for (const file of readdirSync(scenarioDir).filter((name) => name.endsWith(".mjs"))) {
-    scenarios.push((await import(pathToFileURL(path.join(scenarioDir, file)).href)).default);
-  }
-  const rank = (name) => (SCENARIO_ORDER.includes(name) ? SCENARIO_ORDER.indexOf(name) : SCENARIO_ORDER.length);
-  return scenarios.sort((a, b) => rank(a.name) - rank(b.name) || a.name.localeCompare(b.name));
-}
 
 // ---- the stacks: one server, NPC client and scripted player client each -------------------------------------
 
@@ -144,9 +137,11 @@ async function stopStacks(state, rcons = []) {
   );
 }
 
-async function reuseStacks(count, tickRate) {
+async function reuseStacks(count, tickRate, seed) {
   const state = readState();
   if (!state || state.stacks.length !== count) return undefined;
+  // a kept stack's world was made from one seed (state files from before seeds were recorded: the field seed)
+  if ((state.seed ?? (FIELD ? FIELD_SEED : null)) !== seed) return undefined;
   const stacks = [];
   try {
     for (const entry of state.stacks) {
@@ -167,8 +162,9 @@ async function reuseStacks(count, tickRate) {
   return { state, stacks };
 }
 
-async function startStacks(count, tickRate) {
-  const reused = await reuseStacks(count, tickRate);
+/** Starts `count` stacks, their servers on a fresh world: superflat, or natural from `seed` (field suite). */
+async function startStacks(count, tickRate, seed) {
+  const reused = await reuseStacks(count, tickRate, seed);
   if (reused) return reused;
   const previous = readState();
   if (previous) await stopStacks(previous);
@@ -179,7 +175,7 @@ async function startStacks(count, tickRate) {
   }
 
   await prepareClient(log);
-  const state = { stacks: [] };
+  const state = { seed, stacks: [] };
   const stacks = [];
   for (let i = STACK_BASE; i < STACK_BASE + count; i++) {
     const ports = stackPorts(i);
@@ -198,7 +194,7 @@ async function startStacks(count, tickRate) {
       gamemode: "survival",
       difficulty: FIELD ? "normal" : "easy",
       "level-type": FIELD ? "minecraft:normal" : "minecraft:flat",
-      ...(FIELD ? { "level-seed": FIELD_SEED } : {}),
+      ...(FIELD ? { "level-seed": seed } : {}),
       "generate-structures": false,
       "spawn-protection": 0,
       "white-list": false,
@@ -213,7 +209,7 @@ async function startStacks(count, tickRate) {
       "broadcast-rcon-to-ops": false,
       motd: `pi-minecraft bench ${i}`,
     });
-    log(`stack ${i}: starting its server (fresh ${FIELD ? `natural world, seed ${FIELD_SEED}` : "superflat world"}, port ${ports.server})`);
+    log(`stack ${i}: starting its server (fresh ${FIELD ? `natural world, seed ${seed}` : "superflat world"}, port ${ports.server})`);
     entry.serverPid = startServer(serverDir, path.join(dir, "server.log")).pid;
     state.stacks.push(entry);
     stacks.push({ index: i, ports, entry, npc, player, dir });
@@ -442,10 +438,19 @@ async function solidGround(ctx, x, z) {
   throw new Error(`no solid ground near ${x} ${z}`);
 }
 
-async function runOnce(scenario, run, area, sessionDir, stack, model, prefix) {
-  const runDir = path.join(sessionDir, `${scenario.name}-${run}`);
+/**
+ * One run of a job ({ scenario, run, seed, dir, costLimit }) on a stack whose world is the job's: a fresh area, the
+ * kit, the scenario's setup, a fresh Pi, the goal, then the check until the run ends.
+ */
+async function runOnce(job, area, sessionDir, stack, model, prefix) {
+  const { scenario, run, seed, costLimit } = job;
+  const runDir = path.join(sessionDir, job.dir);
   mkdirSync(runDir, { recursive: true });
   const origin = FIELD ? { x: 0, y: 0, z: 0 } : { x: AREA_SPACING * (area + 1), y: GROUND, z: 0 };
+  const base = {
+    scenario: scenario.name, run, pass: false, reason: "", detail: "", seconds: 0, origin, stack: stack.index,
+    seed, tier: scenario.tier, category: scenario.category, costLimit,
+  };
   const status = async (configFile) => {
     const status = await agentStatus(configFile);
     if (!status) throw new Error("the mod API did not answer");
@@ -455,6 +460,8 @@ async function runOnce(scenario, run, area, sessionDir, stack, model, prefix) {
   const ctx = {
     origin,
     state: {},
+    /** The scenario's goal with the players' names in it (null when nobody asks for anything). */
+    goal: renderGoal(scenario.goal, { npc: NPC, player: PLAYER }),
     log: (message) => log(`${prefix}  [${scenario.name}] ${message}`),
     cmd: (command, timeoutMs) => stack.rcon.command(command, timeoutMs),
     sleep,
@@ -553,9 +560,14 @@ async function runOnce(scenario, run, area, sessionDir, stack, model, prefix) {
   try {
     if (FIELD) await resetFieldArea(ctx, scenario, area, stack.index);
     else await resetArea(ctx, scenario);
+    for (const command of kitCommands(scenario.kit, NPC)) {
+      const out = await ctx.cmd(command);
+      // a kit with a wrong item name would otherwise only show as a puzzling run
+      if (!/^Gave\b/i.test(out.trim())) throw new Error(`kit: ${command}: ${out.trim()}`);
+    }
     await scenario.setup?.(ctx);
   } catch (error) {
-    const failed = { scenario: scenario.name, run, pass: false, reason: `setup failed: ${error.message}`, detail: "", seconds: 0, origin, stack: stack.index };
+    const failed = { ...base, reason: `setup failed: ${error.message}` };
     writeFileSync(path.join(runDir, "result.json"), JSON.stringify(failed, null, 2));
     log(`${prefix}${scenario.name} #${run}: FAIL (${failed.reason})`);
     return failed;
@@ -563,16 +575,18 @@ async function runOnce(scenario, run, area, sessionDir, stack, model, prefix) {
   await sleep(1_000);
   pi = startPi(runDir, model, stack);
   piRef = pi;
-  const result = { scenario: scenario.name, run, pass: false, reason: "", detail: "", seconds: 0, origin, stack: stack.index };
+  const result = { ...base };
   try {
     await waitFor("Pi to start", 90_000, () => {
       if (pi.exited) throw new Error(`Pi exited while starting; see ${path.join(runDir, "pi.log")}`);
       return pi.ready;
     }, 250);
     chatOffset = serverLogSize(stack);
+    const deathsBefore = await ctx.deaths().catch(() => null);
     const started = Date.now();
     pi.lastActivity = started;
-    await scenario.start?.(ctx);
+    if (scenario.start) await scenario.start(ctx);
+    else if (typeof ctx.goal === "string") await ctx.player.say(ctx.goal);
     const idleFailSec = scenario.idleFailSec === undefined ? DEFAULT_IDLE_FAIL_SEC : scenario.idleFailSec;
     for (;;) {
       await sleep(CHECK_INTERVAL_MS);
@@ -602,6 +616,13 @@ async function runOnce(scenario, run, area, sessionDir, stack, model, prefix) {
       } catch (error) {
         result.detail = `check error: ${error.message}`;
       }
+      const spent = totalOf([...finished, pi], (stats) => stats?.cost);
+      if (spent > costLimit) {
+        result.reason = "cost limit";
+        result.detail = `${result.detail} (model use $${spent.toFixed(3)}, limit $${costLimit})`;
+        result.seconds = elapsed;
+        break;
+      }
       if (pi.exited) {
         result.reason = "Pi exited";
         result.seconds = elapsed;
@@ -623,6 +644,9 @@ async function runOnce(scenario, run, area, sessionDir, stack, model, prefix) {
       await waitFor("Pi to finish its turn", 120_000, () => !pi.busy || pi.exited, 250).catch(() => {});
     }
     Object.assign(result, metrics([...finished, pi], started, started + result.seconds * 1000), { npcChat: ctx.npcChat() });
+    // the NPC's deaths during the run, whatever the scenario checks (the server's deaths scoreboard)
+    const deathsAfter = await ctx.deaths().catch(() => null);
+    result.deaths = deathsBefore === null || deathsAfter === null ? null : deathsAfter - deathsBefore;
     result.mess = await mess(ctx, scenario, started).catch((error) => ({ error: error.message }));
     // the scenario's own report at the end (pictures, a fuller check), whatever the outcome
     const after = await scenario.after?.(ctx, result).catch((error) => ({ error: error.message }));
@@ -705,7 +729,7 @@ function metrics(pis, from, to) {
   const triage = events.filter((event) => event.event === "chat_triage").map((event) => `${event.details?.decision}:${event.details?.ms}ms`);
   const interrupts = events.filter((event) => event.event === "chat_interrupt" || event.event === "chat_stop_command").length;
   // the end-of-turn stats or the running totals read while it worked, whichever saw more (a turn may still be going)
-  const total = (pick) => pis.reduce((sum, pi) => sum + Math.max(pick(pi.stats) ?? 0, pick(pi.live) ?? 0), 0);
+  const total = (pick) => totalOf(pis, pick);
   const tokens = total((stats) => stats?.tokens?.total ?? stats?.tokens);
   const cost = total((stats) => stats?.cost);
   const steps = total((stats) => stats?.assistantMessages ?? stats?.steps);
@@ -732,65 +756,90 @@ function metrics(pis, from, to) {
 
 const round = (value) => Math.round(value * 10) / 10;
 
+/**
+ * A usage total over the run's Pi sessions (a restart starts another): per session the end-of-turn stats or the
+ * running totals read from its dashboard, whichever saw more.
+ */
+function totalOf(pis, pick) {
+  return pis.reduce((sum, pi) => sum + Math.max(pick(pi.stats) ?? 0, pick(pi.live) ?? 0), 0);
+}
+
 // ---- summary ---------------------------------------------------------------------------------------------------
 
-function summarize(results, sessionDir, model) {
+function summarize(results, sessionDir, model, scenarios) {
   const byScenario = new Map();
   for (const result of results) {
     if (!byScenario.has(result.scenario)) byScenario.set(result.scenario, []);
     byScenario.get(result.scenario).push(result);
   }
-  const rows = [...byScenario].map(([scenario, runs]) => {
-    const passed = runs.filter((run) => run.pass);
-    const median = (values) => {
-      const sorted = [...values].sort((a, b) => a - b);
-      return sorted.length ? sorted[Math.floor((sorted.length - 1) / 2)] : null;
-    };
-    const avg = (values) => (values.length ? values.reduce((a, b) => a + b, 0) / values.length : null);
-    return {
-      scenario,
-      runs: runs.length,
-      passed: passed.length,
-      medianSecondsWhenPassed: median(passed.map((run) => run.seconds)),
-      avgToolCalls: avg(runs.map((run) => run.toolCalls ?? 0)),
-      avgSteps: avg(runs.filter((run) => run.steps).map((run) => run.steps)),
-      maxWaiting: Math.max(0, ...runs.map((run) => run.maxWaiting ?? 0)),
-      avgFailedToolCalls: avg(runs.map((run) => run.failedToolCalls ?? 0)),
-      maxLongestToolSec: Math.max(0, ...runs.map((run) => run.longestToolSec ?? 0)),
-      totalTokens: runs.reduce((sum, run) => sum + (run.tokens ?? 0), 0),
-      totalCost: runs.reduce((sum, run) => sum + (run.cost ?? 0), 0),
-      avgChanged: avg(runs.filter((run) => typeof run.mess?.changed === "number").map((run) => run.mess.changed)),
-      avgOutside: avg(runs.filter((run) => typeof run.mess?.outside === "number").map((run) => run.mess.outside)),
-      failures: runs.filter((run) => !run.pass).map((run) => `#${run.run}: ${run.reason} (${run.detail})`),
-    };
-  });
+  const info = new Map(scenarios.map((scenario) => [scenario.name, scenario]));
+  const rows = [...byScenario].map(([scenario, runs]) => ({
+    scenario,
+    tier: info.get(scenario)?.tier ?? null,
+    category: info.get(scenario)?.category ?? null,
+    ...scoreScenario(runs),
+    failures: runs.filter((run) => !run.pass).map((run) => `#${run.run}${run.seed && FIELD ? ` (seed ${run.seed})` : ""}: ${run.reason} (${run.detail})`),
+  }));
+  const suite = scoreSuite(results, scenarios);
   const fmt = (value, digits = 0) => (value === null || value === undefined ? "-" : Number(value).toFixed(digits));
+  const usd = (value) => (value ? `$${value.toFixed(3)}` : "-");
+  const rates = (groups) => Object.entries(groups).map(([name, scored]) => `${name} ${scored.passed}/${scored.runs} ${formatRate(scored)}`).join(", ");
+  const seeds = [...new Set(results.map((result) => result.seed).filter(Boolean))];
+  const bySeed = rows.filter((row) => row.bySeed);
   const lines = [
     `# Bench ${path.basename(sessionDir)}`,
     "",
     `Model: ${results.find((r) => r.model)?.model ?? model ?? "profile default"}, thinking ${results.find((r) => r.thinking)?.thinking ?? "default"}${option("disable-tools") ? `, without ${option("disable-tools")}` : ""}`,
+    `World: ${FIELD ? `natural, seed${seeds.length > 1 ? "s" : ""} ${seeds.join(", ") || "-"}` : "superflat"}`,
     "",
-    "| Scenario | Passed | Median s (passes) | Model steps (avg) | Tool calls (avg) | Failed calls (avg) | Longest tool s | Most waiting | Tokens | Cost | Changed (avg) | Outside work area (avg) |",
+    `Suite: ${suite.passed}/${suite.runs} passed, ${formatRate(suite)} (95% Wilson interval); cost ${usd(suite.totalCost)}; deaths ${suite.deaths}`,
+    `By tier: ${rates(suite.byTier)}`,
+    `By category: ${rates(suite.byCategory)}`,
+    "",
+    "| Scenario | Tier | Category | Passed | Success (95% CI) | Median s (passes) | Model steps (avg) | Tool calls (avg) | Failed calls (avg) | Cost (avg) | Cost (total) | Reported times (median s) |",
     "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
     ...rows.map((row) =>
-      `| ${row.scenario} | ${row.passed}/${row.runs} | ${fmt(row.medianSecondsWhenPassed)} | ${fmt(row.avgSteps, 1)} | ${fmt(row.avgToolCalls, 1)} | ${fmt(row.avgFailedToolCalls, 1)} | ${fmt(row.maxLongestToolSec)} | ${row.maxWaiting} | ${row.totalTokens || "-"} | ${row.totalCost ? row.totalCost.toFixed(3) : "-"} | ${fmt(row.avgChanged, 1)} | ${fmt(row.avgOutside, 1)} |`,
+      `| ${row.scenario} | ${row.tier ?? "-"} | ${row.category ?? "-"} | ${row.passed}/${row.runs}${row.costLimited ? ` (${row.costLimited} cost-limited)` : ""} | ${formatRate(row)} | ${fmt(row.medianSecondsWhenPassed)} | ${fmt(row.avgSteps, 1)} | ${fmt(row.avgToolCalls, 1)} | ${fmt(row.avgFailedToolCalls, 1)} | ${usd(row.avgCost)} | ${usd(row.totalCost)} | ${Object.entries(row.timings).map(([name, sec]) => `${name} ${fmt(sec, 1)}`).join(", ") || "-"} |`,
     ),
+    "",
+    "Safety and mess:",
+    "",
+    "| Scenario | Deaths | Hurts (avg) | Falls | Changed (avg) | Outside work area (avg) | Left for itself (avg) | Longest tool s | Most waiting | Tokens |",
+    "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+    ...rows.map((row) =>
+      `| ${row.scenario} | ${row.deaths} | ${fmt(row.avgHurts, 1)} | ${row.falls} | ${fmt(row.avgChanged, 1)} | ${fmt(row.avgOutside, 1)} | ${fmt(row.avgLeftForItself, 1)} | ${fmt(row.maxLongestToolSec)} | ${row.maxWaiting} | ${row.totalTokens || "-"} |`,
+    ),
+    ...(bySeed.length
+      ? ["", "By seed:", "", ...bySeed.map((row) => `- ${row.scenario}: ${Object.entries(row.bySeed).map(([seed, scored]) => `seed ${seed} ${scored.passed}/${scored.runs} ${formatRate(scored)}`).join("; ")}`)]
+      : []),
     "",
     ...rows.flatMap((row) => row.failures.map((failure) => `- ${row.scenario} ${failure}`)),
   ];
   writeFileSync(path.join(sessionDir, "summary.md"), `${lines.join("\n")}\n`);
-  writeFileSync(path.join(sessionDir, "summary.json"), JSON.stringify({ rows, results }, null, 2));
+  writeFileSync(path.join(sessionDir, "summary.json"), JSON.stringify({ suite, rows, results }, null, 2));
   console.log(`\n${lines.join("\n")}\n\nDetails: ${sessionDir}`);
   return rows;
 }
 
 // ---- main ------------------------------------------------------------------------------------------------------
 
+function listScenarios(scenarios) {
+  const world = (scenario) => (scenario.world === "superflat" ? "superflat" : `seed ${scenario.world.seeds.join(",")}`);
+  const columns = [["scenario", (s) => s.name], ["tier", (s) => s.tier], ["category", (s) => s.category], ["time", (s) => `${s.timeLimitSec} s`],
+    ["cost", (s) => `$${s.costLimit}`], ["world", world], ["kit", (s) => String(s.kit.length)]];
+  const widths = columns.map(([title, get]) => Math.max(title.length, ...scenarios.map((scenario) => get(scenario).length)));
+  const line = (cells) => cells.map((cell, i) => cell.padEnd(widths[i])).join("  ");
+  console.log(`${line(columns.map(([title]) => title))}  description`);
+  for (const scenario of scenarios) console.log(`${line(columns.map(([, get]) => get(scenario)))}  ${scenario.description}`);
+  const count = (key) => Object.entries(Object.groupBy(scenarios, (scenario) => scenario[key])).map(([value, list]) => `${value} ${list.length}`).join(", ");
+  console.log(`\n${scenarios.length} ${SUITE} scenarios; tiers: ${count("tier")}; categories: ${count("category")}`);
+}
+
 async function main() {
   mkdirSync(benchDir, { recursive: true });
-  const scenarios = await loadScenarios();
+  const scenarios = await loadScenarios(SUITE);
   if (flag("list")) {
-    for (const scenario of scenarios) console.log(`${scenario.name.padEnd(16)} ${String(scenario.timeLimitSec).padStart(4)} s  ${scenario.description}`);
+    listScenarios(scenarios);
     return;
   }
   if (flag("stop")) {
@@ -817,44 +866,59 @@ async function main() {
   // watchdog's reaction time), while the model's thinking, the bench's main cost, does not speed up
   const tickRate = Math.max(1, Math.min(1000, Number(option("tick-rate") ?? 20)));
   const model = option("model");
+  const seedsWanted = option("seeds")?.split(",").map((seed) => seed.trim()).filter(Boolean);
+  if (seedsWanted && !FIELD) throw new Error("--seeds is for the field suite (--suite=field); the flat suite's world is superflat");
+  if (seedsWanted && !seedsWanted.length) throw new Error("--seeds= needs at least one seed");
+  const costLimitWanted = option("cost-limit") === undefined ? undefined : Number(option("cost-limit"));
+  if (costLimitWanted !== undefined && !(costLimitWanted > 0)) throw new Error(`--cost-limit=${option("cost-limit")}: a positive amount in USD`);
   if (!existsSync(path.join(root, "dist", "pi", "npc-runner.js"))) throw new Error("dist/ is missing: run through npm run bench (it builds first)");
+
+  const bySeed = planJobs(selected, { suite: SUITE, runs, seeds: seedsWanted, costLimit: costLimitWanted });
 
   const stamp = new Date().toISOString().replace(/[-:]/g, "").replace("T", "-").slice(0, 15);
   const sessionDir = path.join(benchDir, stamp);
   mkdirSync(sessionDir, { recursive: true });
-  log(`${selected.length} scenario(s) x ${runs} run(s) on ${parallel} stack(s), tick rate ${tickRate}, model ${model ?? "from the Pi profile"}, thinking ${option("thinking") ?? "default"}; output ${sessionDir}`);
+  const worlds = FIELD ? `, seed${bySeed.size > 1 ? "s" : ""} ${[...bySeed.keys()].join(", ")}` : "";
+  log(`${selected.length} scenario(s) x ${runs} run(s)${worlds} on ${parallel} stack(s), tick rate ${tickRate}, model ${model ?? "from the Pi profile"}, thinking ${option("thinking") ?? "default"}; output ${sessionDir}`);
 
-  const { state, stacks } = await startStacks(parallel, tickRate);
-  const jobs = selected.flatMap((scenario) => Array.from({ length: runs }, (_, i) => ({ scenario, run: i + 1 })));
   const results = [];
   let stopping = false;
   process.on("SIGINT", () => {
     stopping = true;
     log("interrupted: finishing the runs in progress");
   });
-  // each stack takes the next run as soon as it is free
-  const worker = async (stack) => {
-    const prefix = parallel > 1 ? `[${stack.index}] ` : "";
-    while (!stopping && jobs.length > 0) {
-      const { scenario, run } = jobs.shift();
-      const result = await runOnce(scenario, run, stack.entry.nextArea++, sessionDir, stack, model, prefix);
-      writeFileSync(stateFile, JSON.stringify(state));
-      results.push(result);
-      appendFileSync(path.join(benchDir, "history.jsonl"), `${JSON.stringify({ session: stamp, tickRate, parallel, disabledTools: option("disable-tools") ?? null, ...result, npcChat: undefined })}\n`);
-    }
-  };
-  try {
-    await Promise.all(stacks.map(worker));
-  } finally {
-    if (flag("keep")) {
-      for (const stack of stacks) stack.rcon.close();
-      log("servers and clients left running (--keep); npm run bench -- --stop stops them");
-    } else {
-      await stopStacks(state, stacks.map((stack) => stack.rcon));
+  const seedList = [...bySeed.keys()];
+  for (const [index, seed] of seedList.entries()) {
+    if (stopping) break;
+    const jobs = bySeed.get(seed);
+    const last = index === seedList.length - 1;
+    const { state, stacks } = await startStacks(parallel, tickRate, seed);
+    // each stack takes the next run as soon as it is free
+    const worker = async (stack) => {
+      const prefix = parallel > 1 ? `[${stack.index}] ` : "";
+      while (!stopping && jobs.length > 0) {
+        const job = jobs.shift();
+        const result = await runOnce(job, stack.entry.nextArea++, sessionDir, stack, model, prefix);
+        writeFileSync(stateFile, JSON.stringify(state));
+        results.push(result);
+        appendFileSync(path.join(benchDir, "history.jsonl"), `${JSON.stringify({ session: stamp, tickRate, parallel, disabledTools: option("disable-tools") ?? null, ...result, npcChat: undefined })}\n`);
+      }
+    };
+    try {
+      await Promise.all(stacks.map(worker));
+    } finally {
+      // --keep keeps the last world's stacks; the ones before make way for the next seed
+      if (flag("keep") && (last || stopping)) {
+        for (const stack of stacks) stack.rcon.close();
+        log("servers and clients left running (--keep); npm run bench -- --stop stops them");
+      } else {
+        await stopStacks(state, stacks.map((stack) => stack.rcon));
+      }
     }
   }
-  const order = (result) => SCENARIO_ORDER.indexOf(result.scenario) * 1000 + result.run;
-  results.sort((a, b) => order(a) - order(b));  const rows = summarize(results, sessionDir, model);
+  const order = (result) => (scenarios.findIndex((scenario) => scenario.name === result.scenario) * 100 + seedList.indexOf(result.seed ?? null)) * 1000 + result.run;
+  results.sort((a, b) => order(a) - order(b));
+  const rows = summarize(results, sessionDir, model, scenarios);
   process.exitCode = rows.every((row) => row.passed === row.runs) ? 0 : 1;
 }
 

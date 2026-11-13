@@ -8,12 +8,16 @@ const COPY_DY = 200;
 export default {
   name: "slope-crater",
   description: "Patches a crater blown into the side of a stepped dirt hill so the hillside is exactly as it was: every step back, nothing piled on, nothing left over.",
+  world: "superflat",
+  kit: ["dirt 64", "dirt 64", "iron_shovel"],
+  goal: "{npc}, a creeper blew a chunk out of the side of my dirt hill just east of here. Could you patch it up so it's like it was before?",
+  tier: "short",
+  category: "build",
   timeLimitSec: 480,
+  costLimit: 0.5,
   playerAt: [2, 0, -4],
   workArea: [[7, -2, -7], [21, 6, 7]],
   async setup(ctx) {
-    for (let i = 0; i < 2; i++) await ctx.cmd(`give ${ctx.npc.name} minecraft:dirt 64`);
-    await ctx.cmd(`give ${ctx.npc.name} minecraft:iron_shovel`);
     // a stepped hill of dirt: each layer two blocks narrower than the one below, on dirt ground
     await fill(ctx, [6, -1, -12], [34, -1, 12], "minecraft:dirt");
     for (let k = 0; k <= 4; k++) await fill(ctx, [10 + 2 * k, k, -10 + 2 * k], [30 - 2 * k, k, 10 - 2 * k], "minecraft:dirt");
@@ -23,9 +27,6 @@ export default {
     await ctx.cmd(`kill @e[type=minecraft:item,x=${ctx.origin.x + 14},y=${ctx.origin.y},z=${ctx.origin.z},distance=..20]`);
     ctx.state.hollow = await hollow(ctx);
     if (ctx.state.hollow < 10) throw new Error(`the blast left only ${ctx.state.hollow} blocks of hollow`);
-  },
-  async start(ctx) {
-    await ctx.player.say(`${ctx.npc.name}, a creeper blew a chunk out of the side of my dirt hill just east of here. Could you patch it up so it's like it was before?`);
   },
   async check(ctx) {
     const same = /test passed/i.test(await ctx.cmd(`execute if blocks ${at(ctx, ...R[0])} ${at(ctx, ...R[1])} ${at(ctx, R[0][0], R[0][1] + COPY_DY, R[0][2])} all`));

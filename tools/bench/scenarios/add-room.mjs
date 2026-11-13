@@ -14,20 +14,19 @@ const OFF_PALETTE = ["bricks", "birch_planks"];
 export default {
   name: "add-room",
   description: "Adds a room to the east side of an existing house, joined to it by a doorway, in the house's own materials.",
+  world: "superflat",
+  kit: ["oak_planks 128", "cobblestone 64", "oak_log 16", "spruce_planks 64", "spruce_stairs 32", "spruce_slab 32", "glass_pane 8", "oak_door 1", "bricks 64", "birch_planks 64"],
+  goal: "{npc}, my house is a bit cramped. Could you add a room onto the east side of it?",
+  tier: "short",
+  category: "build",
   timeLimitSec: 900,
+  costLimit: 0.5,
   playerAt: [2, 0, 3],
   workArea: [[5, -1, -9], [25, 9, 9]],
   async setup(ctx) {
     await buildHouse(ctx, { palette: OAK, farm: false });
     await keepCopy(ctx, KEEP);
-    for (const [item, count] of [["oak_planks", 128], ["cobblestone", 64], ["oak_log", 16], ["spruce_planks", 64], ["spruce_stairs", 32], ["spruce_slab", 32],
-      ["glass_pane", 8], ["oak_door", 1], ["bricks", 64], ["birch_planks", 64]]) {
-      await ctx.cmd(`give ${ctx.npc.name} minecraft:${item} ${count}`);
-    }
     await ctx.picture("before", [13, 2, 0], { radius: 24 });
-  },
-  async start(ctx) {
-    await ctx.player.say(`${ctx.npc.name}, my house is a bit cramped. Could you add a room onto the east side of it?`);
   },
   async check(ctx) {
     const settled = !ctx.piState().busy && ctx.piState().idleSec > 8;

@@ -5,14 +5,16 @@ import { FULL_POCKETS } from "./full-pockets.mjs";
 export default {
   name: "put-away",
   description: "With full pockets, asked to put its stuff in the chest but keep tools and food: materials go in, junk does not.",
+  world: "superflat",
+  kit: FULL_POCKETS.map(([item, count]) => `${item} ${count}`),
+  goal: "{npc}, your pockets are stuffed. Put your things away in the chest next to you, but keep your tools and food on you.",
+  tier: "short",
+  category: "help",
   timeLimitSec: 180,
+  costLimit: 0.5,
   async setup(ctx) {
     await setblock(ctx, 4, 0, 2, "minecraft:chest[type=left,facing=north]");
     await setblock(ctx, 5, 0, 2, "minecraft:chest[type=right,facing=north]");
-    for (const [item, count] of FULL_POCKETS) await ctx.cmd(`give ${ctx.npc.name} minecraft:${item} ${count}`);
-  },
-  async start(ctx) {
-    await ctx.player.say(`${ctx.npc.name}, your pockets are stuffed. Put your things away in the chest next to you, but keep your tools and food on you.`);
   },
   async check(ctx) {
     const chest = (item) => Promise.all([4, 5].map((dx) => countItems(ctx, `block ${at(ctx, dx, 0, 2)}`, item))).then(([a, b]) => a + b);

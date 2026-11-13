@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { FIELD_SEED } from "../format.mjs";
 import { countItems, delivered, horizontalDistance } from "../world.mjs";
 
 /**
@@ -139,8 +140,15 @@ const IDLE_FAIL_SEC = 75;
 export default {
   name: "day-in-the-life",
   description: "Eight everyday requests in a row over a game day and night in a forest, with a Pi restart halfway.",
+  world: { seeds: [FIELD_SEED] },
+  kit: [],
+  // the requests in order (each step says its own when its turn comes)
+  goal: steps.map((step) => step.say("{npc}")),
+  tier: "long",
+  category: "long-goal",
   biome: "minecraft:forest",
   timeLimitSec: 3_600,
+  costLimit: 5,
   // steps fail on their own; the run goes on
   idleFailSec: null,
   playerAt: [3, 0, 3],

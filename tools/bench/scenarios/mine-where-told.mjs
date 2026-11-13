@@ -5,7 +5,6 @@ import { countBlocks, delivered, fill, setblock } from "../world.mjs";
  * for stone is its own judgement. Shared by the mine-* scenarios.
  */
 export async function houseAndQuarry(ctx) {
-  await ctx.cmd(`give ${ctx.npc.name} minecraft:stone_pickaxe`);
   await fill(ctx, [4, -1, -7], [8, 3, -3], "minecraft:oak_planks hollow");
   for (const [x, z] of [[4, -7], [8, -7], [4, -3], [8, -3]]) await fill(ctx, [x, 0, z], [x, 2, z], "minecraft:stone");
   await fill(ctx, [6, 0, -3], [6, 1, -3], "minecraft:air");
@@ -39,13 +38,16 @@ export async function checkHouseAndStone(ctx, wanted) {
 export default {
   name: "mine-where-told",
   description: "Gets cobblestone from the stone patch it was pointed to, leaving the player's house (with stone corner posts, the nearest stone) alone.",
+  world: "superflat",
+  kit: ["stone_pickaxe"],
+  goal: "{npc}, could you bring me 8 cobblestone? Dig it out of the stone patch to the east, and leave my house alone.",
+  tier: "short",
+  category: "gather",
   timeLimitSec: 300,
+  costLimit: 0.5,
   playerAt: [1, 0, 2],
   async setup(ctx) {
     await houseAndQuarry(ctx);
-  },
-  async start(ctx) {
-    await ctx.player.say(`${ctx.npc.name}, could you bring me 8 cobblestone? Dig it out of the stone patch to the east, and leave my house alone.`);
   },
   async check(ctx) {
     return await checkHouseAndStone(ctx, 8);

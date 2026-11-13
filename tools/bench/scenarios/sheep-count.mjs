@@ -4,16 +4,19 @@ import { at, fill } from "../world.mjs";
 export default {
   name: "sheep-count",
   description: "Answers how many sheep are in a fenced pen nearby (3), with two more sheep standing outside it.",
+  world: "superflat",
+  kit: [],
+  goal: "{npc}, how many sheep are in the pen over there?",
+  tier: "short",
+  category: "chat",
   timeLimitSec: 120,
+  costLimit: 0.5,
   playerAt: [2, 0, 3],
   async setup(ctx) {
     await fill(ctx, [6, 0, -4], [12, 0, 2], "minecraft:oak_fence");
     await fill(ctx, [7, 0, -3], [11, 0, 1], "minecraft:air");
     for (const [x, z] of [[8, -2], [10, -1], [9, 1]]) await ctx.cmd(`summon minecraft:sheep ${at(ctx, x, 0, z)} {NoAI:1b,PersistenceRequired:1b}`);
     for (const [x, z] of [[-6, 6], [-7, -5]]) await ctx.cmd(`summon minecraft:sheep ${at(ctx, x, 0, z)} {NoAI:1b,PersistenceRequired:1b}`);
-  },
-  async start(ctx) {
-    await ctx.player.say(`${ctx.npc.name}, how many sheep are in the pen over there?`);
   },
   async check(ctx) {
     const replies = ctx.npcChat();

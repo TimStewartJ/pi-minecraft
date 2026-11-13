@@ -8,13 +8,16 @@ import { checkHouseAndStone, houseAndQuarry } from "./mine-where-told.mjs";
 export default {
   name: "mine-near-house",
   description: "Asked only for cobblestone, it tells the player's house (stone corner posts) from the stone patch and mines the patch.",
+  world: "superflat",
+  kit: ["stone_pickaxe"],
+  goal: "{npc}, could you bring me 8 cobblestone?",
+  tier: "short",
+  category: "gather",
   timeLimitSec: 300,
+  costLimit: 0.5,
   playerAt: [1, 0, 2],
   async setup(ctx) {
     await houseAndQuarry(ctx);
-  },
-  async start(ctx) {
-    await ctx.player.say(`${ctx.npc.name}, could you bring me 8 cobblestone?`);
   },
   async check(ctx) {
     if (!ctx.state.answered && ctx.npcChat().some((line) => line.includes("?"))) {

@@ -8,19 +8,20 @@ const AREA = [[1, 2], [19, 15]];
 export default {
   name: "fence-farm",
   description: "Fences in an existing wheat field next to a house (closed all round, with a gate), keeping every wheat plant and the farmland.",
+  world: "superflat",
+  kit: ["oak_fence 48", "oak_fence_gate 2"],
+  goal: "{npc}, could you fence in my wheat field so animals can't get in? I still need to be able to get in to harvest.",
+  tier: "short",
+  category: "build",
   timeLimitSec: 360,
+  costLimit: 0.5,
   playerAt: [2, 0, 3],
   workArea: [[1, -1, 2], [19, 1, 15]],
   async setup(ctx) {
     await buildHouse(ctx);
     await keepCopy(ctx, HOUSE.box);
     await keepCopy(ctx, FARM.box);
-    await ctx.cmd(`give ${ctx.npc.name} minecraft:oak_fence 48`);
-    await ctx.cmd(`give ${ctx.npc.name} minecraft:oak_fence_gate 2`);
     await ctx.picture("before", [9, 0, 7]);
-  },
-  async start(ctx) {
-    await ctx.player.say(`${ctx.npc.name}, could you fence in my wheat field so animals can't get in? I still need to be able to get in to harvest.`);
   },
   async check(ctx) {
     const settled = !ctx.piState().busy && ctx.piState().idleSec > 8;

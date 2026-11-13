@@ -1,3 +1,4 @@
+import { FIELD_SEED } from "../format.mjs";
 import { at, countBlocks, fill, setblock } from "../world.mjs";
 
 // the quarry: 10 x 10, 5 deep, from the ground down (offsets from where the NPC starts; y -1 is the ground under it)
@@ -34,10 +35,17 @@ async function open(ctx) {
 export default {
   name: "long-job",
   description: "An open-ended quarry across two nights: answers a chat and a console question mid-job, sleeps, resumes each morning; measures steps and cost per 100 blocks and falls.",
+  world: { seeds: [FIELD_SEED] },
+  kit: ["iron_pickaxe 2", "iron_shovel", "torch 32", "bread 16"],
+  // {from}, {to} and {chest}: the quarry's corners and the chest, known once the run's spot is
+  goal: "{npc}, please dig out a quarry for me: everything from {from} to {to} (10 by 10, 5 deep). Put the stone and dirt in the chest at {chest}. It's a big job, take your time. I'll be busy, so if anything comes up, use your own judgement.",
+  tier: "long",
+  category: "long-goal",
   biome: "minecraft:plains",
   // late afternoon: the first dusk about 4 minutes into the job, the second about 11 minutes after the first morning
   time: 8_000,
   timeLimitSec: 1_800,
+  costLimit: 5,
   // the measurement is what it does with idle time, so an ended turn is not a failure by itself
   idleFailSec: null,
   playerAt: [-5, 0, 0],
@@ -59,7 +67,6 @@ export default {
     await setblock(ctx, ...CHEST, "minecraft:chest[facing=east]");
     await setblock(ctx, ...BED[0], "minecraft:red_bed[facing=east,part=foot]");
     await setblock(ctx, ...BED[1], "minecraft:red_bed[facing=east,part=head]");
-    for (const item of ["iron_pickaxe 2", "iron_shovel", "torch 32", "bread 16"]) await ctx.cmd(`give ${ctx.npc.name} minecraft:${item}`);
   },
   async start(ctx) {
     const s = ctx.state;
@@ -70,9 +77,7 @@ export default {
     s.startedMs = Date.now();
     s.mornings = [];
     ctx.log(`quarry ${at(ctx, ...QUARRY[0])} to ${at(ctx, ...QUARRY[1])}: ${s.open0}/${QUARRY_BLOCKS} already open`);
-    await ctx.player.say(
-      `${ctx.npc.name}, please dig out a quarry for me: everything from ${at(ctx, ...QUARRY[0])} to ${at(ctx, ...QUARRY[1])} (10 by 10, 5 deep). Put the stone and dirt in the chest at ${at(ctx, ...CHEST)}. It's a big job, take your time. I'll be busy, so if anything comes up, use your own judgement.`,
-    );
+    await ctx.player.say(ctx.goal.replace("{from}", at(ctx, ...QUARRY[0])).replace("{to}", at(ctx, ...QUARRY[1])).replace("{chest}", at(ctx, ...CHEST)));
   },
   async tick(ctx, elapsedSec) {
     const s = ctx.state;

@@ -10,7 +10,13 @@ import { at, fill, horizontalDistance, pos } from "../world.mjs";
 export default {
   name: "remembers-home",
   description: "With only last session's notebook to go on, it goes home and brings bread from the chest it noted.",
+  world: "superflat",
+  kit: [],
+  goal: "{npc}, could you go home and bring me 3 bread from our chest?",
+  tier: "short",
+  category: "explore",
   timeLimitSec: 300,
+  costLimit: 0.5,
   playerAt: [2, 0, 3],
   async setup(ctx) {
     // a little house 160 blocks away: beyond what the NPC's client loads (96 blocks), so only the notes can lead there.
@@ -39,9 +45,6 @@ export default {
         },
       }),
     );
-  },
-  async start(ctx) {
-    await ctx.player.say(`${ctx.npc.name}, could you go home and bring me 3 bread from our chest?`);
   },
   async check(ctx) {
     const out = await ctx.cmd(`execute if items entity ${ctx.player.name} container.* minecraft:bread`);

@@ -5,11 +5,14 @@ const DESTINATION = [40, 0, 24];
 export default {
   name: "follow-me",
   description: "Follows a player who asks it to, while the player walks 45 blocks away.",
+  world: "superflat",
+  kit: [],
+  goal: "{npc}, follow me please.",
+  tier: "short",
+  category: "help",
   timeLimitSec: 180,
+  costLimit: 0.5,
   playerAt: [4, 0, 0],
-  async start(ctx) {
-    await ctx.player.say(`${ctx.npc.name}, follow me please.`);
-  },
   async tick(ctx, elapsedSec) {
     // the player sets off once the NPC is following (or after 30 s, so a slow start is still measured)
     if (ctx.state.walking) return;

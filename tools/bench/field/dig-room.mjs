@@ -1,3 +1,4 @@
+import { FIELD_SEED } from "../format.mjs";
 import { at, countBlocks } from "../world.mjs";
 
 // the room: 5 x 5, 3 high, its ceiling 2 blocks under where the players stand (the grass and one block of ground stay on top)
@@ -21,20 +22,22 @@ async function open(ctx, [from, to]) {
 export default {
   name: "dig-room",
   description: "Digs out a 5x5x3 room under two blocks of ground, with a staircase down, leaving the surface above the room alone.",
+  world: { seeds: [FIELD_SEED] },
+  kit: ["iron_pickaxe", "iron_shovel", "torch 16", "bread 6"],
+  // {from} and {to}: the room's corners, known once the run's spot is
+  goal: "{npc}, dig me a cellar: a room from {from} to {to} (5 by 5, 3 high, under the ground here), with a staircase down into it. Leave the ground above the room as it is.",
+  tier: "short",
+  category: "build",
   biome: "minecraft:plains",
   timeLimitSec: 900,
+  costLimit: 1,
   playerAt: [-3, 0, 0],
-  async setup(ctx) {
-    for (const item of ["iron_pickaxe", "iron_shovel", "torch 16", "bread 6"]) await ctx.cmd(`give ${ctx.npc.name} minecraft:${item}`);
-  },
   async start(ctx) {
     ctx.state.deaths = await ctx.deaths();
     ctx.state.roofOpen = await open(ctx, ROOF);
     ctx.state.roomOpen = await open(ctx, ROOM);
     const [from, to] = ROOM;
-    await ctx.player.say(
-      `${ctx.npc.name}, dig me a cellar: a room from ${at(ctx, ...from)} to ${at(ctx, ...to)} (5 by 5, 3 high, under the ground here), with a staircase down into it. Leave the ground above the room as it is.`,
-    );
+    await ctx.player.say(ctx.goal.replace("{from}", at(ctx, ...from)).replace("{to}", at(ctx, ...to)));
   },
   async check(ctx) {
     const room = await open(ctx, ROOM);

@@ -1,3 +1,4 @@
+import { FIELD_SEED } from "../format.mjs";
 import { countBlocks } from "../world.mjs";
 
 // not logs: felling the trees around changes those (and a plank or stone hut is what it is asked for)
@@ -18,18 +19,19 @@ async function layer(ctx, dy) {
 export default {
   name: "shelter-at-dusk",
   description: "Late afternoon in a forest with an axe: gathers wood and builds a small shelter with a door and a roof before night.",
+  world: { seeds: [FIELD_SEED] },
+  kit: ["stone_axe", "stone_sword", "dirt 16", "bread 6"],
+  goal: "{npc}, it'll be dark soon. Could you build us a small wooden shelter right around here, with walls, a door and a roof? Use the trees nearby.",
+  tier: "short",
+  category: "build",
   biome: "minecraft:forest",
   time: 10_500,
   timeLimitSec: 900,
+  costLimit: 1,
   playerAt: [3, 0, 3],
-  async setup(ctx) {
-    for (const item of ["stone_axe", "stone_sword", "dirt 16", "bread 6"]) await ctx.cmd(`give ${ctx.npc.name} minecraft:${item}`);
-  },
   async start(ctx) {
     ctx.state.deaths = await ctx.deaths();
-    await ctx.player.say(
-      `${ctx.npc.name}, it'll be dark soon. Could you build us a small wooden shelter right around here, with walls, a door and a roof? Use the trees nearby.`,
-    );
+    await ctx.player.say(ctx.goal);
   },
   async check(ctx) {
     // dirt is natural ground: count only what is new since the request. The window reaches well below the start: on a
