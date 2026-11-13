@@ -3,18 +3,12 @@ package dev.timstewart.piagent.client;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
-import com.google.gson.JsonParser;
-import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Predicate;
-import java.util.stream.Stream;
-import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
@@ -24,7 +18,7 @@ import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 
 /**
- * Vanilla crafting recipes as a player knows them, read from the game's own data (the recipe files in the game jar):
+ * Vanilla crafting recipes as a player knows them, read from the game's own data (the recipe files in the game jar, see {@link GameFacts}):
  * for crafting by hand, placing each ingredient in the grid, when the recipe book has not unlocked a recipe yet (the
  * server only tells the client about unlocked ones; a chest unlocks only once ten inventory slots are filled). The
  * server still checks the grid like any player's, so this is no shortcut.
@@ -100,27 +94,22 @@ final class ManualRecipes {
 
 	private static Map<Item, List<Recipe>> load() {
 		Map<Item, List<Recipe>> recipes = new HashMap<>();
-		Path dir = FabricLoader.getInstance().getModContainer("minecraft").flatMap(game -> game.findPath("data/minecraft/recipe")).orElse(null);
-		if (dir == null) {
+		dev.timstewart.piagent.GameData data = GameFacts.data();
+		if (data == null) {
 			PiAgentClient.LOG.warn("pi-agent: the game's recipe files were not found; crafting uses the recipe book only");
 			return recipes;
 		}
-		try (Stream<Path> files = Files.list(dir)) {
-			for (Path file : files.filter(path -> path.toString().endsWith(".json")).toList()) {
-				try {
-					JsonObject json = JsonParser.parseString(Files.readString(file)).getAsJsonObject();
-					Recipe recipe = parse(file.getFileName().toString().replace(".json", ""), json);
-					if (recipe != null) {
-						Item result = BuiltInRegistries.ITEM.getValue(Identifier.parse(json.getAsJsonObject("result").get("id").getAsString()));
-						recipes.computeIfAbsent(result, key -> new ArrayList<>()).add(recipe);
-					}
-				} catch (RuntimeException | IOException e) {
-					// a recipe type or shape this does not understand: the recipe book may still know it
+		data.recipeFiles().forEach((id, json) -> {
+			try {
+				Recipe recipe = parse(id, json);
+				if (recipe != null) {
+					Item result = BuiltInRegistries.ITEM.getValue(Identifier.parse(json.getAsJsonObject("result").get("id").getAsString()));
+					recipes.computeIfAbsent(result, key -> new ArrayList<>()).add(recipe);
 				}
+			} catch (RuntimeException e) {
+				// a recipe type or shape this does not understand: the recipe book may still know it
 			}
-		} catch (IOException e) {
-			PiAgentClient.LOG.warn("pi-agent: could not read the game's recipe files", e);
-		}
+		});
 		PiAgentClient.LOG.info("pi-agent: {} crafting recipes known for crafting by hand", recipes.values().stream().mapToInt(List::size).sum());
 		return recipes;
 	}

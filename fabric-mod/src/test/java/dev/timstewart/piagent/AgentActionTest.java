@@ -35,6 +35,13 @@ class AgentActionTest {
 	}
 
 	@Test
+	void lookupTakesAnIdOrATag() {
+		assertEquals("minecraft:iron_ingot", assertInstanceOf(AgentAction.Lookup.class, AgentAction.parse(json("{\"type\":\"lookup\",\"name\":\" Iron Ingot\"}"))).name());
+		assertEquals("#minecraft:planks", ((AgentAction.Lookup) AgentAction.parse(json("{\"type\":\"lookup\",\"name\":\"#planks\"}"))).name());
+		assertThrows(IllegalArgumentException.class, () -> AgentAction.parse(json("{\"type\":\"lookup\",\"name\":\"iron ingot!\"}")));
+	}
+
+	@Test
 	void rejectsUnsupportedTypesByName() {
 		AgentAction.UnsupportedActionException e = assertThrows(AgentAction.UnsupportedActionException.class,
 			() -> AgentAction.parse(json("{\"type\":\"api_call\",\"path\":\"chat\"}")));

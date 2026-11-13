@@ -11,7 +11,7 @@ import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.phys.AABB;
 
-/** Furnaces, building whole structures in one action, and finding blocks by tag. */
+/** Furnaces, building whole structures in one action, finding blocks by tag, and looking up the game's data. */
 final class Building {
 	private static final int GROUND = PiAgentClientGameTests.GROUND;
 
@@ -340,6 +340,32 @@ final class Building {
 		Api.Response ore = s.api.act("{\"type\":\"collect_block\",\"block\":\"#coal_ores\",\"count\":2,\"radius\":16,\"timeoutMs\":60000}");
 		Check.that(ore.ok() && ore.data().get("collected").getAsInt() == 2, "collect #coal_ores: %s", ore.json());
 		Check.equal("coal from both ores", s.serverCount(Items.COAL), 2);
+	}
+
+	/** The game's own data, looked up by name: recipes making and using a thing, what drops it, which tool a block needs. */
+	static void lookup(PiAgentClientGameTests.Scenarios s) {
+		String ingot = lookedUp(s, "iron_ingot");
+		Check.that(ingot.contains("smelting raw_iron (furnace, 200 ticks)") && ingot.contains("blasting raw_iron (blast_furnace")
+			&& ingot.contains("crafting 3x3 (crafting table): 9 iron_nugget") && ingot.contains("1 iron_block -> 9"), "iron_ingot recipes: %s", ingot);
+		Check.that(ingot.matches("(?s).*Used in \\d+ recipes.*bucket \\(crafting: 3 iron_ingot\\).*") && ingot.contains("iron_golem (3-5)"), "iron_ingot uses and drops: %s", ingot);
+		String bread = lookedUp(s, "Bread");
+		Check.that(bread.contains("crafting 3x1 (crafting table): 3 wheat; rows \"###\" (#=wheat)"), "bread: %s", bread);
+		String obsidian = lookedUp(s, "minecraft:obsidian");
+		Check.that(obsidian.contains("(item, block)") && obsidian.contains("hardness 50") && obsidian.contains("mined fastest with a pickaxe")
+			&& obsidian.matches("(?s).*drops nothing unless mined with a pickaxe, not [^.]*stone or iron\\..*") && obsidian.contains("Mined, it drops: obsidian"), "obsidian: %s", obsidian);
+		String torch = lookedUp(s, "torch");
+		Check.that(torch.contains("1 coal or charcoal + 1 stick -> 4; rows \"X\",\"#\"") && torch.contains("drops when mined with any tool or by hand"), "torch: %s", torch);
+		String ore = lookedUp(s, "iron_ore");
+		Check.that(ore.contains("drops nothing unless mined with a pickaxe, not gold or wooden") && ore.contains("raw_iron (without silk touch; more with fortune)"), "iron_ore: %s", ore);
+		String unknown = lookedUp(s, "iron ingots");
+		Check.that(unknown.startsWith("Nothing called iron_ingots") && unknown.contains("iron_ingot"), "a name that is nothing: %s", unknown);
+	}
+
+	private static String lookedUp(PiAgentClientGameTests.Scenarios s, String name) {
+		Api.Response answer = s.api.act("{\"type\":\"lookup\",\"name\":\"%s\"}", name);
+		Check.that(answer.ok(), "lookup %s: %s", name, answer.json());
+		PiAgentClientGameTests.LOG.info("lookup {}:\n{}", name, answer.message());
+		return answer.message();
 	}
 
 	/** Blocks placed the right way round: stairs, a log on its side, a top slab, a door, a bed (two entries, one bed), a furnace. */

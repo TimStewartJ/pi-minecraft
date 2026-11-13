@@ -66,6 +66,11 @@ docs/           # durable design docs
   `minecraft_clean_up` (take away blocks it put down only for itself: escape pillars, leftover scaffolding).
 - Judging places: `minecraft_survey` (the non-terrain blocks around as structures, people, owned animals, natural
   resources) and `minecraft_areas` (protect and mine areas, remembered). See "Judging what to break" below.
+- Game facts: `minecraft_lookup` (for an item, block, mob, potion or `#tag`, what the game's own data says: every
+  recipe making it with its grid or ingredients, output count and cooking time, the recipes using it, which blocks and
+  mobs drop it and under which conditions (silk touch, fortune, killed by a player), the fishing and chest loot it is
+  in, and for a block its hardness, fastest tool and the tool tiers that make it drop nothing). Read from the recipe,
+  loot table and tag files in the game jar the client runs, since the server only shows unlocked recipes.
 - Seeing and mending its own changes: `minecraft_job` (begin a named job with its area; review or finish it to see
   what changed outside the area and what was left behind, and what it cost), `minecraft_changes` (every spot it dug,
   placed or replaced that is still different) and `minecraft_undo` (put them back). See "Its own changes" below.

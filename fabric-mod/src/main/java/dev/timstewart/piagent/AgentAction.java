@@ -476,6 +476,22 @@ public sealed interface AgentAction {
 	}
 
 	/**
+	 * What the game's own data says about an item, block, mob, potion or #tag ({@code name}): the recipes making and
+	 * using it, what drops it, and which tool mines it. Facts read from the game jar, answered at once.
+	 */
+	record Lookup(String name) implements AgentAction {
+		@Override
+		public String type() {
+			return "lookup";
+		}
+
+		@Override
+		public long timeoutMs() {
+			return 10_000;
+		}
+	}
+
+	/**
 	 * The agent's areas, replacing the previous list when {@code areas} is given: each {name, kind protect|mine, from,
 	 * to, note}; {@code onlyMineInMineAreas} keeps collect_block to mine areas. Answers with the current areas.
 	 */
@@ -624,6 +640,7 @@ public sealed interface AgentAction {
 					has(json, "area") ? stringField(json, "area").strip() : null, java.util.List.copyOf(positions));
 			}
 			case "survey_area" -> new SurveyArea(intField(json, "radius", 24, 4, 48), intField(json, "height", 12, 4, 32));
+			case "lookup" -> new Lookup(lookupName(json));
 			case "area_policy" -> new AreaPolicy(has(json, "areas") && json.get("areas").isJsonArray() ? json.getAsJsonArray("areas") : null, optionalBoolean(json, "onlyMineInMineAreas"));
 			case "look_at" -> lookAt(json);
 			case "equip_item" -> new EquipItem(itemName(json, "item"), destination(json));
@@ -894,6 +911,14 @@ public sealed interface AgentAction {
 
 	private static String itemName(JsonObject json, String field) {
 		return normalizeItemName(stringField(json, field));
+	}
+
+	/** An id to look up ({@code iron_ingot}, {@code Iron Ingot}, {@code minecraft:torch}) or a tag ({@code #planks}). */
+	private static String lookupName(JsonObject json) {
+		String raw = stringField(json, "name").strip();
+		boolean tag = raw.startsWith("#");
+		String id = normalizeItemName(tag ? raw.substring(1) : raw);
+		return tag ? "#" + id : id;
 	}
 
 	private static String optionalItem(JsonObject json, String field) {
