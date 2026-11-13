@@ -27,6 +27,18 @@ and the harness commit.
   map, survey, its notebook, areas, goals), and what it perceives through them. It is never given commands, block
   setting, teleporting or item giving; the mod uses only player input.
 
+## Closed-book and open-book
+
+- **Closed-book (the default, and the headline score):** the agent knows only what the model brings, what the game's
+  own data says (`minecraft_lookup`) and what it perceives. No outside reference.
+- **Open-book (`--wiki`):** the agent also has `minecraft_wiki`, which searches and reads the Minecraft wiki
+  (minecraft.wiki) the way a player alt-tabs to it. Its description is neutral and says nothing about any goal. Open-book
+  scores are a different agent: the run records say `wiki: true`, the summary says open-book, and the leaderboard
+  shows them as `model · thinking · wiki`, never pooled with closed-book scores.
+- **Reproducibility:** the live wiki changes. Official open-book runs use a pinned snapshot (`--wiki-snapshot=<dir>`,
+  a frozen copy of the wiki's answers keyed by request): the agent reads only that copy, a lookup it lacks answers "not
+  in the snapshot", and the snapshot's id is recorded with every run. Runs on the live wiki are labelled "wiki live".
+
 ## What counts as hardcoding (not allowed)
 
 - Goal-specific steps or hints in anything the model sees or in the body's decision code. A test (`src/pi/goal-words.test.ts`)

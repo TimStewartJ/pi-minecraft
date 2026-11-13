@@ -10,6 +10,7 @@ import { describePolicy, InventoryPolicyStore } from "./inventory-policy.js";
 import { describeReflexes, ReflexStore } from "./reflexes.js";
 import type { NpcMemory } from "./memory.js";
 import { type GoalFacts, GoalStore } from "./goals.js";
+import type { MinecraftWiki } from "./wiki.js";
 
 function textResult(text: string, details: unknown = {}) {
   return {
@@ -32,7 +33,7 @@ function actionResult(result: ActionResult, fallback: string) {
 /** The action a tool performs, or null for tools that do not act in the game (status, observe, remember). */
 export function toolActionType(toolName: string): MinecraftActionType | null {
   const name = toolName.replace(/^minecraft_/, "");
-  if (name === "status" || name === "observe" || name === "remember" || name === "goal") return null;
+  if (name === "status" || name === "observe" || name === "remember" || name === "goal" || name === "wiki") return null;
   if (name === "say") return "chat";
   if (name === "inventory_rules") return "inventory_policy";
   if (name === "survey") return "survey_area";
@@ -140,6 +141,8 @@ export interface MinecraftToolOptions {
    * unsubscribe. Long plan work stops at a safe point for it, so a question waits seconds rather than a whole worker call.
    */
   onMessageWaiting?: ((listener: () => void) => () => void) | undefined;
+  /** The Minecraft wiki (optional, off by default: PI_MINECRAFT_WIKI=1); adds minecraft_wiki. Scores with it are open-book. */
+  wiki?: MinecraftWiki | undefined;
 }
 
 /** Long plan work keeps going at least this long before it stops for a waiting message (it never stops for nothing). */
@@ -1379,6 +1382,28 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
             }
             return textResult(goals.render(facts), goals.list());
           }
+        },
+      }),
+    );
+  }
+  const wiki = options.wiki;
+  if (wiki) {
+    tools.push(
+      defineTool({
+        name: "minecraft_wiki",
+        label: "Minecraft Wiki",
+        description:
+          "Look things up on the Minecraft wiki (minecraft.wiki), as a player would: search for pages, or read a page or one section of it. It describes the current Java Edition; some pages mention other editions or versions. A page read gives its start and a list of its sections. Changes nothing in the world.",
+        promptSnippet: "minecraft_wiki: look things up on the Minecraft wiki.",
+        parameters: Type.Object({
+          search: Type.Optional(Type.String({ description: "Words to search the wiki for; answers with the best-matching page titles." })),
+          page: Type.Optional(Type.String({ description: "A page title to read, as search gives it." })),
+          section: Type.Optional(Type.String({ description: "With page: one section's heading, to read only that section." })),
+        }),
+        async execute(_toolCallId, params, signal) {
+          if (params.page) return textResult(await wiki.read(params.page, params.section, signal), { page: params.page, section: params.section ?? null });
+          if (params.search) return textResult(await wiki.search(params.search, signal), { search: params.search });
+          throw new Error("Give search (words to look for) or page (a title to read).");
         },
       }),
     );

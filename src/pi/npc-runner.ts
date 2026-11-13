@@ -27,6 +27,7 @@ import { NightWatch, players } from "./night.js";
 import { DeathLog } from "./deaths.js";
 import { SleepRuleStore } from "./sleep-rule.js";
 import { createMinecraftTools, goalFacts } from "./tools.js";
+import { wikiFromEnv } from "./wiki.js";
 
 /** PI_MINECRAFT_CONSOLE=quiet: the launcher draws its own console from the activity feed, so nothing is printed here. */
 const quietConsole = process.env.PI_MINECRAFT_CONSOLE?.trim().toLowerCase() === "quiet";
@@ -183,10 +184,13 @@ async function main(): Promise<void> {
   };
   // PI_MINECRAFT_DISABLE_TOOLS=map,undo leaves tools out (comparisons such as the map on and off)
   const disabled = (process.env.PI_MINECRAFT_DISABLE_TOOLS ?? "").split(",").map((name) => name.trim()).filter(Boolean);
+  // PI_MINECRAFT_WIKI=1 adds minecraft_wiki (open-book; off by default); PI_MINECRAFT_WIKI_SNAPSHOT=<dir> reads only that copy
+  const wiki = wikiFromEnv(process.env);
+  if (wiki) logger.info("wiki_enabled", { snapshot: wiki.snapshotId ?? null, snapshotDir: wiki.snapshotDir ?? null, cacheDir: wiki.snapshotDir ? null : wiki.cacheDir });
   const { session } = await createAgentSession({
     agentDir: piRuntime.agentDir,
     noTools: "builtin",
-    customTools: createMinecraftTools(backend, { memory, inventory, areas, reflexes, crossings, goals, usage, disabled, onMessageWaiting: (listener) => inbox?.onWaiting(listener) ?? (() => {}) }),
+    customTools: createMinecraftTools(backend, { memory, inventory, areas, reflexes, crossings, goals, usage, disabled, wiki, onMessageWaiting: (listener) => inbox?.onWaiting(listener) ?? (() => {}) }),
     resourceLoader,
     sessionManager: SessionManager.create(process.cwd(), piRuntime.sessionDir),
   });

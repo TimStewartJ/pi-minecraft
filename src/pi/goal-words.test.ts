@@ -128,7 +128,9 @@ function modelFacingHits(): { hits: Hit[]; toolStrings: number } {
     hits.push(...scan("src/pi/personalities.ts", `voice (${key})`, personalityVoice(personality, "Pi")));
   }
   const found: Array<{ at: string; text: string }> = [];
-  for (const tool of createMinecraftTools(stubBackend, { memory })) strings(tool, `tool ${tool.name}`, found);
+  // the optional wiki tool too: what the model may be given is checked whether or not a run enables it
+  const wiki = { search: async () => "", read: async () => "" };
+  for (const tool of createMinecraftTools(stubBackend, { memory, wiki })) strings(tool, `tool ${tool.name}`, found);
   for (const { at, text } of found) hits.push(...scan("src/pi/tools.ts", at, text));
   return { hits, toolStrings: found.length };
 }

@@ -84,6 +84,12 @@ docs/           # durable design docs
   mining in the dark, replanting, taking away its own leftovers when idle, crafting a new tool when one wears out,
   carrying on after a fight, defending other players, shutting doors and gates behind it). Set by the agent and remembered (`<name>.reflexes.json`); `minecraft_status` shows them
   (`guardian.limits`, `guardian.habits`), and a fight's result says which limit made it get away.
+- Optional, off by default: `minecraft_wiki` (`PI_MINECRAFT_WIKI=1`) looks things up on the Minecraft wiki
+  (minecraft.wiki) as a player alt-tabs to it: a search gives the top page titles with a line each, a page read gives
+  its start and its section headings, or one section by heading, as plain text cut at about 2,500 characters. Answers
+  are cached by request in `PI_MINECRAFT_WIKI_CACHE` (default `.pi\wiki-cache\`); `PI_MINECRAFT_WIKI_SNAPSHOT=<dir>`
+  reads only that frozen copy and never the network. Benchmark scores with it are open-book, reported apart (see
+  Benchmark).
 
 ## Judging what to break: survey and areas
 
@@ -567,6 +573,8 @@ npm run bench -- --scenario=dock --runs=5      # the acceptance smoke test, 5 ti
 npm run bench -- --model=claude-sonnet-5       # another model from the Pi profile (or provider/model)
 npm run bench -- --thinking=low                 # the model's reasoning effort (off, low, medium, high, xhigh, max)
 npm run bench -- --disable-tools=map           # without some tools (compare: the map on and off)
+npm run bench -- --wiki                        # open-book: the NPC may read the Minecraft wiki (live, cached)
+npm run bench -- --wiki-snapshot=<dir>         # open-book from a frozen copy of the wiki (official open-book runs)
 npm run bench -- --list                        # scenarios: tier, category, time and cost limits, world, kit size
 npm run bench -- --cost-limit=2                # every run's cost limit in USD (for a pricier model) instead of each scenario's
 npm run bench -- --runs=3 --parallel=3         # 3 stacks at once: every scenario 3 times in about one pass
@@ -688,7 +696,13 @@ session folder>` (re)builds them, also for folders from before records were kept
 `node tools/bench/leaderboard.mjs [benchDir]`; opens from `file://`): pass rates with 95% intervals, time, steps, cost
 and deaths per model, thinking and harness version (the recorded commit, else the session's date), flat, field and
 held-out apart (held-out as totals only: no names or links); per tier and category; each development scenario's latest
-10 runs with a trend and replay links. Only normal-speed runs count.
+10 runs with a trend and replay links. Only normal-speed runs count. Open-book runs (`--wiki`) show as their own agent
+(`model · thinking · wiki`, the snapshot in the version), never pooled with the closed-book default.
+**Open-book.** By default the NPC plays closed-book: no wiki. `--wiki` gives it `minecraft_wiki` on the live wiki
+(answers cached in `.pi\wiki-cache\`); `--wiki-snapshot=<dir>` reads only a frozen copy, for repeatable official
+open-book runs. A snapshot is a cache folder copied aside (for example after a live open-book session); its id is
+the `id` in its `snapshot.json`, else the folder's name. `result.json` and `history.jsonl` record `wiki` and
+`wikiSnapshot`, and the summary says open-book.
 `--parallel=N` runs N stacks at once (a server, the NPC and Steve each, about 6 GB of RAM per stack), taking runs from
 one queue: `--runs=3 --parallel=3` takes about as long as one run of everything. The model provider's rate limits are
 the practical ceiling.

@@ -234,6 +234,22 @@ describe("createMinecraftTools", () => {
     expect((review?.content[0] as { text: string }).text).toMatch(/15 tool calls, 40000 tokens, \$0\.25/);
   });
 
+  it("offers minecraft_wiki only when the wiki is enabled, reading a page (or one section) or searching", async () => {
+    expect(createMinecraftTools(fakeBackend()).some((tool) => tool.name === "minecraft_wiki")).toBe(false);
+    const asked: unknown[] = [];
+    const wiki = {
+      search: async (query: string) => (asked.push(["search", query]), `pages for ${query}`),
+      read: async (page: string, section?: string) => (asked.push(["read", page, section]), `# ${page}`),
+    };
+    const tool = createMinecraftTools(fakeBackend(), { wiki }).find((t) => t.name === "minecraft_wiki")!;
+    expect(toolActionType(tool.name)).toBeNull();
+    const run = (params: unknown) => tool.execute("call", params as never, undefined, undefined, undefined as never);
+    expect((await run({ search: "torch" })).content[0]).toMatchObject({ text: "pages for torch" });
+    expect((await run({ page: "Torch", section: "Usage", search: "" })).content[0]).toMatchObject({ text: "# Torch" });
+    expect(asked).toEqual([["search", "torch"], ["read", "Torch", "Usage"]]);
+    await expect(run({ search: "", page: "" })).rejects.toThrow("Give search");
+  });
+
   it("activates a whole box of blocks in one call, walking row by row and stopping when the item runs out", async () => {
     expect(serpentine({ x: 0, y: 0, z: 0 }, { x: 1, y: 0, z: 2 })).toEqual([
       { x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 1 }, { x: 0, y: 0, z: 2 },

@@ -70,6 +70,23 @@ describe("leaderboard runs", () => {
     expect(renderLeaderboard([run], { now: new Date("2026-11-14T00:00:00Z"), unreadable: 0 })).toContain("1 run during which the computer was paused (asleep) are void and left out.");
   });
 
+  it("scores open-book runs (wiki) as their own agent, never pooled with closed-book runs", () => {
+    const base = { session: "20261114-100000", suite: "flat", scenario: "dock", model: "m", thinking: "low", tickRate: 20, commit: "abc1234" };
+    const lines = [
+      { ...base, run: 1, pass: false },
+      { ...base, run: 2, pass: false, wiki: false },
+      { ...base, run: 3, pass: true, wiki: true, wikiSnapshot: "wiki-2026-11-13" },
+      { ...base, run: 4, pass: true, wiki: true, wikiSnapshot: "wiki-2026-11-13" },
+    ];
+    const mixed = normalizeRuns(lines, { info, benchDir: fixtures });
+    expect(headlineRows(mixed, "flat").map((row) => [row.agent, row.version, row.passed, row.runs])).toEqual([
+      ["m · low · wiki", "abc1234 · wiki snapshot wiki-2026-11-13", 2, 2],
+      ["m · low", "abc1234", 0, 2],
+    ]);
+    expect(scenarioRows(mixed, "flat").map((row) => [row.agent, row.passed, row.runs]).sort()).toEqual([["m · low · wiki", 2, 2], ["m · low", 0, 2]]);
+    expect(renderLeaderboard(mixed, { now: new Date("2026-11-15T00:00:00Z"), unreadable: 0 })).toContain("m · low · wiki");
+  });
+
   it("scores each model, thinking and harness version with a Wilson interval", () => {
     const flat = headlineRows(runs, "flat");
     expect(flat.map((row) => [row.agent, row.version, row.passed, row.runs])).toEqual([

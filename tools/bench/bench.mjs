@@ -15,6 +15,8 @@
 //   npm run bench -- --runs=3 --parallel=3         3 stacks (server + NPC + player each) running at once, ~3x faster
 //   npm run bench -- --tick-rate=40                a faster world (default 20: the model's thinking does not speed up)
 //   npm run bench -- --disable-tools=map           leave tools out of the NPC's kit (compare with and without)
+//   npm run bench -- --wiki                        open-book: the NPC may read the Minecraft wiki (minecraft_wiki), live
+//   npm run bench -- --wiki-snapshot=<dir>         open-book from a frozen copy of the wiki (official open-book runs)
 //   npm run bench -- --list                        list the scenarios: tier, category, time and cost limits, world
 //   npm run bench -- --cost-limit=2                every run's cost limit in USD instead of each scenario's own
 //   npm run bench -- --frames=5                    a view every 5 s and a map every 15 s in the run record (off: none)
@@ -44,6 +46,12 @@
 // Mess: after every run the NPC's own change ledger (every block it dug, placed or replaced, by any cause) is read
 // for the run's time around its area: how many spots it left changed, and how many of those lie outside the
 // scenario's workArea (where the job was meant to change things), plus blocks it put down for itself and left.
+//
+// Open-book (--wiki, --wiki-snapshot=<dir>): the NPC gets minecraft_wiki, the Minecraft wiki a player would alt-tab
+// to. Its scores are open-book: result.json and history.jsonl say wiki: true (and the snapshot's id), the summary
+// says so, and the leaderboard shows them as their own agent ("· wiki"), never pooled with the closed-book default.
+// --wiki reads the live wiki (answers cached in .pi\wiki-cache); --wiki-snapshot reads only a frozen copy (a cache
+// folder, its id from its snapshot.json or its name), so official open-book runs see the same wiki.
 //
 // Output: .headless\bench\<timestamp>\ (summary.md, summary.json, index.html; per run: result.json, pi.log, the Pi
 // session, the run record timeline.jsonl with frames/, and replay.html: tools/bench/record.mjs, replay.mjs) and
@@ -114,6 +122,11 @@ const FIELD_SPACING = 2_500;
 const STACK_BASE = FIELD ? 4 : 0;
 /** The run record's frames: a first-person view and a map now and then (--frames=off|<seconds between views>). */
 const FRAMES = parseFramesOption(option("frames"));
+/** Open-book runs: the NPC may read the Minecraft wiki; a snapshot (a frozen cache folder) makes it read only that. */
+const WIKI_SNAPSHOT = option("wiki-snapshot") ? path.resolve(root, option("wiki-snapshot")) : undefined;
+const WIKI = flag("wiki") || WIKI_SNAPSHOT !== undefined;
+/** The snapshot's id, recorded with every run (set in main). */
+let wikiSnapshot = null;
 
 const benchDir = path.join(headless, "bench");
 const stateFile = path.join(benchDir, FIELD ? "state-field.json" : "state.json");
@@ -303,23 +316,28 @@ async function startStacks(count, tickRate, seed, structures = false) {
 /** Starts a fresh Pi session (npc-runner) on a stack and turns its log lines into timestamped activity (also given to onEvent). */
 function startPi(runDir, model, stack, onEvent) {
   const piLog = path.join(runDir, "pi.log");
+  const env = {
+    ...process.env,
+    PI_AGENT_CONFIG: stack.npc.configFile,
+    PI_AGENT_CONNECT_TIMEOUT_MS: "60000",
+    PI_MINECRAFT_SESSION_DIR: path.join(runDir, "session"),
+    // a fresh notebook per run (a scenario may write one first: ctx.memoryFile)
+    PI_MINECRAFT_MEMORY_FILE: path.join(runDir, "memory.json"),
+    // its own log: runs do not mix into the shared .pi\agent\logs\npc.jsonl a live NPC writes
+    PI_MINECRAFT_LOG_FILE: path.join(runDir, "npc.jsonl"),
+    ...(option("personality") ? { PI_MINECRAFT_PERSONALITY: option("personality") } : {}),
+    PI_MINECRAFT_CONTROL_PORT: String(stack.ports.control),
+    ...(model ? { PI_MINECRAFT_MODEL: model } : {}),
+    ...(option("thinking") ? { PI_MINECRAFT_THINKING: option("thinking") } : {}),
+    ...(option("disable-tools") ? { PI_MINECRAFT_DISABLE_TOOLS: option("disable-tools") } : {}),
+    // closed-book unless --wiki: the bench's own environment never turns the wiki on
+    PI_MINECRAFT_WIKI: WIKI ? "1" : "0",
+  };
+  if (WIKI_SNAPSHOT) env.PI_MINECRAFT_WIKI_SNAPSHOT = WIKI_SNAPSHOT;
+  else delete env.PI_MINECRAFT_WIKI_SNAPSHOT;
   const runner = spawn(process.execPath, [path.join(root, "dist", "pi", "npc-runner.js")], {
     cwd: root,
-    env: {
-      ...process.env,
-      PI_AGENT_CONFIG: stack.npc.configFile,
-      PI_AGENT_CONNECT_TIMEOUT_MS: "60000",
-      PI_MINECRAFT_SESSION_DIR: path.join(runDir, "session"),
-      // a fresh notebook per run (a scenario may write one first: ctx.memoryFile)
-      PI_MINECRAFT_MEMORY_FILE: path.join(runDir, "memory.json"),
-      // its own log: runs do not mix into the shared .pi\agent\logs\npc.jsonl a live NPC writes
-      PI_MINECRAFT_LOG_FILE: path.join(runDir, "npc.jsonl"),
-      ...(option("personality") ? { PI_MINECRAFT_PERSONALITY: option("personality") } : {}),
-      PI_MINECRAFT_CONTROL_PORT: String(stack.ports.control),
-      ...(model ? { PI_MINECRAFT_MODEL: model } : {}),
-      ...(option("thinking") ? { PI_MINECRAFT_THINKING: option("thinking") } : {}),
-      ...(option("disable-tools") ? { PI_MINECRAFT_DISABLE_TOOLS: option("disable-tools") } : {}),
-    },
+    env,
     stdio: ["ignore", "pipe", "pipe"],
     detached: true,
     windowsHide: true,
@@ -501,6 +519,7 @@ async function runOnce(job, area, sessionDir, stack, model, prefix) {
   const base = {
     scenario: scenario.name, run, pass: false, reason: "", detail: "", seconds: 0, origin, stack: stack.index,
     seed, ...(job.structures ? { structures: true } : {}), tier: scenario.tier, category: scenario.category, costLimit,
+    wiki: WIKI, wikiSnapshot,
   };
   const status = async (configFile) => {
     const status = await agentStatus(configFile);
@@ -860,10 +879,11 @@ function summarize(results, sessionDir, model, scenarios) {
   const seeds = [...new Set(results.map((result) => result.seed).filter(Boolean))];
   const bySeed = rows.filter((row) => row.bySeed);
   const lines = [
-    `# ${HELDOUT ? "Held-out bench" : "Bench"} ${path.basename(sessionDir)}`,
+    `# ${HELDOUT ? "Held-out bench" : "Bench"} ${path.basename(sessionDir)}${WIKI ? " (open-book)" : ""}`,
     "",
     ...(HELDOUT ? ["Held-out suite (bench-heldout/): not seen while developing; report apart from the flat and field suites.", ""] : []),
     `Model: ${results.find((r) => r.model)?.model ?? model ?? "profile default"}, thinking ${results.find((r) => r.thinking)?.thinking ?? "default"}${option("disable-tools") ? `, without ${option("disable-tools")}` : ""}`,
+    `Book: ${WIKI ? `open-book: the agent could read the Minecraft wiki (minecraft_wiki, ${wikiSnapshot ? `snapshot ${wikiSnapshot}` : "live wiki"}); report apart from closed-book scores` : "closed-book (no wiki)"}`,
     `World: ${FIELD ? `natural, seed${seeds.length > 1 ? "s" : ""} ${seeds.join(", ") || "-"}${results.some((result) => result.structures) ? " (structures generated where a scenario asks)" : ""}` : "superflat"}`,
     "",
     `Suite: ${suite.passed}/${suite.runs} passed, ${formatRate(suite)} (95% Wilson interval); cost ${usd(suite.totalCost)}; deaths ${suite.deaths}`,
@@ -890,7 +910,7 @@ function summarize(results, sessionDir, model, scenarios) {
     ...rows.flatMap((row) => row.failures.map((failure) => `- ${row.scenario} ${failure}`)),
   ];
   writeFileSync(path.join(sessionDir, "summary.md"), `${lines.join("\n")}\n`);
-  writeFileSync(path.join(sessionDir, "summary.json"), JSON.stringify({ suiteName: SUITE, world: WORLD, suite, rows, results }, null, 2));
+  writeFileSync(path.join(sessionDir, "summary.json"), JSON.stringify({ suiteName: SUITE, world: WORLD, wiki: WIKI, wikiSnapshot, suite, rows, results }, null, 2));
   try {
     buildIndex(sessionDir);
   } catch (error) {
@@ -968,6 +988,11 @@ async function main() {
   const costLimitWanted = option("cost-limit") === undefined ? undefined : Number(option("cost-limit"));
   if (costLimitWanted !== undefined && !(costLimitWanted > 0)) throw new Error(`--cost-limit=${option("cost-limit")}: a positive amount in USD`);
   if (!existsSync(path.join(root, "dist", "pi", "npc-runner.js"))) throw new Error("dist/ is missing: run through npm run bench (it builds first)");
+  if (WIKI_SNAPSHOT) {
+    if (!existsSync(WIKI_SNAPSHOT) || !statSync(WIKI_SNAPSHOT).isDirectory()) throw new Error(`--wiki-snapshot=${option("wiki-snapshot")}: no such folder`);
+    const { wikiSnapshotId } = await import("../../dist/pi/wiki.js");
+    wikiSnapshot = wikiSnapshotId(WIKI_SNAPSHOT);
+  }
 
   if (wanted.length && HELDOUT) {
     const otherWorld = wanted.filter((name) => !selected.some((scenario) => scenario.name === name));
@@ -981,7 +1006,7 @@ async function main() {
   mkdirSync(sessionDir, { recursive: true });
   if (HELDOUT) consoleLog(`${selected.length} held-out scenario(s) x ${runs} run(s) on ${parallel} stack(s); the details go to bench-heldout/results/ (not for the agent developing the NPC)`);
   const worlds = FIELD ? `, seed${bySeed.size > 1 ? "s" : ""} ${[...bySeed.keys()].join(", ")}` : "";
-  log(`${selected.length} scenario(s) x ${runs} run(s)${worlds} on ${parallel} stack(s), tick rate ${tickRate}, model ${model ?? "from the Pi profile"}, thinking ${option("thinking") ?? "default"}; output ${sessionDir}`);
+  log(`${selected.length} scenario(s) x ${runs} run(s)${worlds} on ${parallel} stack(s), tick rate ${tickRate}, model ${model ?? "from the Pi profile"}, thinking ${option("thinking") ?? "default"}${WIKI ? `, open-book (wiki ${wikiSnapshot ? `snapshot ${wikiSnapshot}` : "live"})` : ""}; output ${sessionDir}`);
 
   const commit = harnessCommit();
   const results = [];

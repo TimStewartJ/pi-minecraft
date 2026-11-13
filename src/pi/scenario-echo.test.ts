@@ -101,7 +101,9 @@ describe("benchmark guard: what the model is given does not echo the benchmark's
     for (const personality of Object.values(PERSONALITIES)) {
       texts.push(buildNpcSystemPrompt({ name: "Pi", personality, memory, reflexes: describeReflexes(new ReflexStore().get()) }));
     }
-    for (const tool of createMinecraftTools(stubBackend, { memory, goals: new GoalStore(undefined) })) strings({ name: tool.name, description: tool.description, promptSnippet: tool.promptSnippet, parameters: tool.parameters }, texts);
+    // the optional wiki tool included: it is checked whether or not a run enables it
+    const wiki = { search: async () => "", read: async () => "" };
+    for (const tool of createMinecraftTools(stubBackend, { memory, goals: new GoalStore(undefined), wiki })) strings({ name: tool.name, description: tool.description, promptSnippet: tool.promptSnippet, parameters: tool.parameters }, texts);
     const given = new Set<string>();
     for (const text of texts) for (const run of runs(text)) given.add(run);
 

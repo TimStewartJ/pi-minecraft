@@ -9,7 +9,9 @@
 // harness version (the git commit a history line records, else the session's date), with the development suites (flat,
 // field) and the held-out suite kept apart; rates per tier and category at each one's latest version; and the
 // development scenarios one by one, their latest runs linked to their replays. Held-out results appear only as totals:
-// no scenario names, details or links, because the agent developing the NPC must not read them.
+// no scenario names, details or links, because the agent developing the NPC must not read them. Open-book runs
+// (history lines with wiki: true, the bench's --wiki) are their own agent ("model · thinking · wiki"), with the wiki
+// snapshot in their version, so they are never pooled with closed-book runs.
 //
 // Older history lines lack fields (suite, tier, category, model, thinking, tickRate): the suite comes from the session
 // folder's name (heldout-...) or the current scenario files, tier and category from the scenario files, the model from
@@ -137,6 +139,10 @@ export function normalizeRuns(lines, { info = new Map(), benchDir, exists = exis
     const tickRate = isNumber(line.tickRate) ? line.tickRate : NORMAL_TICK_RATE;
     const date = sessionDate(session);
     const tools = isText(line.disabledTools) ? ` · without ${line.disabledTools}` : "";
+    // open-book runs (the agent could read the Minecraft wiki) are another agent, never pooled with closed-book ones
+    const wiki = line.wiki === true;
+    const book = wiki ? " · wiki" : "";
+    const snapshot = wiki ? ` · wiki ${isText(line.wikiSnapshot) ? `snapshot ${line.wikiSnapshot}` : "live"}` : "";
     const commit = isText(line.commit) ? line.commit : null;
     const scenarioInfo = info.get(line.scenario);
     return {
@@ -160,10 +166,12 @@ export function normalizeRuns(lines, { info = new Map(), benchDir, exists = exis
       model,
       modelFrom,
       thinking,
-      agent: `${model} · ${thinking}`,
+      wiki,
+      wikiSnapshot: wiki && isText(line.wikiSnapshot) ? line.wikiSnapshot : null,
+      agent: `${model} · ${thinking}${book}`,
       commit,
-      versionKey: `${commit ? `commit:${commit}` : `date:${date}`}${tools}`,
-      version: `${commit ?? date}${tools}`,
+      versionKey: `${commit ? `commit:${commit}` : `date:${date}`}${tools}${snapshot}`,
+      version: `${commit ?? date}${tools}${snapshot}`,
       tickRate,
       excluded: tickRate !== NORMAL_TICK_RATE
         ? `tick rate ${tickRate}`
@@ -471,7 +479,7 @@ sup { line-height: 0; }
 <header>
 <h1>Bench leaderboard</h1>
 <div class="facts">${facts}</div>
-<p class="read"><b>How to read this:</b> every rate is a pass rate over several runs, because the model does not act the same way twice; the range after it is the 95% Wilson interval, where the true rate plausibly lies (wide when runs are few, so rows whose ranges overlap a lot are not clearly different). Development suites are what the harness is improved against; the held-out suite is never seen by the developing agent, so the gap between the development and held-out rates is the honest measure of how much of the development score is fitting. Only runs at normal speed (${NORMAL_TICK_RATE} ticks/s) count.</p>
+<p class="read"><b>How to read this:</b> every rate is a pass rate over several runs, because the model does not act the same way twice; the range after it is the 95% Wilson interval, where the true rate plausibly lies (wide when runs are few, so rows whose ranges overlap a lot are not clearly different). Development suites are what the harness is improved against; the held-out suite is never seen by the developing agent, so the gap between the development and held-out rates is the honest measure of how much of the development score is fitting. Agents marked “· wiki” ran open-book (they could read the Minecraft wiki) and are scored on their own, never pooled with the closed-book default. Only runs at normal speed (${NORMAL_TICK_RATE} ticks/s) count.</p>
 <nav aria-label="sections"><a href="#headline">Headline</a><a href="#tiers">By tier and category</a><a href="#scenarios">Development scenarios</a><a href="#heldout">Held-out (aggregate only)</a><a href="#notes">Notes</a></nav>
 </header>
 <main>
