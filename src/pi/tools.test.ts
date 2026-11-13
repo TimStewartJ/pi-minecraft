@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { MinecraftActionType, MinecraftBackend } from "../backend/types.js";
-import { createMinecraftTools, serpentine, toolActionType } from "./tools.js";
+import { createMinecraftTools, dropEmptyOptional, serpentine, toolActionType } from "./tools.js";
 
 function fakeBackend(overrides: Partial<MinecraftBackend> = {}): MinecraftBackend {
   return {
@@ -254,5 +254,24 @@ describe("createMinecraftTools", () => {
     const text = (result.content[0] as { text: string }).text;
     expect(text).toContain("A = spruce_stairs[facing=west,half=bottom,shape=straight]");
     expect(text).toContain("  z0 .A.");
+  });
+});
+
+describe("optional fields filled with empty strings", () => {
+  it("are read as not given, at any depth, while required ones stay", async () => {
+    const schema = {
+      type: "object",
+      required: ["message"],
+      properties: { message: { type: "string" }, item: { type: "string" }, plan: { type: "object", properties: { boxes: { type: "array", items: { type: "object", required: ["block"], properties: { only: { type: "string" }, block: { type: "string" } } } } } } },
+    };
+    expect(dropEmptyOptional({ message: "", item: "", plan: { boxes: [{ block: "", only: "" }] } }, schema)).toEqual({ message: "", plan: { boxes: [{ block: "" }] } });
+
+    // through a real tool: the job's name "" does not reach the body as a name
+    const acts: unknown[] = [];
+    const backend = { act: async (action: unknown) => (acts.push(action), { ok: true, action: "job", data: {} }), status: () => ({ connected: true, spawned: true, host: "", port: 0 }) } as unknown as MinecraftBackend;
+    const job = createMinecraftTools(backend).find((tool) => tool.name === "minecraft_job");
+    await (job?.execute as (...args: unknown[]) => Promise<unknown>)("id", { mode: "review", name: "" }, undefined, undefined, undefined);
+    expect(acts[0]).toMatchObject({ type: "job", mode: "review" });
+    expect((acts[0] as { name?: string }).name).toBeUndefined();
   });
 });

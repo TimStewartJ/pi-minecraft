@@ -1330,7 +1330,26 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
     );
   }
   const disabled = new Set((options.disabled ?? []).map((name) => (name.startsWith("minecraft_") ? name : `minecraft_${name}`)));
-  return disabled.size === 0 ? tools : tools.filter((tool) => !disabled.has(tool.name));
+  const kept = disabled.size === 0 ? tools : tools.filter((tool) => !disabled.has(tool.name));
+  // models fill optional fields with "" rather than leave them out (item: "", job: "", only: ""): read as not given
+  return kept.map((tool) => ({ ...tool, execute: (id: string, params: unknown, ...rest: unknown[]) => (tool.execute as (...args: unknown[]) => unknown)(id, dropEmptyOptional(params, tool.parameters), ...rest) }) as typeof tool);
+}
+
+/** A copy of the arguments without empty strings in fields the schema does not require, at any depth. */
+export function dropEmptyOptional(value: unknown, schema: unknown): unknown {
+  if (Array.isArray(value)) {
+    const items = isObject(schema) ? schema.items : undefined;
+    return value.map((item) => dropEmptyOptional(item, items));
+  }
+  if (!isObject(value)) return value;
+  const properties = isObject(schema) && isObject(schema.properties) ? (schema.properties as Record<string, unknown>) : {};
+  const required = new Set(isObject(schema) && Array.isArray(schema.required) ? (schema.required as string[]) : []);
+  const out: Record<string, unknown> = {};
+  for (const [key, item] of Object.entries(value)) {
+    if (item === "" && !required.has(key)) continue;
+    out[key] = dropEmptyOptional(item, properties[key]);
+  }
+  return out;
 }
 
 /** An action's picture as an image beside its facts (the picture is left out of the text). */
