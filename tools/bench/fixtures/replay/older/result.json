@@ -1,0 +1,13 @@
+{
+  "scenario": "fetch-logs",
+  "run": 2,
+  "pass": false,
+  "reason": "timed out",
+  "detail": "Steve has 0 logs",
+  "seconds": 20,
+  "toolCalls": 2,
+  "failedToolCalls": 1,
+  "steps": 3,
+  "cost": 0.004,
+  "npcChat": ["Sure!"]
+}

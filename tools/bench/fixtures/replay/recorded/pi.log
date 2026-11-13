@@ -1,0 +1,2 @@
+[pi-minecraft:info] control_server_listening {"host":"127.0.0.1","port":3370}
+[pi-minecraft:info] tool_start {"name":"minecraft_only_in_pi_log","id":"call_z","args":{}}

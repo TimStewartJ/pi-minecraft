@@ -1,0 +1,22 @@
+{
+  "scenario": "fetch-logs",
+  "run": 1,
+  "pass": true,
+  "reason": "passed",
+  "detail": "Steve has 4 logs",
+  "seconds": 24,
+  "tier": "short",
+  "category": "gather",
+  "toolCalls": 3,
+  "failedToolCalls": 1,
+  "hurts": 1,
+  "falls": [4],
+  "steps": 3,
+  "cost": 0.0025,
+  "deaths": 0,
+  "metric": { "answerSec": 3.5 },
+  "toolFailures": ["minecraft_give_player_item: Steve is too far away (9 blocks)\n{\"distance\":9}"],
+  "npcChat": ["Sure, on my way!"],
+  "model": "gpt-6.1-terra",
+  "thinking": "medium"
+}
