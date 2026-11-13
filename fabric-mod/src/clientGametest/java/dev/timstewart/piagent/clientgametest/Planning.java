@@ -111,7 +111,8 @@ final class Planning {
 		s.goToArea();
 		BlockPos c = s.area.offset(6, 0, 0);
 		s.command("fill %d %d %d %d %d %d minecraft:stone", c.getX() - 1, GROUND, c.getZ() - 1, c.getX() + 1, GROUND + 1, c.getZ() + 1);
-		List<BlockPos> andesite = List.of(c.offset(-1, 0, 0), c.offset(-1, 1, 1), c.offset(1, 1, 0), c.offset(0, 1, -1));
+		// in the bottom course: what they drop lands on the ground beside the block, not on top of it out of reach
+		List<BlockPos> andesite = List.of(c.offset(-1, 0, 0), c.offset(1, 0, 1), c.offset(0, 0, -1), c.offset(1, 0, -1));
 		s.setBlocks(Blocks.ANDESITE, andesite.toArray(BlockPos[]::new));
 		s.command("kill @e[type=minecraft:item]");
 		s.giveOnly(new ItemStack(Items.STONE_PICKAXE));
