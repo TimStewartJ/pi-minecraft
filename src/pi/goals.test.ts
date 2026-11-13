@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { evaluate, GoalStore, limitNotice } from "./goals.js";
+import { evaluate, GoalStore, limitNotice, StepWatch } from "./goals.js";
 
 const file = () => path.join(mkdtempSync(path.join(tmpdir(), "goals-")), "Alex.goals.json");
 const at = new Date("2026-11-13T07:00:00Z");
@@ -68,6 +68,32 @@ describe("GoalStore", () => {
     expect(goals.metBeforehand(goal, facts)).toEqual([1, 3]);
     goals.mark("trip", 1, "done", facts);
     expect(goals.metBeforehand(goals.get("trip")!, facts)).toEqual([3]);
+  });
+
+  it("tells once when the world comes to meet an open step's check, not for steps met when first seen", () => {
+    const goals = new GoalStore(undefined, () => at);
+    goals.set({
+      name: "trip",
+      text: "go somewhere and come back",
+      steps: [
+        { text: "get a table", check: { have: "crafting_table" } },
+        { text: "go there", check: { dimension: "the_nether" } },
+        { text: "say hi" },
+      ],
+    });
+    const watch = new StepWatch(goals);
+    const home = { dimension: "minecraft:overworld", inventory: [{ name: "minecraft:crafting_table", count: 1 }] };
+    expect(watch.update(home)).toBeUndefined();
+    expect(watch.update(home)).toBeUndefined();
+    const there = { ...home, dimension: "minecraft:the_nether" };
+    expect(watch.update(there)).toBe(
+      '[goal] The world now meets the check of step 2 of your goal trip ("go there"): in the_nether. A step counts as done when you mark it (minecraft_goal step).',
+    );
+    // told once, even if it goes back and forth
+    expect(watch.update(home)).toBeUndefined();
+    expect(watch.update(there)).toBeUndefined();
+    goals.mark("trip", 2, "done", there);
+    expect(goals.metNow(there).size).toBe(1);
   });
 
   it("counts spend against the goal being worked on and says once when a player's limit is reached", () => {

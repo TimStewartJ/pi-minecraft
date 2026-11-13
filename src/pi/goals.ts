@@ -271,6 +271,20 @@ export class GoalStore {
     return `Your goal ${goal.name}: ${done} of ${goal.steps.length} steps done${next ? `; next: ${nextIndex + 1}. ${next.text}${check ? ` (${check.now})` : ""}` : ""}; spent $${goal.spent.toFixed(2)}${goal.limit !== undefined ? ` of $${goal.limit.toFixed(2)}` : ""}.`;
   }
 
+  /** Open steps of active goals whose checks the world meets now, keyed goal:step (1-based). */
+  metNow(facts: GoalFacts): Map<string, { goal: string; step: number; text: string; now: string }> {
+    const met = new Map<string, { goal: string; step: number; text: string; now: string }>();
+    for (const goal of this.goals) {
+      if (goal.status !== "active") continue;
+      goal.steps.forEach((step, i) => {
+        if (step.status !== "open" || !step.check) return;
+        const check = evaluate(step.check, facts);
+        if (check.met === true) met.set(`${goal.name}:${i + 1}:${step.text}`, { goal: goal.name, step: i + 1, text: step.text, now: check.now });
+      });
+    }
+    return met;
+  }
+
   private save(): void {
     if (!this.file) return;
     mkdirSync(path.dirname(this.file), { recursive: true });
@@ -283,6 +297,30 @@ export class GoalStore {
 /** What the agent is told when a goal's spend reaches the limit a player set for it. */
 export function limitNotice(goal: Goal): string {
   return `[goal] Your goal ${goal.name} has now cost $${goal.spent.toFixed(2)}, reaching the $${(goal.limit ?? 0).toFixed(2)} limit a player set for it: they want work on it to stop there until they raise the limit.`;
+}
+
+/**
+ * Watches open steps' checks as the world changes: a step whose check was not met and now is gets told once (its
+ * check is measured; marking it done stays the agent's word). Steps already met when first seen are not news.
+ */
+export class StepWatch {
+  private seen: Set<string> | undefined;
+  private readonly told = new Set<string>();
+
+  constructor(private readonly goals: GoalStore) {}
+
+  /** The notice for steps newly met since the last call, if any. */
+  update(facts: GoalFacts): string | undefined {
+    const met = this.goals.metNow(facts);
+    const before = this.seen;
+    this.seen = new Set(met.keys());
+    if (!before) return undefined;
+    const fresh = [...met].filter(([key]) => !before.has(key) && !this.told.has(key));
+    if (fresh.length === 0) return undefined;
+    for (const [key] of fresh) this.told.add(key);
+    const lines = fresh.map(([, step]) => `step ${step.step} of your goal ${step.goal} ("${step.text}"): ${step.now}`);
+    return `[goal] The world now meets the check of ${lines.join("; ")}. A step counts as done when you mark it (minecraft_goal step).`;
+  }
 }
 
 /** A check as written: what it will measure. */

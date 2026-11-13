@@ -21,7 +21,7 @@ import { personalityVoice, resolvePersonality } from "./personalities.js";
 import { SurvivalWatchdog } from "./survival-watchdog.js";
 import { IdleWatch } from "./idle.js";
 import { RequestLog, restartNotice } from "./requests.js";
-import { type GoalFacts, GoalStore, limitNotice } from "./goals.js";
+import { type GoalFacts, GoalStore, limitNotice, StepWatch } from "./goals.js";
 import { Inbox } from "./inbox.js";
 import { NightWatch, players } from "./night.js";
 import { DeathLog } from "./deaths.js";
@@ -333,7 +333,20 @@ async function main(): Promise<void> {
   const sleepFile = process.env.PI_MINECRAFT_SLEEP_FILE?.trim() || (memory ? memory.file.replace(/\.json$/i, "") + ".sleep.json" : undefined);
   // what the goal checks last measured (refreshed in the background: notices are written without waiting for the world)
   let lastFacts: GoalFacts = {};
-  const refreshFacts = () => void goalFacts(backend).then((facts) => (lastFacts = facts), () => undefined);
+  // an open step's check newly met by the world is told once (marking it done stays the agent's word)
+  const steps = new StepWatch(goals);
+  const refreshFacts = () =>
+    void goalFacts(backend).then(
+      (facts) => {
+        lastFacts = facts;
+        const met = steps.update(facts);
+        if (met) {
+          logger.info("goal_step_met_notice", { text: met });
+          queue.enqueue(met, { notice: true, key: "goal-step-met" });
+        }
+      },
+      () => undefined,
+    );
   const factsTimer = setInterval(refreshFacts, 30_000);
   factsTimer.unref();
   refreshFacts();
