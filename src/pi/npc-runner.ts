@@ -183,7 +183,7 @@ async function main(): Promise<void> {
   const { session } = await createAgentSession({
     agentDir: piRuntime.agentDir,
     noTools: "builtin",
-    customTools: createMinecraftTools(backend, { memory, inventory, areas, reflexes, crossings, goals, usage, disabled }),
+    customTools: createMinecraftTools(backend, { memory, inventory, areas, reflexes, crossings, goals, usage, disabled, onMessageWaiting: (listener) => inbox?.onWaiting(listener) ?? (() => {}) }),
     resourceLoader,
     sessionManager: SessionManager.create(process.cwd(), piRuntime.sessionDir),
   });

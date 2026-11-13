@@ -68,6 +68,21 @@ describe("Inbox", () => {
     expect(inbox.status()).toMatchObject({ queued: 0, running: false });
   });
 
+  it("tells its listeners when a message is steered into the running turn (not when it starts a turn)", async () => {
+    const session = fakeSession();
+    const inbox = new Inbox(session as unknown as InboxSession, logger);
+    let told = 0;
+    const stop = inbox.onWaiting(() => told++);
+    inbox.enqueue("dig the quarry");
+    expect(told).toBe(0);
+    inbox.enqueue("how is it going?");
+    expect(told).toBe(1);
+    stop();
+    inbox.enqueue("and now?");
+    expect(told).toBe(1);
+    await session.endTurn();
+  });
+
   it("a newer notice of the same kind replaces one not read yet, held or already with Pi, keeping the others in order", async () => {
     const session = fakeSession();
     const inbox = new Inbox(session as unknown as InboxSession, logger);

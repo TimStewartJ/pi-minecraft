@@ -47,6 +47,8 @@ export class Inbox {
   /** Whether that turn got going: an error after that is the turn's own, and the message must not be sent twice. */
   private turnStreamed = false;
   private suspended = false;
+  /** Told when a message is steered into the running turn (long plan work stops at a safe point for it). */
+  private readonly waitingListeners = new Set<() => void>();
 
   constructor(
     private readonly session: InboxSession,
@@ -118,10 +120,17 @@ export class Inbox {
       });
   }
 
+  /** Calls listener each time a message is steered into the running turn, until the returned function is called. */
+  onWaiting(listener: () => void): () => void {
+    this.waitingListeners.add(listener);
+    return () => this.waitingListeners.delete(listener);
+  }
+
   private steer(entry: Entry): void {
     this.logger.info("chat_prompt_sent", { queuedRemaining: this.held.length, streaming: true, ...(entry.key ? { key: entry.key } : {}) });
     this.onSend?.(entry.prompt, entry.notice);
     this.unread.set(entry.prompt, entry);
+    for (const listener of [...this.waitingListeners]) listener();
     this.session.prompt(entry.prompt, { expandPromptTemplates: false, streamingBehavior: "steer" }).catch((error: unknown) => {
       this.unread.delete(entry.prompt);
       this.refused(entry, error);

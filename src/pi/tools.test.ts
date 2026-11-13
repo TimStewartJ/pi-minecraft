@@ -1,6 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { MinecraftActionType, MinecraftBackend } from "../backend/types.js";
-import { createMinecraftTools, dropEmptyOptional, serpentine, toolActionType } from "./tools.js";
+import { createMinecraftTools, dropEmptyOptional, serpentine, toolActionType, YIELD_AFTER_MS } from "./tools.js";
 
 function fakeBackend(overrides: Partial<MinecraftBackend> = {}): MinecraftBackend {
   return {
@@ -116,6 +116,44 @@ describe("createMinecraftTools", () => {
 
     answer = { ok: false, action: "craft_item", message: "missing ingredients for minecraft:stick: it needs 2 minecraft:oak_planks" };
     await expect(craft?.execute("call", { item: "stick" }, undefined, undefined, undefined as never)).rejects.toThrow(/missing ingredients/);
+  });
+
+  it("stops long plan work at a safe point once a message is waiting and the work has run a while, and says how to go on", async () => {
+    vi.useFakeTimers();
+    try {
+      let notify: (() => void) | undefined;
+      let aborted = false;
+      const tools = createMinecraftTools(
+        fakeBackend({
+          // the worker runs until it is cancelled
+          act: (action, signal) =>
+            new Promise((resolve) => {
+              signal?.addEventListener("abort", () => {
+                aborted = true;
+                resolve({ ok: false, action: action.type, message: "build aborted" });
+              });
+            }),
+          status: () => ({ connected: true, spawned: true, host: "", port: 0, changes: { job: "pit", progress: { done: 120, total: 500, left: 380 } } }) as never,
+        }),
+        { onMessageWaiting: (listener) => ((notify = listener), () => (notify = undefined)) },
+      );
+      const build = tools.find((tool) => tool.name === "minecraft_build")!;
+      const running = build.execute("call", { job: true }, undefined, undefined, undefined as never);
+      await vi.advanceTimersByTimeAsync(2_000);
+      notify?.();
+      // not at once: the work has run only 2 s
+      await vi.advanceTimersByTimeAsync(YIELD_AFTER_MS - 3_000);
+      expect(aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(aborted).toBe(true);
+      const result = (await running) as { content: Array<{ text: string }> };
+      expect(result.content[0]!.text).toMatch(/^Stopped at a safe point because a message for you is waiting/);
+      expect(result.content[0]!.text).toContain("Job pit: 120 of 500 spots as planned, 380 left.");
+      expect(result.content[0]!.text).toContain("job: true carries on");
+      expect(notify).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("expands build boxes into one block list for the mod", async () => {

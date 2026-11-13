@@ -135,7 +135,15 @@ export interface MinecraftToolOptions {
   usage?: (() => Usage | undefined) | undefined;
   /** Tool names (with or without the minecraft_ prefix) to leave out, for comparisons such as map on and off. */
   disabled?: string[] | undefined;
+  /**
+   * Subscribes to "a message for the agent is waiting" (the inbox has steered one into the running turn); returns the
+   * unsubscribe. Long plan work stops at a safe point for it, so a question waits seconds rather than a whole worker call.
+   */
+  onMessageWaiting?: ((listener: () => void) => () => void) | undefined;
 }
+
+/** Long plan work keeps going at least this long before it stops for a waiting message (it never stops for nothing). */
+export const YIELD_AFTER_MS = 10_000;
 
 export type Usage = { toolCalls: number; tokens: number; cost: number };
 
@@ -205,6 +213,46 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
   const areaStore = options.areas ?? new AreaStore();
   const reflexStore = options.reflexes ?? new ReflexStore();
   let job: { name: string; usage: Usage | undefined } | undefined;
+  /**
+   * Runs long plan work so that it stops at a safe point (the body's current block, then a cancel) once a message for
+   * the agent is waiting and the work has run YIELD_AFTER_MS: the plan is measured from the world, so the next call
+   * carries on where this one stopped.
+   */
+  async function yieldingAct(action: MinecraftAction, signal: AbortSignal | undefined, mayYield: boolean): Promise<{ result: ActionResult; yielded: boolean }> {
+    if (!mayYield || !options.onMessageWaiting) return { result: await backend.act(action, signal), yielded: false };
+    const controller = new AbortController();
+    const started = Date.now();
+    let yielded = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const onOuter = () => controller.abort();
+    if (signal?.aborted) controller.abort();
+    signal?.addEventListener("abort", onOuter, { once: true });
+    const unsubscribe = options.onMessageWaiting(() => {
+      if (controller.signal.aborted || timer) return;
+      timer = setTimeout(() => {
+        yielded = true;
+        controller.abort();
+      }, Math.max(0, YIELD_AFTER_MS - (Date.now() - started)));
+    });
+    try {
+      const result = await backend.act(action, controller.signal);
+      return { result, yielded: yielded && !signal?.aborted };
+    } finally {
+      unsubscribe();
+      if (timer) clearTimeout(timer);
+      signal?.removeEventListener("abort", onOuter);
+    }
+  }
+
+  /** What a call that stopped for a waiting message says: why, the plan's progress where the body reports it, and how to go on. */
+  function yieldResult(carryOn: string) {
+    const changes = backend.status().changes as { job?: string; progress?: { done?: number; total?: number; left?: number } } | undefined;
+    const progress = changes?.progress && typeof changes.progress.done === "number" && typeof changes.progress.total === "number"
+      ? ` Job ${changes.job ?? ""}: ${changes.progress.done} of ${changes.progress.total} spots as planned${typeof changes.progress.left === "number" ? `, ${changes.progress.left} left` : ""}.`
+      : "";
+    return textResult(`Stopped at a safe point because a message for you is waiting (you read it next).${progress} ${carryOn}.`, { stopped: "message waiting", progress: changes?.progress ?? null });
+  }
+
   const tools: ToolDefinition[] = [
     defineTool({
       name: "minecraft_status",
@@ -853,16 +901,16 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
         const blocks = params.blocks ?? [];
         if (params.job) {
           if (boxes.length || blocks.length) throw new Error("job: true works toward the open job's plan: leave out boxes and blocks, or leave out job.");
-          const result = await backend.act({ type: "build", job: true, limit: params.limit, timeoutMs: params.timeoutMs, preview: params.preview }, signal);
-          return actionResult(result, "Built");
+          const { result, yielded } = await yieldingAct({ type: "build", job: true, limit: params.limit, timeoutMs: params.timeoutMs, preview: params.preview }, signal, !params.preview);
+          return yielded ? yieldResult("minecraft_build with job: true carries on from here") : actionResult(result, "Built");
         }
         const parts = planParts(boxes, blocks);
         if (params.limit !== undefined || needsPlan(boxes, blocks)) {
           if (params.onlyEmpty || params.followGround) {
             throw new Error("onlyEmpty and followGround work on a plain build (up to 512 blocks, no only, keep or limit); only: \"air,water\" places only where nothing is.");
           }
-          const result = await backend.act({ type: "build", parts, limit: params.limit, timeoutMs: params.timeoutMs, preview: params.preview }, signal);
-          return actionResult(result, "Built");
+          const { result, yielded } = await yieldingAct({ type: "build", parts, limit: params.limit, timeoutMs: params.timeoutMs, preview: params.preview }, signal, !params.preview);
+          return yielded ? yieldResult("the same plan carries on from here (spots already as planned are skipped)") : actionResult(result, "Built");
         }
         const plan = planBuild(boxes, blocks as BuildBlock[]);
         if (plan.length === 0) throw new Error("Nothing to build: give boxes or blocks.");
