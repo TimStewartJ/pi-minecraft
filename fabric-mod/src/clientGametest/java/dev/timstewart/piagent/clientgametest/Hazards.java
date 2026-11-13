@@ -62,6 +62,39 @@ final class Hazards {
 		s.setBlocks(Blocks.GRASS_BLOCK, pool.toArray(BlockPos[]::new));
 	}
 
+	/** Put down in the middle of a burning patch of netherrack (a fire that never goes out): it steps out, alive. */
+	static void escapeFire(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly();
+		List<BlockPos> ground = new ArrayList<>();
+		List<BlockPos> flames = new ArrayList<>();
+		for (int dx = 2; dx <= 6; dx++) {
+			for (int dz = -2; dz <= 2; dz++) {
+				ground.add(s.area.offset(dx, -1, dz));
+				flames.add(s.area.offset(dx, 0, dz));
+			}
+		}
+		s.setBlocks(Blocks.NETHERRACK, ground.toArray(BlockPos[]::new));
+		s.setBlocks(Blocks.FIRE, flames.toArray(BlockPos[]::new));
+		int deaths = s.deaths();
+		s.atNormalSpeed(() -> {
+			long after = s.lastEventSeq();
+			double x = s.area.getX() + 4.5;
+			double z = s.area.getZ() + 0.5;
+			s.server.runOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).teleportTo(srv.overworld(), x, GROUND, z, Set.of(), 0, 0, true));
+			JsonObject ended = s.waitForGuardianEnd(after, 400);
+			Check.equal("outcome", ended.get("outcome").getAsString(), "safe");
+			Check.that(s.server.computeOnServer(srv -> {
+				ServerPlayer npc = PiAgentClientGameTests.Scenarios.npc(srv);
+				return !srv.overworld().getBlockState(npc.blockPosition()).is(Blocks.FIRE);
+			}), "still standing in the fire: %s", ended);
+		});
+		s.server.runOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).clearFire());
+		Check.equal("deaths", s.deaths(), deaths);
+		s.setBlocks(Blocks.AIR, flames.toArray(BlockPos[]::new));
+		s.setBlocks(Blocks.GRASS_BLOCK, ground.toArray(BlockPos[]::new));
+	}
+
 	/** At the bottom of a pond, nearly out of air: up and out before drowning. */
 	/**
 	 * Short of breath in the middle of a wide lake, no shore within reach of a swim: it comes up for air, and once its

@@ -52,7 +52,8 @@ import org.slf4j.LoggerFactory;
  */
 public final class PiAgentClientGameTests implements FabricClientGameTest {
 	static final Logger LOG = LoggerFactory.getLogger("pi-agent-client-gametest");
-	private static final int SERVER_PORT = 25591;
+	/** The test server's port: -PgametestPort=N (two worktrees can run their game tests side by side). */
+	private static final int SERVER_PORT = Integer.getInteger("piagent.gametest.port", 25591);
 	/** Players stand on the superflat grass at this y. */
 	static final int GROUND = -60;
 	static final String NPC = "PiAgentTester";
@@ -112,6 +113,7 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 			new Scenario("fight-interrupts-actions", Combat::fightInterruptsActions),
 			new Scenario("wear-armor", Hazards::wearArmor),
 			new Scenario("escape-lava", Hazards::escapeLava),
+			new Scenario("escape-fire", Hazards::escapeFire),
 			new Scenario("escape-drowning", Hazards::escapeDrowning),
 			new Scenario("afloat-far-from-shore", Hazards::afloatFarFromShore),
 			new Scenario("fight-on-ledge", Hazards::fightOnLedge),

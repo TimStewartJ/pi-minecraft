@@ -117,7 +117,7 @@ player's hands do, and the agent plans around it (`Guardian.java`).
   from the edge rather than from the mob.
 - **Afterwards:** after a won fight, pick up what the mobs dropped (within 10 blocks); eat if hurt or hungry; resume a
   `follow_player` it stopped. Also eats on its own at food 6.
-- **Hazards** (`kind` escape), before anything else, a fight included: in lava, or under water with less than 40% air,
+- **Hazards** (`kind` escape), before anything else, a fight included: in lava, standing in fire (feet or head in a fire block: a player steps out), or under water with less than 40% air,
   it swims (jump held) to the nearest dry spot to stand on within 10 blocks and ends once it stands there safe (outcome
   `safe`). With its head under water it first swims the way the water goes to the nearest air (a search through the
   connected water, up first), so the shaft it fell down beats a dry pocket behind rock.

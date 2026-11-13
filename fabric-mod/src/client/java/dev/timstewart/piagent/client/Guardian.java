@@ -17,6 +17,7 @@ import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.commands.arguments.EntityAnchorArgument;
 import net.minecraft.core.BlockPos;
+import net.minecraft.tags.BlockTags;
 import net.minecraft.core.Direction;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -1172,10 +1173,14 @@ final class Guardian {
 
 	// ---- hazards and armor ------------------------------------------------------------------------------------------
 
-	/** "in lava" or "running out of air", or null. */
+	/** "in lava", "standing in fire" or "running out of air", or null. */
 	private static String hazard(LocalPlayer player) {
 		if (player.isInLava()) {
 			return "in lava";
+		}
+		// fire burns as long as it is stood in (a player steps out): a fire on the ground, a fireball's flames
+		if (inFire(player)) {
+			return "standing in fire";
 		}
 		if (player.isUnderWater() && player.getAirSupply() < player.getMaxAirSupply() * AIR_HAZARD) {
 			return "running out of air";
@@ -1183,9 +1188,15 @@ final class Guardian {
 		return null;
 	}
 
-	/** Get out of lava or water: head for the nearest dry spot to stand on, swimming (jump held) all the way. */
+	/** Fire where its feet or head are. */
+	private static boolean inFire(LocalPlayer player) {
+		BlockPos feet = player.blockPosition();
+		return player.level().getBlockState(feet).is(BlockTags.FIRE) || player.level().getBlockState(feet.above()).is(BlockTags.FIRE);
+	}
+
+	/** Get out of lava, fire or water: head for the nearest dry spot to stand on, swimming (jump held) all the way. */
 	private void tickEscape(Minecraft mc, LocalPlayer player) {
-		boolean lava = player.isInLava();
+		boolean lava = player.isInLava() || inFire(player);
 		boolean wet = player.isInWater();
 		boolean safe = !lava && (!wet || (!player.isUnderWater() && player.getAirSupply() >= player.getMaxAirSupply()));
 		if (safe && (player.onGround() || !wet)) {
