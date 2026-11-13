@@ -631,6 +631,15 @@ live test. It makes real model requests: run it on purpose
 (before and after prompt, tool or model changes), not per commit. The scripted player has the mod's combat reflex
 turned off, so fights are the NPC's alone.
 
+**Held-out suite.** `bench-heldout/` at the repo root holds scenarios (format v1, validated by `npm run test:fast`)
+that an agent developing the NPC never reads, lists or searches (AGENTS.md, Generalization rules), so they measure
+generalization rather than fitting; do not look at them or their `--list` while working on the NPC. They mix superflat and
+natural worlds, and one run uses one kind, so give the kind: `npm run bench:heldout -- --world=flat` (the superflat ones,
+on the flat suite's stacks) and `npm run bench:heldout -- --world=field` (the natural ones, on the field suite's stacks,
+per seed as there); the other options work as above. Results are kept apart from the development suites: the output
+folder is `.headless\bench\heldout-<timestamp>\`, the summary is titled held-out, and `history.jsonl` lines say
+`"suite": "heldout"`. Report its pass rates on their own, never pooled with the flat or field suite.
+
 ### Reasoning effort
 
 `--thinking=` (bench), `--thinking=` (`npc:local`) or `PI_MINECRAFT_THINKING` set the model's reasoning effort; gpt-6-luna

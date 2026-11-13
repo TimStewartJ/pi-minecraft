@@ -32,6 +32,13 @@
 // Slower and more varied: run it now and then (before a playtest, after big changes), not after every change. It uses
 // its own stacks (ports 25640+, clients bench-npc-4+), so it can run next to the flat suite.
 //
+// Held-out suite (npm run bench:heldout -- --world=flat|field, or --suite=heldout --world=...): scenarios kept in
+// bench-heldout/ at the repo root, which an agent developing the NPC never reads (AGENTS.md, Generalization rules), so
+// they measure generalization. They are a mix of superflat and natural-world ones; one run uses one kind of world (its
+// stacks are set up differently), so --world picks which: flat runs the superflat ones on the flat suite's stacks,
+// field the natural ones on the field suite's (both kinds: run it twice). Its output folder and summary are marked
+// held-out, and its history.jsonl lines say suite "heldout", so its results stay apart from the development suites.
+//
 // Mess: after every run the NPC's own change ledger (every block it dug, placed or replaced, by any cause) is read
 // for the run's time around its area: how many spots it left changed, and how many of those lie outside the
 // scenario's workArea (where the job was meant to change things), plus blocks it put down for itself and left.
@@ -46,7 +53,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, 
 import path from "node:path";
 import readline from "node:readline";
 import { Rcon } from "../live/rcon.mjs";
-import { FIELD_SEED, kitCommands, loadScenarios, planJobs, renderGoal } from "./format.mjs";
+import { FIELD_SEED, isNatural, kitCommands, loadScenarios, planJobs, renderGoal } from "./format.mjs";
 import { formatRate, scoreScenario, scoreSuite } from "./scores.mjs";
 import {
   agentAct,
@@ -84,8 +91,14 @@ const AREA_SPACING = 3_000;
 const CHECK_INTERVAL_MS = 3_000;
 const DEFAULT_IDLE_FAIL_SEC = 60;
 const SUITE = option("suite") ?? "flat";
-if (!["flat", "field"].includes(SUITE)) throw new Error(`unknown --suite=${SUITE} (flat or field)`);
-const FIELD = SUITE === "field";
+if (!["flat", "field", "heldout"].includes(SUITE)) throw new Error(`unknown --suite=${SUITE} (flat, field or heldout)`);
+const HELDOUT = SUITE === "heldout";
+/** The held-out suite's kind of world for this run (flat or field); the other suites have one kind each. */
+const WORLD = HELDOUT ? option("world") : SUITE;
+if (HELDOUT && !flag("list") && !flag("stop") && !["flat", "field"].includes(WORLD)) {
+  throw new Error("the held-out suite runs one kind of world at a time: add --world=flat or --world=field");
+}
+const FIELD = WORLD === "field";
 /** Field runs search for their biome this far apart, so each run gets untouched terrain. */
 const FIELD_SPACING = 2_500;
 /** The field suite's stacks are numbered from here: their own ports and client folders. */
@@ -787,8 +800,9 @@ function summarize(results, sessionDir, model, scenarios) {
   const seeds = [...new Set(results.map((result) => result.seed).filter(Boolean))];
   const bySeed = rows.filter((row) => row.bySeed);
   const lines = [
-    `# Bench ${path.basename(sessionDir)}`,
+    `# ${HELDOUT ? "Held-out bench" : "Bench"} ${path.basename(sessionDir)}`,
     "",
+    ...(HELDOUT ? ["Held-out suite (bench-heldout/): not seen while developing; report apart from the flat and field suites.", ""] : []),
     `Model: ${results.find((r) => r.model)?.model ?? model ?? "profile default"}, thinking ${results.find((r) => r.thinking)?.thinking ?? "default"}${option("disable-tools") ? `, without ${option("disable-tools")}` : ""}`,
     `World: ${FIELD ? `natural, seed${seeds.length > 1 ? "s" : ""} ${seeds.join(", ") || "-"}` : "superflat"}`,
     "",
@@ -816,7 +830,7 @@ function summarize(results, sessionDir, model, scenarios) {
     ...rows.flatMap((row) => row.failures.map((failure) => `- ${row.scenario} ${failure}`)),
   ];
   writeFileSync(path.join(sessionDir, "summary.md"), `${lines.join("\n")}\n`);
-  writeFileSync(path.join(sessionDir, "summary.json"), JSON.stringify({ suite, rows, results }, null, 2));
+  writeFileSync(path.join(sessionDir, "summary.json"), JSON.stringify({ suiteName: SUITE, world: WORLD, suite, rows, results }, null, 2));
   console.log(`\n${lines.join("\n")}\n\nDetails: ${sessionDir}`);
   return rows;
 }
@@ -832,16 +846,18 @@ function listScenarios(scenarios) {
   console.log(`${line(columns.map(([title]) => title))}  description`);
   for (const scenario of scenarios) console.log(`${line(columns.map(([, get]) => get(scenario)))}  ${scenario.description}`);
   const count = (key) => Object.entries(Object.groupBy(scenarios, (scenario) => scenario[key])).map(([value, list]) => `${value} ${list.length}`).join(", ");
-  console.log(`\n${scenarios.length} ${SUITE} scenarios; tiers: ${count("tier")}; categories: ${count("category")}`);
+  console.log(`\n${scenarios.length} ${HELDOUT ? "held-out" : SUITE} scenarios; tiers: ${count("tier")}; categories: ${count("category")}`);
 }
 
 async function main() {
   mkdirSync(benchDir, { recursive: true });
-  const scenarios = await loadScenarios(SUITE);
+  const loaded = await loadScenarios(SUITE);
   if (flag("list")) {
-    listScenarios(scenarios);
+    listScenarios(loaded);
     return;
   }
+  // a held-out run takes the scenarios of its kind of world
+  const scenarios = HELDOUT ? loaded.filter((scenario) => isNatural(scenario) === FIELD) : loaded;
   if (flag("stop")) {
     const state = readState();
     const rcons = [];
@@ -857,7 +873,7 @@ async function main() {
     return;
   }
   const wanted = (option("scenario") ?? "").split(",").map((name) => name.trim()).filter(Boolean);
-  const unknown = wanted.filter((name) => !scenarios.some((scenario) => scenario.name === name));
+  const unknown = wanted.filter((name) => !loaded.some((scenario) => scenario.name === name));
   if (unknown.length) throw new Error(`unknown scenario(s): ${unknown.join(", ")} (see --list)`);
   const selected = wanted.length ? scenarios.filter((scenario) => wanted.includes(scenario.name)) : scenarios;
   const runs = Math.max(1, Number(option("runs") ?? 1));
@@ -873,9 +889,14 @@ async function main() {
   if (costLimitWanted !== undefined && !(costLimitWanted > 0)) throw new Error(`--cost-limit=${option("cost-limit")}: a positive amount in USD`);
   if (!existsSync(path.join(root, "dist", "pi", "npc-runner.js"))) throw new Error("dist/ is missing: run through npm run bench (it builds first)");
 
-  const bySeed = planJobs(selected, { suite: SUITE, runs, seeds: seedsWanted, costLimit: costLimitWanted });
+  if (wanted.length && HELDOUT) {
+    const otherWorld = wanted.filter((name) => !selected.some((scenario) => scenario.name === name));
+    if (otherWorld.length) throw new Error(`not ${WORLD}-world held-out scenario(s): ${otherWorld.join(", ")} (the other --world)`);
+  }
+  if (!selected.length) throw new Error(`no ${HELDOUT ? `${WORLD}-world held-out` : SUITE} scenarios to run`);
+  const bySeed = planJobs(selected, { runs, seeds: seedsWanted, costLimit: costLimitWanted });
 
-  const stamp = new Date().toISOString().replace(/[-:]/g, "").replace("T", "-").slice(0, 15);
+  const stamp = `${HELDOUT ? "heldout-" : ""}${new Date().toISOString().replace(/[-:]/g, "").replace("T", "-").slice(0, 15)}`;
   const sessionDir = path.join(benchDir, stamp);
   mkdirSync(sessionDir, { recursive: true });
   const worlds = FIELD ? `, seed${bySeed.size > 1 ? "s" : ""} ${[...bySeed.keys()].join(", ")}` : "";
@@ -901,7 +922,7 @@ async function main() {
         const result = await runOnce(job, stack.entry.nextArea++, sessionDir, stack, model, prefix);
         writeFileSync(stateFile, JSON.stringify(state));
         results.push(result);
-        appendFileSync(path.join(benchDir, "history.jsonl"), `${JSON.stringify({ session: stamp, tickRate, parallel, disabledTools: option("disable-tools") ?? null, ...result, npcChat: undefined })}\n`);
+        appendFileSync(path.join(benchDir, "history.jsonl"), `${JSON.stringify({ session: stamp, suite: SUITE, tickRate, parallel, disabledTools: option("disable-tools") ?? null, ...result, npcChat: undefined })}\n`);
       }
     };
     try {
