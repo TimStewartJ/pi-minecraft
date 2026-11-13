@@ -97,6 +97,10 @@ describe("ConsoleView", () => {
     // no day or night elsewhere: the dimension instead
     const nether = { ...state, body: { ...state.body, standingIn: null, time: null, dimension: "minecraft:the_nether" }, now: { task: null, action: null } } as unknown as DashboardState;
     expect(new ConsoleView({ color: false, width: () => 160 }).footer(nether)).toContain("· the_nether ·");
+    // the open job and how far it is toward its plan
+    const job = { ...state, body: { ...state.body, job: { name: "cellar", done: 182, total: 500, left: 318, lowestY: 54 } } } as unknown as DashboardState;
+    expect(new ConsoleView({ color: false, width: () => 160 }).footer(job)).toContain("· farm · cellar 182/500 · night ·");
+    expect(new ConsoleView({ color: false, width: () => 160 }).status(job).join("\n")).toContain("cellar: 182 of 500 as planned, 318 left (lowest layer y54)");
   });
 
   it("shows what fits a typed /command on the bottom line, as much as the width takes, and lists every command in /help", () => {

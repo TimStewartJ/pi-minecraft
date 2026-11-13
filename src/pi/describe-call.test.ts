@@ -25,6 +25,9 @@ describe("describeCall", () => {
     expect(describeCall("minecraft_build", walls)).toMatchObject({ label: "plan", detail: "oak planks 0 64 0 → 4 66 4 and 1 more" });
     const bed = { boxes: [], blocks: [{ x: -44, y: 70, z: 79, block: "red_bed[facing=east]" }] };
     expect(describeCall("minecraft_build", bed)).toMatchObject({ label: "build", detail: "red bed at -44 70 79" });
+    expect(describeCall("minecraft_build", { job: true, limit: 32 })).toMatchObject({ label: "build", detail: "toward the job's plan (32 spots)" });
+    const cellar = { boxes: [{ from: { x: 0, y: 60, z: 0 }, to: { x: 4, y: 64, z: 4 }, block: "air" }, { from: { x: 0, y: 64, z: 0 }, to: { x: 4, y: 64, z: 4 }, keep: true }] };
+    expect(describeCall("minecraft_build", cellar)).toMatchObject({ detail: "clear 0 60 0 → 4 64 4 and 1 more" });
   });
 
   it("falls back to the arguments for tools it does not know", () => {

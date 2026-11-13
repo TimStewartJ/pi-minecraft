@@ -143,6 +143,33 @@ describe("createMinecraftTools", () => {
     expect(action.blocks.at(-1)).toEqual({ x: 1, y: 0, z: 0, block: "air" });
     await expect(build?.execute("call", {}, undefined, undefined, undefined as never)).rejects.toThrow(/Nothing to build/);
   });
+
+  it("sends a plan's parts unexpanded to the mod's worker, and job: true without parts", async () => {
+    const sent: Record<string, unknown>[] = [];
+    const tools = createMinecraftTools(
+      fakeBackend({
+        act: async (action) => {
+          sent.push(action as unknown as Record<string, unknown>);
+          return { ok: true, action: action.type, message: "removed 64, placed 0; job cellar: 64 of 500 as planned" };
+        },
+      }),
+    );
+    const build = tools.find((tool) => tool.name === "minecraft_build");
+    const job = tools.find((tool) => tool.name === "minecraft_job");
+    const room = { from: { x: 0, y: 60, z: 0 }, to: { x: 9, y: 64, z: 9 }, block: "air" };
+    const ground = { from: { x: 0, y: 64, z: 0 }, to: { x: 9, y: 64, z: 9 }, keep: true };
+    await job?.execute("call", { mode: "begin", name: "cellar", plan: { boxes: [room, ground] } }, undefined, undefined, undefined as never);
+    expect(sent[0]).toMatchObject({ type: "job", mode: "begin", name: "cellar", plan: [room, { from: ground.from, to: ground.to, keep: true }] });
+    await build?.execute("call", { job: true, limit: 32 }, undefined, undefined, undefined as never);
+    expect(sent[1]).toEqual({ type: "build", job: true, limit: 32, timeoutMs: undefined, preview: undefined });
+    await build?.execute("call", { boxes: [{ ...room, only: "andesite" }] }, undefined, undefined, undefined as never);
+    expect(sent[2]).toMatchObject({ type: "build", parts: [{ ...room, only: "andesite" }] });
+    expect(sent[2]).not.toHaveProperty("blocks");
+    await expect(build?.execute("call", { job: true, boxes: [room] }, undefined, undefined, undefined as never)).rejects.toThrow(/leave out boxes/);
+    await expect(build?.execute("call", { boxes: [ground], onlyEmpty: true }, undefined, undefined, undefined as never)).rejects.toThrow(/onlyEmpty/);
+    await expect(job?.execute("call", { mode: "review", plan: { boxes: [room] } }, undefined, undefined, undefined as never)).rejects.toThrow(/when the job begins/);
+    expect(sent).toHaveLength(3);
+  });
   it("shows the map as an image beside its facts, without the picture in the text", async () => {
     const tools = createMinecraftTools(
       fakeBackend({ act: async (action) => ({ ok: true, action: action.type, message: "map of 49x49 blocks", data: { image: "iVBORw0KGgo=", mimeType: "image/png", holes: [] } }) }),

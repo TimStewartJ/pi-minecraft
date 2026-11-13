@@ -7,6 +7,7 @@ import type { CrossingStore } from "./dimensions.js";
 import { evaluate, type GoalStore } from "./goals.js";
 import { summarizePrompt } from "./chat-prompts.js";
 import { describeCall } from "./describe-call.js";
+import { jobBrief } from "./job-progress.js";
 import type { NpcMemory } from "./memory.js";
 
 /** The page: one self-contained file beside the code (ui/dashboard.html), read on each load so it can be edited live. */
@@ -100,6 +101,8 @@ export class Dashboard {
         guardian: status.guardian ? { state: status.guardian.state, doing: status.guardian.doing ?? null } : null,
         slots: status.inventory ? { free: status.inventory.freeSlots, total: status.inventory.slots } : null,
         standingIn: status.areas?.standingIn ?? null,
+        /** The open job and how far it is toward its plan, if it has one. */
+        job: jobBrief(status.changes),
         lastDeath: status.lastDeath ?? null,
         error: status.lastError ?? null,
       },

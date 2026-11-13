@@ -99,6 +99,7 @@ export class ConsoleView {
     parts.push(`${this.paint("91", "♥")} ${num(body.health)}  ${this.paint("33", "🍗")} ${num(body.food)}`);
     parts.push(this.paint(this.doingColor(state), this.doing(state)));
     if (body.standingIn) parts.push(body.standingIn.replace(/ \((protect|mine|place)\)$/, ""));
+    if (body.job) parts.push(body.job.done !== null && body.job.total !== null ? `${body.job.name} ${body.job.done}/${body.job.total}` : body.job.name);
     const dark = body.time ? body.time.dark : state.world.game?.isDay === false;
     // no day or night outside the overworld: where it is says more
     parts.push(elsewhere(body.dimension) ?? (dark ? "night" : "day"));
@@ -122,6 +123,10 @@ export class ConsoleView {
       ["online", players.length ? players.join(", ") : "nobody else"],
     ];
     if (state.mind.waiting) lines.push(["waiting", `${state.mind.waiting} message${state.mind.waiting === 1 ? "" : "s"} not read yet`]);
+    if (body.job) {
+      const job = body.job;
+      lines.push(["job", job.done !== null && job.total !== null ? `${job.name}: ${job.done} of ${job.total} as planned${job.left ? `, ${job.left} left${job.lowestY !== null ? ` (lowest layer y${job.lowestY})` : ""}` : ""}` : job.name]);
+    }
     const title = `  ${this.paint("1;93", state.npc.name)}   ♥ ${num(body.health)}/20   🍗 ${num(body.food)}/20   at ${where}${body.standingIn ? ` (${body.standingIn})` : ""}`;
     return [title, ...lines.flatMap(([label, text]) => this.wrap(text, 11, 11, `  ${this.paint("2", label.padEnd(9))}`))];
   }

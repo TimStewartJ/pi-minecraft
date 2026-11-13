@@ -149,6 +149,10 @@ describe("NightWatch", () => {
     const race = setup({ streaming: true });
     await race.watch.handle({ type: "woke", timestamp: 0, day: 0, dark: true });
     expect(race.queued).toEqual(["[morning] You got out of bed: it is light again (time 0 of 24000)."]);
+    // a job with a plan: how far it is, from the world
+    const planned = setup({ streaming: true, status: { changes: { spots: 3, job: "cellar", progress: { done: 31, total: 75, left: 44, leftLowestY: 61 } } } });
+    await planned.watch.handle({ type: "woke", timestamp: 0, day: 6, dark: false });
+    expect(planned.queued[0]).toMatch(/\nYour open job: cellar, 31 of 75 positions as planned \(44 left, lowest layer left y61\)\.$/);
   });
 
   it("learns how many must sleep from what the server says, tells it at nightfall, and tells an NPC awake at night when others wait in bed", async () => {

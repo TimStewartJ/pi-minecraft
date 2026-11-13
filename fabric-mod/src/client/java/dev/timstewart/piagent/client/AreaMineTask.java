@@ -443,4 +443,9 @@ final class AreaMineTask implements Task {
 		stopNav();
 		ActionRunner.releaseMovement(mc);
 	}
+
+	/** The blocks it gave up on, and why (a plan's worker keeps them with the plan). */
+	java.util.Map<BlockPos, String> skipReasons() {
+		return skipReasons;
+	}
 }

@@ -2,8 +2,8 @@ import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { defineTool } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import type { MinecraftActionType, MinecraftBackend } from "../backend/types.js";
-import type { ActionResult, MinecraftAction } from "../protocol/types.js";
-import { materials, planBuild } from "./build-plan.js";
+import type { ActionResult, BuildBlock, MinecraftAction } from "../protocol/types.js";
+import { materials, needsPlan, planBuild, planParts } from "./build-plan.js";
 import { AreaStore, describeAreas } from "./areas.js";
 import { type CrossingStore, dimensionFacts } from "./dimensions.js";
 import { describePolicy, InventoryPolicyStore } from "./inventory-policy.js";
@@ -140,6 +140,33 @@ export interface MinecraftToolOptions {
 export type Usage = { toolCalls: number; tokens: number; cost: number };
 
 const point = (description: string) => Type.Object({ x: Type.Number(), y: Type.Number(), z: Type.Number() }, { description });
+
+const ONLY_DESCRIPTION = "Only spots where the block there now is one of these (names, #tags, comma-separated), for example andesite or air,water; read when the plan is made.";
+const KEEP_DESCRIPTION = "Leave these spots as they are: takes them out of what earlier boxes planned. Needs no block.";
+
+/** A box of a build or plan, as minecraft_build and minecraft_job take it. */
+const planBox = Type.Object({
+  from: Type.Object({ x: Type.Number(), y: Type.Number(), z: Type.Number() }),
+  to: Type.Object({ x: Type.Number(), y: Type.Number(), z: Type.Number() }),
+  block: Type.Optional(Type.String({ description: "Block the spots should end as; air removes what is there." })),
+  fill: Type.Optional(
+    Type.Union([Type.Literal("solid"), Type.Literal("hollow"), Type.Literal("walls")], {
+      description: "solid (default), hollow (outer shell with floor and roof) or walls (sides only).",
+    }),
+  ),
+  only: Type.Optional(Type.String({ description: ONLY_DESCRIPTION })),
+  keep: Type.Optional(Type.Boolean({ description: KEEP_DESCRIPTION })),
+});
+
+/** A single spot of a build or plan. */
+const planSpot = Type.Object({
+  x: Type.Number(),
+  y: Type.Number(),
+  z: Type.Number(),
+  block: Type.Optional(Type.String({ description: "Block, or air to clear the spot." })),
+  only: Type.Optional(Type.String({ description: ONLY_DESCRIPTION })),
+  keep: Type.Optional(Type.Boolean({ description: KEEP_DESCRIPTION })),
+});
 
 /** The difference in usage since a job began, rounded for reading. */
 function usageSince(start: Usage | undefined, now: Usage | undefined): Record<string, number> | undefined {
@@ -805,34 +832,39 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
       name: "minecraft_build",
       label: "Minecraft Build",
       description:
-        "Build a structure in one action: up to 512 blocks given as boxes (two corners; fill solid, hollow or walls) and single blocks, later entries winning (a single air block cuts a door or window). Checks the materials first, clears what is in the way, places bottom-up from the inventory, scaffolds and pillars for high or floating blocks and takes the scaffolding down again; it works from outside the structure and never leaves itself shut in. A block can carry its state in Minecraft syntax, placed the right way round: oak_stairs[facing=north,half=bottom], oak_log[axis=x], oak_slab[type=top], oak_door[facing=south] (one entry for a door, at its lower half), red_bed[facing=east] (at its foot), furnace[facing=west], glass_pane, torch. onlyEmpty places only where nothing is (air, water, plants) and never breaks anything (filling, adding to what stands). followGround makes heights relative to the ground: the lowest y of the plan goes right on top of the ground in each column. preview reports what it would place, what it would break, what it needs and lacks, doing nothing.",
-      promptSnippet: "minecraft_build: place (or clear) many blocks in one action, from boxes and single blocks.",
+        "Build, or dig out, to a plan in one action. A plan is boxes (two corners; fill solid, hollow or walls) and single blocks, applied in order, a later one winning per spot: block is what a spot should end as (air: removed; a single air block cuts a door or window). only limits a box or block to the spots holding one of the named blocks right now (names, #tags, comma list); keep leaves its spots as they are. Examples: a cellar is an air box, a keep box for the ground above it and air boxes for a stair down; a floor is a stone box with only air,water; a path is a dirt_path box with only grass_block; every andesite in a box is an air box with only andesite. " +
+        "Up to 512 blocks without only or keep: checks the materials first, clears what is in the way, places bottom-up from the inventory, scaffolds and pillars for high or floating blocks and takes the scaffolding down again; it works from outside the structure and never leaves itself shut in. " +
+        "With only or keep, more blocks, a limit, or job: true (works toward the open minecraft_job's plan; no boxes needed), it changes at most limit spots a call (default 64): removals first, the top layer down and the nearest first, digging its way to buried spots and picking up what they drop (on the way it never breaks into protected areas or kept spots; it stops when the inventory is full), then placements bottom up. Its answer says how far the plan is: spots as planned of all, what is left per layer, spots it gave up on and why, and planned spots holding water or lava. " +
+        "A block can carry its state in Minecraft syntax, placed the right way round: oak_stairs[facing=north,half=bottom], oak_log[axis=x], oak_slab[type=top], oak_door[facing=south] (one entry for a door, at its lower half), red_bed[facing=east] (at its foot), furnace[facing=west], glass_pane, torch. onlyEmpty places only where nothing is (air, water, plants) and never breaks anything (filling, adding to what stands). followGround makes heights relative to the ground: the lowest y of the plan goes right on top of the ground in each column. preview reports what it would place, what it would break, what it needs and lacks, doing nothing.",
+      promptSnippet: "minecraft_build: build or dig out to a plan of boxes and single blocks in one action, or work toward the open job's plan.",
       parameters: Type.Object({
-        boxes: Type.Optional(
-          Type.Array(
-            Type.Object({
-              from: Type.Object({ x: Type.Number(), y: Type.Number(), z: Type.Number() }),
-              to: Type.Object({ x: Type.Number(), y: Type.Number(), z: Type.Number() }),
-              block: Type.String({ description: "Block to place, or air to clear the box." }),
-              fill: Type.Optional(
-                Type.Union([Type.Literal("solid"), Type.Literal("hollow"), Type.Literal("walls")], {
-                  description: "solid (default), hollow (outer shell with floor and roof) or walls (sides only).",
-                }),
-              ),
-            }),
-          ),
-        ),
-        blocks: Type.Optional(
-          Type.Array(Type.Object({ x: Type.Number(), y: Type.Number(), z: Type.Number(), block: Type.String({ description: "Block, or air to clear the spot." }) })),
-        ),
+        boxes: Type.Optional(Type.Array(planBox)),
+        blocks: Type.Optional(Type.Array(planSpot)),
+        job: Type.Optional(Type.Boolean({ description: "Work toward the open job's plan (minecraft_job begin with plan); give no boxes or blocks." })),
+        limit: Type.Optional(Type.Number({ description: "Working to a plan: stop after this many spots were changed. Default 64, at most 512." })),
         onlyEmpty: Type.Optional(Type.Boolean({ description: "Place only where nothing is; never break anything." })),
         followGround: Type.Optional(Type.Boolean({ description: "Heights relative to the ground under each column (fences and walls on slopes)." })),
         preview: Type.Optional(Type.Boolean({ description: "Only report what it would place, break and need." })),
-        timeoutMs: Type.Optional(Type.Number({ description: "Timeout in milliseconds. Default: 2 s a block plus 30 s (up to 300000)." })),
+        timeoutMs: Type.Optional(Type.Number({ description: "Timeout in milliseconds. Default: 2 s a block plus 30 s (6 s a spot of the limit working to a plan; up to 300000)." })),
       }),
       executionMode: "sequential",
       async execute(_toolCallId, params, signal) {
-        const plan = planBuild(params.boxes ?? [], params.blocks ?? []);
+        const boxes = params.boxes ?? [];
+        const blocks = params.blocks ?? [];
+        if (params.job) {
+          if (boxes.length || blocks.length) throw new Error("job: true works toward the open job's plan: leave out boxes and blocks, or leave out job.");
+          const result = await backend.act({ type: "build", job: true, limit: params.limit, timeoutMs: params.timeoutMs, preview: params.preview }, signal);
+          return actionResult(result, "Built");
+        }
+        const parts = planParts(boxes, blocks);
+        if (params.limit !== undefined || needsPlan(boxes, blocks)) {
+          if (params.onlyEmpty || params.followGround) {
+            throw new Error("onlyEmpty and followGround work on a plain build (up to 512 blocks, no only, keep or limit); only: \"air,water\" places only where nothing is.");
+          }
+          const result = await backend.act({ type: "build", parts, limit: params.limit, timeoutMs: params.timeoutMs, preview: params.preview }, signal);
+          return actionResult(result, "Built");
+        }
+        const plan = planBuild(boxes, blocks as BuildBlock[]);
         if (plan.length === 0) throw new Error("Nothing to build: give boxes or blocks.");
         const result = await backend.act(
           { type: "build", blocks: plan, timeoutMs: params.timeoutMs, onlyEmpty: params.onlyEmpty, followGround: params.followGround, preview: params.preview },
@@ -960,16 +992,25 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
       name: "minecraft_job",
       label: "Minecraft Job",
       description:
-        "Name a piece of work and, optionally, the box it is meant to change. Everything you change meanwhile is noted with the job. review (or finish, which ends it) reports what changed inside and outside the box, blocks you put down only for yourself and left, farmland trampled, logs left hanging, items lying around, an unfinished build, and what the job used. Beginning a new job finishes the last one.",
-      promptSnippet: "minecraft_job: begin a named job (with its area), then review or finish it to see what it changed and left behind.",
+        "Name a piece of work and, optionally, the box it is meant to change and its plan. Everything you change meanwhile is noted with the job. review (or finish, which ends it) reports what changed inside and outside the box, blocks you put down only for yourself and left, farmland trampled, logs left hanging, items lying around, an unfinished build, and what the job used. Beginning a new job finishes the last one. " +
+        "plan (boxes and blocks as minecraft_build takes them, with only and keep) is what the job should end as: fixed when the job begins (only is read then), kept with the job across restarts, its box by default. Its progress is measured from the world: begin, review, finish and minecraft_status (changes.progress) say how many spots are as planned, how many are left and the lowest layer left. minecraft_build with job: true works toward it.",
+      promptSnippet: "minecraft_job: begin a named job (with its area and plan), then review or finish it to see what it changed, left behind and has left to do.",
       parameters: Type.Object({
         mode: Type.Union([Type.Literal("begin"), Type.Literal("review"), Type.Literal("finish")]),
         name: Type.Optional(Type.String({ description: "Short name, for begin: farm_expansion, east_fence." })),
         from: Type.Optional(point("One corner of where the job is meant to change things.")),
         to: Type.Optional(point("The opposite corner.")),
+        plan: Type.Optional(
+          Type.Object(
+            { boxes: Type.Optional(Type.Array(planBox)), blocks: Type.Optional(Type.Array(planSpot)) },
+            { description: "For begin: what the job should end as, as boxes and blocks (later ones win per spot)." },
+          ),
+        ),
       }),
       async execute(_toolCallId, params, signal) {
-        const result = await backend.act({ type: "job", mode: params.mode, name: params.name, from: spot(params.from), to: spot(params.to) }, signal);
+        if (params.plan && params.mode !== "begin") throw new Error("A plan is given when the job begins.");
+        const plan = params.plan ? planParts(params.plan.boxes ?? [], params.plan.blocks ?? []) : undefined;
+        const result = await backend.act({ type: "job", mode: params.mode, name: params.name, from: spot(params.from), to: spot(params.to), plan }, signal);
         const now = options.usage?.();
         if (result.ok && isObject(result.data)) {
           const data = result.data as Record<string, unknown>;

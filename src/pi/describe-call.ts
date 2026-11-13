@@ -67,11 +67,12 @@ export function describeCall(toolName: string, rawArgs: JsonValue | undefined): 
     case "attack_entity":
       return out("attack", name(args.name) || name(args.type) || "", undefined);
     case "build": {
+      if (args.job === true) return out(args.preview ? "plan" : "build", `toward the job's plan${num(args.limit) ? ` (${num(args.limit)} spots)` : ""}`, undefined);
       const boxes = Array.isArray(args.boxes) ? args.boxes.filter(isRecord) : [];
       const singles = Array.isArray(args.blocks) ? args.blocks.filter(isRecord) : [];
       const blocks = singles.length;
-      const first = boxes[0];
-      const clearing = boxes.length > 0 && boxes.every((box) => /^(minecraft:)?air$/.test(String(box.block)));
+      const first = boxes.find((box) => box.keep !== true) ?? boxes[0];
+      const clearing = boxes.length > 0 && boxes.every((box) => box.keep === true || /^(minecraft:)?air$/.test(String(box.block)));
       const box = first && point(first.from) && point(first.to) ? `${spot(point(first.from)!)} → ${spot(point(first.to)!)}` : "";
       const one = !first && blocks === 1 && singles[0] ? `${name(String(singles[0].block ?? "").replace(/\[.*$/, ""))}${point(singles[0]) ? ` at ${spot(point(singles[0])!)}` : ""}` : "";
       const what = clearing ? `clear ${box}` : first ? `${name(first.block)} ${box}` : one || `${blocks} blocks`;

@@ -330,6 +330,7 @@ public final class ActionRunner {
 			case AgentAction.Fish fish -> startTask(action, result, player, new FishTask(fish));
 			case AgentAction.Smelt smelt -> startTask(action, result, player, new SmeltTask(this, smelt));
 			case AgentAction.Build build -> startTask(action, result, player, new BuildTask(this, build));
+			case AgentAction.PlanBuild plan -> startTask(action, result, player, new PlanTask(this, plan));
 			case AgentAction.Undo undo -> {
 				ActionResult refused = Restore.start(this, undo.type(), Restore.undo(level, player, undo), undo.timeoutMs(), false, false,
 					task -> startTask(action, result, player, task));
@@ -464,7 +465,8 @@ public final class ActionRunner {
 
 	/** A build, undo or fill that only reports what it would do: answered at once, without stopping the running action. */
 	private static boolean preview(AgentAction action) {
-		return (action instanceof AgentAction.Build build && build.preview()) || (action instanceof AgentAction.Undo undo && undo.preview());
+		return (action instanceof AgentAction.Build build && build.preview()) || (action instanceof AgentAction.Undo undo && undo.preview())
+			|| (action instanceof AgentAction.PlanBuild plan && plan.preview());
 	}
 
 	/** Chat and lookups: answered at once, alongside whatever action is running. */
@@ -518,13 +520,14 @@ public final class ActionRunner {
 			case AgentAction.SurveyArea survey -> result.complete(Survey.run(level, player, survey));
 			case AgentAction.Lookup lookup -> result.complete(GameFacts.lookup(lookup));
 			case AgentAction.Build build -> result.complete(previewNow(mc, player, new BuildTask(this, build)));
+			case AgentAction.PlanBuild plan -> result.complete(previewNow(mc, player, new PlanTask(this, plan)));
 			case AgentAction.Undo undo -> {
 				ActionResult[] preview = new ActionResult[1];
 				ActionResult refused = Restore.start(this, undo.type(), Restore.undo(level, player, undo), undo.timeoutMs(), false, true,
 					task -> preview[0] = previewNow(mc, player, task));
 				result.complete(refused != null ? refused : preview[0]);
 			}
-			case AgentAction.Job job -> result.complete(job(level, job));
+			case AgentAction.Job job -> result.complete(Jobs.act(level, job));
 			case AgentAction.ListChanges list -> result.complete(changes(level, player, list));
 			case AgentAction.MapImage map -> result.complete(MapImage.render(level, player, map));
 			case AgentAction.View view -> result.complete(Views.render(level, player, view));
@@ -594,40 +597,6 @@ public final class ActionRunner {
 	private static ActionResult previewNow(Minecraft mc, LocalPlayer player, Task task) {
 		ActionResult done = task.tick(mc, player);
 		return done != null ? done : ActionResult.fail("build", "the preview did not finish");
-	}
-
-	private static ActionResult job(ClientLevel level, AgentAction.Job job) {
-		switch (job.mode()) {
-			case "begin" -> {
-				if (job.name().isEmpty()) {
-					return ActionResult.fail(job.type(), "a job needs a name");
-				}
-				AABB area = null;
-				if (job.from() != null && job.to() != null) {
-					area = new AABB(Math.min(job.from().x(), job.to().x()), Math.min(job.from().y(), job.to().y()), Math.min(job.from().z(), job.to().z()),
-						Math.max(job.from().x(), job.to().x()) + 1, Math.max(job.from().y(), job.to().y()) + 1, Math.max(job.from().z(), job.to().z()) + 1);
-				}
-				JsonObject data = Changes.begin(level, job.name(), area);
-				return ActionResult.ok(job.type(), "began job " + job.name() + (area == null ? "" : " (its area: " + Terrain.boxJson(area) + ")")
-					+ (data.has("previousJobReview") ? "; the previous job was finished: see previousJobReview" : ""), data);
-			}
-			default -> {
-				boolean end = job.mode().equals("finish");
-				JsonObject review = Changes.review(level, end);
-				if (review.get("job").getAsString().equals("none")) {
-					return ActionResult.ok(job.type(), review.get("message").getAsString(), review);
-				}
-				com.google.gson.JsonArray problems = review.getAsJsonArray("problems");
-				String summary = problems.isEmpty() ? "tidy: nothing changed outside its area and nothing left behind"
-					: String.join("; ", problems.asList().stream().map(com.google.gson.JsonElement::getAsString).toList());
-				if (review.has("inside") && review.getAsJsonObject("inside").size() > 0) {
-					// what the job left changed in its own area: the work itself, and any hole dug on the way
-					summary += "; inside its area, spots still changed: " + String.join(", ", review.getAsJsonObject("inside").entrySet().stream()
-						.map(entry -> entry.getValue().getAsInt() + " " + entry.getKey()).toList());
-				}
-				return ActionResult.ok(job.type(), (end ? "finished" : "reviewed") + " job " + review.get("job").getAsString() + ": " + summary, review);
-			}
-		}
 	}
 
 	private static ActionResult changes(ClientLevel level, LocalPlayer player, AgentAction.ListChanges list) {
