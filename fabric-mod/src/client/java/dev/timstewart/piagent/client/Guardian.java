@@ -65,7 +65,8 @@ import net.minecraft.world.phys.Vec3;
  * <li><b>Out of reach</b> (flying, up on a pillar or across lava or a drop): never chased; shot with a bow or crossbow
  * carried with arrows, else a shooter is run from to cover and the body handed back.</li>
  * <li><b>Hazards</b> (lava, fire, drowning, a knock out over lava) come first, mid-fight too: out along a way it can
- * swim or climb, standing still once on dry ground.</li>
+ * swim or climb, standing still once on dry ground. Short of air with no dry ground it can get to: its breath back
+ * where it is, or no way out, it hands back and says where the nearest air and dry ground are.</li>
  * <li>Afterwards <b>eat</b> to heal, and report: {@code guardian_started} / {@code guardian_ended} events, and
  * {@code guardian} in the status.</li>
  * </ul>
@@ -146,6 +147,19 @@ final class Guardian {
 	private static final int ARMOR_CHECK_TICKS = 40;
 	/** Running out of air below this share of the air bar is a hazard. */
 	private static final double AIR_HAZARD = 0.4;
+	/** Head out of the water with a full air bar and no dry ground it can get to: the air escape hands back after this many ticks. */
+	private static final int BREATH_BACK_TICKS = 20;
+	/** Under water with no air it can swim to and nothing over its head it can dig, not hurt: it hands back after this many ticks. */
+	private static final int NO_WAY_TICKS = 60;
+	/** An air escape still going after this many ticks, not hurt for the last {@link #HURT_RECENT_TICKS}: it is getting nowhere and hands back. */
+	private static final int AIR_ESCAPE_TICKS = 400;
+	private static final int HURT_RECENT_TICKS = 100;
+	/**
+	 * After an air escape handed back, the next starts only at this share of the air bar (with no way out: only once the
+	 * air has run out), or once drowning (or anything) hurts, for this many ticks: the agent's next action gets to run.
+	 */
+	private static final double AIR_HAZARD_HELD = 0.15;
+	private static final int AIR_HOLD_TICKS = 600;
 	private static final int SAFE_SPOT_RADIUS = 10;
 	/** A drop at least this deep next to the player during a fight counts as a ledge to keep away from. */
 	private static final int LEDGE_DROP = 4;
@@ -207,6 +221,17 @@ final class Guardian {
 	private int escapeSafeTicks;
 	private BlockPos escapeTarget;
 	private List<BlockPos> airRoute;
+	/** Ticks of this escape; ticks of it under water with nothing to swim to or dig; the engagement tick of the last hurt. */
+	private int escapeTicks;
+	private int noWayTicks;
+	private int lastHurtTick;
+	/** How an air escape that handed back left things (its breath back where it is, or no way out), for the summary. */
+	private String escapeNote;
+	private JsonObject escapeWhere;
+	/** Clock tick until which a new air escape waits for the air to run lower (or a hurt); the health then; no way out. */
+	private int airHoldUntil;
+	private float airHoldHealth;
+	private boolean airHoldNoWay;
 	private BlockPos lidDigging;
 	private boolean shieldUp;
 	/** A bow (or crossbow) being drawn by the guardian. */
@@ -307,7 +332,10 @@ final class Guardian {
 			return;
 		}
 		trackKills();
-		String hazard = hazard(player, mode != Mode.IDLE);
+		if (airHoldUntil != 0 && (clock >= airHoldUntil || player.getHealth() < airHoldHealth)) {
+			airHoldUntil = 0;
+		}
+		String hazard = hazard(player, mode != Mode.IDLE, airHoldUntil == 0 ? AIR_HAZARD : airHoldNoWay ? 0 : AIR_HAZARD_HELD);
 		if (hazard != null && mode != Mode.ESCAPE) {
 			// lava, fire or running out of air comes before anything else, a fight included: at once, whatever it was doing
 			if (mode == Mode.IDLE) {
@@ -329,6 +357,9 @@ final class Guardian {
 			escapeHot = !hazard.equals("running out of air");
 			afloatTicks = 0;
 			escapeSafeTicks = 0;
+			escapeTicks = 0;
+			noWayTicks = 0;
+			lastHurtTick = -HURT_RECENT_TICKS;
 			escapeTarget = null;
 			escapeRoute = null;
 			airRoute = null;
@@ -354,6 +385,7 @@ final class Guardian {
 		if (now < lastHealth) {
 			hardestHit = Math.max(hardestHit, lastHealth - now);
 			hitHard = true;
+			lastHurtTick = ticks;
 		}
 		lastHealth = now;
 		if (hitHard && mode == Mode.FIGHT || hitHard && mode == Mode.CREEPER) {
@@ -364,6 +396,9 @@ final class Guardian {
 			}
 		}
 		if (System.nanoTime() - startedNanos > MAX_ENGAGEMENT_NANOS) {
+			if (mode == Mode.ESCAPE && !escapeHot) {
+				holdAir(player, false);
+			}
 			finish(mc, player, "gave up");
 			return;
 		}
@@ -638,6 +673,8 @@ final class Guardian {
 		attackers.clear();
 		coverTicks = 0;
 		coverFailed = false;
+		escapeNote = null;
+		escapeWhere = null;
 		Inventories.closeContainer(player);
 		String interrupted = runner.interruptForGuardian(mc, kind.equals("eat") ? "stopped to eat: " + reason : kind.equals("escape") ? "had to get to safety: " + reason : "had to defend itself: " + reason);
 		JsonObject event = new JsonObject();
@@ -1549,7 +1586,7 @@ final class Guardian {
 	 * "in lava", "standing in fire", "knocked over lava" or "running out of air", or null. Knocked over lava: in the air
 	 * with lava under it and no ground nearer, after a hit or in a fight; steering back starts before it lands in it.
 	 */
-	private static String hazard(LocalPlayer player, boolean fighting) {
+	private static String hazard(LocalPlayer player, boolean fighting, double airHazard) {
 		if (player.isInLava()) {
 			return "in lava";
 		}
@@ -1560,7 +1597,7 @@ final class Guardian {
 		if (inFire(player)) {
 			return "standing in fire";
 		}
-		if (player.isUnderWater() && player.getAirSupply() < player.getMaxAirSupply() * AIR_HAZARD) {
+		if (player.isUnderWater() && player.getAirSupply() < player.getMaxAirSupply() * airHazard) {
 			return "running out of air";
 		}
 		return null;
@@ -1611,17 +1648,19 @@ final class Guardian {
 				escapeTarget = drySpot(mc.level, player, 2 * SAFE_SPOT_RADIUS);
 			}
 		}
-		// afloat with its head out and its breath back, and no shore in reach: out of danger; the agent decides where to swim
-		boolean afloat = wet && !lava && !player.isUnderWater() && player.getAirSupply() >= player.getMaxAirSupply();
-		afloatTicks = afloat && escapeTarget == null ? afloatTicks + 1 : 0;
-		if (afloatTicks >= 40) {
-			release(mc);
-			escapeReason = "afloat with its breath back, no shore within " + 2 * SAFE_SPOT_RADIUS + " blocks";
-			if (kind.equals("escape")) {
-				finish(mc, player, null);
-			} else {
-				mode = Mode.FIGHT;
-			}
+		escapeTicks++;
+		// head out of the water and no dry ground it can get to (out at sea, or in a gap of air under the roof of a flooded
+		// tunnel): once its breath is back it is out of danger, and where to go from there is the agent's call. The dry
+		// ground a search finds behind rock does not count: swimming at it only takes the head back under.
+		boolean breathing = wet && !lava && !player.isUnderWater();
+		afloatTicks = breathing && escapeRoute == null && player.getAirSupply() >= player.getMaxAirSupply() ? afloatTicks + 1 : 0;
+		if (afloatTicks >= BREATH_BACK_TICKS) {
+			handBackAir(mc, player, breathBackNote(mc.level, player), false);
+			return;
+		}
+		// still at it with no drowning to show for it: it is getting nowhere, so it says so and hands back
+		if (!escapeHot && escapeTicks >= AIR_ESCAPE_TICKS && ticks - lastHurtTick >= HURT_RECENT_TICKS) {
+			handBackAir(mc, player, noWayNote(mc.level, player, "still in the water after " + AIR_ESCAPE_TICKS / 20 + " s of trying"), player.isUnderWater());
 			return;
 		}
 		// head under water: swim the way the water actually goes to the nearest air, as a player would (straight at a
@@ -1631,12 +1670,15 @@ final class Guardian {
 				airRoute = airRoute(mc.level, player);
 			}
 			if (airRoute == null) {
-				// no water way to air (under ice, or a flooded room with a lid): break the block capping the water overhead
-				BlockPos lid = lidAbove(mc.level, player);
+				// no water way to air (under ice, or a flooded room with a lid): break the block capping the water overhead; one
+				// that takes long to dig (stone by hand) only once drowning hurts, till then the agent may know a better way
+				BlockPos lid = lidAbove(mc.level, player, ticks - lastHurtTick >= HURT_RECENT_TICKS);
 				if (lid != null) {
+					noWayTicks = 0;
 					Vec3 center = Vec3.atCenterOf(lid);
 					player.lookAt(EntityAnchorArgument.Anchor.EYES, center);
-					mc.options.keyJump.setDown(true);
+					// standing on the bottom it digs five times faster than afloat: it stays down when the lid is in reach from there
+					mc.options.keyJump.setDown(!(player.onGround() && Reach.inReach(player, lid)));
 					mc.options.keyUp.setDown(false);
 					if (Reach.inReach(player, lid)) {
 						if (!lid.equals(lidDigging)) {
@@ -1653,6 +1695,13 @@ final class Guardian {
 					}
 					return;
 				}
+				// nothing to swim to and nothing overhead to dig: until drowning hurts it, where to dig or build is the agent's call
+				if (++noWayTicks >= NO_WAY_TICKS && ticks - lastHurtTick >= HURT_RECENT_TICKS) {
+					handBackAir(mc, player, noWayNote(mc.level, player, "no air it can swim to within " + AIR_ROUTE_RADIUS + " blocks and nothing over its head it can dig"), true);
+					return;
+				}
+			} else {
+				noWayTicks = 0;
 			}
 			if (airRoute != null) {
 				Vec3 eye = player.getEyePosition();
@@ -1677,6 +1726,12 @@ final class Guardian {
 			airRoute = null;
 		}
 		mc.options.keyJump.setDown(true);
+		if (breathing && escapeRoute == null) {
+			// head out, no dry ground it can get to: keep the head up and get its breath back where it is
+			mc.options.keyUp.setDown(false);
+			mc.options.keySprint.setDown(false);
+			return;
+		}
 		if (escapeTarget != null) {
 			Vec3 to = Vec3.atBottomCenterOf(waypoint(player));
 			float yaw = (float)(Mth.atan2(to.z - player.getZ(), to.x - player.getX()) * Mth.RAD_TO_DEG) - 90.0F;
@@ -1687,6 +1742,89 @@ final class Guardian {
 			mc.options.keyUp.setDown(!there);
 			mc.options.keySprint.setDown(!lava && !there);
 		}
+	}
+
+	/** Ends an air escape that cannot do better where it is: hands the body back (mid-fight: back to the fight), holding off the next one. */
+	private void handBackAir(Minecraft mc, LocalPlayer player, String note, boolean noWay) {
+		release(mc);
+		if (lidDigging != null) {
+			mc.gameMode.stopDestroyBlock();
+			lidDigging = null;
+		}
+		escapeNote = note;
+		holdAir(player, noWay);
+		PiAgentClient.LOG.info("pi-agent guardian: {}", note);
+		if (kind.equals("escape")) {
+			finish(mc, player, noWay ? "no way out" : null);
+		} else {
+			mode = Mode.FIGHT;
+		}
+	}
+
+	/** The next air escape waits until the air runs lower (with no way out: runs out) or something hurts, for a while. */
+	private void holdAir(LocalPlayer player, boolean noWay) {
+		airHoldUntil = clock + AIR_HOLD_TICKS;
+		airHoldHealth = player.getHealth();
+		airHoldNoWay = noWay;
+	}
+
+	private String breathBackNote(ClientLevel level, LocalPlayer player) {
+		BlockPos head = BlockPos.containing(player.getEyePosition());
+		String note = (open(level, head.above()) ? "afloat with its breath back" : "got its breath back with its head in a gap of air under the rock at " + at(head))
+			+ ", no dry ground it can swim or walk to within " + 2 * SAFE_SPOT_RADIUS + " blocks";
+		return note + nearestDry(player);
+	}
+
+	private String noWayNote(ClientLevel level, LocalPlayer player, String why) {
+		BlockPos head = BlockPos.containing(player.getEyePosition());
+		BlockPos air = nearestAir(level, head, 8);
+		escapeWhere = new JsonObject();
+		String note = "no way out of the water: " + why;
+		if (air != null) {
+			escapeWhere.add("nearestAir", block(air));
+			note += "; nearest air " + at(air) + " (" + Math.round(Math.sqrt(air.distSqr(head))) + " blocks from its head)";
+		} else {
+			note += "; no air within 8 blocks";
+		}
+		return note + nearestDry(player);
+	}
+
+	/** "; nearest dry ground ..." for an air escape's note (the escape's target when it has no way there), recorded in {@link #escapeWhere}. */
+	private String nearestDry(LocalPlayer player) {
+		if (escapeWhere == null) {
+			escapeWhere = new JsonObject();
+		}
+		if (escapeTarget == null) {
+			return "";
+		}
+		escapeWhere.add("nearestDry", block(escapeTarget));
+		return "; nearest dry ground to stand on " + at(escapeTarget) + ", " + Math.round(Math.sqrt(escapeTarget.distSqr(player.blockPosition()))) + " blocks away";
+	}
+
+	/** The nearest cell of open dry air (nothing solid, no fluid, nothing that burns) within {@code radius} of a cell, or null. */
+	private static BlockPos nearestAir(ClientLevel level, BlockPos from, int radius) {
+		BlockPos best = null;
+		double bestDistance = Double.MAX_VALUE;
+		for (BlockPos pos : BlockPos.betweenClosed(from.offset(-radius, -radius, -radius), from.offset(radius, radius, radius))) {
+			double distance = pos.distSqr(from);
+			if (distance < bestDistance && dry(level, pos)) {
+				best = pos.immutable();
+				bestDistance = distance;
+			}
+		}
+		return best;
+	}
+
+	private static String at(BlockPos pos) {
+		return pos.getX() + " " + pos.getY() + " " + pos.getZ();
+	}
+
+	private static JsonObject block(BlockPos pos) {
+		JsonObject json = new JsonObject();
+		json.addProperty("x", pos.getX());
+		json.addProperty("y", pos.getY());
+		json.addProperty("z", pos.getZ());
+		return json;
 	}
 
 	/** The next step of the way out: the route's cell after the one nearest the feet (straight at the spot without a route). */
@@ -1753,8 +1891,14 @@ final class Guardian {
 		return null;
 	}
 
-	/** The first solid block above the water over the player's head, if it can be broken (not protected, not bedrock). */
-	private static BlockPos lidAbove(ClientLevel level, LocalPlayer player) {
+	/** Ticks a lid takes to dig standing under water, with the best tool carried, past which it is not a quick way up. */
+	private static final int LID_QUICK_TICKS = 200;
+
+	/**
+	 * The first solid block above the water over the player's head, if it can be broken (not protected, not bedrock) and,
+	 * with {@code quickOnly}, dug within {@link #LID_QUICK_TICKS} standing under water with the best tool carried.
+	 */
+	private static BlockPos lidAbove(ClientLevel level, LocalPlayer player, boolean quickOnly) {
 		BlockPos at = BlockPos.containing(player.getEyePosition());
 		for (int up = 0; up <= 6; up++, at = at.above()) {
 			BlockState state = level.getBlockState(at);
@@ -1763,6 +1907,16 @@ final class Guardian {
 			}
 			if (state.getCollisionShape(level, at).isEmpty() || state.getDestroySpeed(level, at) < 0 || Areas.protecting(at) != null || hazard(level, at)) {
 				return null;
+			}
+			if (quickOnly && state.getDestroySpeed(level, at) > 0) {
+				int slot = Inventories.bestTool(player, state);
+				ItemStack tool = slot >= 0 ? player.getInventory().getItem(slot) : player.getMainHandItem();
+				boolean drops = !state.requiresCorrectToolForDrops() || tool.isCorrectToolForDrops(state);
+				double perTick = (tool.isEmpty() ? 1.0 : tool.getDestroySpeed(state)) / state.getDestroySpeed(level, at) / (drops ? 30 : 100)
+					* player.getAttributeValue(Attributes.SUBMERGED_MINING_SPEED);
+				if (perTick * LID_QUICK_TICKS < 1) {
+					return null;
+				}
 			}
 			return at.immutable();
 		}
@@ -2026,7 +2180,7 @@ final class Guardian {
 		boolean elevated = pillarDone && player != null && player.getY() >= pillarBase.getY() + 1.5;
 		String outcome;
 		if (forced != null) {
-			outcome = forced.equals("died") ? "died" : forced.equals("gave up") ? "gave_up" : "stopped";
+			outcome = forced.equals("died") ? "died" : forced.equals("gave up") ? "gave_up" : forced.equals("no way out") ? "no_way_out" : "stopped";
 		} else if (kind.equals("eat")) {
 			outcome = "ate";
 		} else if (kind.equals("escape") && killed.isEmpty()) {
@@ -2062,6 +2216,9 @@ final class Guardian {
 			json.add("hazardsMidFight", hazards);
 		}
 		json.add("nearby", threatsJson(remaining));
+		if (escapeWhere != null) {
+			escapeWhere.entrySet().forEach(entry -> json.add(entry.getKey(), entry.getValue()));
+		}
 		if (ate != null) {
 			json.addProperty("ate", ate);
 		}
@@ -2091,8 +2248,9 @@ final class Guardian {
 			case "died" -> parts.add("died fighting");
 			case "gave_up" -> parts.add("stopped defending after 90 s without an end to the fight");
 			case "ate" -> parts.add("ate because it was hungry");
-			case "safe" -> parts.add(reason.contains("knocked") ? "kept out of the lava it was knocked over" : reason.contains("lava") ? "got out of the lava"
+			case "safe" -> parts.add(escapeNote != null ? escapeNote : reason.contains("knocked") ? "kept out of the lava it was knocked over" : reason.contains("lava") ? "got out of the lava"
 				: reason.contains("fire") ? "got out of the fire" : "got out of the water for air");
+			case "no_way_out" -> parts.add(escapeNote);
 			case "sheltered" -> parts.add("pillared " + PILLAR_HEIGHT + " blocks up out of reach at "
 				+ pillarBase.getX() + " " + (pillarBase.getY() + PILLAR_HEIGHT) + " " + pillarBase.getZ());
 			case "escaped" -> parts.add("ran away");
@@ -2104,6 +2262,9 @@ final class Guardian {
 			List<String> got = new ArrayList<>();
 			hazardsMidFight.forEach((what, count) -> got.add(what + (count > 1 ? " " + count + " times" : "")));
 			parts.add("had to get out of " + String.join(" and ", got) + " mid-fight");
+		}
+		if (escapeNote != null && !outcome.equals("safe") && !outcome.equals("no_way_out")) {
+			parts.add(escapeNote);
 		}
 		if (!tookCoverFrom.isEmpty()) {
 			String from = String.join(" and ", tookCoverFrom.stream().map(Guardian::aMob).toList());
