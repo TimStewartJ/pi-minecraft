@@ -63,7 +63,7 @@ function phrases(text: string): string[] {
 const SHARED = 3;
 const DISTINCT = 3;
 
-function paraphrases(texts: string[], goals: Array<{ label: string; text: string }>): string[] {
+function paraphrases(texts: string[], goals: Array<{ label: string; text: string; hidden?: boolean }>): string[] {
   const df = new Map<string, number>();
   const goalWords = goals.map((goal) => ({ ...goal, words: content(goal.text) }));
   for (const goal of goalWords) for (const word of goal.words) df.set(word, (df.get(word) ?? 0) + 1);
@@ -73,7 +73,9 @@ function paraphrases(texts: string[], goals: Array<{ label: string; text: string
       const words = content(phrase);
       for (const goal of goalWords) {
         const shared = [...goal.words].filter((word) => words.has(word) && (df.get(word) ?? 0) <= DISTINCT);
-        if (shared.length >= SHARED) out.push(`${goal.label}: shares ${shared.sort().join(", ")}`);
+        if (shared.length < SHARED) continue;
+        // a held-out goal's words are never printed: name the model-side phrase to change instead
+        out.push(goal.hidden ? `${goal.label}: shares ${shared.length} words with the model's phrase "${phrase}"` : `${goal.label}: shares ${shared.sort().join(", ")}`);
       }
     }
   }
@@ -104,16 +106,23 @@ describe("benchmark guard: what the model is given does not echo the benchmark's
     for (const text of texts) for (const run of runs(text)) given.add(run);
 
     const echoes: string[] = [];
-    const allGoals: Array<{ label: string; text: string }> = [];
+    const allGoals: Array<{ label: string; text: string; hidden?: boolean }> = [];
     let goals = 0;
     for (const suite of ["flat", "field", "heldout"]) {
-      const scenarios = (await loadScenarios(suite).catch(() => [])) as Array<{ name: string; goal: string | string[] | null }>;
+      // fail closed: a suite that does not load, or loads empty, would let this guard pass without checking it
+      const scenarios = (await loadScenarios(suite)) as Array<{ name: string; goal: string | string[] | null }>;
+      expect(scenarios.length, `suite ${suite} has scenarios`).toBeGreaterThan(0);
+      const hidden = suite === "heldout";
       for (const scenario of scenarios) {
         for (const goal of [scenario.goal].flat()) {
           if (!goal) continue;
           goals++;
-          allGoals.push({ label: suite === "heldout" ? "(a held-out scenario)" : scenario.name, text: goal });
-          for (const run of runs(goal)) if (given.has(run)) echoes.push(`${suite === "heldout" ? "(a held-out scenario)" : scenario.name}: "${run}"`);
+          allGoals.push({ label: hidden ? "(a held-out scenario)" : scenario.name, text: goal, hidden });
+          // a held-out goal's words are never printed: the model-side text holding the run is named instead
+          for (const run of runs(goal)) {
+            if (!given.has(run)) continue;
+            echoes.push(hidden ? `(a held-out scenario): a five-word run in "${texts.find((text) => runs(text).has(run))?.slice(0, 80)}…"` : `${scenario.name}: "${run}"`);
+          }
         }
       }
     }
@@ -128,5 +137,12 @@ describe("benchmark guard: what the model is given does not echo the benchmark's
     expect(
       paraphrases(["Examples: a cellar is an air box, a keep box for the ground above it and air boxes for a stair down; a floor is a stone box"], allGoals).some((line) => line.startsWith("dig-room")),
     ).toBe(true);
+  });
+
+  it("never prints a held-out goal's words when it finds an echo", () => {
+    const found = paraphrases(["Fill the copper kettle with river water"], [{ label: "(a held-out scenario)", text: "copper kettle river", hidden: true }]);
+    expect(found).toHaveLength(1);
+    expect(found[0]).toContain("the model's phrase");
+    expect(found[0]).not.toMatch(/shares copper|shares kettle|shares river/);
   });
 });
