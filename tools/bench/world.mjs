@@ -116,7 +116,7 @@ async function countOnce(ctx, [x1, y1, z1], [x2, y2, z2], block, scratchDy) {
  * y 100 with nothing dangerous on it), and makes the run's origin the NPC's new spot.
  */
 export async function intoNether(ctx, x = 0, z = 0, range = 24) {
-  const out = await ctx.cmd(`execute in minecraft:the_nether run spreadplayers ${x} ${z} 2 ${range} under 100 false ${ctx.npc.name} ${ctx.player.name}`, 120_000);
+  const out = await ctx.cmd(`execute in minecraft:the_nether run spreadplayers ${x} ${z} 2 ${range} under 100 false @a[name=${ctx.npc.name}]`, 120_000);
   if (!/spread/i.test(out)) throw new Error(`could not move into the Nether: ${out}`);
   await ctx.sleep(5_000);
   const npc = await ctx.npc.status();
