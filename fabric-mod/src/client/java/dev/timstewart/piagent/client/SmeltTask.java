@@ -116,7 +116,7 @@ final class SmeltTask implements Task {
 					List<BlockPos> found = Observer.nearest(mc.level, player, state -> state.getBlock() instanceof AbstractFurnaceBlock, action.radius(), 1);
 					if (found.isEmpty()) {
 						Item carried = FURNACE_ITEMS.stream().filter(kind -> Inventories.count(player, kind) > 0).findFirst().orElse(null);
-						BlockPos spot = carried == null ? null : furnaceSpot(mc, player);
+						BlockPos spot = carried == null ? null : PlaceTask.spotBeside(mc, player);
 						if (spot == null) {
 							return ActionResult.fail(action.type(), "no furnace within " + action.radius() + " blocks"
 								+ (carried == null ? " and none carried (craft one from 8 cobblestone at a crafting table)" : " and no room to place the one carried"));
@@ -246,28 +246,6 @@ final class SmeltTask implements Task {
 		}
 		reach = new Reach(runner, furnace);
 		next(Phase.APPROACH);
-	}
-
-	/** A free spot with solid ground next to the player (not where it stands), to put a furnace down; null if none. */
-	private static BlockPos furnaceSpot(Minecraft mc, LocalPlayer player) {
-		BlockPos feet = player.blockPosition();
-		for (int radius = 1; radius <= 2; radius++) {
-			for (int dx = -radius; dx <= radius; dx++) {
-				for (int dz = -radius; dz <= radius; dz++) {
-					for (int dy = 0; dy >= -1; dy--) {
-						BlockPos pos = feet.offset(dx, dy, dz);
-						if ((dx == 0 && dz == 0) || player.getBoundingBox().intersects(new net.minecraft.world.phys.AABB(pos))) {
-							continue;
-						}
-						if (mc.level.getBlockState(pos).canBeReplaced() && mc.level.getBlockState(pos).getFluidState().isEmpty()
-							&& !mc.level.getBlockState(pos.below()).canBeReplaced()) {
-							return pos;
-						}
-					}
-				}
-			}
-		}
-		return null;
 	}
 
 	/** After smelting with a furnace it put down itself: break it (with a pickaxe, or it drops nothing) and pick it up. */

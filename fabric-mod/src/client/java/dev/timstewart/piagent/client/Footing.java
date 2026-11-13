@@ -113,6 +113,71 @@ public final class Footing {
 		return spots.size() > 64 ? spots.subList(0, 64) : spots;
 	}
 
+	/**
+	 * A spot one step from where the player stands that it can step to and stand in clear of {@code keepClear}, with that
+	 * block still within {@code reach} of the eyes: room for feet and head, solid ground under it, no fluid, at most one
+	 * block up (with room to jump) or {@link #SAFE_DROP} down, and a diagonal only when both sides of the corner are open.
+	 * Level and straight steps first; null when there is none.
+	 */
+	static BlockPos stepAside(ClientLevel level, LocalPlayer player, BlockPos keepClear, double reach) {
+		BlockPos feet = player.blockPosition();
+		double halfWidth = player.getBbWidth() / 2;
+		double eyeHeight = player.getEyeHeight();
+		AABB clear = new AABB(keepClear);
+		Vec3 center = Vec3.atCenterOf(keepClear);
+		BlockPos best = null;
+		int bestCost = Integer.MAX_VALUE;
+		for (int dx = -1; dx <= 1; dx++) {
+			for (int dz = -1; dz <= 1; dz++) {
+				if (dx == 0 && dz == 0) {
+					continue;
+				}
+				boolean diagonal = dx != 0 && dz != 0;
+				if (diagonal && !(open(level, feet.offset(dx, 0, 0)) && open(level, feet.offset(dx, 1, 0)) && open(level, feet.offset(0, 0, dz))
+					&& open(level, feet.offset(0, 1, dz)))) {
+					continue;
+				}
+				for (int dy = 1; dy >= -SAFE_DROP; dy--) {
+					BlockPos spot = feet.offset(dx, dy, dz);
+					if (!Pocket.canStand(level, spot) || !dry(level, spot) || !dry(level, spot.above())) {
+						continue;
+					}
+					if (dy == 1 && !open(level, feet.above(2))) {
+						continue;
+					}
+					boolean way = true;
+					for (int y = dy + 1; y <= 1 && way; y++) {
+						// the column it steps or drops into, from its feet and head down to the spot
+						way = open(level, feet.offset(dx, y, dz));
+					}
+					if (!way) {
+						continue;
+					}
+					AABB box = new AABB(spot.getX() + 0.5 - halfWidth, spot.getY(), spot.getZ() + 0.5 - halfWidth, spot.getX() + 0.5 + halfWidth,
+						spot.getY() + player.getBbHeight(), spot.getZ() + 0.5 + halfWidth);
+					if (box.intersects(clear) || Vec3.atBottomCenterOf(spot).add(0, eyeHeight, 0).distanceTo(center) > reach) {
+						continue;
+					}
+					int cost = Math.abs(dy) * 2 + (diagonal ? 1 : 0);
+					if (cost < bestCost) {
+						best = spot.immutable();
+						bestCost = cost;
+					}
+				}
+			}
+		}
+		return best;
+	}
+
+	/** Nothing to bump into and no fluid. */
+	private static boolean open(ClientLevel level, BlockPos pos) {
+		return Pocket.free(level, pos) && dry(level, pos);
+	}
+
+	private static boolean dry(ClientLevel level, BlockPos pos) {
+		return level.getBlockState(pos).getFluidState().isEmpty();
+	}
+
 	/** What a refused break tells the agent. */
 	static String standingOn(ClientLevel level, BlockPos pos, int drop) {
 		return "would drop " + drop + " blocks: it stands on " + BuiltInRegistries.BLOCK.getKey(level.getBlockState(pos).getBlock()).getPath() + " at "

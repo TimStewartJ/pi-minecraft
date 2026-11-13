@@ -461,6 +461,88 @@ final class Mess {
 		s.command("kill @e[type=minecraft:cow]");
 	}
 
+	/**
+	 * A 3x3 recipe with no crafting table near but one carried: it is put down beside the NPC, used, and taken back, so
+	 * it stays carried and none is left standing.
+	 */
+	static void craftWithCarriedTable(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		freshGround(s);
+		s.giveOnly(new ItemStack(Items.OAK_PLANKS, 3), new ItemStack(Items.STICK, 2), new ItemStack(Items.CRAFTING_TABLE));
+		s.ctx.waitTicks(20);
+		Api.Response pickaxe = s.api.act("{\"type\":\"craft_item\",\"item\":\"wooden_pickaxe\",\"radius\":8,\"timeoutMs\":60000}");
+		Check.that(pickaxe.ok() && pickaxe.data().get("usedCraftingTable").getAsBoolean() && pickaxe.data().get("placedCarriedCraftingTable").getAsBoolean()
+			&& pickaxe.data().get("craftingTableTakenBack").getAsBoolean() && pickaxe.message().contains("took it back"),
+			"craft with the carried table: %s", pickaxe.json());
+		Check.equal("pickaxes on the server", s.serverCount(Items.WOODEN_PICKAXE), 1);
+		Check.equal("crafting table back in the inventory", s.serverCount(Items.CRAFTING_TABLE), 1);
+		Check.equal("crafting tables left standing", tablesAround(s), 0);
+		Check.that(s.ctx.computeOnClient(mc -> mc.player.containerMenu == mc.player.inventoryMenu), "the crafting table was left open");
+
+		s.giveOnly(new ItemStack(Items.OAK_PLANKS, 3), new ItemStack(Items.STICK, 2));
+		s.ctx.waitTicks(10);
+		Api.Response none = s.api.act("{\"type\":\"craft_item\",\"item\":\"wooden_pickaxe\",\"radius\":8}");
+		Check.that(!none.ok() && none.message().contains("none within"), "no table near and none carried: %s", none.json());
+	}
+
+	private static int tablesAround(PiAgentClientGameTests.Scenarios s) {
+		return s.server.computeOnServer(srv -> {
+			int found = 0;
+			for (BlockPos pos : BlockPos.betweenClosed(s.area.offset(-6, -2, -6), s.area.offset(6, 3, 6))) {
+				if (srv.overworld().getBlockState(pos).is(Blocks.CRAFTING_TABLE)) {
+					found++;
+				}
+			}
+			return found;
+		});
+	}
+
+	/**
+	 * Placing a block where the NPC stands (feet, then head) steps it aside to safe ground first; with nowhere safe to
+	 * step (on a pillar above a long drop, or walled in) it refuses and says why, without moving.
+	 */
+	static void placeStepsAside(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		freshGround(s);
+		s.giveOnly(new ItemStack(Items.DIRT, 8));
+		BlockPos feet = s.area;
+		Api.Response atFeet = s.api.act("{\"type\":\"place_block\",\"position\":%s,\"item\":\"dirt\",\"timeoutMs\":20000}", pos(feet));
+		Check.that(atFeet.ok(), "place where the feet are: %s", atFeet.json());
+		Check.equal("the block at the feet", serverBlock(s, feet), Blocks.DIRT);
+		BlockPos stood = s.server.computeOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).blockPosition());
+		Check.that(!stood.equals(feet) && stood.getY() >= GROUND - 1 && stood.getY() <= GROUND + 1, "stepped aside to %s", stood.toShortString());
+
+		freshGround(s);
+		s.goToArea();
+		BlockPos head = s.area.above();
+		// something beside the head's spot to place against
+		s.setBlocks(Blocks.STONE, s.area.east(), head.east());
+		Api.Response atHead = s.api.act("{\"type\":\"place_block\",\"position\":%s,\"item\":\"dirt\",\"timeoutMs\":20000}", pos(head));
+		Check.that(atHead.ok(), "place where the head is: %s", atHead.json());
+		Check.equal("the block at the head", serverBlock(s, head), Blocks.DIRT);
+
+		// a pillar five blocks above the ground: every step off it is a fall of more than three blocks
+		freshGround(s);
+		BlockPos top = s.area.above(5);
+		s.command("fill %d %d %d %d %d %d minecraft:stone", s.area.getX(), GROUND, s.area.getZ(), s.area.getX(), GROUND + 4, s.area.getZ());
+		s.server.runOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).teleportTo(srv.overworld(), top.getX() + 0.5, top.getY(), top.getZ() + 0.5, Set.of(), 0, 0, true));
+		s.ctx.waitFor(mc -> mc.player.onGround() && mc.player.blockPosition().equals(top), 200);
+		Api.Response onPillar = s.api.act("{\"type\":\"place_block\",\"position\":%s,\"item\":\"dirt\",\"timeoutMs\":20000}", pos(top));
+		Check.that(!onPillar.ok() && onPillar.message().contains("standing where the block would go") && onPillar.message().contains("no safe spot"),
+			"on a pillar over a drop: %s", onPillar.json());
+		Check.that(s.ctx.computeOnClient(mc -> mc.player.blockPosition().equals(top)), "it left the pillar");
+
+		// walled in three blocks high: no room to step anywhere
+		freshGround(s);
+		s.command("fill %d %d %d %d %d %d minecraft:stone", s.area.getX() - 1, GROUND, s.area.getZ() - 1, s.area.getX() + 1, GROUND + 2, s.area.getZ() + 1);
+		s.command("setblock %d %d %d minecraft:air", s.area.getX(), GROUND, s.area.getZ());
+		s.command("setblock %d %d %d minecraft:air", s.area.getX(), GROUND + 1, s.area.getZ());
+		s.goToArea();
+		Api.Response walled = s.api.act("{\"type\":\"place_block\",\"position\":%s,\"item\":\"dirt\",\"timeoutMs\":20000}", pos(feet));
+		Check.that(!walled.ok() && walled.message().contains("no safe spot"), "walled in: %s", walled.json());
+		freshGround(s);
+	}
+
 	/** The agent picks the block: the far stone it named is mined, the nearer one left. */
 	static void chosenBlocks(PiAgentClientGameTests.Scenarios s) {
 		s.goToArea();
