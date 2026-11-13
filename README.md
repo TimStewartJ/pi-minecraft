@@ -573,6 +573,7 @@ npm run bench -- --runs=3 --parallel=3         # 3 stacks at once: every scenari
 npm run bench -- --keep                        # leave the stacks up; the next run reuses them (--stop stops them)
 npm run bench -- --frames=off                  # no frames in the run records (default: a view every 10 s, a map every 30 s)
 node tools/bench/replay.mjs .headless\bench\<timestamp>   # (re)build the replays and index.html of a session
+node tools/bench/leaderboard.mjs                         # (re)build .headless\bench\leaderboard.html from history.jsonl
 ```
 
 **Scenario format (v1).** A scenario is one file in `tools/bench/scenarios/` (field: `tools/bench/field/`) whose default
@@ -683,6 +684,11 @@ doing, the tool calls, what it said and read, notices, hurts, falls and fights b
 The session's `index.html` links every run's replay with pass or fail and cost. `node tools/bench/replay.mjs <run or
 session folder>` (re)builds them, also for folders from before records were kept (no frames then; times come from
 `pi.log` and the Pi session).
+**Leaderboard.** Every session ends by rebuilding `.headless\bench\leaderboard.html` from `history.jsonl` (by hand:
+`node tools/bench/leaderboard.mjs [benchDir]`; opens from `file://`): pass rates with 95% intervals, time, steps, cost
+and deaths per model, thinking and harness version (the recorded commit, else the session's date), flat, field and
+held-out apart (held-out as totals only: no names or links); per tier and category; each development scenario's latest
+10 runs with a trend and replay links. Only normal-speed runs count.
 `--parallel=N` runs N stacks at once (a server, the NPC and Steve each, about 6 GB of RAM per stack), taking runs from
 one queue: `--runs=3 --parallel=3` takes about as long as one run of everything. The model provider's rate limits are
 the practical ceiling.

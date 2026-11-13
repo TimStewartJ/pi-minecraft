@@ -46,10 +46,11 @@
 //
 // Output: .headless\bench\<timestamp>\ (summary.md, summary.json, index.html; per run: result.json, pi.log, the Pi
 // session, the run record timeline.jsonl with frames/, and replay.html: tools/bench/record.mjs, replay.mjs) and
-// one line per run in .headless\bench\history.jsonl. The summary scores each scenario (pass rate with its 95% Wilson
+// one line per run in .headless\bench\history.jsonl (with the harness commit), and .headless\bench\leaderboard.html over
+// every session (tools/bench/leaderboard.mjs). The summary scores each scenario (pass rate with its 95% Wilson
 // interval, median time of the passes, steps, tool calls, cost, deaths, hurts, falls, mess, reply times) and the suite
 // (overall, per tier and per category). Uses real model requests: run it on purpose, not per commit.
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -57,6 +58,7 @@ import readline from "node:readline";
 import { Rcon } from "../live/rcon.mjs";
 import { FIELD_SEED, isNatural, kitCommands, loadScenarios, planJobs, renderGoal } from "./format.mjs";
 import { createRecorder, parseFramesOption } from "./record.mjs";
+import { buildLeaderboard } from "./leaderboard.mjs";
 import { buildIndex, buildReplay } from "./replay.mjs";
 import { formatRate, scoreScenario, scoreSuite } from "./scores.mjs";
 import {
@@ -859,6 +861,17 @@ function summarize(results, sessionDir, model, scenarios) {
   return rows;
 }
 
+/** The harness version a score belongs to: the repo's commit, "-dirty" with uncommitted changes to tracked files. */
+function harnessCommit() {
+  try {
+    const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    const commit = git("rev-parse", "--short=10", "HEAD");
+    return git("status", "--porcelain", "--untracked-files=no") ? `${commit}-dirty` : commit;
+  } catch {
+    return null;
+  }
+}
+
 // ---- main ------------------------------------------------------------------------------------------------------
 
 function listScenarios(scenarios) {
@@ -926,6 +939,7 @@ async function main() {
   const worlds = FIELD ? `, seed${bySeed.size > 1 ? "s" : ""} ${[...bySeed.keys()].join(", ")}` : "";
   log(`${selected.length} scenario(s) x ${runs} run(s)${worlds} on ${parallel} stack(s), tick rate ${tickRate}, model ${model ?? "from the Pi profile"}, thinking ${option("thinking") ?? "default"}; output ${sessionDir}`);
 
+  const commit = harnessCommit();
   const results = [];
   let stopping = false;
   process.on("SIGINT", () => {
@@ -946,7 +960,7 @@ async function main() {
         const result = await runOnce(job, stack.entry.nextArea++, sessionDir, stack, model, prefix);
         writeFileSync(stateFile, JSON.stringify(state));
         results.push(result);
-        appendFileSync(path.join(benchDir, "history.jsonl"), `${JSON.stringify({ session: stamp, suite: SUITE, tickRate, parallel, disabledTools: option("disable-tools") ?? null, ...result, npcChat: undefined })}\n`);
+        appendFileSync(path.join(benchDir, "history.jsonl"), `${JSON.stringify({ session: stamp, suite: SUITE, tickRate, parallel, disabledTools: option("disable-tools") ?? null, commit, ...result, npcChat: undefined })}\n`);
       }
     };
     try {
@@ -964,6 +978,12 @@ async function main() {
   const order = (result) => (scenarios.findIndex((scenario) => scenario.name === result.scenario) * 100 + seedList.indexOf(result.seed ?? null)) * 1000 + result.run;
   results.sort((a, b) => order(a) - order(b));
   const rows = summarize(results, sessionDir, model, scenarios);
+  // the leaderboard over every session so far; a page that cannot be made never fails the runs
+  try {
+    log(`leaderboard: ${await buildLeaderboard(benchDir)}`);
+  } catch (error) {
+    log(`no leaderboard.html: ${error.message}`);
+  }
   process.exitCode = rows.every((row) => row.passed === row.runs) ? 0 : 1;
 }
 
