@@ -1173,6 +1173,20 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
       },
     }),
     defineTool({
+      name: "minecraft_lookup",
+      label: "Minecraft Lookup",
+      description:
+        "Facts from the game's own data about an item, block, mob, potion or #tag: every recipe that makes it (crafting grid or ingredients with the output count, smelting, blasting, smoking, campfire, stonecutting, smithing, brewing, with cooking times), the recipes that use it, which blocks drop it when mined (and whether silk touch, shears or fortune matter), which mobs drop it (and conditions such as being killed by a player), and the fishing, chest and other loot it is in; for a block, which tool mines it fastest and which tool tiers make it drop nothing. Tags in recipes (#planks) come with example members. Changes nothing in the world.",
+      promptSnippet: "minecraft_lookup: how an item is made, what it is used in, what drops it, and which tool a block needs, from the game's data.",
+      parameters: Type.Object({
+        name: Type.String({ description: "An item, block or mob id, or a #tag, for example iron_ingot, oak_log, zombie or #planks." }),
+      }),
+      async execute(_toolCallId, params, signal) {
+        const result = await backend.act({ type: "lookup", name: params.name }, signal);
+        return actionResult(result, "Looked up");
+      },
+    }),
+    defineTool({
       name: "minecraft_cancel",
       label: "Minecraft Cancel",
       description: "Cancel whatever the NPC is doing: pathfinding, following, digging, collecting, crafting, waiting, and held movement keys.",

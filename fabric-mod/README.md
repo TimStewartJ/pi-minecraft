@@ -85,6 +85,7 @@ the last 500 events with increasing `seq` numbers and sets `dropped` when a call
 | `equip_item` | hotbar select or number-key swap for the hand, F-key swap for the off-hand, pick up and click for armor |
 | `drop_item`, `drop_inventory` | hold each stack and press the drop key |
 | `look_at`, `find_block`, `chat` | immediate |
+| `lookup` | immediate: `name` (an item, block, mob or potion id, or a `#tag`) answered as short text from the game's own data (`GameData` in the main source set, loaded once by `GameFacts` from `data/minecraft` in the game jar: recipes, loot tables, item and block tags; `ManualRecipes` reads the same recipes): recipes making it and using it (capped), the blocks, mobs, fishing, chest and other loot tables giving it with their conditions, and for a block its hardness, fastest tool (`mineable/*` tags) and the tool tiers that make it drop nothing (`incorrect_for_*_tool` tags, when the block requires the right tool) |
 | `eat` | hold the best (or named) food with the use key down; harmful foods are skipped |
 | `attack_entity` | full-strength hits with the best weapon until the mob dies (`maxHits`, `chase`) |
 | `retreat` | sprint away from a point, with Baritone's run-away goal when installed (kept for agents; the guardian runs on its own) |

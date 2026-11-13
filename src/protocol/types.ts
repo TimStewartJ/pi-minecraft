@@ -354,6 +354,8 @@ export type MinecraftAction =
     }
   /** What is around: structures of non-terrain blocks (extent, materials, kinds of block), villagers and owned animals, natural resources. */
   | { type: "survey_area"; radius?: number | undefined; height?: number | undefined }
+  /** Facts from the game's own data about an item, block, mob, potion or #tag: recipes making and using it, what drops it, which tool mines it. */
+  | { type: "lookup"; name: string }
   /** The agent's areas (replacing the list when given) and whether mining keeps to mine areas. */
   | { type: "area_policy"; areas?: AreaSpec[] | undefined; onlyMineInMineAreas?: boolean | undefined }
   | { type: "find_container"; container?: string | undefined; radius?: number | undefined; count?: number | undefined }

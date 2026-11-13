@@ -204,7 +204,7 @@ public final class ActionRunner {
 		return action instanceof AgentAction.Chat || action instanceof AgentAction.FindBlock || action instanceof AgentAction.FindContainer
 			|| action instanceof AgentAction.InventoryPolicy || action instanceof AgentAction.Disconnect || action instanceof AgentAction.Connect
 			|| action instanceof AgentAction.SurveyArea || action instanceof AgentAction.AreaPolicy || action instanceof AgentAction.ReflexPolicy || action instanceof AgentAction.Job
-			|| action instanceof AgentAction.ListChanges || action instanceof AgentAction.MapImage || action instanceof AgentAction.View || preview(action);
+			|| action instanceof AgentAction.ListChanges || action instanceof AgentAction.MapImage || action instanceof AgentAction.View || action instanceof AgentAction.Lookup || preview(action);
 	}
 
 	/** The player being followed, or null. Client thread only. */
@@ -459,7 +459,7 @@ public final class ActionRunner {
 	private static boolean instant(AgentAction action) {
 		return action instanceof AgentAction.Chat || action instanceof AgentAction.InventoryPolicy || action instanceof AgentAction.FindBlock || action instanceof AgentAction.FindContainer
 			|| action instanceof AgentAction.SurveyArea || action instanceof AgentAction.AreaPolicy || action instanceof AgentAction.ReflexPolicy || action instanceof AgentAction.Job
-			|| action instanceof AgentAction.ListChanges || action instanceof AgentAction.MapImage || action instanceof AgentAction.View || preview(action);
+			|| action instanceof AgentAction.ListChanges || action instanceof AgentAction.MapImage || action instanceof AgentAction.View || action instanceof AgentAction.Lookup || preview(action);
 	}
 
 	/** A build, undo or fill that only reports what it would do: answered at once, without stopping the running action. */
@@ -516,6 +516,7 @@ public final class ActionRunner {
 				result.complete(problem == null ? ActionResult.ok(policy.type(), "inventory rules", data) : ActionResult.fail(policy.type(), problem, data));
 			}
 			case AgentAction.SurveyArea survey -> result.complete(Survey.run(level, player, survey));
+			case AgentAction.Lookup lookup -> result.complete(GameFacts.lookup(lookup));
 			case AgentAction.Build build -> result.complete(previewNow(mc, player, new BuildTask(this, build)));
 			case AgentAction.Undo undo -> {
 				ActionResult[] preview = new ActionResult[1];

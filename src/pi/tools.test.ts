@@ -49,6 +49,7 @@ describe("createMinecraftTools", () => {
         "minecraft_inventory_rules",
         "minecraft_job",
         "minecraft_look_at",
+        "minecraft_lookup",
         "minecraft_map",
         "minecraft_move_to",
         "minecraft_observe",
@@ -81,7 +82,7 @@ describe("createMinecraftTools", () => {
       "go_to_player", "follow_player", "find_block", "dig_block", "collect_block", "find_container", "container_contents",
       "deposit_item", "withdraw_item", "equip_item", "place_block", "activate_block", "craft_item", "eat", "attack_entity",
       "cancel", "use_item", "interact_entity", "trade", "fish", "smelt", "build", "inventory_policy", "tidy_inventory",
-      "pick_up_items", "clean_up", "survey_area", "area_policy", "job", "changes", "undo", "map", "view", "reflex_policy",
+      "pick_up_items", "clean_up", "survey_area", "area_policy", "job", "changes", "undo", "map", "view", "reflex_policy", "lookup",
     ];
     for (const tool of createMinecraftTools(fakeBackend())) {
       const action = toolActionType(tool.name);
@@ -94,6 +95,16 @@ describe("createMinecraftTools", () => {
     const observe = createMinecraftTools(fakeBackend()).find((tool) => tool.name === "minecraft_observe");
     const result = await observe?.execute("call", {}, undefined, undefined, undefined as never);
     expect(result?.content[0]).toMatchObject({ type: "text" });
+  });
+
+  it("looks up the game's data by name and answers with the facts as text", async () => {
+    const sent: unknown[] = [];
+    const facts = "torch (item, block), from the game's data:\nMade by (1 recipe):\n- crafting 1x2 (fits the 2x2 inventory grid): 1 coal or charcoal + 1 stick -> 4";
+    const tools = createMinecraftTools(fakeBackend({ act: async (action) => (sent.push(action), { ok: true, action: "lookup", message: facts, data: null }) }));
+    const lookup = tools.find((tool) => tool.name === "minecraft_lookup");
+    const result = await lookup?.execute("call", { name: "torch" }, undefined, undefined, undefined as never);
+    expect(sent).toEqual([{ type: "lookup", name: "torch" }]);
+    expect(result?.content[0]).toMatchObject({ type: "text", text: facts });
   });
 
   it("answers with the message and data, and turns a failed action into a tool error Pi can read", async () => {
