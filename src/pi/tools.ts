@@ -9,6 +9,7 @@ import { type CrossingStore, dimensionFacts } from "./dimensions.js";
 import { describePolicy, InventoryPolicyStore } from "./inventory-policy.js";
 import { describeReflexes, ReflexStore } from "./reflexes.js";
 import type { NpcMemory } from "./memory.js";
+import { type GoalFacts, GoalStore } from "./goals.js";
 
 function textResult(text: string, details: unknown = {}) {
   return {
@@ -31,7 +32,7 @@ function actionResult(result: ActionResult, fallback: string) {
 /** The action a tool performs, or null for tools that do not act in the game (status, observe, remember). */
 export function toolActionType(toolName: string): MinecraftActionType | null {
   const name = toolName.replace(/^minecraft_/, "");
-  if (name === "status" || name === "observe" || name === "remember") return null;
+  if (name === "status" || name === "observe" || name === "remember" || name === "goal") return null;
   if (name === "say") return "chat";
   if (name === "inventory_rules") return "inventory_policy";
   if (name === "survey") return "survey_area";
@@ -126,6 +127,8 @@ export interface MinecraftToolOptions {
   areas?: AreaStore | undefined;
   /** Where the NPC's reflex settings are kept (default: in memory only). */
   reflexes?: ReflexStore | undefined;
+  /** The agent's goals (kept across restarts); adds minecraft_goal. */
+  goals?: GoalStore | undefined;
   /** The crossings it has made between dimensions, told with its status. */
   crossings?: CrossingStore | undefined;
   /** What the agent has used so far (tool calls, tokens, cost), for what a job cost. */
@@ -1200,6 +1203,75 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
       }),
     );
   }
+  const goals = options.goals;
+  if (goals) {
+    const check = Type.Optional(
+      Type.Object(
+        {
+          have: Type.Optional(Type.String({ description: "Items carried: a name, or a comma list counted together." })),
+          count: Type.Optional(Type.Number({ description: "How many of them (default 1)." })),
+          dimension: Type.Optional(Type.String({ description: "Being in this dimension (overworld, the_nether, the_end)." })),
+          near: Type.Optional(point("Being near this spot.")),
+          radius: Type.Optional(Type.Number({ description: "How near, in blocks (default 8)." })),
+          job: Type.Optional(Type.String({ description: "A job (minecraft_job) whose plan is all done." })),
+        },
+        { description: "How the step is measured from the world, when it can be; without one your own word counts." },
+      ),
+    );
+    tools.push(
+      defineTool({
+        name: "minecraft_goal",
+        label: "Minecraft Goal",
+        description:
+          "Goals that take more than one job, kept across restarts: you name the goal and write its steps, in your own order; you can rewrite them as you learn more. A step with a check (items carried, a dimension, a place, a job's plan done) is measured from the world: marking it done is refused while the check is not met, and the goal's progress is shown with the measurement. The spend while a goal is the one you work on is counted against it; a player may set it a limit. set creates or updates a goal (steps already done stay done when their text is kept) and makes it the one you work on; step marks step n (from 1) done, open or dropped; focus switches to another goal; end closes it as done or dropped with how it went; list (default) shows every goal measured now.",
+        promptSnippet: "minecraft_goal: keep a goal and its steps across restarts, with steps measured from the world.",
+        parameters: Type.Object({
+          mode: Type.Optional(Type.Union([Type.Literal("list"), Type.Literal("set"), Type.Literal("step"), Type.Literal("focus"), Type.Literal("end")])),
+          name: Type.Optional(Type.String({ description: "The goal's short name, for example winter_store." })),
+          text: Type.Optional(Type.String({ description: "For set: what the goal is, in the words it was given." })),
+          from: Type.Optional(Type.String({ description: "For set: who asked for it." })),
+          steps: Type.Optional(
+            Type.Array(
+              Type.Object({ text: Type.String(), check }),
+              { description: "For set: the steps in order (replaces the list)." },
+            ),
+          ),
+          step: Type.Optional(Type.Number({ description: "For step: which step, from 1." })),
+          status: Type.Optional(Type.Union([Type.Literal("done"), Type.Literal("open"), Type.Literal("dropped")], { description: "For step (done, open, dropped) and end (done, dropped)." })),
+          outcome: Type.Optional(Type.String({ description: "For end: how it went." })),
+        }),
+        async execute(_toolCallId, params) {
+          const facts = await goalFacts(rawBackend);
+          const mode = params.mode ?? "list";
+          // a refusal (a check not met, no such goal) is thrown: Pi sees a failed call with the reason
+          {
+            if (mode === "set") {
+              if (!params.name) throw new Error("set needs a name");
+              const goal = goals.set({ name: params.name, text: params.text, from: params.from, steps: params.steps });
+              return textResult(`Goal ${goal.name} set.\n${goals.describe(goal, facts)}`, goal);
+            }
+            if (mode === "step") {
+              if (!params.name || params.step === undefined) throw new Error("step needs a name and a step number");
+              const marked = goals.mark(params.name, params.step, params.status ?? "done", facts);
+              return textResult(`Step ${params.step} ${marked.step.status}.\n${goals.describe(marked.goal, facts)}`, marked.goal);
+            }
+            if (mode === "focus") {
+              if (!params.name) throw new Error("focus needs a name");
+              const goal = goals.setFocus(params.name);
+              return textResult(`Working on ${goal.name} now.\n${goals.describe(goal, facts)}`, goal);
+            }
+            if (mode === "end") {
+              if (!params.name) throw new Error("end needs a name");
+              const status = params.status === "dropped" ? "dropped" : "done";
+              const goal = goals.end(params.name, status, params.outcome);
+              return textResult(`Goal ${goal.name} ${goal.status}.\n${goals.describe(goal, facts)}`, goal);
+            }
+            return textResult(goals.render(facts), goals.list());
+          }
+        },
+      }),
+    );
+  }
   const disabled = new Set((options.disabled ?? []).map((name) => (name.startsWith("minecraft_") ? name : `minecraft_${name}`)));
   return disabled.size === 0 ? tools : tools.filter((tool) => !disabled.has(tool.name));
 }
@@ -1220,4 +1292,15 @@ function imageResult(result: ActionResult, fallback: string) {
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** What the goal checks measure: the inventory, the dimension, the position, and jobs' plan progress where the mod reports it. */
+export async function goalFacts(backend: MinecraftBackend): Promise<GoalFacts> {
+  const status = backend.status();
+  const observation = await backend.observe({ maxBlocks: 0, maxEntities: 0, maxPlayers: 0 }).catch(() => undefined);
+  const changes = status.changes as { job?: string; progress?: { done?: number; total?: number } } | undefined;
+  const jobs = changes?.job && changes.progress && typeof changes.progress.done === "number" && typeof changes.progress.total === "number"
+    ? [{ name: changes.job, done: changes.progress.done, total: changes.progress.total }]
+    : undefined;
+  return { inventory: observation?.inventory, dimension: status.dimension, position: status.position, jobs };
 }

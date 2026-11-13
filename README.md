@@ -296,6 +296,15 @@ Alex runs with its own system prompt (`src/pi/npc-prompt.ts`): who it is, a **pe
   `npc:local` keeps it with the world (`.headless\npc-local\memory\Alex.json`; `--fresh` starts a new
   one); elsewhere `PI_MINECRAFT_MEMORY_FILE` (`off` for none), default `.pi\agent\memory\<name>.json`. It is plain
   JSON you can read or edit while Alex is stopped.
+- **Goals** (`src/pi/goals.ts`, `minecraft_goal`): for work that takes more than one job, Alex can name a goal and write
+  its steps in its own order, rewriting them as it learns. A step can carry a check measured from the world (items
+  carried, being in a dimension, being near a place, a job's plan all done); marking it done is refused while the check
+  says otherwise. The goals are in its system prompt at every session start and in the morning and idle notices
+  ("Your goal iron_kit: 2 of 4 steps done; next: 3. smelt it (carrying 1 of 3 raw_iron); spent $0.40"), on the dashboard
+  and in the console footer. Model spend while a goal is the one being worked on counts against it; `/limit <goal>
+  <dollars>` in the console (or `{"command":"goal_limit","goal":...,"usd":...}` on the control API) sets a player's
+  limit, and reaching it tells Alex the player wants work on it to stop there. Kept beside the notebook
+  (`<name>.goals.json`, or `PI_MINECRAFT_GOALS_FILE`). The steps are Alex's; nothing suggests any.
 ## Inventory
 
 Alex manages its 36 slots as a player would. Rules (in the mod, `Housekeeping.java`) say for the items they match

@@ -4,6 +4,7 @@ import type { Observation } from "../protocol/types.js";
 import type { ActivityFeed } from "./activity.js";
 import type { AreaStore } from "./areas.js";
 import type { CrossingStore } from "./dimensions.js";
+import { evaluate, type GoalStore } from "./goals.js";
 import { summarizePrompt } from "./chat-prompts.js";
 import { describeCall } from "./describe-call.js";
 import type { NpcMemory } from "./memory.js";
@@ -35,6 +36,8 @@ export interface DashboardDependencies {
   router?: { snapshot(): { task?: string | undefined; activity?: { tool: string; args: unknown; startedAt: number } | undefined } } | undefined;
   areas?: AreaStore | undefined;
   crossings?: CrossingStore | undefined;
+  /** Its goals, if it keeps any. */
+  goals?: GoalStore | undefined;
   memory?: NpcMemory | undefined;
   personality?: string | undefined;
   /** Context tokens at which older turns are summarised (the runner's budget). */
@@ -128,8 +131,28 @@ export class Dashboard {
       inventory: [...inventory].map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count),
       areas: areas?.get().areas ?? [],
       crossings: this.deps.crossings?.list() ?? [],
+      goal: this.goal({ inventory: observation?.inventory, dimension: status.dimension, position: status.position }),
       notes: memory?.list().map((note) => ({ key: note.key, text: note.text, updated: note.updated })) ?? [],
       feed: feed.list(),
+    };
+  }
+
+  /** The goal being worked on (or the first active one): how far, the next step and its check measured now, the spend. */
+  private goal(facts: Parameters<typeof evaluate>[1]) {
+    const store = this.deps.goals;
+    if (!store) return null;
+    const goal = store.focused() ?? store.list().find((entry) => entry.status === "active");
+    if (!goal) return null;
+    const nextIndex = goal.steps.findIndex((step) => step.status === "open");
+    const next = nextIndex >= 0 ? goal.steps[nextIndex] : undefined;
+    return {
+      name: goal.name,
+      text: goal.text,
+      done: goal.steps.filter((step) => step.status === "done").length,
+      steps: goal.steps.length,
+      next: next ? { n: nextIndex + 1, text: next.text, check: next.check ? evaluate(next.check, facts).now : null } : null,
+      spent: goal.spent,
+      limit: goal.limit ?? null,
     };
   }
 

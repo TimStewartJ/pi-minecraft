@@ -20,6 +20,7 @@ export const CONSOLE_COMMANDS: ConsoleCommand[] = [
   { template: "stream", about: "what it sees and the map, live, above the status line" },
   { template: "stream look|map|both|off|stats", about: "one picture or both, stop, or what the stream costs" },
   { template: "stream <fps>", about: "frames a second, 1 to 20" },
+  { template: "limit <goal> <dollars>", about: "a spending limit for one of its goals (0 removes it)" },
   { template: "help", about: "what can be typed here" },
   { template: "stop", about: "stop the NPC (and the local server)" },
 ];
