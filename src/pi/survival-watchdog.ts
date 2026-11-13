@@ -87,8 +87,9 @@ export class SurvivalWatchdog {
         if (this.isOwnDeathMessage(event)) this.deathMessage = event.message;
         return;
       case "health":
-        // what it wore while alive (at death the armor is already on the ground)
-        if (event.health > 0) this.worn = this.backend.status().protection;
+        // what it wore while alive (at death the armor is already on the ground; after respawning, before the report,
+        // the body is bare: Dobby 11-13 died in iron armor 15/20 and was told 0)
+        if (event.health > 0 && !this.dead) this.worn = this.backend.status().protection;
         return;
       case "death":
         this.onDeath();

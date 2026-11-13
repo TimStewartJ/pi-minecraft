@@ -108,6 +108,25 @@ describe("SurvivalWatchdog", () => {
     expect(session.prompt.mock.calls[0]?.[0]).not.toContain("deaths within");
     expect(session.prompt.mock.calls[1]?.[0]).toContain("That is 2 deaths within 32 blocks of that spot in the last 24 h.");
   });
+
+  it("reports the armor worn while alive, not the bare body after respawning", async () => {
+    let protection = { armor: 15, shield: true };
+    const backend = {
+      act: vi.fn(async () => ({ ok: true, action: "cancel" as const })),
+      status: () => ({ connected: true, spawned: true, host: "", port: 0, username: "Alex", position: { x: 1, y: 64, z: 1 }, protection }),
+    } as unknown as MinecraftBackend;
+    const session = { isStreaming: false, abort: vi.fn(async () => {}), prompt: vi.fn(async () => {}) };
+    const watchdog = new SurvivalWatchdog(backend, session as unknown as WatchdogSession, quietLogger, { respawnSettleMs: 5, deathHoldMs: 1_000 });
+    watchdogs.push(watchdog);
+    watchdog.handleEvent({ type: "health", timestamp: 0, health: 3, food: 12 });
+    watchdog.handleEvent({ type: "death", timestamp: 0 });
+    protection = { armor: 0, shield: false };
+    // back to life: full health, nothing worn
+    watchdog.handleEvent({ type: "health", timestamp: 0, health: 20, food: 20 });
+    watchdog.handleEvent({ type: "respawned", timestamp: 0 });
+    await vi.waitFor(() => expect(session.prompt).toHaveBeenCalledTimes(1));
+    expect(session.prompt.mock.calls[0]?.[0]).toContain("You wore armor worth 15 of 20 points and held a shield.");
+  });
 });
 
 describe("isDeathMessage", () => {
