@@ -1,0 +1,113 @@
+import { cpSync, readFileSync, rmSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterAll, describe, expect, it } from "vitest";
+import {
+  buildLeaderboard,
+  headlineRows,
+  heldoutRows,
+  loadScenarioInfo,
+  normalizeRuns,
+  readHistory,
+  renderLeaderboard,
+  scenarioRows,
+  tierCategoryRows,
+} from "./leaderboard.mjs";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const fixtures = path.join(here, "fixtures", "leaderboard");
+// scratch space inside the repository's ignored .headless folder
+const scratch = path.join(here, "..", "..", ".headless", `vitest-leaderboard-${process.pid}`);
+afterAll(() => rmSync(scratch, { recursive: true, force: true }));
+
+// what the scenario files would say (the real lookup is tested below)
+const info = new Map([
+  ["dock", { suite: "flat", tier: "short", category: "build", order: 0 }],
+  ["wool", { suite: "flat", tier: "short", category: "gather", order: 1 }],
+  ["taiga-logs", { suite: "field", tier: "short", category: "gather", order: 0 }],
+]);
+const { lines, unreadable } = readHistory(path.join(fixtures, "history.jsonl"));
+const runs = normalizeRuns(lines, { info, benchDir: fixtures });
+const html = renderLeaderboard(runs, { now: new Date("2026-10-06T00:00:00Z"), unreadable });
+const find = (session: string, scenario: string, run: number) => runs.find((r) => r.session === session && r.scenario === scenario && r.run === run)!;
+
+describe("leaderboard runs", () => {
+  it("fills in what older history lines lack", () => {
+    expect(unreadable).toBe(1);
+    expect(runs).toHaveLength(12);
+    // no model in the line: the run's result.json; "profile default": the session's other runs
+    expect(find("20261001-100000", "dock", 1)).toMatchObject({ model: "model-a", modelFrom: "result.json", thinking: "low", group: "flat", tier: "short", category: "build", tickRate: 20, excluded: null });
+    expect(find("20261001-100000", "dock", 2)).toMatchObject({ model: "model-a", modelFrom: "session", thinking: "low" });
+    // no suite: the scenario files say field
+    expect(find("20261001-100000", "taiga-logs", 1).group).toBe("field");
+    // nothing known about the model
+    expect(find("20261005-100000", "wool", 1)).toMatchObject({ model: "unknown", thinking: "default", category: "gather" });
+    // the harness version: the commit when recorded, else the session's date
+    expect(find("20261004-100000", "dock", 1).version).toBe("abc1234");
+    expect(find("20261001-100000", "wool", 1).version).toBe("2026-10-01");
+  });
+
+  it("leaves out runs at another tick rate and runs whose setup failed, and says so", () => {
+    expect(find("20261002-100000", "dock", 1).excluded).toBe("tick rate 40");
+    expect(find("20261002-100000", "dock", 2).excluded).toBe("setup failed");
+    expect(headlineRows(runs, "flat").every((row) => !row.version.includes("2026-10-02"))).toBe(true);
+    expect(html).toContain("1 run at another tick rate (1 at 40 ticks/s)");
+    expect(html).toContain("1 run whose setup failed");
+  });
+
+  it("scores each model, thinking and harness version with a Wilson interval", () => {
+    const flat = headlineRows(runs, "flat");
+    expect(flat.map((row) => [row.agent, row.version, row.passed, row.runs])).toEqual([
+      ["unknown · default", "2026-10-05", 0, 1],
+      ["model-a · low", "abc1234", 2, 2],
+      ["model-a · low", "2026-10-01", 2, 3],
+    ]);
+    const old = flat[2];
+    expect(old.interval!.low).toBeCloseTo(0.2077, 4);
+    expect(old.interval!.high).toBeCloseTo(0.9385, 4);
+    expect(old.medianSecondsWhenPassed).toBe(40);
+    expect(flat[1]).toMatchObject({ avgSteps: 15, deathsPerRun: 0.5, avgCost: 0.002 });
+    expect(html).toContain("67%</span> <span class=\"muted\">(21%–94%)</span> <span class=\"count\">2/3</span>");
+  });
+
+  it("rates tiers and categories at each model's latest version", () => {
+    const flat = tierCategoryRows(runs).find((row) => row.group === "flat" && row.agent === "model-a · low")!;
+    expect(flat.version).toBe("abc1234");
+    expect(flat.tiers.short).toMatchObject({ passed: 2, runs: 2 });
+    expect(flat.categories.gather.runs).toBe(0);
+    const heldout = tierCategoryRows(runs).find((row) => row.group === "heldout")!;
+    expect([heldout.tiers.short.passed, heldout.tiers.short.runs, heldout.categories.explore.runs]).toEqual([1, 2, 1]);
+  });
+
+  it("lists development scenarios with their latest runs, a trend and replay links", () => {
+    const [dock] = scenarioRows(runs, "flat", 2);
+    expect(dock).toMatchObject({ scenario: "dock", agent: "model-a · low", passed: 2, runs: 2, trend: "up", total: 4 });
+    expect(dock.previous).toMatchObject({ passed: 1, runs: 2 });
+    expect(html).toContain('href="20261001-100000/dock-1/replay.html"');
+    expect(() => scenarioRows(runs, "heldout")).toThrow();
+  });
+
+  it("shows held-out results only as totals: no names, details or links", () => {
+    const [row] = heldoutRows(runs);
+    expect(row).toMatchObject({ agent: "model-a · low", scenarios: 2, runs: 3, passed: 2 });
+    expect(row.development.runs).toBe(0);
+    expect(row.deathsPerRun).toBeCloseTo(1 / 3);
+    expect(html).toContain("Held-out (aggregate only)");
+    for (const secret of ["secret-alpha", "secret-beta", "SECRET-DETAIL", "heldout-20261003"]) expect(html).not.toContain(secret);
+  });
+});
+
+describe("leaderboard page", () => {
+  it("is written next to history.jsonl, with tier and category from the scenario files", async () => {
+    const real = await loadScenarioInfo();
+    expect(real.get("dock")).toMatchObject({ suite: "flat" });
+    expect(real.get("taiga-logs")).toMatchObject({ suite: "field" });
+    cpSync(fixtures, scratch, { recursive: true });
+    const file = await buildLeaderboard(scratch);
+    expect(file).toBe(path.join(scratch, "leaderboard.html"));
+    const page = readFileSync(file, "utf8");
+    expect(page).toMatch(/^<!doctype html>/);
+    expect(page).not.toMatch(/<(script|link)[^>]+(src|href)="https?:/);
+    expect(page).not.toContain("secret-alpha");
+  });
+});

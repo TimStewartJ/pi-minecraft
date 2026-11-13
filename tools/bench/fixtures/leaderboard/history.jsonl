@@ -1,0 +1,13 @@
+{"session":"20261001-100000","scenario":"dock","run":1,"pass":true,"reason":"passed","detail":"4 planks over the water","seconds":30,"cost":0.001}
+{"session":"20261001-100000","scenario":"dock","run":2,"pass":false,"reason":"timed out","detail":"no planks","seconds":300,"cost":0.003,"model":"profile default"}
+{"session":"20261001-100000","scenario":"wool","run":1,"pass":true,"reason":"passed","detail":"2 wool","seconds":50,"cost":0.002,"model":"model-a","thinking":"low","tickRate":20}
+{"session":"20261001-100000","scenario":"taiga-logs","run":1,"pass":false,"reason":"timed out","detail":"3 logs","seconds":900,"cost":0.01,"model":"model-a","thinking":"low","seed":"7413902651"}
+not json
+{"session":"20261002-100000","suite":"flat","scenario":"dock","run":1,"pass":true,"reason":"passed","detail":"fast world","seconds":10,"cost":0.001,"model":"model-a","thinking":"low","tickRate":40}
+{"session":"20261002-100000","suite":"flat","scenario":"dock","run":2,"pass":false,"reason":"setup failed: RCON connection closed","detail":"","seconds":1,"model":"model-a","thinking":"low","tickRate":20}
+{"session":"heldout-20261003-100000","suite":"heldout","scenario":"secret-alpha","run":1,"pass":true,"reason":"passed","detail":"SECRET-DETAIL alpha","seconds":40,"cost":0.004,"model":"model-a","thinking":"low","tickRate":20,"tier":"short","category":"build","steps":10,"deaths":0}
+{"session":"heldout-20261003-100000","suite":"heldout","scenario":"secret-alpha","run":2,"pass":false,"reason":"timed out","detail":"SECRET-DETAIL alpha again","seconds":600,"cost":0.006,"model":"model-a","thinking":"low","tickRate":20,"tier":"short","category":"build","steps":30,"deaths":1}
+{"session":"heldout-20261003-100000","suite":"heldout","scenario":"secret-beta","run":1,"pass":true,"reason":"passed","detail":"SECRET-DETAIL beta","seconds":80,"cost":0.005,"model":"model-a","thinking":"low","tickRate":20,"tier":"long","category":"explore","steps":20,"deaths":0}
+{"session":"20261004-100000","suite":"flat","scenario":"dock","run":1,"pass":true,"reason":"passed","detail":"ok","seconds":20,"cost":0.001,"model":"model-a","thinking":"low","tickRate":20,"commit":"abc1234","tier":"short","category":"build","steps":12,"deaths":0}
+{"session":"20261004-100000","suite":"flat","scenario":"dock","run":2,"pass":true,"reason":"passed","detail":"ok","seconds":40,"cost":0.003,"model":"model-a","thinking":"low","tickRate":20,"commit":"abc1234","tier":"short","category":"build","steps":18,"deaths":1}
+{"session":"20261005-100000","scenario":"wool","run":1,"pass":false,"reason":"timed out","detail":"","seconds":100,"model":""}
