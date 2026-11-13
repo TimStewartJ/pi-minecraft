@@ -10,9 +10,9 @@ export interface NpcLogger {
 /** echo: also print each line (off when the launcher draws its own console from the activity feed). */
 export function createNpcLogger(agentDir: string, options: { echo?: boolean } = {}): NpcLogger {
   const echo = options.echo ?? true;
-  const logDir = path.join(agentDir, "logs");
-  const logFile = path.join(logDir, "npc.jsonl");
-  fs.mkdirSync(logDir, { recursive: true });
+  // PI_MINECRAFT_LOG_FILE: a log of its own (the bench gives each run one, so they do not mix into a live NPC's log)
+  const logFile = process.env.PI_MINECRAFT_LOG_FILE?.trim() || path.join(agentDir, "logs", "npc.jsonl");
+  fs.mkdirSync(path.dirname(logFile), { recursive: true });
 
   function write(level: "info" | "error", event: string, details?: JsonValue): void {
     const entry = {

@@ -289,6 +289,8 @@ function startPi(runDir, model, stack, onEvent) {
       PI_MINECRAFT_SESSION_DIR: path.join(runDir, "session"),
       // a fresh notebook per run (a scenario may write one first: ctx.memoryFile)
       PI_MINECRAFT_MEMORY_FILE: path.join(runDir, "memory.json"),
+      // its own log: runs do not mix into the shared .pi\agent\logs\npc.jsonl a live NPC writes
+      PI_MINECRAFT_LOG_FILE: path.join(runDir, "npc.jsonl"),
       ...(option("personality") ? { PI_MINECRAFT_PERSONALITY: option("personality") } : {}),
       PI_MINECRAFT_CONTROL_PORT: String(stack.ports.control),
       ...(model ? { PI_MINECRAFT_MODEL: model } : {}),
