@@ -30,7 +30,11 @@ Falls are kept to three blocks (no damage): Baritone's `maxFallHeightNoWater` is
 (by default it plans falls of up to 20 blocks onto a bucket of water placed on the way down). `Footing.java` is the rest of
 that motor skill, for every task: walking, whoever drives it, is held at the edge of a drop of more than three blocks
 onto anything but water the way sneaking holds a player (`EdgeGuardMixin`, at full speed; Baritone stepping down into a
-notch in a rim with momentum used to carry on over the edge); the break guard also refuses any break that would drop the
+notch in a rim with momentum used to carry on over the edge; where it would move is worked out with walls stopping it,
+so pressed into a wall at the edge it is still held, not let off by the ground under the wall); the motor skills' own
+jumps up what they bump into (`walkToward`, the guardian's chase and flight) are not made where the jump could carry it
+over such a drop (`Footing.safeToJump`: in the air nothing holds it; a plan's digging, walking into a wall on a quarry's
+rim to pick up a drop, jumped and fell 7 blocks into a hollow); the break guard also refuses any break that would drop the
 player more than three blocks (the block it stands on, or one its sand or gravel rests on); `dig_block` and
 `collect_block` standing on such a block first walk to a spot beside it to break it from (`Navigator.goToAny`), else
 `dig_block` fails and `collect_block` skips the block, saying `would drop 7 blocks: it stands on ... dig it from the side
@@ -270,7 +274,9 @@ skeleton with a bow (with and without a shield), a zombie whose drop is picked u
 and stays alive), a zombie on a narrow platform 6 up (won without falling), digging and collecting where a fall would
 hurt (the block under its feet on a ledge 7 up broken from beside it, a lone block 7 up refused with the drop named, the
 top of a pillar still dug; dirt overhanging a 7-block drop collected without stepping on it; walking with a run-up down
-into a notch in a 7-high rim, open on the far side, and stopping there), and a walk the guardian interrupts (chat still
+into a notch in a 7-high rim, open on the far side, and stopping there; a plan's spot dug from the rim of an 8-deep hole
+beside a wall, with a drop lying behind the wall, staying on the rim; the top of a real quarry with a hollow in it dug
+as a job without a fall), and a walk the guardian interrupts (chat still
 works, movement is refused until the fight is over). The guardian also has to put on the best of the armor carried, get
 out of a lava pool and up out of a pond with little air left. Item and world use: find_block and collect_block by tag
 and list, shearing (the wool picked up), breeding and milking cows, a bucket filled from and emptied into water, flint

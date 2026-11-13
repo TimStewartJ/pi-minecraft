@@ -1,16 +1,21 @@
 package dev.timstewart.piagent.clientgametest;
 
 import com.google.gson.JsonObject;
+import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.CompletableFuture;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.core.BlockPos;
+import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.phys.AABB;
 
 /**
  * Plans as finish lines: a job carries a plan (parts: boxes and spots, later ones winning, {@code only} and {@code keep}),
@@ -133,6 +138,125 @@ final class Planning {
 		// a drop can land on top of the block, out of reach: the answer says so
 		Check.that(carried >= 3 && carried + lying >= 4, "andesite picked up %d, said to be lying %d: %s", carried, lying, built.json());
 		s.command("fill %d %d %d %d %d %d minecraft:air", c.getX() - 2, GROUND, c.getZ() - 2, c.getX() + 2, GROUND + 3, c.getZ() + 2);
+		s.command("kill @e[type=minecraft:item]");
+	}
+
+	/**
+	 * The ground of a real quarry (a benchmark's, where it fell 7 blocks working the plan): a 10 by 10 box five deep from
+	 * the grass down, with a natural hollow in it going three further down. Layers from the top, rows north to south,
+	 * columns west to east: A grass, B dirt, C stone, D coal ore, . air.
+	 */
+	private static final String[][] QUARRY = {
+		{"AAAABBBBBB", "AAA.ABBBBB", "AA...BBBBB", "A.....BBBB", "A......BBB", "AA....BBBB", "ABA..BBBBB", "BBBA.BBBBB", "BBBBBBBBBB", "BBBBBBBBBB"},
+		{"BBBBBBBBBC", "BBBA.BBBBB", "BBA..BBBBB", "BA.....BBB", "BA.....BBB", "BBA...BBBB", "BBBA..BBBB", "BBBB.BBBBB", "BBBBBBBBBB", "BBBBBBBBBC"},
+		{"BBBBBBBBCC", "BBBB.BBBBC", "BBB...BBBC", "BBA....BBC", "BBA.....BB", "BBB....BBB", "BBBB..BBBC", "BBBBA.BBBC", "BBBBBBBCCC", "BBBBBBCCCC"},
+		{"BBBBCCCCCC", "BBBBA.CCCC", "BBBA...CCC", "BBB.....CC", "BBB.....CC", "BBBA...CCC", "BCBBA.CCCC", "CCCBBACCCC", "CCCCCCCCCC", "CCCCCCCCCC"},
+		{"CCCCCCCCCC", "CCCBB..CCC", "CCBB....CC", "CBBA.....C", "CBBA....CC", "CCBBA..CCC", "CCCBBA.CCC", "CCCCBBCCCC", "CCCCCCCCCC", "CCCCCCCDCC"},
+		// the hollow below the quarry's floor
+		{"CCCCCCCCCC", "CCCCC..CCC", "CCCC....CC", "CCCCC....C", "CCCCA...CC", "CCCCC..CCC", "CCCCCC.CCC", "CCCCCCCCCC", "CCCCCCCCCC", "CCCCCCCCCC"},
+		{"CCCCCCCCCC", "CCCCCCCCCC", "CCCCC..CCC", "CCCCC..CCC", "CCCCC..CCC", "CCCCC..CCC", "CCCCCCCCCC", "CCCCCCCCCC", "CCCCCCCCCC", "CCCCCCCCCC"},
+		{"CCCCCCCCCC", "CCCCCCCCCC", "CCCCCCCCCC", "CCCCC..CCC", "CCCCC..CCC", "CCCCCCCCCC", "CCCCCCCCCC", "CCCCCCCCCC", "CCCCCCCCCC", "CCCCCCCCCC"},
+	};
+
+	/**
+	 * Digging out that quarry's top three layers as a job (an air box from the grass down) from its rim, 64 spots a build
+	 * call: the bot works from the rim and inside, the hollow open below, never falls more than three blocks (no fall
+	 * damage, no long drop seen on the server) and the plan gets done.
+	 */
+	static void quarryNoFall(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.clearAround(16);
+		BlockPos q = s.area.offset(-4, 0, -5);
+		int top = GROUND + QUARRY.length - 1;
+		s.command("fill %d %d %d %d %d %d minecraft:stone", q.getX() - 6, GROUND, q.getZ() - 5, q.getX() + 14, top - 3, q.getZ() + 14);
+		s.command("fill %d %d %d %d %d %d minecraft:dirt", q.getX() - 6, top - 2, q.getZ() - 5, q.getX() + 14, top - 1, q.getZ() + 14);
+		s.command("fill %d %d %d %d %d %d minecraft:grass_block", q.getX() - 6, top, q.getZ() - 5, q.getX() + 14, top, q.getZ() + 14);
+		s.server.runOnServer(srv -> {
+			for (int layer = 0; layer < QUARRY.length; layer++) {
+				for (int row = 0; row < 10; row++) {
+					for (int col = 0; col < 10; col++) {
+						Block block = switch (QUARRY[layer][row].charAt(col)) {
+							case 'A' -> Blocks.GRASS_BLOCK;
+							case 'B' -> Blocks.DIRT;
+							case 'D' -> Blocks.COAL_ORE;
+							case '.' -> Blocks.AIR;
+							default -> Blocks.STONE;
+						};
+						srv.overworld().setBlock(q.offset(col, top - layer - GROUND, row), block.defaultBlockState(), 2);
+					}
+				}
+			}
+		});
+		s.command("kill @e[type=minecraft:item]");
+		s.waitForBlock(q.offset(7, top - GROUND - 4, 9), Blocks.COAL_ORE);
+		s.giveOnly(new ItemStack(Items.IRON_PICKAXE), new ItemStack(Items.IRON_PICKAXE), new ItemStack(Items.IRON_SHOVEL), new ItemStack(Items.TORCH, 32),
+			new ItemStack(Items.BREAD, 16));
+		Check.that(s.api.act("{\"type\":\"inventory_policy\",\"rules\":[{\"match\":\"dirt, cobblestone, coal\",\"carry\":\"all\"}]}").ok(), "carry what it digs");
+		s.standOn(q.offset(-4, top - GROUND, 5));
+		String plan = "[" + box(q.offset(0, top - GROUND - 2, 0), q.offset(9, top - GROUND, 9), "\"block\":\"air\",\"only\":\"stone,dirt,grass_block,coal_ore\"") + "]";
+		Api.Response begin = s.api.act("{\"type\":\"job\",\"mode\":\"begin\",\"name\":\"quarry\",\"plan\":%s}", plan);
+		Check.that(begin.ok(), "begin the quarry job: %s", begin.json());
+		long after = s.lastEventSeq();
+		List<String> falls = new ArrayList<>();
+		int left = begin.data().getAsJsonObject("progress").get("total").getAsInt();
+		for (int call = 1; call <= 8 && left > 0 && falls.isEmpty(); call++) {
+			double[] fallen = {0};
+			CompletableFuture<HttpResponse<String>> pending = s.api.actLater("{\"type\":\"build\",\"job\":true,\"limit\":64,\"timeoutMs\":300000}");
+			while (!pending.isDone()) {
+				fallen[0] = Math.max(fallen[0], s.server.computeOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).fallDistance));
+				s.ctx.waitTick();
+			}
+			Api.Response built = s.api.await(pending);
+			PiAgentClientGameTests.LOG.info("plan-quarry call {}: {}", call, built.message());
+			if (fallen[0] > 3.5) {
+				falls.add(String.format(Locale.ROOT, "call %d fell %.1f blocks: %s", call, fallen[0], built.message()));
+			}
+			Check.that(built.ok() || !falls.isEmpty(), "work the quarry: %s", built.json());
+			left = built.data().getAsJsonObject("progress").get("left").getAsInt();
+		}
+		JsonObject hurt = s.findEvent(after, "hurt");
+		if (hurt != null) {
+			falls.add("hurt: " + hurt);
+		}
+		Check.that(falls.isEmpty(), "fell digging the quarry: %s", String.join("; ", falls));
+		Check.equal("quarry spots left", left, 0);
+		Check.that(s.api.act("{\"type\":\"job\",\"mode\":\"finish\"}").ok(), "finish the job");
+		s.command("kill @e[type=minecraft:item]");
+	}
+
+	/**
+	 * The fall in that quarry, every time: a job's spot over a two-wide hole eight deep, dug from its rim beside a wall
+	 * two high, with what earlier digging dropped lying behind the wall. Going for it the bot walks into the wall at the
+	 * hole's edge, held there with its push toward the hole; a jump up the wall would carry it over (before, it jumped
+	 * and fell), and the edge holding must count the wall stopping it (pressed into the wall it walked off). It must
+	 * stay on the rim, unhurt, with the spot dug and the job done.
+	 */
+	static void rimNoFall(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.clearAround(8);
+		BlockPos c = s.area.offset(3, 0, 0);
+		int feet = GROUND + 8;
+		s.fill(Blocks.STONE, c.offset(-3, 0, -4), c.offset(5, 7, 4));
+		s.fill(Blocks.AIR, c.offset(-1, 0, 0), c.offset(0, 7, 2));
+		s.fill(Blocks.STONE, c.offset(-1, 8, -1), c.offset(2, 9, -1));
+		BlockPos spot = c.offset(0, 6, 1);
+		s.setBlocks(Blocks.DIRT, spot);
+		s.command("kill @e[type=minecraft:item]");
+		s.giveOnly(new ItemStack(Items.IRON_SHOVEL));
+		s.standOn(c.offset(1, 7, 0));
+		s.command("summon minecraft:item %.2f %d %.2f {Item:{id:\"minecraft:dirt\",count:1},Motion:[0.0,0.0,0.0]}", c.getX() - 1.5, feet, c.getZ() - 1.4);
+		AABB around = new AABB(c.getX() - 4, c.getY(), c.getZ() - 4, c.getX() + 5, c.getY() + 12, c.getZ() + 5);
+		s.ctx.waitFor(mc -> !mc.level.getEntitiesOfClass(ItemEntity.class, around).isEmpty(), 100);
+		Api.Response begin = s.api.act("{\"type\":\"job\",\"mode\":\"begin\",\"name\":\"rim\",\"plan\":[%s]}", box(spot, spot, "\"block\":\"air\""));
+		Check.that(begin.ok(), "begin the job: %s", begin.json());
+		long after = s.lastEventSeq();
+		double[] lowest = {Double.MAX_VALUE};
+		Api.Response built = s.actWatchingY(lowest, "{\"type\":\"build\",\"job\":true,\"timeoutMs\":60000}");
+		Check.that(lowest[0] > feet - 0.5, "fell into the hole (lowest y %.1f, rim at %d): %s", lowest[0], feet, built.json());
+		JsonObject hurt = s.findEvent(after, "hurt");
+		Check.that(hurt == null, "hurt on the rim: %s; %s", hurt, built.json());
+		Check.that(built.ok() && built.data().getAsJsonObject("progress").get("left").getAsInt() == 0 && s.serverAir(spot), "dig the job's spot: %s", built.json());
+		Check.that(s.api.act("{\"type\":\"job\",\"mode\":\"finish\"}").ok(), "finish the job");
 		s.command("kill @e[type=minecraft:item]");
 	}
 

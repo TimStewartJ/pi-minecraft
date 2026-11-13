@@ -752,7 +752,7 @@ final class Guardian {
 		}
 		mc.options.keyUp.setDown(true);
 		mc.options.keySprint.setDown(sprint);
-		mc.options.keyJump.setDown(player.horizontalCollision && player.onGround());
+		mc.options.keyJump.setDown(player.horizontalCollision && player.onGround() && Footing.safeToJump(mc.level, player, toMob));
 		return true;
 	}
 
@@ -768,7 +768,7 @@ final class Guardian {
 				player.setXRot(0);
 				mc.options.keyUp.setDown(true);
 				mc.options.keySprint.setDown(true);
-				mc.options.keyJump.setDown(player.horizontalCollision && player.onGround());
+				mc.options.keyJump.setDown(player.horizontalCollision && player.onGround() && Footing.safeToJump(mc.level, player, dir));
 				return true;
 			}
 		}
