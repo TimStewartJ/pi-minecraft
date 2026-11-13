@@ -48,6 +48,24 @@ describe("bench scenario format", () => {
     expect(chosen.get("9")?.map((job) => [job.dir, job.costLimit])).toEqual([["a-1", 5], ["b-1", 5]]);
     expect([...planJobs([{ name: "c", world: "superflat", costLimit: 1 }], { suite: "flat", runs: 1 }).keys()]).toEqual([null]);
   });
+
+  it("starts a world with structures apart from the same seed without them", () => {
+    const plain = { name: "a", world: { seeds: ["1"] }, costLimit: 1 };
+    const built = { name: "b", world: { seeds: ["1"], structures: true }, costLimit: 1 };
+    const plan = planJobs([plain, built], { suite: "field", runs: 1 });
+    expect([...plan.keys()]).toEqual(["1", "1+structures"]);
+    expect(plan.get("1")?.map((job) => [job.dir, job.seed, job.structures])).toEqual([["a-1-1", "1", false]]);
+    expect(plan.get("1+structures")?.map((job) => [job.dir, job.seed, job.structures])).toEqual([["b-1-1", "1", true]]);
+    // --seeds keeps each scenario's structures
+    expect([...planJobs([plain, built], { suite: "field", runs: 1, seeds: ["9"] }).keys()]).toEqual(["9", "9+structures"]);
+  });
+
+  it("checks a world's structures field", () => {
+    const scenario = { name: "x", description: "d", kit: [], goal: null, check() {}, timeLimitSec: 60, costLimit: 1, tier: "short", category: "explore" };
+    expect(scenarioProblems({ ...scenario, world: { seeds: ["1"], structures: true } }, { suite: "field" })).toEqual([]);
+    expect(scenarioProblems({ ...scenario, world: { seeds: ["1"], structures: "yes" } }, { suite: "heldout" })).toEqual(["world.structures must be true or false"]);
+    expect(scenarioProblems({ ...scenario, world: { seeds: ["1"], structure: true } }, { suite: "field" })).toEqual(["unknown world field structure"]);
+  });
 });
 
 describe("bench scores", () => {

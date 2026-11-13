@@ -6,7 +6,8 @@
 //   name          the file's name without .mjs
 //   description   one line: what it is about and what passing means
 //   world         "superflat" (flat suite) or { seeds: [...] } (field suite: the natural worlds it runs on by default);
-//                 the held-out suite has both kinds
+//                 the held-out suite has both kinds. A natural world may add structures: true (strongholds, villages,
+//                 fortresses... generated; default false)
 //   kit           what the NPC is given before setup, as `give` arguments ("bread 3", "iron_pickaxe"); [] for nothing
 //   goal          the request as a player says it ({npc} and {player} stand for the names; a scenario may add its own
 //                 {placeholders} and fill them in start), several lines for a session of requests, or null when nobody
@@ -50,6 +51,10 @@ export const SUITES = {
 
 /** Whether a scenario runs on a natural world (seeds) rather than the superflat one. */
 export const isNatural = (scenario) => scenario.world !== "superflat";
+/** Whether a scenario's world generates structures (a natural world with structures: true). */
+export const hasStructures = (scenario) => isNatural(scenario) && scenario.world?.structures === true;
+/** The key a world is planned and started under: its seed, marked when it generates structures (null: superflat). */
+export const worldKey = (seed, structures) => (structures ? `${seed}+structures` : seed);
 
 const FUNCTIONS = ["setup", "start", "tick", "check", "after"];
 const DATA = ["name", "description", "world", "kit", "goal", "timeLimitSec", "costLimit", "tier", "category", "playerAt", "biome", "time", "workArea", "idleFailSec"];
@@ -75,6 +80,10 @@ export function scenarioProblems(scenario, { suite, file }) {
   if (suite === "field") need(seeded, 'world must be { seeds: ["<seed>", ...] } in the field suite');
   else if (suite === "heldout") need(seeded || scenario.world === "superflat", 'world must be "superflat" or { seeds: ["<seed>", ...] }');
   else need(scenario.world === "superflat", 'world must be "superflat" in the flat suite');
+  if (seeded) {
+    for (const key of Object.keys(scenario.world)) need(["seeds", "structures"].includes(key), `unknown world field ${key}`);
+    need(scenario.world.structures === undefined || typeof scenario.world.structures === "boolean", "world.structures must be true or false");
+  }
   need(Array.isArray(scenario.kit) && scenario.kit.every(isText), 'missing kit: a list of items given to the NPC ("bread 3"), [] for none');
   const goal = scenario.goal;
   need(goal === null || isText(goal) || (Array.isArray(goal) && goal.length > 0 && goal.every(isText)), "missing goal: the request as a player says it, a list of them, or null for none");
@@ -132,16 +141,19 @@ export function kitCommands(kit, npc) {
 
 /**
  * The runs to do, grouped by world: a server's world is made when it starts, so each seed gets its own start of the
- * stacks (the superflat world is one world, seed null). A natural-world scenario runs on `seeds` when given (--seeds),
- * else on its own list. Each job is { scenario, run, seed, costLimit, dir }; dir is the run's folder, <scenario>-<run> as before,
- * with the seed in it when there are several.
+ * stacks (the superflat world is one world, seed null), and so does a seed with structures (key worldKey(seed, true)).
+ * A natural-world scenario runs on `seeds` when given (--seeds), else on its own list. Each job is { scenario, run,
+ * seed, structures, costLimit, dir }; dir is the run's folder, <scenario>-<run> as before, with the seed in it when
+ * there are several worlds.
  */
 export function planJobs(scenarios, { runs, seeds, costLimit }) {
   const bySeed = new Map();
   for (const scenario of scenarios) {
+    const structures = hasStructures(scenario);
     for (const seed of isNatural(scenario) ? seeds ?? scenario.world.seeds : [null]) {
-      if (!bySeed.has(seed)) bySeed.set(seed, []);
-      for (let run = 1; run <= runs; run++) bySeed.get(seed).push({ scenario, run, seed, costLimit: costLimit ?? scenario.costLimit });
+      const key = worldKey(seed, structures);
+      if (!bySeed.has(key)) bySeed.set(key, []);
+      for (let run = 1; run <= runs; run++) bySeed.get(key).push({ scenario, run, seed, structures, costLimit: costLimit ?? scenario.costLimit });
     }
   }
   for (const jobs of bySeed.values()) {

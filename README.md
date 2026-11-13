@@ -583,7 +583,7 @@ export declares, checked when the scenarios load (a malformed one fails `--list`
 | Field | Required | What it is |
 | --- | --- | --- |
 | `name`, `description` | yes | the file's name; one line on what it is about |
-| `world` | yes | `"superflat"` (flat suite) or `{ seeds: [...] }` (field suite: the natural worlds it runs on by default) |
+| `world` | yes | `"superflat"` (flat suite) or `{ seeds: [...] }` (field suite: the natural worlds it runs on by default; `structures: true` for a world with generated structures) |
 | `kit` | yes | what the NPC is given before `setup`, as `give` arguments (`["oak_log 3"]`; `[]` for nothing). The harness gives it in order, so the first item is the one in hand |
 | `goal` | yes | the request as a player says it (`"{npc}, could you bring me 4 logs?"`; `{npc}`/`{player}` become the names), a list for a session of requests, or `null` when nobody asks for anything. Without a `start` the harness says it in chat; a `start` says `ctx.goal` itself (and fills in its own `{placeholders}`, such as coordinates) |
 | `check(ctx)` | yes | the finish check, asked of the world: `{ pass, done?, detail, metric? }` |
@@ -744,6 +744,12 @@ resistance and regeneration: he is a prop, not measured). It is slower (natural 
 noisier than the flat suite, so run it now and then: before a playtest, after bigger changes to movement, gathering,
 combat or prompts. It uses its own stacks (4 and up: ports 25640+, `.headless\bench-npc-4`...) and state file, so it
 can run next to the flat suite.
+
+**Worlds with structures.** Natural worlds are made without generated structures (`generate-structures=false`). A
+scenario that needs them (strongholds, fortresses, villages) says `world: { seeds: [...], structures: true }`; the
+bench then starts its stacks on a fresh world of that seed with structures, apart from the same seed without them (a
+world is made when its server starts), so every other scenario's world stays as it was. `--list` marks such worlds
+`+structures`, and their runs record `"structures": true`.
 
 ```powershell
 npm run bench:field -- --parallel=3                              # everything once (about an hour, mostly day-in-the-life)

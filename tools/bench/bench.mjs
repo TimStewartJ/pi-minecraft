@@ -29,7 +29,8 @@
 // night, mobs) with scenarios in tools/bench/field: felling real trees, crossing rough terrain, mining, nights in the
 // woods, and day-in-the-life, a long session of everyday requests including a restart of Pi. Each scenario lists the
 // seeds it runs on (FIELD_SEED by default); --seeds=a,b,c runs every scenario on each of those worlds instead. A
-// server's world is made when it starts, so the stacks are started once per seed, one seed after another.
+// server's world is made when it starts, so the stacks are started once per seed, one seed after another. Worlds
+// have no generated structures unless a scenario's world says structures: true (its own start of the stacks).
 // Slower and more varied: run it now and then (before a playtest, after big changes), not after every change. It uses
 // its own stacks (ports 25640+, clients bench-npc-4+), so it can run next to the flat suite.
 //
@@ -56,7 +57,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, 
 import path from "node:path";
 import readline from "node:readline";
 import { Rcon } from "../live/rcon.mjs";
-import { FIELD_SEED, isNatural, kitCommands, loadScenarios, planJobs, renderGoal } from "./format.mjs";
+import { FIELD_SEED, isNatural, kitCommands, loadScenarios, planJobs, renderGoal, worldKey } from "./format.mjs";
 import { createRecorder, parseFramesOption } from "./record.mjs";
 import { buildLeaderboard } from "./leaderboard.mjs";
 import { buildIndex, buildReplay } from "./replay.mjs";
@@ -158,11 +159,13 @@ async function stopStacks(state, rcons = []) {
   );
 }
 
-async function reuseStacks(count, tickRate, seed) {
+async function reuseStacks(count, tickRate, seed, structures) {
   const state = readState();
   if (!state || state.stacks.length !== count) return undefined;
   // a kept stack's world was made from one seed (state files from before seeds were recorded: the field seed)
   if ((state.seed ?? (FIELD ? FIELD_SEED : null)) !== seed) return undefined;
+  // and with or without structures (state files from before: without)
+  if ((state.structures ?? false) !== structures) return undefined;
   const stacks = [];
   try {
     for (const entry of state.stacks) {
@@ -183,9 +186,13 @@ async function reuseStacks(count, tickRate, seed) {
   return { state, stacks };
 }
 
-/** Starts `count` stacks, their servers on a fresh world: superflat, or natural from `seed` (field suite). */
-async function startStacks(count, tickRate, seed) {
-  const reused = await reuseStacks(count, tickRate, seed);
+/**
+ * Starts `count` stacks, their servers on a fresh world: superflat, or natural from `seed` (field suite), with generated
+ * structures when `structures` (natural worlds only).
+ */
+async function startStacks(count, tickRate, seed, structures = false) {
+  structures = FIELD && structures;
+  const reused = await reuseStacks(count, tickRate, seed, structures);
   if (reused) return reused;
   const previous = readState();
   if (previous) await stopStacks(previous);
@@ -196,7 +203,7 @@ async function startStacks(count, tickRate, seed) {
   }
 
   await prepareClient(log);
-  const state = { seed, stacks: [] };
+  const state = { seed, structures, stacks: [] };
   const stacks = [];
   for (let i = STACK_BASE; i < STACK_BASE + count; i++) {
     const ports = stackPorts(i);
@@ -216,7 +223,7 @@ async function startStacks(count, tickRate, seed) {
       difficulty: FIELD ? "normal" : "easy",
       "level-type": FIELD ? "minecraft:normal" : "minecraft:flat",
       ...(FIELD ? { "level-seed": seed } : {}),
-      "generate-structures": false,
+      "generate-structures": structures,
       "spawn-protection": 0,
       "white-list": false,
       "enforce-whitelist": false,
@@ -230,7 +237,7 @@ async function startStacks(count, tickRate, seed) {
       "broadcast-rcon-to-ops": false,
       motd: `pi-minecraft bench ${i}`,
     });
-    log(`stack ${i}: starting its server (fresh ${FIELD ? `natural world, seed ${seed}` : "superflat world"}, port ${ports.server})`);
+    log(`stack ${i}: starting its server (fresh ${FIELD ? `natural world, seed ${seed}${structures ? ", with structures" : ""}` : "superflat world"}, port ${ports.server})`);
     entry.serverPid = startServer(serverDir, path.join(dir, "server.log")).pid;
     state.stacks.push(entry);
     stacks.push({ index: i, ports, entry, npc, player, dir });
@@ -476,7 +483,7 @@ async function runOnce(job, area, sessionDir, stack, model, prefix) {
   const origin = FIELD ? { x: 0, y: 0, z: 0 } : { x: AREA_SPACING * (area + 1), y: GROUND, z: 0 };
   const base = {
     scenario: scenario.name, run, pass: false, reason: "", detail: "", seconds: 0, origin, stack: stack.index,
-    seed, tier: scenario.tier, category: scenario.category, costLimit,
+    seed, ...(job.structures ? { structures: true } : {}), tier: scenario.tier, category: scenario.category, costLimit,
   };
   const status = async (configFile) => {
     const status = await agentStatus(configFile);
@@ -825,7 +832,7 @@ function summarize(results, sessionDir, model, scenarios) {
     "",
     ...(HELDOUT ? ["Held-out suite (bench-heldout/): not seen while developing; report apart from the flat and field suites.", ""] : []),
     `Model: ${results.find((r) => r.model)?.model ?? model ?? "profile default"}, thinking ${results.find((r) => r.thinking)?.thinking ?? "default"}${option("disable-tools") ? `, without ${option("disable-tools")}` : ""}`,
-    `World: ${FIELD ? `natural, seed${seeds.length > 1 ? "s" : ""} ${seeds.join(", ") || "-"}` : "superflat"}`,
+    `World: ${FIELD ? `natural, seed${seeds.length > 1 ? "s" : ""} ${seeds.join(", ") || "-"}${results.some((result) => result.structures) ? " (structures generated where a scenario asks)" : ""}` : "superflat"}`,
     "",
     `Suite: ${suite.passed}/${suite.runs} passed, ${formatRate(suite)} (95% Wilson interval); cost ${usd(suite.totalCost)}; deaths ${suite.deaths}`,
     `By tier: ${rates(suite.byTier)}`,
@@ -875,7 +882,7 @@ function harnessCommit() {
 // ---- main ------------------------------------------------------------------------------------------------------
 
 function listScenarios(scenarios) {
-  const world = (scenario) => (scenario.world === "superflat" ? "superflat" : `seed ${scenario.world.seeds.join(",")}`);
+  const world = (scenario) => (scenario.world === "superflat" ? "superflat" : `seed ${scenario.world.seeds.join(",")}${scenario.world.structures ? " +structures" : ""}`);
   const columns = [["scenario", (s) => s.name], ["tier", (s) => s.tier], ["category", (s) => s.category], ["time", (s) => `${s.timeLimitSec} s`],
     ["cost", (s) => `$${s.costLimit}`], ["world", world], ["kit", (s) => String(s.kit.length)]];
   const widths = columns.map(([title, get]) => Math.max(title.length, ...scenarios.map((scenario) => get(scenario).length)));
@@ -947,11 +954,11 @@ async function main() {
     log("interrupted: finishing the runs in progress");
   });
   const seedList = [...bySeed.keys()];
-  for (const [index, seed] of seedList.entries()) {
+  for (const [index, key] of seedList.entries()) {
     if (stopping) break;
-    const jobs = bySeed.get(seed);
+    const jobs = bySeed.get(key);
     const last = index === seedList.length - 1;
-    const { state, stacks } = await startStacks(parallel, tickRate, seed);
+    const { state, stacks } = await startStacks(parallel, tickRate, jobs[0].seed, jobs[0].structures);
     // each stack takes the next run as soon as it is free
     const worker = async (stack) => {
       const prefix = parallel > 1 ? `[${stack.index}] ` : "";
@@ -966,7 +973,7 @@ async function main() {
     try {
       await Promise.all(stacks.map(worker));
     } finally {
-      // --keep keeps the last world's stacks; the ones before make way for the next seed
+      // --keep keeps the last world's stacks; the ones before make way for the next world
       if (flag("keep") && (last || stopping)) {
         for (const stack of stacks) stack.rcon.close();
         log("servers and clients left running (--keep); npm run bench -- --stop stops them");
@@ -975,7 +982,7 @@ async function main() {
       }
     }
   }
-  const order = (result) => (scenarios.findIndex((scenario) => scenario.name === result.scenario) * 100 + seedList.indexOf(result.seed ?? null)) * 1000 + result.run;
+  const order = (result) => (scenarios.findIndex((scenario) => scenario.name === result.scenario) * 100 + seedList.indexOf(worldKey(result.seed ?? null, result.structures))) * 1000 + result.run;
   results.sort((a, b) => order(a) - order(b));
   const rows = summarize(results, sessionDir, model, scenarios);
   // the leaderboard over every session so far; a page that cannot be made never fails the runs

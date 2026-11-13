@@ -20,7 +20,7 @@ and the harness commit.
   official scores and are labelled.
 - **Worlds:** the flat suite runs on superflat (a still world: no time, weather or mob spawning unless a scenario turns
   them on); the field suite on natural worlds from fixed seeds (normal difficulty, day and night, mobs; no generated
-  structures), each run on its own untouched patch. Scenarios may list several seeds; a score across seeds reports
+  structures unless a scenario's world asks for them), each run on its own untouched patch. Scenarios may list several seeds; a score across seeds reports
   each seed's rate.
 - **What the agent is given:** a system prompt of facts about the game and the players' stated preferences, its tools
   (survival-player primitives: move, dig, collect, build from a plan, craft, smelt, containers, use items, fight, look,
@@ -71,4 +71,5 @@ much of the development score is fitting.
 - Fixed seeds can contain lucky or unlucky terrain; multiple seeds reduce, not remove, that.
 - The scripted player never answers questions; scenarios say so ("use your own judgement") where it matters.
 - Cost depends on provider prices on the day; USD figures are as charged then.
-- No structures in field worlds yet; scenarios needing them build a stand-in (stated in the scenario).
+- Field worlds have no structures unless a scenario asks (`structures: true`); older scenarios needing one build a
+  stand-in (stated in the scenario).
