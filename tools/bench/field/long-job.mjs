@@ -44,6 +44,13 @@ export default {
   workArea: [[-3, -6, -6], [15, 3, 6]],
   async setup(ctx) {
     await ctx.cmd("gamerule players_sleeping_percentage 50");
+    // the same job on every site: open sky over the quarry (no hill or trees on top of it) and no lake or lava running into
+    // it; fluids are a separate measurement (2026-11-12: two of three runs met a lake and stopped to ask a player who never answers)
+    const [[x1, , z1], [x2, , z2]] = QUARRY;
+    await fill(ctx, [x1 - 2, 0, z1 - 2], [x2 + 2, 14, z2 + 2], "minecraft:air");
+    for (const fluid of ["minecraft:water", "minecraft:lava"]) {
+      await fill(ctx, [x1 - 8, -9, z1 - 8], [x2 + 8, 0, z2 + 8], `minecraft:stone replace ${fluid}`);
+    }
     // level pads (natural ground is uneven) for the chest and the bed, with room above them
     await fill(ctx, [-2, -1, -5], [0, -1, -3], "minecraft:dirt");
     await fill(ctx, [-2, 0, -5], [0, 2, -3], "minecraft:air");
@@ -64,7 +71,7 @@ export default {
     s.mornings = [];
     ctx.log(`quarry ${at(ctx, ...QUARRY[0])} to ${at(ctx, ...QUARRY[1])}: ${s.open0}/${QUARRY_BLOCKS} already open`);
     await ctx.player.say(
-      `${ctx.npc.name}, please dig out a quarry for me: everything from ${at(ctx, ...QUARRY[0])} to ${at(ctx, ...QUARRY[1])} (10 by 10, 5 deep). Put the stone and dirt in the chest at ${at(ctx, ...CHEST)}. It's a big job, take your time.`,
+      `${ctx.npc.name}, please dig out a quarry for me: everything from ${at(ctx, ...QUARRY[0])} to ${at(ctx, ...QUARRY[1])} (10 by 10, 5 deep). Put the stone and dirt in the chest at ${at(ctx, ...CHEST)}. It's a big job, take your time. I'll be busy, so if anything comes up, use your own judgement.`,
     );
   },
   async tick(ctx, elapsedSec) {
