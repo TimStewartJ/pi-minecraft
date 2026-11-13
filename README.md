@@ -521,6 +521,8 @@ npm run bench -- --list                        # scenarios: tier, category, time
 npm run bench -- --cost-limit=2                # every run's cost limit in USD (for a pricier model) instead of each scenario's
 npm run bench -- --runs=3 --parallel=3         # 3 stacks at once: every scenario 3 times in about one pass
 npm run bench -- --keep                        # leave the stacks up; the next run reuses them (--stop stops them)
+npm run bench -- --frames=off                  # no frames in the run records (default: a view every 10 s, a map every 30 s)
+node tools/bench/replay.mjs .headless\bench\<timestamp>   # (re)build the replays and index.html of a session
 ```
 
 **Scenario format (v1).** A scenario is one file in `tools/bench/scenarios/` (field: `tools/bench/field/`) whose default
@@ -611,12 +613,26 @@ A second table has safety and mess: deaths, hurts, falls, spots changed, spots c
 where the job had no business), blocks left for itself, the longest tool call, most messages waiting and tokens. With
 several seeds, each scenario's rate per seed follows. `history.jsonl` lines only gained fields.
 Output:
-`.headless\bench\<timestamp>\summary.md` (and `summary.json`, plus `result.json`, `pi.log` and the Pi session per
-run); `.headless\bench\history.jsonl` keeps one line per run across sessions. Helpers for scenarios are in
+`.headless\bench\<timestamp>\summary.md` (and `summary.json` and `index.html`, plus `result.json`, `pi.log`, the Pi
+session, `timeline.jsonl`, `frames\` and `replay.html` per run); `.headless\bench\history.jsonl` keeps one line per run
+across sessions. Helpers for scenarios are in
 `tools/bench/world.mjs` (and `house.mjs`). Besides the
 player's chat, a scenario can type into the NPC's console like its owner (`ctx.console(text)`, queued; `"steer"`
 interrupts) and read its dashboard (`ctx.dashboard()`); the runner logs `prompt_read` when the model actually reads a
 message, which for a queued one can be long after it was sent.
+
+**Run records and replays.** Every run keeps a record of how the agent worked (`tools/bench/record.mjs`):
+`timeline.jsonl` in its folder has, every check, the dashboard's essentials (position, dimension, health, food, time of
+day, steps, cost, messages waiting, the current action and task), every runner event with the time it happened, and
+the frames: a 192x108 first-person view every 10 s and a map (radius 24) every 30 s from the NPC's control server, in
+`frames\NNNN-view.png` and `frames\NNNN-map.png` (`--frames=5`: a view every 5 s and a map every 15 s; `--frames=off`:
+none; a frame that cannot be fetched is skipped). From it each run gets `replay.html`, one page that opens from
+`file://` with nothing else: the result at the top, a timeline to scrub or play (space plays and pauses, the arrows
+step from one moment to the next, shift and an arrow 10 s), the view and the map at that moment with what it was
+doing, the tool calls, what it said and read, notices, hurts, falls and fights beside it, and cost and steps over time.
+The session's `index.html` links every run's replay with pass or fail and cost. `node tools/bench/replay.mjs <run or
+session folder>` (re)builds them, also for folders from before records were kept (no frames then; times come from
+`pi.log` and the Pi session).
 `--parallel=N` runs N stacks at once (a server, the NPC and Steve each, about 6 GB of RAM per stack), taking runs from
 one queue: `--runs=3 --parallel=3` takes about as long as one run of everything. The model provider's rate limits are
 the practical ceiling.

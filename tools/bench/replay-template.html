@@ -1,0 +1,340 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>__TITLE__</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #1c1916; --panel: #26221e; --panel-2: #2f2a25; --line: #3d362f; --text: #ece6dc; --muted: #a79d90;
+    --grass: #86b84f; --gold: #d9a93a; --red: #e06a5f; --sky: #6fa8dc; --stone: #8d8579;
+    font-family: "Segoe UI", system-ui, -apple-system, sans-serif; font-size: 14px; font-variant-numeric: tabular-nums;
+  }
+  @media (prefers-color-scheme: light) {
+    :root { --bg: #f2eee6; --panel: #fffdf9; --panel-2: #f6f1e8; --line: #d9d0c2; --text: #2a241e; --muted: #6f6458;
+      --grass: #4f8a24; --gold: #a87a10; --red: #b8392f; --sky: #2f6fa8; --stone: #7a7166; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); line-height: 1.4; }
+  a { color: var(--sky); }
+  :focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+  header { padding: 16px 20px 10px; border-bottom: 2px solid var(--line); }
+  .title { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+  h1 { margin: 0; font-size: 22px; font-weight: 650; }
+  .badge { font-weight: 700; font-size: 12px; letter-spacing: 1px; padding: 3px 8px; border: 2px solid currentColor; }
+  .badge.pass { color: var(--grass); } .badge.fail { color: var(--red); }
+  .muted { color: var(--muted); }
+  .detail { margin: 6px 0 4px; max-width: 110ch; }
+  .facts { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 6px 0 0; color: var(--muted); }
+  .facts b { color: var(--text); font-weight: 600; }
+  main { display: grid; grid-template-columns: minmax(0, 1fr) minmax(300px, 400px); gap: 16px; padding: 16px 20px; align-items: start; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+  .panel { background: var(--panel); border: 2px solid var(--line); }
+  .frames { display: grid; grid-template-columns: 16fr 9fr; gap: 2px; background: var(--line); }
+  figure { margin: 0; position: relative; background: #000; aspect-ratio: 16 / 9; display: flex; align-items: center; justify-content: center; }
+  figure.map { aspect-ratio: 1; }
+  figure img { width: 100%; height: 100%; object-fit: contain; image-rendering: pixelated; display: block; }
+  [hidden] { display: none !important; }
+  figure figcaption { position: absolute; left: 6px; bottom: 4px; font-size: 11px; color: #fff; text-shadow: 1px 1px 0 #000; }
+  .empty { color: #bbb; font-size: 13px; padding: 12px; text-align: center; }
+  .status { display: flex; flex-wrap: wrap; gap: 4px 16px; padding: 8px 12px; border-top: 2px solid var(--line); min-height: 36px; }
+  .status .now { flex-basis: 100%; }
+  .controls { display: flex; align-items: center; gap: 10px; padding: 10px 12px 4px; }
+  button, select { font: inherit; color: var(--text); background: var(--panel-2); border: 2px solid var(--line); padding: 4px 10px; cursor: pointer; }
+  button:hover, select:hover { border-color: var(--stone); }
+  #play { min-width: 76px; }
+  #scrub { flex: 1; accent-color: var(--grass); }
+  #clock { min-width: 110px; text-align: right; }
+  .track { position: relative; height: 14px; margin: 0 12px; }
+  .track i { position: absolute; top: 2px; width: 3px; height: 10px; margin-left: -1px; cursor: pointer; background: var(--stone); opacity: 0.8; }
+  .track i.passed { background: var(--grass); width: 3px; height: 14px; top: 0; opacity: 1; }
+  svg.spark { display: block; width: calc(100% - 24px); height: 56px; margin: 4px 12px 10px; cursor: pointer; }
+  .legend { display: flex; gap: 16px; padding: 0 12px 10px; color: var(--muted); font-size: 12px; }
+  .legend span::before { content: ""; display: inline-block; width: 10px; height: 3px; margin-right: 6px; vertical-align: middle; background: var(--c); }
+  .k-say, .k-text { --c: var(--grass); } .k-read, .k-triage { --c: var(--sky); } .k-notice, .k-world { --c: var(--stone); }
+  .k-hurt, .k-fall, .k-guardian { --c: var(--gold); } .k-death, .k-error { --c: var(--red); } .k-tool, .k-turn { --c: var(--line); }
+  .track i[class^="k-"] { background: var(--c); }
+  aside { display: flex; flex-direction: column; max-height: calc(100vh - 40px); position: sticky; top: 16px; }
+  aside h2, .side h2 { font-size: 13px; text-transform: uppercase; letter-spacing: 1px; color: var(--muted); margin: 0; padding: 10px 12px 6px; font-weight: 600; }
+  ol.log { list-style: none; margin: 0; padding: 0 0 8px; overflow-y: auto; }
+  ol.log li { display: grid; grid-template-columns: 44px 1fr; gap: 6px; padding: 4px 10px 4px 8px; border-left: 3px solid var(--c); cursor: pointer; }
+  ol.log li:hover { background: var(--panel-2); }
+  ol.log li.future { opacity: 0.38; }
+  ol.log li.current { background: var(--panel-2); }
+  ol.log time { color: var(--muted); font-size: 12px; padding-top: 1px; }
+  ol.log .what { overflow-wrap: anywhere; }
+  ol.log .tag { font-weight: 600; margin-right: 6px; }
+  ol.log .k-tool .tag { color: var(--muted); }
+  ol.log .k-say .what, ol.log .k-text .what { font-style: italic; }
+  ol.log .err { color: var(--red); display: block; font-size: 12px; }
+  ol.log .dur { color: var(--muted); font-size: 12px; margin-left: 6px; }
+  ol.log .k-turn { opacity: 0.6; }
+  .side { margin-top: 16px; }
+  .side ul { margin: 0; padding: 0 12px 12px 28px; }
+  .goals ul { padding-left: 18px; margin: 2px 0; } #goal-tree > ul { padding: 0 12px 12px 28px; } #goal-tree > p { margin: 0; padding: 0 12px 12px; }
+  .goals .done { color: var(--grass); } .goals .failed { color: var(--red); }
+  .pictures { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 12px 12px; }
+  .pictures img { height: 120px; image-rendering: pixelated; border: 2px solid var(--line); }
+  kbd { font: 12px ui-monospace, Consolas, monospace; border: 1px solid var(--line); padding: 0 4px; }
+</style>
+</head>
+<body>
+<header>
+  <div class="title"><span id="badge" class="badge"></span><h1 id="name"></h1><span id="sub" class="muted"></span></div>
+  <p id="detail" class="detail"></p>
+  <div id="facts" class="facts"></div>
+</header>
+<main>
+  <section>
+    <div class="panel">
+      <div id="frames" class="frames">
+        <figure><img id="view" alt="first-person view" hidden><span id="view-empty" class="empty"></span><figcaption>view</figcaption></figure>
+        <figure class="map"><img id="map" alt="map around the NPC" hidden><span id="map-empty" class="empty"></span><figcaption>map</figcaption></figure>
+      </div>
+      <div id="status" class="status"></div>
+      <div class="controls">
+        <button id="play" type="button" title="play or pause (space)">▶ play</button>
+        <input id="scrub" type="range" min="0" step="0.1" value="0" aria-label="time in the run">
+        <span id="clock"></span>
+        <select id="speed" aria-label="playback speed"></select>
+      </div>
+      <div id="track" class="track" aria-hidden="true"></div>
+      <svg id="spark" class="spark" viewBox="0 0 1000 56" preserveAspectRatio="none" aria-label="spend over time"></svg>
+      <div class="legend"><span class="k-say" id="legend-cost">cost</span><span class="k-read" id="legend-steps">model steps</span><span class="muted"><kbd>space</kbd> play · <kbd>←</kbd><kbd>→</kbd> step · <kbd>shift</kbd> 10 s</span></div>
+    </div>
+    <div id="goals" class="panel side goals" hidden><h2>Goals</h2><div id="goal-tree"></div></div>
+    <div id="extra"></div>
+  </section>
+  <aside class="panel">
+    <h2>What it did</h2>
+    <ol id="log" class="log"></ol>
+  </aside>
+</main>
+<script type="application/json" id="replay-data">__REPLAY_DATA__</script>
+<script>
+"use strict";
+const data = JSON.parse(document.getElementById("replay-data").textContent);
+const $ = (id) => document.getElementById(id);
+const el = (tag, props = {}, ...children) => {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(props)) {
+    if (key === "class") node.className = value; else if (key === "text") node.textContent = value; else node.setAttribute(key, value);
+  }
+  for (const child of children) if (child !== null && child !== undefined) node.append(child);
+  return node;
+};
+const clock = (sec) => {
+  const s = Math.max(0, Math.round(sec));
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
+  return h ? `${h}:${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}` : `${m}:${String(r).padStart(2, "0")}`;
+};
+const usd = (value) => (typeof value === "number" ? `$${value < 0.01 ? value.toFixed(4) : value.toFixed(3)}` : "-");
+const dayTime = (ticks) => {
+  if (typeof ticks !== "number") return null;
+  const hours = ((ticks % 24000) / 1000 + 6) % 24;
+  return `${String(Math.floor(hours)).padStart(2, "0")}:${String(Math.floor((hours % 1) * 60)).padStart(2, "0")}`;
+};
+/** The last entry at or before t (entries sorted by t). */
+const at = (list, t) => {
+  let lo = 0, hi = list.length - 1, found = -1;
+  while (lo <= hi) { const mid = (lo + hi) >> 1; if (list[mid].t <= t + 1e-6) { found = mid; lo = mid + 1; } else hi = mid - 1; }
+  return found;
+};
+
+// ---- the result at the top
+const run = data.run;
+const passed = run.pass === true;
+$("badge").textContent = passed ? "PASS" : run.pass === false ? "FAIL" : "?";
+$("badge").classList.add(passed ? "pass" : "fail");
+$("name").textContent = `${run.scenario ?? "run"}${run.run !== undefined ? ` #${run.run}` : ""}`;
+$("sub").textContent = [run.tier, run.category, run.seed ? `seed ${run.seed}` : null, run.model, run.thinking].filter(Boolean).join(" · ");
+$("detail").textContent = [run.reason, run.detail].filter(Boolean).join(": ");
+const facts = [
+  ["time", typeof run.seconds === "number" ? clock(run.seconds) : null],
+  ["cost", typeof run.cost === "number" ? usd(run.cost) : null],
+  ["steps", run.steps], ["tool calls", run.toolCalls !== undefined ? `${run.toolCalls}${run.failedToolCalls ? ` (${run.failedToolCalls} failed)` : ""}` : null],
+  ["deaths", run.deaths], ["hurts", run.hurts], ["falls", Array.isArray(run.falls) ? run.falls.length : null],
+  ["nights slept", run.nightsSlept || null], ["changed", run.mess?.changed], ["outside work area", run.mess?.outside],
+];
+for (const [key, value] of Object.entries(run.metric ?? {})) if (typeof value === "number") facts.push([key, Math.round(value * 1000) / 1000]);
+for (const [label, value] of facts) if (value !== null && value !== undefined) $("facts").append(el("span", {}, `${label} `, el("b", { text: String(value) })));
+if (data.source !== "timeline") $("facts").append(el("span", { text: data.source === "none" ? "no record of the run" : "older run: no frames, times from pi.log" }));
+
+// ---- extra: chat, failures, pictures
+const extra = $("extra");
+const listPanel = (title, lines) => {
+  if (!lines.length) return;
+  extra.append(el("div", { class: "panel side" }, el("h2", { text: title }), el("ul", {}, ...lines.map((line) => el("li", { text: line })))));
+};
+listPanel("Said in chat", data.npcChat);
+listPanel("Failed tool calls", data.toolFailures);
+if (data.pictures.length) {
+  extra.append(el("div", { class: "panel side" }, el("h2", { text: "Pictures at the end" }),
+    el("div", { class: "pictures" }, ...data.pictures.map((src) => el("a", { href: src }, el("img", { src, alt: src, title: src }))))));
+}
+
+// ---- the sidebar
+const KIND = { tool: "", say: "said", read: "read", notice: "notice", text: "wrote", turn: "", hurt: "hurt", fall: "fell", guardian: "", death: "died", world: "", error: "error", triage: "heard" };
+const items = data.items;
+const rows = items.map((item, index) => {
+  const tag = item.kind === "tool" || item.kind === "guardian" || item.kind === "triage" ? item.label : KIND[item.kind];
+  const what = el("span", { class: "what" }, tag ? el("span", { class: "tag", text: tag }) : null,
+    item.kind === "read" && item.label ? `${item.label}: ` : null, item.kind === "say" ? `“${item.text}”` : item.text);
+  if (item.dur >= 1) what.append(el("span", { class: "dur", text: item.dur < 60 ? `${Math.round(item.dur)} s` : clock(item.dur) }));
+  if (item.error) what.append(el("span", { class: "err", text: item.error }));
+  const row = el("li", { class: `k-${item.kind}`, title: item.kind }, el("time", { text: clock(item.t) }), what);
+  row.addEventListener("click", () => seek(item.t));
+  return row;
+});
+$("log").append(...rows);
+if (!items.length) $("log").append(el("li", { class: "k-turn" }, el("time"), el("span", { text: "nothing recorded" })));
+
+// ---- the track: markers for what matters (tool calls are many: they stay in the sidebar)
+const duration = data.duration;
+const track = $("track");
+for (const item of items) {
+  if (item.kind === "tool" || item.kind === "turn") continue;
+  const mark = el("i", { class: `k-${item.kind}`, title: `${clock(item.t)} ${item.label ?? item.kind}: ${item.text ?? ""}` });
+  mark.style.left = `${(item.t / duration) * 100}%`;
+  mark.addEventListener("click", () => seek(item.t));
+  track.append(mark);
+}
+if (passed && typeof run.seconds === "number") {
+  const mark = el("i", { class: "passed", title: `${clock(run.seconds)} check passed` });
+  mark.style.left = `${(run.seconds / duration) * 100}%`;
+  mark.addEventListener("click", () => seek(run.seconds));
+  track.append(mark);
+}
+
+// ---- spend over time
+const svg = $("spark");
+const NS = "http://www.w3.org/2000/svg";
+const spend = data.spend;
+const maxCost = Math.max(0, ...spend.map((s) => s.cost ?? 0));
+const maxSteps = Math.max(0, ...spend.map((s) => s.steps ?? 0));
+const line = (pick, max, color) => {
+  if (!max) return;
+  const points = [[0, 54]];
+  for (const s of spend) if (typeof pick(s) === "number") points.push([(s.t / duration) * 1000, 54 - (pick(s) / max) * 50]);
+  points.push([1000, points[points.length - 1][1]]);
+  const path = document.createElementNS(NS, "polyline");
+  path.setAttribute("points", points.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(" "));
+  path.setAttribute("fill", "none");
+  path.setAttribute("stroke", color);
+  path.setAttribute("stroke-width", "2");
+  path.setAttribute("vector-effect", "non-scaling-stroke");
+  svg.append(path);
+};
+const css = getComputedStyle(document.documentElement);
+line((s) => s.cost, maxCost, css.getPropertyValue("--grass").trim());
+line((s) => s.steps, maxSteps, css.getPropertyValue("--sky").trim());
+svg.lastElementChild?.setAttribute("stroke-dasharray", "6 4");
+const cursor = document.createElementNS(NS, "line");
+cursor.setAttribute("y1", "0"); cursor.setAttribute("y2", "56");
+cursor.setAttribute("stroke", css.getPropertyValue("--gold").trim()); cursor.setAttribute("stroke-width", "2"); cursor.setAttribute("vector-effect", "non-scaling-stroke");
+svg.append(cursor);
+svg.addEventListener("click", (event) => { const box = svg.getBoundingClientRect(); seek(((event.clientX - box.left) / box.width) * duration); });
+
+// ---- goals (a later milestone writes them; shown only when the record has them)
+const goalTree = (goals) => el("ul", {}, ...goals.map((goal) => el("li", { class: goal.status ?? "" },
+  `${goal.title ?? goal.text ?? goal.name ?? ""}${goal.status ? ` (${goal.status})` : ""}`, Array.isArray(goal.children) && goal.children.length ? goalTree(goal.children) : null)));
+
+// ---- moving through time
+const scrub = $("scrub");
+scrub.max = String(duration);
+const SPEEDS = [1, 2, 5, 10, 20, 50, 100, 200];
+const auto = SPEEDS.find((s) => duration / s <= 90) ?? SPEEDS[SPEEDS.length - 1];
+for (const s of SPEEDS) $("speed").append(el("option", { value: String(s), text: `${s}×` }));
+$("speed").value = String(auto);
+const moments = [...new Set([...items.map((i) => i.t), ...data.frames.view.map((f) => f.t), ...data.frames.map.map((f) => f.t)])].sort((a, b) => a - b);
+let now = 0;
+let playing = false;
+let current;
+// a run recorded without frames (older, or --frames=off): no empty picture boxes
+if (!data.frames.view.length && !data.frames.map.length) { $("frames").hidden = true; $("status").style.borderTop = "0"; }
+const frame = (kind, t) => {
+  const list = data.frames[kind];
+  const img = $(kind), empty = $(`${kind}-empty`);
+  const index = at(list, t);
+  if (index < 0) {
+    img.hidden = true;
+    empty.textContent = list.length ? "not yet" : data.source === "timeline" ? "no frames" : "no frames (older run)";
+    return;
+  }
+  if (img.getAttribute("src") !== list[index].src) img.src = list[index].src;
+  img.hidden = false;
+  empty.textContent = "";
+};
+function render() {
+  scrub.value = String(now);
+  $("clock").textContent = `${clock(now)} / ${clock(duration)}`;
+  frame("view", now);
+  frame("map", now);
+  const sample = data.samples[at(data.samples, now)];
+  const status = $("status");
+  status.replaceChildren();
+  const part = (label, value) => value !== null && value !== undefined && value !== "" && status.append(el("span", {}, `${label} `, el("b", { text: String(value) })));
+  if (sample) {
+    if (typeof sample.x === "number") part("at", `${Math.floor(sample.x)} ${Math.floor(sample.y)} ${Math.floor(sample.z)}`);
+    if (sample.dimension && sample.dimension !== "minecraft:overworld") part("in", sample.dimension.replace(/^minecraft:/, "").replace(/_/g, " "));
+    if (typeof sample.health === "number") part("health", `${Math.round(sample.health)}/20`);
+    if (typeof sample.food === "number") part("food", `${sample.food}/20`);
+    part("time", dayTime(sample.time));
+    if (sample.waiting) part("waiting", sample.waiting);
+  }
+  const spent = spend[at(spend, now)];
+  if (spent) { part("steps", spent.steps); part("cost", usd(spent.cost)); }
+  if (sample && (sample.action || sample.task)) {
+    status.append(el("span", { class: "now" }, el("span", { class: "muted", text: sample.action ? "doing " : "working on " }), sample.action ?? "", sample.action && sample.task ? el("span", { class: "muted", text: ` · for ${sample.task}` }) : sample.task ?? ""));
+  }
+  cursor.setAttribute("x1", String((now / duration) * 1000)); cursor.setAttribute("x2", String((now / duration) * 1000));
+  const next = at(items, now);
+  if (next !== current) {
+    rows.forEach((row, i) => { row.classList.toggle("future", i > next); row.classList.toggle("current", i === next); });
+    current = next;
+    const row = rows[next];
+    const log = $("log");
+    if (row && (row.offsetTop < log.scrollTop || row.offsetTop + row.offsetHeight > log.scrollTop + log.clientHeight)) log.scrollTop = row.offsetTop - log.clientHeight / 2;
+  }
+  if (data.goals.length) {
+    const snapshot = data.goals[at(data.goals, now)];
+    $("goals").hidden = false;
+    $("goal-tree").replaceChildren(snapshot ? goalTree(snapshot.goals) : el("p", { class: "muted", text: "no goals yet" }));
+  }
+}
+function seek(t) { now = Math.max(0, Math.min(duration, t)); render(); }
+let last;
+function tick(ts) {
+  if (!playing) return;
+  if (last !== undefined) now = Math.min(duration, now + ((ts - last) / 1000) * Number($("speed").value));
+  last = ts;
+  render();
+  if (now >= duration) { setPlaying(false); return; }
+  requestAnimationFrame(tick);
+}
+function setPlaying(on) {
+  playing = on;
+  $("play").textContent = on ? "❚❚ pause" : "▶ play";
+  last = undefined;
+  if (on) { if (now >= duration) now = 0; requestAnimationFrame(tick); }
+}
+$("play").addEventListener("click", () => setPlaying(!playing));
+scrub.addEventListener("input", () => seek(Number(scrub.value)));
+document.addEventListener("keydown", (event) => {
+  if (event.target instanceof HTMLSelectElement || event.altKey || event.ctrlKey || event.metaKey) return;
+  if (event.key === " ") { event.preventDefault(); setPlaying(!playing); }
+  else if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
+    event.preventDefault();
+    const forward = event.key === "ArrowRight";
+    if (event.shiftKey) seek(now + (forward ? 10 : -10));
+    else {
+      const target = forward ? moments.find((m) => m > now + 0.05) : [...moments].reverse().find((m) => m < now - 0.05);
+      seek(target ?? (forward ? duration : 0));
+    }
+  } else if (event.key === "Home" || event.key === "End") { event.preventDefault(); seek(event.key === "Home" ? 0 : duration); }
+});
+render();
+</script>
+</body>
+</html>
