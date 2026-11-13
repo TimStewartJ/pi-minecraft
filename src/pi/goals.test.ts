@@ -94,6 +94,9 @@ describe("GoalStore", () => {
     expect(watch.update(there)).toBeUndefined();
     goals.mark("trip", 2, "done", there);
     expect(goals.metNow(there).size).toBe(1);
+    // a step written while its check is already met is not news (live, Dobby 11-13: "near camp" checks written at camp)
+    goals.set({ name: "trip", steps: [{ text: "get a table", check: { have: "crafting_table" } }, { text: "go there", check: { dimension: "the_nether" } }, { text: "be home", check: { dimension: "overworld" } }] });
+    expect(watch.update(home)).toBeUndefined();
   });
 
   it("counts spend against the goal being worked on and says once when a player's limit is reached", () => {

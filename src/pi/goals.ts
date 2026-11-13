@@ -271,6 +271,13 @@ export class GoalStore {
     return `Your goal ${goal.name}: ${done} of ${goal.steps.length} steps done${next ? `; next: ${nextIndex + 1}. ${next.text}${check ? ` (${check.now})` : ""}` : ""}; spent $${goal.spent.toFixed(2)}${goal.limit !== undefined ? ` of $${goal.limit.toFixed(2)}` : ""}.`;
   }
 
+  /** Keys (goal:step:text) of open steps with a check, met or not. */
+  openCheckedSteps(): string[] {
+    return this.goals.flatMap((goal) =>
+      goal.status !== "active" ? [] : goal.steps.flatMap((step, i) => (step.status === "open" && step.check ? [`${goal.name}:${i + 1}:${step.text}`] : [])),
+    );
+  }
+
   /** Open steps of active goals whose checks the world meets now, keyed goal:step (1-based). */
   metNow(facts: GoalFacts): Map<string, { goal: string; step: number; text: string; now: string }> {
     const met = new Map<string, { goal: string; step: number; text: string; now: string }>();
@@ -305,6 +312,7 @@ export function limitNotice(goal: Goal): string {
  */
 export class StepWatch {
   private seen: Set<string> | undefined;
+  private known: Set<string> | undefined;
   private readonly told = new Set<string>();
 
   constructor(private readonly goals: GoalStore) {}
@@ -313,9 +321,12 @@ export class StepWatch {
   update(facts: GoalFacts): string | undefined {
     const met = this.goals.metNow(facts);
     const before = this.seen;
+    const knownBefore = this.known;
     this.seen = new Set(met.keys());
-    if (!before) return undefined;
-    const fresh = [...met].filter(([key]) => !before.has(key) && !this.told.has(key));
+    this.known = new Set(this.goals.openCheckedSteps());
+    if (!before || !knownBefore) return undefined;
+    // news only for a step that was there, unmet, at the last look: one written already met is not (the goal tool says so then)
+    const fresh = [...met].filter(([key]) => !before.has(key) && knownBefore.has(key) && !this.told.has(key));
     if (fresh.length === 0) return undefined;
     for (const [key] of fresh) this.told.add(key);
     const lines = fresh.map(([, step]) => `step ${step.step} of your goal ${step.goal} ("${step.text}"): ${step.now}`);
