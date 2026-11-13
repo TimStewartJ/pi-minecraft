@@ -1,5 +1,4 @@
 [
-  { "file": "src/pi/tools.ts", "word": "portal", "reason": "TODO(M6): review. minecraft_activate_block says flint_and_steel lights a nether portal: a step of the go-to-the-Nether goal in a tool description." },
   { "file": "src/pi/tools.ts", "word": "ender pearl", "reason": "minecraft_use_item lists it among throwables (egg, snowball) as a neutral example of using an item in the air." },
   { "file": "fabric-mod/src/client/java/dev/timstewart/piagent/client/Guardian.java", "word": "blaze", "reason": "Combat reflex fact: blazes attack from range, so the guardian treats them like witches and ghasts." },
   { "file": "fabric-mod/src/client/java/dev/timstewart/piagent/client/Guardian.java", "word": "wither", "reason": "wither_rose is a block that hurts on contact, in the guardian's hazard list with berry bushes and campfires." },

@@ -44,7 +44,7 @@ final class SmeltTask implements Task {
 		Map.entry(Items.COAL_BLOCK, 16000), Map.entry(Items.BLAZE_ROD, 2400), Map.entry(Items.LAVA_BUCKET, 20000),
 		Map.entry(Items.DRIED_KELP_BLOCK, 4001), Map.entry(Items.STICK, 100), Map.entry(Items.BAMBOO, 50));
 	/** Fuels to pick, best first, when none is named (wood is handled by its tags below). */
-	private static final List<Item> PREFERRED = List.of(Items.COAL, Items.CHARCOAL, Items.COAL_BLOCK, Items.BLAZE_ROD, Items.DRIED_KELP_BLOCK);
+	private static final List<Item> PREFERRED = List.of(Items.COAL, Items.CHARCOAL, Items.COAL_BLOCK, Items.DRIED_KELP_BLOCK);
 
 	private enum Phase { PREPARE, PLACE, APPROACH, OPENING, LOAD, WAIT, RETRIEVE, COLLECT }
 
