@@ -1600,7 +1600,6 @@ final class Guardian {
 			return;
 		}
 		escapeSafeTicks = 0;
-
 		if (escapeTarget == null || ticks % 10 == 0) {
 			escapeRoute = escapeRoute(mc.level, player, SAFE_SPOT_RADIUS);
 			if (escapeRoute == null) {
@@ -1789,6 +1788,8 @@ final class Guardian {
 		from.put(start, start);
 		cost.put(start, 0);
 		queue.add(new Object[] {start, 0});
+		List<BlockPos> edge = null;
+		int edgeCost = 0;
 		while (!queue.isEmpty() && cost.size() < ESCAPE_ROUTE_NODES) {
 			Object[] entry = queue.poll();
 			BlockPos at = (BlockPos)entry[0];
@@ -1796,13 +1797,23 @@ final class Guardian {
 			if (spent > cost.get(at)) {
 				continue;
 			}
+			if (edge != null && spent > edgeCost + 3) {
+				break;
+			}
 			if (standDry(level, at)) {
 				List<BlockPos> route = new ArrayList<>();
 				for (BlockPos step = at; !step.equals(start); step = from.get(step)) {
 					route.add(0, step);
 				}
 				route.add(0, start);
-				return route;
+				if (!nextToHazard(level, at)) {
+					return route;
+				}
+				// right at the edge of the lava a knock puts it back in: a spot a step or two further is better, if there is one
+				if (edge == null) {
+					edge = route;
+					edgeCost = spent;
+				}
 			}
 			boolean fluid = !level.getBlockState(at).getFluidState().isEmpty();
 			boolean topOfFluid = fluid && level.getBlockState(at.above()).getFluidState().isEmpty();
@@ -1842,7 +1853,18 @@ final class Guardian {
 				}
 			}
 		}
-		return null;
+		return edge;
+	}
+
+	/** Lava or fire right beside the spot, at its feet or the level below. */
+	private static boolean nextToHazard(ClientLevel level, BlockPos pos) {
+		for (Direction direction : Direction.Plane.HORIZONTAL) {
+			BlockPos side = pos.relative(direction);
+			if (hazard(level, side) || hazard(level, side.below())) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	/** Nothing solid in the way (fluids, fire and the like are open). */
@@ -1937,7 +1959,7 @@ final class Guardian {
 		return value;
 	}
 
-	/** Direction (flat) to a drop of {@link #LEDGE_DROP}+ blocks within a block of the player, or null. */
+	/** Direction (flat) to a drop of {@link #LEDGE_DROP}+ blocks, or lava or fire, within a block of the player, or null. */
 	private static Vec3 ledgeNear(ClientLevel level, LocalPlayer player) {
 		for (int i = 0; i < 8; i++) {
 			double angle = i * Math.PI / 4;
@@ -1949,7 +1971,8 @@ final class Guardian {
 				BlockPos pos = feet.below(dy);
 				drop = level.getBlockState(pos).getCollisionShape(level, pos).isEmpty() && level.getBlockState(pos).getFluidState().isEmpty();
 			}
-			if (drop) {
+			// lava (or fire) a step away is as bad an edge: a hit's knock puts it in
+			if (drop || hazard(level, feet) || hazard(level, feet.above())) {
 				return direction;
 			}
 		}

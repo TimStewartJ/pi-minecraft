@@ -212,8 +212,13 @@ final class Hazards {
 			}
 			Check.equal("guardian state before the knock", s.guardianState(), "fight");
 			s.ctx.waitTicks(10);
-			// a hard knock east, into the middle of the pool (the client moves its own player, as with a real hit)
-			s.ctx.runOnClient(mc -> mc.player.setDeltaMovement((s.area.getX() + 4.5 - mc.player.getX()) / 7, 0.42, 0));
+			// a hard knock east, a block and a half into the pool (the client moves its own player, as with a real hit); kept up for
+			// a few ticks so a swing of its own in the same tick (which slows a sprinting player) does not cancel it
+			for (int tick = 0; tick < 3; tick++) {
+				boolean first = tick == 0;
+				s.ctx.runOnClient(mc -> mc.player.setDeltaMovement((s.area.getX() + 3.5 - mc.player.getX()) / 7, first ? 0.42 : mc.player.getDeltaMovement().y, 0));
+				s.ctx.waitTick();
+			}
 			s.server.waitFor(srv -> PiAgentClientGameTests.Scenarios.npc(srv).isInLava(), 100);
 			JsonObject ended = s.waitForGuardianEnd(after, 1600);
 			Check.that(!ended.get("outcome").getAsString().equals("died"), "died: %s", ended);
