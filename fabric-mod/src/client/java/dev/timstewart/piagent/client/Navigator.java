@@ -27,6 +27,9 @@ interface Navigator {
 	/** Walk to a spot from which {@code block} can be reached. */
 	void goToReach(BlockPos block);
 
+	/** Walk (no breaking or placing) to whichever of {@code spots} pathfinding gets to first. */
+	void goToAny(java.util.List<BlockPos> spots);
+
 	/** Get within reach of {@code block}, digging a way to it if needed (a block in the ground). */
 	default void digToReach(BlockPos block) {
 		goToReach(block);

@@ -26,6 +26,16 @@ guard on the game mode (`BreakGuardMixin`), whoever drives it. With no walkable 
 unless the agent passed `dig: true` (also on `pick_up_items`; `collect_block` breaks its way to buried blocks but never
 climbs or bridges: it gives up on those and says why, in its message and `data.skippedBecause`); then Baritone digs and climbs on carried blocks (`WorldEdits` lists them as footholds on the litter list,
 except those that fill back in a spot the bot itself dug out: a repair, not litter). A walk the guard keeps refusing (40 refusals) gives up, saying a protected area is in the way. A walk that makes no progress (under a third of a block in 80 ticks and 5 s, not while a path is worked out or a way dug) steps into the nearest open cell and paths again, twice at most, then fails with `stuck at`. A block with nowhere to stand next to it is approached to within four blocks instead (a ceiling block from the floor).
+Falls are kept to three blocks (no damage): Baritone's `maxFallHeightNoWater` is 3 and its water-bucket falls are off
+(by default it plans falls of up to 20 blocks onto a bucket of water placed on the way down). `Footing.java` is the rest of
+that motor skill, for every task: walking, whoever drives it, is held at the edge of a drop of more than three blocks
+onto anything but water the way sneaking holds a player (`EdgeGuardMixin`, at full speed; Baritone stepping down into a
+notch in a rim with momentum used to carry on over the edge); the break guard also refuses any break that would drop the
+player more than three blocks (the block it stands on, or one its sand or gravel rests on); `dig_block` and
+`collect_block` standing on such a block first walk to a spot beside it to break it from (`Navigator.goToAny`), else
+`dig_block` fails and `collect_block` skips the block, saying `would drop 7 blocks: it stands on ... dig it from the side
+or below`; when the last straight step into reach would go over such an edge, `dig_block`, `collect_block` and `Reach`
+say so rather than wait.
 `/status` reports `pathfinding` (`baritone` or `straight-line`), the current `navigation` state and who the bot is
 `following`.
 
@@ -233,7 +243,10 @@ equipping and placing, crafting (2x2, then at a placed table), a chest, dropping
 reflex), attacking and retreating, a lever, respawning after death, and disconnecting. More scenarios pit the guardian against
 real mobs at night on normal difficulty with nobody driving: a zombie (wooden sword), a creeper (no explosion), a
 skeleton with a bow (with and without a shield), a zombie whose drop is picked up afterwards, three zombies with only dirt (pillars up and stays up a game minute), three zombies with nothing (runs
-and stays alive), a zombie on a narrow platform 6 up (won without falling), and a walk the guardian interrupts (chat still
+and stays alive), a zombie on a narrow platform 6 up (won without falling), digging and collecting where a fall would
+hurt (the block under its feet on a ledge 7 up broken from beside it, a lone block 7 up refused with the drop named, the
+top of a pillar still dug; dirt overhanging a 7-block drop collected without stepping on it; walking with a run-up down
+into a notch in a 7-high rim, open on the far side, and stopping there), and a walk the guardian interrupts (chat still
 works, movement is refused until the fight is over). The guardian also has to put on the best of the armor carried, get
 out of a lava pool and up out of a pond with little air left. Item and world use: find_block and collect_block by tag
 and list, shearing (the wool picked up), breeding and milking cows, a bucket filled from and emptied into water, flint
