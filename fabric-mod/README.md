@@ -133,7 +133,8 @@ player's hands do, and the agent plans around it (`Guardian.java`).
   it swims (jump held) to the nearest dry spot to stand on within 10 blocks that it can get to (a search through open cells: a shore more than a block above the lava cannot be climbed onto, so the way to a low one wins; through lava or fire only when there is no way round) and ends once it stands there safe (outcome
   `safe`); out of lava or fire that means standing still on the ground, not in the air of a jump, so it does not hop on over the far edge.
   The edge guard also holds it at the edge of lava, as at a deep drop. With its head under water it first swims the way the water goes to the nearest air (a search through the
-  connected water, up first), so the shaft it fell down beats a dry pocket behind rock.
+  connected water, up first), so the shaft it fell down beats a dry pocket behind rock. With no water way to air it digs the block over its head (standing on the bottom when it can reach it from there: five times faster than afloat); a block that would take over 10 s with what it carries (stone by hand) only once drowning hurts.
+  Short of air with no dry ground it can get to, it does not swim at dry ground behind rock: head out (afloat, or in a gap of air under a flooded tunnel's roof) it keeps still and, its breath back for a second, ends `safe`; under water with nothing to swim to or dig, not hurt, it hands back after 3 s with outcome `no_way_out`. Both say where the nearest dry ground (`nearestDry`) and, for `no_way_out`, the nearest air (`nearestAir`) are, and an air escape still going after 20 s with no drowning damage for 5 s hands back the same way. After such a hand-back the next air escape waits 30 s for the air to fall below 15% (with no way out: to run out) or for a hurt, so the agent's next action can run.
 - **Armor:** while no action runs and no screen is open, it puts on the best armor carried for each slot (by armor points
   and toughness), one piece every 2 seconds.
 - **The agent's actions:** the running action ends as failed with `data.interruptedBy: "guardian"`; while the
@@ -141,7 +142,7 @@ player's hands do, and the agent plans around it (`Guardian.java`).
   `data.busy: "guardian"`. The TypeScript backend waits these out, so Pi's tool returns once the fight is over, with how
   it went.
 - **Reports:** `guardian_started` (`kind` fight, eat or escape, `reason`, `interrupted`) and `guardian_ended` (`outcome`: won,
-  clear, escaped, sheltered, took_cover, ate, safe, died, gave_up; `summary` such as "killed 1 zombie; health 16/20, food 20/20" or
+  clear, escaped, sheltered, took_cover, ate, safe, no_way_out, died, gave_up; `summary` such as "killed 1 zombie; health 16/20, food 20/20" or
   "shot 2 arrows at a ghast; killed 1 ghast; ..."; `killed`, `shots`, `tookCoverFrom`, `hazardsMidFight`, `health`, `food`, `seconds`) events, and `guardian` in `/status` (`state`: idle, fight, creeper, pillar, flee, cover,
   loot, eat, escape; `doing`, `last`).
 - Gives up after 90 s of real time. `"guardian": false` in the config (or `-Dpiagent.guardian=false`) turns it off.
@@ -284,7 +285,7 @@ hurt (the block under its feet on a ledge 7 up broken from beside it, a lone blo
 top of a pillar still dug; dirt overhanging a 7-block drop collected without stepping on it; walking with a run-up down
 into a notch in a 7-high rim, open on the far side, and stopping there; a plan's spot dug from the rim of an 8-deep hole beside a wall, with a drop lying behind the wall, staying on the rim; the top of a real quarry with a hollow in it dug as a job without a fall), a skeleton on a pillar in a lava moat (no bow: takes cover behind a wall; a bow: shoots it down), a ghast 4 up (shot down with a bow), into a lava pool mid-fight (out at once, wins), a deep lava pool walled by a too-high rim with one low gap (swims to the gap), lava lake split by a one-wide strip (stays on the strip), and a walk the guardian interrupts (chat still
 works, movement is refused until the fight is over). The guardian also has to put on the best of the armor carried, get
-out of a lava pool and up out of a pond with little air left. Item and world use: find_block and collect_block by tag
+out of a lava pool and up out of a pond with little air left, and in a flooded tunnel sealed under stone hand back quickly: its breath back in a gap of air under the roof, after digging up into one with a pickaxe, or with no way out and no pickaxe (taking the body again once the air runs out). Item and world use: find_block and collect_block by tag
 and list, shearing (the wool picked up), breeding and milking cows, a bucket filled from and emptied into water, flint
 and steel on netherrack, tilling, planting, bone meal and harvesting wheat, fishing twice at a pond, listing a villager's
 trades and buying bread (and a trade it cannot pay for), smelting raw iron (and dirt, which comes back), and building:

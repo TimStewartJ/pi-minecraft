@@ -359,6 +359,118 @@ final class Hazards {
 		s.command("fill %d %d %d %d %d %d minecraft:grass_block", c.getX() - 4, GROUND - 1, c.getZ() - 4, c.getX() + 4, GROUND - 1, c.getZ() + 4);
 	}
 
+	/**
+	 * A one-wide tunnel through a stone hill, flooded two deep with a one-high gap of air under its roof and sealed at
+	 * both ends (an aquifer it dug into); dry ground lies just outside, behind rock. Low on air at the bottom: it comes
+	 * up into the gap and, its breath back, hands the body back at once (saying where the dry ground is) instead of
+	 * bobbing toward the ground it cannot reach until the 90 s limit; sinking again, it leaves the agent's turn alone
+	 * until the air runs low again.
+	 */
+	static void breathInAirGap(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly();
+		floodedTunnel(s, true);
+		breathBackAndHold(s);
+		clearFloodedTunnel(s);
+	}
+
+	/**
+	 * The same tunnel flooded to its roof, no air anywhere it can swim to, a stone pickaxe carried: it digs out the
+	 * block over its head, comes up into the hole for air and hands back with its breath back, rather than holding the
+	 * body for 90 s.
+	 */
+	static void floodedTunnelDigsUp(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.STONE_PICKAXE));
+		floodedTunnel(s, false);
+		breathBackAndHold(s);
+		clearFloodedTunnel(s);
+	}
+
+	/**
+	 * The same tunnel flooded to its roof and nothing carried to dig the stone with: low on air and not yet hurt, it
+	 * hands back at once with no way out, saying where the nearest air is; once the air has run out it takes the body
+	 * again (drowning protection: digging by hand is all that is left).
+	 */
+	static void floodedTunnelNoWayOut(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly();
+		floodedTunnel(s, false);
+		int deaths = s.deaths();
+		s.atNormalSpeed(() -> {
+			long after = s.lastEventSeq();
+			s.server.runOnServer(srv -> {
+				ServerPlayer npc = PiAgentClientGameTests.Scenarios.npc(srv);
+				npc.teleportTo(srv.overworld(), s.area.getX() + 0.5, GROUND + 1, s.area.getZ() + 0.5, Set.of(), 0, 0, true);
+				npc.setAirSupply(90);
+			});
+			JsonObject ended = s.waitForGuardianEnd(after, 200);
+			Check.equal("outcome", ended.get("outcome").getAsString(), "no_way_out");
+			Check.that(ended.get("seconds").getAsDouble() < 5, "held the body %s s: %s", ended.get("seconds"), ended);
+			Check.that(ended.has("nearestAir") && ended.get("summary").getAsString().contains("nearest air"), "no nearest air: %s", ended);
+			long endedSeq = ended.get("seq").getAsLong();
+			JsonObject again = null;
+			for (int waited = 0; waited < 200 && again == null; waited += 5) {
+				s.ctx.waitTicks(5);
+				again = s.findEvent(endedSeq, "guardian_started");
+			}
+			Check.that(again != null, "did not act again once the air ran out");
+			long againSeq = again.get("seq").getAsLong();
+			s.server.runOnServer(srv -> {
+				ServerPlayer npc = PiAgentClientGameTests.Scenarios.npc(srv);
+				npc.teleportTo(srv.overworld(), s.area.getX() + 0.5, GROUND + 6, s.area.getZ() + 0.5, Set.of(), 0, 0, true);
+				npc.setAirSupply(npc.getMaxAirSupply());
+			});
+			s.waitForGuardianEnd(againSeq, 200);
+		});
+		Check.equal("deaths", s.deaths(), deaths);
+		clearFloodedTunnel(s);
+	}
+
+	private static void breathBackAndHold(PiAgentClientGameTests.Scenarios s) {
+		int deaths = s.deaths();
+		s.atNormalSpeed(() -> {
+			long after = s.lastEventSeq();
+			s.server.runOnServer(srv -> {
+				ServerPlayer npc = PiAgentClientGameTests.Scenarios.npc(srv);
+				npc.teleportTo(srv.overworld(), s.area.getX() + 0.5, GROUND + 1, s.area.getZ() + 0.5, Set.of(), 0, 0, true);
+				npc.setAirSupply(90);
+			});
+			JsonObject ended = s.waitForGuardianEnd(after, 600);
+			Check.equal("outcome", ended.get("outcome").getAsString(), "safe");
+			Check.that(ended.get("seconds").getAsDouble() < 20, "held the body %s s: %s", ended.get("seconds"), ended);
+			// sinking back to the bottom with its breath just back: the reflex leaves the body to the agent for now
+			long endedSeq = ended.get("seq").getAsLong();
+			for (int waited = 0; waited < 220; waited += 10) {
+				s.ctx.waitTicks(10);
+				JsonObject again = s.findEvent(endedSeq, "guardian_started");
+				Check.that(again == null, "took the body again %d ticks after handing back: %s", waited + 10, again);
+			}
+		});
+		Check.equal("deaths", s.deaths(), deaths);
+	}
+
+	/**
+	 * A stone hill (offsets -6..6, 0..5, -3..3 from the area) with a one-wide tunnel inside along x (-4..4, z 0) flooded
+	 * at 1..2, the cell above (3) air when {@code gap}, else stone; dry grass ground all round the hill.
+	 */
+	static void floodedTunnel(PiAgentClientGameTests.Scenarios s, boolean gap) {
+		BlockPos c = s.area;
+		s.command("fill %d %d %d %d %d %d minecraft:stone", c.getX() - 6, GROUND, c.getZ() - 3, c.getX() + 6, GROUND + 5, c.getZ() + 3);
+		s.command("fill %d %d %d %d %d %d minecraft:water", c.getX() - 4, GROUND + 1, c.getZ(), c.getX() + 4, GROUND + 2, c.getZ());
+		if (gap) {
+			s.command("fill %d %d %d %d %d %d minecraft:air", c.getX() - 4, GROUND + 3, c.getZ(), c.getX() + 4, GROUND + 3, c.getZ());
+		}
+		s.ctx.waitFor(mc -> mc.level.getBlockState(c.offset(0, 2, 0)).is(Blocks.WATER)
+			&& mc.level.getBlockState(c.offset(0, 3, 0)).is(gap ? Blocks.AIR : Blocks.STONE), 600);
+	}
+
+	static void clearFloodedTunnel(PiAgentClientGameTests.Scenarios s) {
+		BlockPos c = s.area;
+		s.command("fill %d %d %d %d %d %d minecraft:air", c.getX() - 6, GROUND, c.getZ() - 3, c.getX() + 6, GROUND + 6, c.getZ() + 3);
+		s.command("kill @e[type=minecraft:item]");
+	}
+
 	static void escapeDrowning(PiAgentClientGameTests.Scenarios s) {
 		s.goToArea();
 		s.giveOnly();
