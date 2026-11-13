@@ -63,6 +63,13 @@ describe("leaderboard runs", () => {
     expect(normalizeRuns([line], { info, benchDir: fixtures })[0].excluded).toBeNull();
   });
 
+  it("leaves out runs during which the computer was asleep (void)", () => {
+    const line = { session: "20261113-141822", suite: "field", scenario: "dock", run: 1, pass: false, reason: "void: the computer was paused 7328 s (was: timed out)", model: "m", tickRate: 20 };
+    const [run] = normalizeRuns([line], { info, benchDir: fixtures });
+    expect(run.excluded).toBe("void");
+    expect(renderLeaderboard([run], { now: new Date("2026-11-14T00:00:00Z"), unreadable: 0 })).toContain("1 run during which the computer was paused (asleep) are void and left out.");
+  });
+
   it("scores each model, thinking and harness version with a Wilson interval", () => {
     const flat = headlineRows(runs, "flat");
     expect(flat.map((row) => [row.agent, row.version, row.passed, row.runs])).toEqual([

@@ -96,6 +96,8 @@ const GROUND = -60;
 /** Each run gets its own area this far from the last, so nothing a run built is in the next one's way. */
 const AREA_SPACING = 3_000;
 const CHECK_INTERVAL_MS = 3_000;
+/** A pause of the bench's own clock longer than this (the computer slept) voids the run. */
+const HOST_PAUSE_MS = 60_000;
 const DEFAULT_IDLE_FAIL_SEC = 60;
 const SUITE = option("suite") ?? "flat";
 if (!["flat", "field", "heldout"].includes(SUITE)) throw new Error(`unknown --suite=${SUITE} (flat, field or heldout)`);
@@ -640,8 +642,18 @@ async function runOnce(job, area, sessionDir, stack, model, prefix) {
     if (scenario.start) await scenario.start(ctx);
     else if (typeof ctx.goal === "string") await ctx.player.say(ctx.goal);
     const idleFailSec = scenario.idleFailSec === undefined ? DEFAULT_IDLE_FAIL_SEC : scenario.idleFailSec;
+    // a gap in the bench's own clock means the computer slept (2026-11-13: an application put it to sleep for 2 h in
+    // the middle of two 3-hour runs): such a run measured nothing and is voided, not scored
+    let lastLoop = Date.now();
+    let pausedSec = 0;
     for (;;) {
       await sleep(CHECK_INTERVAL_MS);
+      const gap = Date.now() - lastLoop - CHECK_INTERVAL_MS;
+      if (gap > HOST_PAUSE_MS) {
+        pausedSec += gap / 1000;
+        log(`${prefix}${scenario.name} #${run}: the computer was paused for ${Math.round(gap / 1000)} s; this run will be void`);
+      }
+      lastLoop = Date.now();
       const elapsed = (Date.now() - started) / 1000;
       // the mind's running totals: a long job may never end its turn, so the end-of-turn stats alone would miss it
       const state = await dashboardState(stack).catch(() => undefined);
@@ -705,6 +717,11 @@ async function runOnce(job, area, sessionDir, stack, model, prefix) {
     // the scenario's own report at the end (pictures, a fuller check), whatever the outcome
     const after = await scenario.after?.(ctx, result).catch((error) => ({ error: error.message }));
     if (after) result.after = after;
+    if (pausedSec > 0) {
+      result.pausedSec = Math.round(pausedSec);
+      result.pass = false;
+      result.reason = `void: the computer was paused ${Math.round(pausedSec)} s (was: ${result.reason})`;
+    }
   } catch (error) {
     result.reason = `error: ${error.message}`;
   } finally {
