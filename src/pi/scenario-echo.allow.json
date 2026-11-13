@@ -1,0 +1,26 @@
+[
+  {
+    "overlap": "wheat-farm: shares gras, plant, seed",
+    "reason": "activate_block lists what using an item on a block does (seeds on farmland, bone meal on a crop): an item-use fact, not a plan"
+  },
+  {
+    "overlap": "wheat-farm: shares bone, meal, seed",
+    "reason": "activate_block's parameter lists items used on blocks (bone meal, seeds): an item-use fact"
+  },
+  {
+    "overlap": "wool: shares shear, sheep, wool",
+    "reason": "interact_entity lists what items do on animals (shears on a sheep give wool): an item-use fact"
+  },
+  {
+    "overlap": "put-away: shares away, food, tool",
+    "reason": "tidy_inventory and the habits describe the inventory rules' classes (tools, food): what the tool does"
+  },
+  {
+    "overlap": "put-away: shares food, thing, tool",
+    "reason": "tidy_inventory's keep parameter names its item classes (@tools, @food): what the parameter takes"
+  },
+  {
+    "overlap": "wheat-farm: shares harvest, plant, seed",
+    "reason": "the replant habit's description: what the body does by itself after harvesting"
+  }
+]
