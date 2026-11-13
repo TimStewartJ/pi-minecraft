@@ -445,6 +445,9 @@ async function resetFieldArea(ctx, scenario, area, stackIndex) {
   const npc = await ctx.npc.status();
   Object.assign(ctx.origin, { x: spot.x, y: Math.round(npc.position.y), z: spot.z });
   for (const type of HOSTILES) await ctx.cmd(`kill @e[type=minecraft:${type},x=${spot.x},y=${ctx.origin.y},z=${spot.z},distance=..64]`);
+  // the run starts here as a game starts at world spawn: dying sends it back here, not thousands of blocks away
+  // (nether-from-scratch 2026-11-13: after a death it walked 4000 blocks back toward the start)
+  await ctx.cmd(`spawnpoint ${NPC} ${spot.x} ${ctx.origin.y} ${spot.z}`);
   ctx.log(`${biome} at ${spot.x} ${ctx.origin.y} ${spot.z}`);
 }
 
