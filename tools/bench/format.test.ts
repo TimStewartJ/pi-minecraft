@@ -1,5 +1,7 @@
+import { readdirSync } from "node:fs";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { CATEGORIES, loadScenarios, planJobs, scenarioProblems } from "./format.mjs";
+import { CATEGORIES, loadScenarios, planJobs, scenarioProblems, SUITES } from "./format.mjs";
 import { scoreScenario, scoreSuite, wilson } from "./scores.mjs";
 
 describe("bench scenario format", () => {
@@ -8,6 +10,15 @@ describe("bench scenario format", () => {
     const scenarios = await loadScenarios(suite);
     expect(scenarios.length).toBeGreaterThan(0);
     for (const scenario of scenarios) expect(CATEGORIES).toContain(scenario.category);
+  });
+
+  it("does not load retired held-out scenarios, and no held-out scenario reuses a retired name", async () => {
+    const retiredDir = path.join(SUITES.heldout.dir, "retired");
+    const retired = readdirSync(retiredDir).filter((name) => name.endsWith(".mjs")).map((name) => path.basename(name, ".mjs"));
+    expect(retired.length).toBeGreaterThan(0);
+    const loaded = (await loadScenarios("heldout")).map((scenario: { name: string }) => scenario.name);
+    // counts only: a held-out name is not printed
+    expect(loaded.filter((name: string) => retired.includes(name)).length).toBe(0);
   });
 
   it("names every missing or wrong field", () => {
