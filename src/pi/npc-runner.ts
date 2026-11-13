@@ -19,81 +19,10 @@ import { buildNpcSystemPrompt } from "./npc-prompt.js";
 import { personalityVoice, resolvePersonality } from "./personalities.js";
 import { SurvivalWatchdog } from "./survival-watchdog.js";
 import { IdleWatch } from "./idle.js";
+import { Inbox } from "./inbox.js";
 import { NightWatch } from "./night.js";
 import { SleepRuleStore } from "./sleep-rule.js";
 import { createMinecraftTools } from "./tools.js";
-
-class ChatPromptQueue {
-  /** Prompts waiting, each marked whether it is a notice (nightfall, morning) rather than a request. */
-  private readonly queue: Array<{ prompt: string; notice: boolean }> = [];
-  private running = false;
-  private suspended = false;
-
-  constructor(
-    private readonly session: Awaited<ReturnType<typeof createAgentSession>>["session"],
-    private readonly logger: NpcLogger,
-    /** Told which prompt the agent is about to work on, and whether it is a notice rather than a request. */
-    private readonly onSend?: (prompt: string, notice: boolean) => void,
-  ) {}
-
-  enqueue(prompt: string, options: { notice?: boolean } = {}): void {
-    this.queue.push({ prompt, notice: options.notice === true });
-    this.logger.info("chat_prompt_queued", { queueLength: this.queue.length });
-    void this.pump();
-  }
-
-  clear(): string[] {
-    const cleared = this.queue.splice(0).map((entry) => entry.prompt);
-    this.logger.info("chat_prompt_cleared", { count: cleared.length });
-    return cleared;
-  }
-
-  status() {
-    return {
-      queued: this.queue.length,
-      running: this.running,
-      suspended: this.suspended,
-    };
-  }
-
-  suspend(reason: string): void {
-    if (this.suspended) return;
-    this.suspended = true;
-    this.logger.info("chat_prompt_suspended", { reason, queueLength: this.queue.length });
-  }
-
-  resume(reason: string): void {
-    if (!this.suspended) return;
-    this.suspended = false;
-    this.logger.info("chat_prompt_resumed", { reason, queueLength: this.queue.length });
-    void this.pump();
-  }
-
-  private async pump(): Promise<void> {
-    if (this.running) return;
-    this.running = true;
-    try {
-      while (this.queue.length > 0) {
-        if (this.suspended) return;
-        const entry = this.queue.shift();
-        if (!entry) continue;
-        const { prompt, notice } = entry;
-        const options = this.session.isStreaming
-          ? { expandPromptTemplates: false, streamingBehavior: "followUp" as const }
-          : { expandPromptTemplates: false };
-        this.logger.info("chat_prompt_sent", { queuedRemaining: this.queue.length, streaming: this.session.isStreaming });
-        this.onSend?.(prompt, notice);
-        await this.session.prompt(prompt, options);
-      }
-    } catch (error) {
-      this.logger.error("chat_prompt_failed", { message: error instanceof Error ? error.message : String(error) });
-      console.error("[pi-minecraft] failed to send chat prompt to Pi:", error);
-    } finally {
-      this.running = false;
-      if (this.queue.length > 0 && !this.suspended) void this.pump();
-    }
-  }
-}
 
 /** PI_MINECRAFT_CONSOLE=quiet: the launcher draws its own console from the activity feed, so nothing is printed here. */
 const quietConsole = process.env.PI_MINECRAFT_CONSOLE?.trim().toLowerCase() === "quiet";
@@ -266,6 +195,8 @@ async function main(): Promise<void> {
   // what it last said or wrote, and the reminder for when it stops with work behind it (set up below)
   let lastWords: string | undefined;
   let idle: IdleWatch | undefined;
+  // messages waiting for the current action to end (set up below)
+  let inbox: Inbox | undefined;
   // a model request that never answers would leave the NPC standing there for good: notice it and carry on
   let lastSessionEvent = Date.now();
   let toolsRunning = 0;
@@ -274,6 +205,10 @@ async function main(): Promise<void> {
     if (event.type === "tool_execution_start") toolsRunning++;
     if (event.type === "tool_execution_end") toolsRunning = Math.max(0, toolsRunning - 1);
     if (event.type === "agent_end") toolsRunning = 0;
+    // a turn starting or ending, an action starting or ending: whatever waits can go now (once the session's state has moved on)
+    if (event.type === "agent_start" || event.type === "agent_end" || event.type === "tool_execution_start" || event.type === "tool_execution_end") {
+      setImmediate(() => inbox?.flush());
+    }
     if (event.type === "message_update" && event.assistantMessageEvent.type === "text_delta" && !quietConsole) {
       process.stdout.write(event.assistantMessageEvent.delta);
       streamedText = true;
@@ -335,9 +270,10 @@ async function main(): Promise<void> {
 
   logger.info("runner_start", { agentDir: piRuntime.agentDir, sessionDir: piRuntime.sessionDir });
   // a notice (nightfall, morning, a stalled model) is not a request: the request being worked on stays what it was
-  const queue = new ChatPromptQueue(session, logger, (prompt, notice) => {
+  const queue = new Inbox(session, logger, (prompt, notice) => {
     if (!notice) router?.promptStarted(prompt);
   });
+  inbox = queue;
   router = new ChatRouter({
     backend,
     session,
@@ -354,7 +290,7 @@ async function main(): Promise<void> {
     lastSessionEvent = Date.now();
     void session
       .abort()
-      .then(() => queue.enqueue("(Your last request to the model got no answer for several minutes and was cancelled. Nothing else changed: carry on from where you were.)", { notice: true }))
+      .then(() => queue.enqueue("(Your last request to the model got no answer for several minutes and was cancelled. Nothing else changed: carry on from where you were.)", { notice: true, key: "stall" }))
       .catch((error: unknown) => logger.error("stall_abort_failed", { message: error instanceof Error ? error.message : String(error) }));
   }, 10_000);
   stallTimer.unref();
@@ -377,7 +313,7 @@ async function main(): Promise<void> {
   idle = new IdleWatch({ backend, session, queue, logger, requests: () => chat.recentRequests(), lastWords: () => lastWords });
   const idleTimer = setInterval(() => idle?.check(), 5_000);
   idleTimer.unref();
-  const night = new NightWatch({ backend, session, queue, logger, sleepRule: new SleepRuleStore(sleepFile), lastRequest: () => chat.lastRequest() });
+  const night = new NightWatch({ backend, session, queue, logger, sleepRule: new SleepRuleStore(sleepFile), requests: () => chat.recentRequests() });
   for await (const event of backend.events()) {
     logEvent(event);
     logger.info("minecraft_event", event as unknown as JsonValue);

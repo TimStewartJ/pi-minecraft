@@ -44,7 +44,7 @@ export const TRIAGE_SYSTEM_PROMPT = `You watch the in-game chat for a Minecraft 
 
 - "interrupt": the speaker wants the NPC to stop, change or replace what it is doing now, the message is urgent (danger, someone needs help right now), or it changes the current task (do it differently, somewhere else, more or less of it).
 - "reply": a question or remark the NPC can answer right now from the facts below without stopping, such as how it is going, what it is holding, how many it has so far. Put a short, friendly reply (one or two sentences, in the NPC's voice) in "reply". Only state what the facts below say; never guess.
-- "after": a new request that does not conflict with the current task and can wait until it is done.
+- "after": anything else meant for the NPC that does not need its current action stopped (a new request, a question the facts below cannot answer): it reads the message as soon as its current action is done and decides what to do about it.
 - "ignore": chatter not meant for the NPC, server messages that do not matter to it, or anything that needs no response.
 
 Messages that name the NPC or are whispers are meant for it. When unsure between reply and interrupt for a message meant for the NPC, choose interrupt.`;

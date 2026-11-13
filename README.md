@@ -224,8 +224,9 @@ long one on its own line with how long it took); fights, eating, deaths, nightfa
 each. The bottom line stays put and says how it is now: health, food, what it is doing and for how long, the place
 it stands in, day or night, messages waiting, what the session cost and how full the context is.
 
-Type a line to send the NPC a message (read when it is free, shown as `you`); `!text` interrupts: the action running
-now is stopped and it reads the message at once. What it writes back rather than says in the game shows as
+Type a line to send the NPC a message (shown as `you`): idle, it starts a turn; busy, it reads it as soon as the action
+running now is done, not at the end of a job that may take hours. `!text` interrupts: the action running now is stopped
+and it reads the message at once. What it writes back rather than says in the game shows as
 `Alex →`, in italics (not repeated when it only restates what it just said). `/cancel` stops the action, `/status` says how it is (health, place,
 task, pockets, who is online and asleep), `/look` draws what it sees (`/look north`, `up`...) and `/map` the land around
 it (`/map 48`), both in the terminal's own coloured characters from the same pictures the agent gets, `/help` lists the
@@ -357,12 +358,21 @@ While the NPC is busy with a task, new chat does not wait in line: the task keep
 background check (one short model call with no tools; `PI_MINECRAFT_TRIAGE_MODEL` picks another model, default the
 agent's own, with minimal reasoning). It sees the request being worked on, the running action, health, food, held item
 and inventory, and decides to **ignore** the message (chatter), **reply** at once from those facts and keep working
-("how many have you got?"), keep it for **after** the task ("then bring me coal"), or **interrupt** (the current action
+("how many have you got?"), pass it on **after** the current action ("then bring me coal", a question the facts don't
+answer), or **interrupt** (the current action
 is cancelled and the message is steered into the agent's turn, which re-plans). A short direct stop command ("Alex
 stop", "wait", "never mind", or a whispered "hold on") cancels at once without asking the model. Decisions are logged as
 `chat_triage`, `chat_stop_command` and `chat_interrupt`. A cancel stops whatever is waiting, not only the mod's action:
 a `minecraft_wait` (it runs in Node, not in the mod) or an action waiting out a fight returns at once with how long it
 waited, so an interrupt reaches the agent within seconds even during a long wait.
+
+Everything else that reaches the agent from outside its turn goes through one inbox (`src/pi/inbox.ts`): typed
+console lines, chat passed on "after", and the notices (nightfall, morning, idle, a stalled model). Idle, a message
+starts a turn; busy, it is steered in and read once the current action is done (Pi reads steering after each round of
+tool calls). A newer notice of the same kind (another morning, another idle reminder) replaces one the agent has not
+read yet, so it never reads a stale pile. It holds everything while the guardian has the body and hands it over after.
+Before this (until 2026-11-12) a typed line waited for the whole turn to end: on the live server a question waited over four
+hours behind a quarry turn, with 23 messages piled up.
 
 Every chat message from a player the NPC can see says where they stood and what their eyes pointed at as they spoke
 (the mod traces their line of sight up to 64 blocks: the block, its side and distance, or a mob, player or the NPC
@@ -392,8 +402,8 @@ whenever someone gets into or out of a bed ("1/2 players sleeping", "Sleeping th
 can pass this night"; the mod's `sleep_status` event): each narrows the percentage down, and the range is kept beside
 the notebook (`<name>.sleep.json`, `src/pi/sleep-rule.ts`), so from the second night on it knows before anyone lies
 down. Awake at night while others are in bed and not enough are asleep, it is told how many more are needed. When it
-gets out of bed in the morning it is told so, with the last request a player made and its open job; busy (still
-finishing the turn it went to bed in), it hears it once that turn is over, so the morning is never lost. Getting up in
+gets out of bed in the morning it is told so, with the latest requests (newest first, so a question asked on the way
+does not hide the job) and its open job; busy, it hears it after its current action, so the morning is never lost. Getting up in
 the dark while idle (something woke it) is news too; while acting it is its own doing. These
 are facts; the system prompt carries the players' wish that it sleeps through the night in a bed rather than stays up
 in the dark, with work that is not urgent left for the morning. Using a bed now answers honestly: "lying in the red bed
@@ -642,12 +652,13 @@ one on dry site B; all 0/3 passed):
 | 3 | B: dry | 495 | 48 | 9.7 | $0.11 ($0.02) | 3 s | never (1297 s) | resumed, resumed | 3 | 0 |
 
 What it shows: a console question is read only when the turn ends (10-12 minutes, or never while the work goes on);
-nightfall notices arrive mid-turn (steer) but morning notices wait like the console (follow-ups pile up); once read,
-the console question became its "latest request" in the morning and idle notices, and both times it then stopped
-digging; on site A, water ran into the cut, it dug past the box and spent 10-11 `undo` calls and a dozen walks putting
-it right, then could not reach the chest and asked Steve for help; on site B one `build` of air over the box plus
+nightfall notices arrive mid-turn (steer) but morning notices wait like the console (follow-ups pile up); on site A,
+water ran into the cut, it dug past the box and spent 10-11 `undo` calls and a dozen walks putting it right, then
+stopped to ask Steve a question (help, or leave the box?) that the scripted player never answers, which is why it
+idled afterwards (not, as first read, the console question); on site B one `build` of air over the box plus
 `collect_block` limited to the area dug almost all of it at about 10 steps per 100 blocks. Chat questions are answered
-by the chat sorter in about 3 s. No falls in these runs (Dobby fell three times on the live server the same day).
+by the chat sorter in about 3 s. The scenario now clears the sky over the quarry, turns nearby water and lava to stone
+and has Steve say to use judgement (2238c37), so every site is the same job; the baseline was measured again on it. No falls in these runs (Dobby fell three times on the live server the same day).
 
 Latest (2026-10-26, gpt-6.1-terra, medium, with the careful mode of that day): forest-come-here, taiga-logs, stone-pickaxe, coal-run,
 night-forest, iron-tools and day-in-the-life (8/8 steps, no deaths) passed; the first try of three of them was lost to

@@ -7,11 +7,10 @@ import path from "node:path";
 import { NightWatch, type LastRequest } from "./night.js";
 import { SleepRuleStore } from "./sleep-rule.js";
 
-function setup(options: { streaming?: boolean; status?: Partial<NpcStatus>; sleepRule?: SleepRuleStore; lastRequest?: LastRequest } = {}) {
+function setup(options: { streaming?: boolean; status?: Partial<NpcStatus>; sleepRule?: SleepRuleStore; requests?: LastRequest[] } = {}) {
   let now = 1_000_000;
-  const steered: string[] = [];
-  const followUps: string[] = [];
   const queued: string[] = [];
+  const keys: (string | undefined)[] = [];
   const acts: MinecraftAction[] = [];
   const status: NpcStatus = {
     connected: true,
@@ -50,25 +49,22 @@ function setup(options: { streaming?: boolean; status?: Partial<NpcStatus>; slee
   } as unknown as MinecraftBackend;
   const watch = new NightWatch({
     backend,
-    session: {
-      isStreaming: options.streaming ?? false,
-      prompt: async (text, opts) => {
-        (opts?.streamingBehavior === "followUp" ? followUps : steered).push(text);
-      },
-    },
+    session: { isStreaming: options.streaming ?? false },
+    // the inbox: busy or idle, everything goes there (it hands it over after the current action, or as a new turn)
     queue: {
       enqueue: (prompt, opts) => {
         // whatever it says is a notice, not a request
         expect(opts?.notice).toBe(true);
         queued.push(prompt);
+        keys.push(opts?.key);
       },
     },
     logger: { info: () => {}, error: () => {} },
     sleepRule: options.sleepRule,
-    lastRequest: () => options.lastRequest,
+    requests: () => options.requests ?? [],
     now: () => now,
   });
-  return { watch, steered, followUps, queued, acts, advance: (ms: number) => (now += ms), status };
+  return { watch, queued, keys, acts, advance: (ms: number) => (now += ms), status };
 }
 
 describe("NightWatch", () => {
@@ -88,16 +84,16 @@ describe("NightWatch", () => {
     expect(text).not.toMatch(/you should|go to bed|sleep now/i);
   });
 
-  it("hands it to a busy NPC after its current action, says a daytime darkness is a storm, and does not repeat itself", async () => {
-    const { watch, steered, queued, advance } = setup({ streaming: true, status: { time: { day: 6_000, dark: true } } });
+  it("hands it to a busy NPC through the inbox, says a daytime darkness is a storm, and does not repeat itself", async () => {
+    const { watch, queued, keys, advance } = setup({ streaming: true, status: { time: { day: 6_000, dark: true } } });
     await watch.handle({ type: "dusk", timestamp: 0, day: 6_000 });
     await watch.handle({ type: "dusk", timestamp: 0, day: 6_010 });
-    expect(queued).toEqual([]);
-    expect(steered).toHaveLength(1);
-    expect(steered[0]).toContain("[dark] A thunderstorm has made it dark");
+    expect(queued).toHaveLength(1);
+    expect(queued[0]).toContain("[dark] A thunderstorm has made it dark");
+    expect(keys[0]).toBe("night:dusk");
     advance(200_000);
     await watch.handle({ type: "dusk", timestamp: 0, day: 12_600 });
-    expect(steered).toHaveLength(2);
+    expect(queued).toHaveLength(2);
   });
 
   it("says nothing at nightfall when already asleep or dead, and reports getting up only when idle", async () => {
@@ -117,24 +113,28 @@ describe("NightWatch", () => {
     // getting up in the dark while acting is its own doing
     const acting = setup({ streaming: true });
     await acting.watch.handle({ type: "woke", timestamp: 0, day: 18_000, dark: true });
-    expect([...acting.steered, ...acting.followUps]).toEqual([]);
+    expect(acting.queued).toEqual([]);
   });
 
-  it("never drops the morning: woken while still busy (the live server, 2026-11-12), it hears it after its turn, with what it was asked and its open job", async () => {
+  it("never drops the morning: woken while still busy (the live server, 2026-11-12), it gets the latest requests (a question on the way does not hide the job) and its open job", async () => {
     const busy = setup({
       streaming: true,
       status: { changes: { spots: 3, job: "quarry" } },
-      lastRequest: { from: "thimble", text: "continue the quarry dobby", at: 1_000_000 - 180_000 },
+      requests: [
+        { from: "thimble", text: "continue the quarry dobby", at: 1_000_000 - 180_000 },
+        { from: "you", text: "any andesite you can see?", at: 1_000_000 - 60_000 },
+      ],
     });
     await busy.watch.handle({ type: "woke", timestamp: 0, day: 6, dark: false });
-    expect(busy.steered).toEqual([]);
-    expect(busy.followUps).toEqual([
-      '[morning] You got out of bed: it is light again (time 6 of 24000).\nThe last request before that: thimble, 3 min ago: "continue the quarry dobby".\nYour open job: quarry.',
+    expect(busy.queued).toEqual([
+      '[morning] You got out of bed: it is light again (time 6 of 24000).\nLatest requests before that, newest first: you, 1 min ago: "any andesite you can see?"; thimble, 3 min ago: "continue the quarry dobby".\nYour open job: quarry.',
     ]);
+    // one key for every morning: a newer morning replaces one not read yet
+    expect(busy.keys).toEqual(["night:morning"]);
     // the sky still reads dark for a moment after a skipped night (the live server, 19:46: woke at time 0, dark): still the morning
     const race = setup({ streaming: true });
     await race.watch.handle({ type: "woke", timestamp: 0, day: 0, dark: true });
-    expect(race.followUps).toEqual(["[morning] You got out of bed: it is light again (time 0 of 24000)."]);
+    expect(race.queued).toEqual(["[morning] You got out of bed: it is light again (time 0 of 24000)."]);
   });
 
   it("learns how many must sleep from what the server says, tells it at nightfall, and tells an NPC awake at night when others wait in bed", async () => {

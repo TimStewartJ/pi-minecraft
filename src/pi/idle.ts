@@ -12,7 +12,7 @@ export interface IdleWatchDependencies {
   backend: Pick<MinecraftBackend, "status">;
   session: { readonly isStreaming: boolean };
   /** Prompts for an idle agent; a reminder is a notice, not a request. */
-  queue: { enqueue(prompt: string, options?: { notice?: boolean }): void; status(): { queued: number; running: boolean } };
+  queue: { enqueue(prompt: string, options?: { notice?: boolean; key?: string }): void; status(): { queued: number; running: boolean } };
   logger: NpcLogger;
   /** The latest requests, oldest first. */
   requests: () => IdleRequest[];
@@ -116,7 +116,7 @@ export class IdleWatch {
     if (status.guardian && status.guardian.state !== "idle") return;
     this.reminded = true;
     this.lastTurnEnd = undefined;
-    this.deps.queue.enqueue(this.notice(idle, requests, status.changes?.job), { notice: true });
+    this.deps.queue.enqueue(this.notice(idle, requests, status.changes?.job), { notice: true, key: "idle" });
     this.deps.logger.info("idle_notice", { idleSec: Math.round(idle / 1000), misses: this.misses });
   }
 
