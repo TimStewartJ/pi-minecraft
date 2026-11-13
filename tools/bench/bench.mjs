@@ -82,7 +82,7 @@ const FIELD_SEED = "7413902651";
 const FIELD_SPACING = 2_500;
 /** The field suite's stacks are numbered from here: their own ports and client folders. */
 const STACK_BASE = FIELD ? 4 : 0;
-const FIELD_ORDER = ["forest-come-here", "taiga-logs", "stone-pickaxe", "coal-run", "night-forest", "iron-tools", "shelter-at-dusk", "beach-sand", "flower-bouquet", "day-in-the-life"];
+const FIELD_ORDER = ["forest-come-here", "taiga-logs", "stone-pickaxe", "coal-run", "night-forest", "iron-tools", "shelter-at-dusk", "beach-sand", "flower-bouquet", "dig-room", "long-job", "day-in-the-life"];
 const SCENARIO_ORDER = FIELD ? FIELD_ORDER : ["chat-hello", "come-here", "follow-me", "fetch-logs", "craft-pickaxe", "iron-pickaxe", "wheat-farm", "wool", "build-hut", "chest-store", "notes-chest", "full-pockets", "put-away", "keep-rule", "bedtime", "night-zombie", "zombie-mid-task", "hurt-eats", "remembers-home", "dock", "mine-where-told", "mine-near-house",
   "interrupt-stop", "interrupt-redirect", "side-question", "ignore-chatter", "fence-slope", "stone-hillside", "fill-own-holes", "fill-craters", "undo-platform", "farm-expand", "cave-iron", "slope-crater", "tower-meet",
   "bucket-water", "cook-dinner", "light-house", "sheep-count", "chest-question", "breed-cows", "bridge-ditch", "plant-saplings", "lost-pickaxe", "im-hungry", "build-home", "make-bed", "catch-fish",
@@ -316,6 +316,13 @@ function startPi(runDir, model, stack) {
   return pi;
 }
 
+/** The NPC's dashboard state (GET /api/state on its control server). */
+async function dashboardState(stack) {
+  const response = await fetch(`http://127.0.0.1:${stack.ports.control}/api/state`, { signal: AbortSignal.timeout(5_000) });
+  if (!response.ok) throw new Error(`dashboard state: ${response.status}`);
+  return await response.json();
+}
+
 function serverLogSize(stack) {
   const file = path.join(stack.dir, "server.log");
   return existsSync(file) ? statSync(file).size : 0;
@@ -463,6 +470,21 @@ async function runOnce(scenario, run, area, sessionDir, stack, model, prefix) {
     /** Chat lines the NPC said at or after a time (Date.now() value). */
     npcChatSince: (ms) => npcChatLinesSince(stack, chatOffset).filter((line) => line.at >= ms - 1_000).map((line) => line.text),
     piEvents: () => piRef?.events ?? [],
+    /**
+     * A message typed into the NPC's console (its control server), as the owner does: queue waits its turn like a
+     * typed line, steer (a line starting with !) interrupts.
+     */
+    console: async (text, mode = "queue") => {
+      const response = await fetch(`http://127.0.0.1:${stack.ports.control}/prompt`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ text, mode }),
+      });
+      if (!response.ok) throw new Error(`console message refused: ${response.status} ${await response.text()}`);
+      ctx.log(`console (${mode}): ${text}`);
+    },
+    /** What the dashboard reads now (GET /api/state): body, mind (steps, cost, messages waiting), task. */
+    dashboard: () => dashboardState(stack),
     /** The NPC's notebook for this run (write it in setup to give the NPC memories from an earlier session). */
     memoryFile: path.join(runDir, "memory.json"),
     /** How many times a player has died on this server (the deaths scoreboard). */
@@ -551,6 +573,12 @@ async function runOnce(scenario, run, area, sessionDir, stack, model, prefix) {
     for (;;) {
       await sleep(CHECK_INTERVAL_MS);
       const elapsed = (Date.now() - started) / 1000;
+      // the mind's running totals: a long job may never end its turn, so the end-of-turn stats alone would miss it
+      const mind = (await dashboardState(stack).catch(() => undefined))?.mind;
+      if (mind) {
+        pi.live = { steps: mind.steps, toolCalls: mind.toolCalls, tokens: mind.tokens, cost: mind.cost };
+        result.maxWaiting = Math.max(result.maxWaiting ?? 0, mind.waiting ?? 0);
+      }
       try {
         await scenario.tick?.(ctx, elapsed);
         const check = await scenario.check(ctx);
@@ -672,8 +700,13 @@ function metrics(pis, from, to) {
   const survival = events.filter((event) => event.event === "guardian_started").length;
   const triage = events.filter((event) => event.event === "chat_triage").map((event) => `${event.details?.decision}:${event.details?.ms}ms`);
   const interrupts = events.filter((event) => event.event === "chat_interrupt" || event.event === "chat_stop_command").length;
-  const tokens = pis.reduce((sum, pi) => sum + (pi.stats?.tokens?.total ?? 0), 0);
-  const cost = pis.reduce((sum, pi) => sum + (pi.stats?.cost ?? 0), 0);
+  // the end-of-turn stats or the running totals read while it worked, whichever saw more (a turn may still be going)
+  const total = (pick) => pis.reduce((sum, pi) => sum + Math.max(pick(pi.stats) ?? 0, pick(pi.live) ?? 0), 0);
+  const tokens = total((stats) => stats?.tokens?.total ?? stats?.tokens);
+  const cost = total((stats) => stats?.cost);
+  const steps = total((stats) => stats?.assistantMessages ?? stats?.steps);
+  const world = events.filter((event) => event.event === "minecraft_event").map((event) => event.details ?? {});
+  const falls = world.filter((event) => event.type === "hurt" && event.cause === "fall");
   return {
     toolCalls,
     failedToolCalls,
@@ -684,6 +717,10 @@ function metrics(pis, from, to) {
     survivalInterventions: survival,
     chatTriage: triage,
     interrupts,
+    hurts: world.filter((event) => event.type === "hurt").length,
+    falls: falls.map((event) => event.fell ?? null),
+    nightsSlept: world.filter((event) => event.type === "slept").length,
+    steps: steps || null,
     tokens: tokens || null,
     cost: cost || null,
   };
@@ -712,6 +749,8 @@ function summarize(results, sessionDir, model) {
       passed: passed.length,
       medianSecondsWhenPassed: median(passed.map((run) => run.seconds)),
       avgToolCalls: avg(runs.map((run) => run.toolCalls ?? 0)),
+      avgSteps: avg(runs.filter((run) => run.steps).map((run) => run.steps)),
+      maxWaiting: Math.max(0, ...runs.map((run) => run.maxWaiting ?? 0)),
       avgFailedToolCalls: avg(runs.map((run) => run.failedToolCalls ?? 0)),
       maxLongestToolSec: Math.max(0, ...runs.map((run) => run.longestToolSec ?? 0)),
       totalTokens: runs.reduce((sum, run) => sum + (run.tokens ?? 0), 0),
@@ -727,10 +766,10 @@ function summarize(results, sessionDir, model) {
     "",
     `Model: ${results.find((r) => r.model)?.model ?? model ?? "profile default"}, thinking ${results.find((r) => r.thinking)?.thinking ?? "default"}${option("disable-tools") ? `, without ${option("disable-tools")}` : ""}`,
     "",
-    "| Scenario | Passed | Median s (passes) | Tool calls (avg) | Failed calls (avg) | Longest tool s | Tokens | Cost | Changed (avg) | Outside work area (avg) |",
-    "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+    "| Scenario | Passed | Median s (passes) | Model steps (avg) | Tool calls (avg) | Failed calls (avg) | Longest tool s | Most waiting | Tokens | Cost | Changed (avg) | Outside work area (avg) |",
+    "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
     ...rows.map((row) =>
-      `| ${row.scenario} | ${row.passed}/${row.runs} | ${fmt(row.medianSecondsWhenPassed)} | ${fmt(row.avgToolCalls, 1)} | ${fmt(row.avgFailedToolCalls, 1)} | ${fmt(row.maxLongestToolSec)} | ${row.totalTokens || "-"} | ${row.totalCost ? row.totalCost.toFixed(3) : "-"} | ${fmt(row.avgChanged, 1)} | ${fmt(row.avgOutside, 1)} |`,
+      `| ${row.scenario} | ${row.passed}/${row.runs} | ${fmt(row.medianSecondsWhenPassed)} | ${fmt(row.avgSteps, 1)} | ${fmt(row.avgToolCalls, 1)} | ${fmt(row.avgFailedToolCalls, 1)} | ${fmt(row.maxLongestToolSec)} | ${row.maxWaiting} | ${row.totalTokens || "-"} | ${row.totalCost ? row.totalCost.toFixed(3) : "-"} | ${fmt(row.avgChanged, 1)} | ${fmt(row.avgOutside, 1)} |`,
     ),
     "",
     ...rows.flatMap((row) => row.failures.map((failure) => `- ${row.scenario} ${failure}`)),

@@ -5,6 +5,7 @@ import { createBackendFromEnv } from "../backend/create.js";
 import type { JsonValue, MinecraftEvent } from "../protocol/types.js";
 import { ChatRouter, type Triage } from "./chat-router.js";
 import { buildTriagePrompt, parseTriageDecision, TRIAGE_SYSTEM_PROMPT } from "./chat-triage.js";
+import { summarizePrompt } from "./chat-prompts.js";
 import { loadControlServerOptionsFromEnv, loadPiRuntimeOptionsFromEnv } from "./config.js";
 import { createControlServer } from "./control-server.js";
 import { createNpcLogger, type NpcLogger } from "./logger.js";
@@ -281,6 +282,13 @@ async function main(): Promise<void> {
       process.stdout.write("\n");
       streamedText = false;
     }
+    // a message reaching the model: the moment it is read, which for a message that waited can be long after it was queued
+    if (event.type === "message_end" && event.message.role === "user") {
+      const content = event.message.content;
+      const text = typeof content === "string" ? content : content.map((part) => (part.type === "text" ? part.text : "")).join("");
+      const read = summarizePrompt(text);
+      logger.info("prompt_read", { from: read.from ?? null, text: read.text.slice(0, 200) });
+    }
     // what the agent wrote as text, not said in the game: an answer to a message typed outside it, shown there
     if (event.type === "message_end" && event.message.role === "assistant" && Array.isArray(event.message.content)) {
       const text = event.message.content
@@ -318,6 +326,7 @@ async function main(): Promise<void> {
         model: session.model?.id ?? null,
         thinking: session.thinkingLevel,
         toolCalls: stats.toolCalls,
+        assistantMessages: stats.assistantMessages,
         tokens: { ...stats.tokens },
         cost: stats.cost,
       });

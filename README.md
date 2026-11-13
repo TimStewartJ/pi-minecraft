@@ -552,11 +552,17 @@ npm run bench -- --keep                        # leave the stacks up; the next r
 | `matching-neighbour` | "Build a little house for my friend next to mine, in the same style" (bricks and birch carried too) | 50+ blocks in four or more of the house's materials, a door, few bricks or birch, the old house as it was |
 
 The model does not act the same way twice, so read results as pass rates over several runs. Each run records pass or
-fail and why, time to success, tool calls (and failed ones with their errors), the longest single tool call and the
-longest pause between calls, survival interventions, what the NPC said in chat, and model tokens and cost. Output:
+fail and why, time to success, model steps (requests to the model) and tool calls (and failed ones with their errors),
+the longest single tool call and the longest pause between calls, survival interventions, hurts, falls and nights
+slept, the most messages ever waiting to be read, what the NPC said in chat, and model tokens and cost. Steps, tokens
+and cost are read from the NPC's dashboard (`/api/state`) during the run, so a long job whose turn never ends is
+still counted. Output:
 `.headless\bench\<timestamp>\summary.md` (and `summary.json`, plus `result.json`, `pi.log` and the Pi session per
 run); `.headless\bench\history.jsonl` keeps one line per run across sessions. A scenario is one file in
-`tools/bench/scenarios/` (`setup`, `start`, optional `tick`, `check`; helpers in `tools/bench/world.mjs`).
+`tools/bench/scenarios/` (`setup`, `start`, optional `tick`, `check`; helpers in `tools/bench/world.mjs`). Besides the
+player's chat, a scenario can type into the NPC's console like its owner (`ctx.console(text)`, queued; `"steer"`
+interrupts) and read its dashboard (`ctx.dashboard()`); the runner logs `prompt_read` when the model actually reads a
+message, which for a queued one can be long after it was sent.
 `--parallel=N` runs N stacks at once (a server, the NPC and Steve each, about 6 GB of RAM per stack), taking runs from
 one queue: `--runs=3 --parallel=3` takes about as long as one run of everything. The model provider's rate limits are
 the practical ceiling.
@@ -617,6 +623,7 @@ npm run bench:field -- --scenario=taiga-logs,coal-run --runs=3 --parallel=3
 | `beach-sand` | beach | "get me 16 sand" (a wooden shovel carried) | Steve holds 16 sand and the NPC never died |
 | `flower-bouquet` | meadow | "pick me a bunch of flowers, a few different kinds" | Steve holds 2 or more kinds |
 | `dig-room` | plains | "dig me a cellar" (5x5, 3 high, given by its corners under two blocks of ground) "with a staircase down; leave the ground above the room as it is" (iron pickaxe and shovel, torches) | at least 72 of the 75 room blocks open, no new opening in the ground above it, alive. First run (2026-11-01): passed in 416 s ($0.07); a whole-staircase `build` was not enough, so it cut the steps one at a time and cleared the room row by row from inside |
+| `long-job` | plains, late afternoon | "dig out a quarry for me" (10x10, 5 deep, a chest for the stone; far more than one turn's work), started so that two nights fall during it; a bed nearby and one sleeper enough. 75 s in Steve asks in chat how it is going; 120 s in the owner types a question into the console | both questions answered (chat within 60 s, console within 180 s), work resumed within 4 minutes of each morning (8+ blocks), no fall over 3 blocks, alive. Records blocks dug, model steps and cost per 100 blocks, when each question was read and answered, the most messages waiting, falls and idle reminders (the before numbers for roadmap phase 1, below) |
 | `day-in-the-life` | forest | eight requests in a row over a game day and night (below) | every step passes and no deaths |
 
 `day-in-the-life` is an automated playtest: gather 12 logs; make a wooden then a stone pickaxe; put down a crafting
@@ -624,6 +631,23 @@ table and a chest next to Steve; remember this spot as camp; store everything bu
 nightfall stay close to Steve until morning; then Pi is restarted (a new session, only the notebook carries over),
 both are moved 75 blocks away, and "head back to our camp". Each step has its own time limit; a failed step is
 recorded and the day goes on. The run reports which steps passed and why not, deaths, fights and total model usage.
+
+`long-job` before numbers (2026-11-12, gpt-6.1-terra medium, before roadmap phase 1; 3 runs, two on the same wet site A,
+one on dry site B; all 0/3 passed):
+
+| Run | Site | Dug of 500 | Model steps | Steps per 100 blocks | Cost (per 100) | Chat answered | Console read | Mornings | Most waiting | Falls over 3 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | A: water near the surface | 58 | 95 | 164 | $0.20 ($0.35) | 3 s | 751 s | idle, idle | 2 | 0 |
+| 2 | A | 77 | 99 | 129 | $0.22 ($0.28) | 3 s | 606 s | resumed, idle | 2 | 0 |
+| 3 | B: dry | 495 | 48 | 9.7 | $0.11 ($0.02) | 3 s | never (1297 s) | resumed, resumed | 3 | 0 |
+
+What it shows: a console question is read only when the turn ends (10-12 minutes, or never while the work goes on);
+nightfall notices arrive mid-turn (steer) but morning notices wait like the console (follow-ups pile up); once read,
+the console question became its "latest request" in the morning and idle notices, and both times it then stopped
+digging; on site A, water ran into the cut, it dug past the box and spent 10-11 `undo` calls and a dozen walks putting
+it right, then could not reach the chest and asked Steve for help; on site B one `build` of air over the box plus
+`collect_block` limited to the area dug almost all of it at about 10 steps per 100 blocks. Chat questions are answered
+by the chat sorter in about 3 s. No falls in these runs (Dobby fell three times on the live server the same day).
 
 Latest (2026-10-26, gpt-6.1-terra, medium, with the careful mode of that day): forest-come-here, taiga-logs, stone-pickaxe, coal-run,
 night-forest, iron-tools and day-in-the-life (8/8 steps, no deaths) passed; the first try of three of them was lost to

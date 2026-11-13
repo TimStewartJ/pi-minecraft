@@ -20,7 +20,7 @@ export interface DashboardSession {
   readonly isStreaming: boolean;
   readonly model?: { id: string } | undefined;
   readonly thinkingLevel?: string | undefined;
-  getSessionStats(): { toolCalls: number; tokens: { total: number }; cost: number };
+  getSessionStats(): { toolCalls: number; assistantMessages?: number; tokens: { total: number }; cost: number };
   getContextUsage(): { tokens: number | null; contextWindow: number } | undefined;
   getSteeringMessages(): readonly string[];
   getFollowUpMessages(): readonly string[];
@@ -103,6 +103,8 @@ export class Dashboard {
         thinking: session.thinkingLevel ?? null,
         context: context?.tokens ?? null,
         contextBudget: this.deps.contextBudget ?? context?.contextWindow ?? null,
+        /** Model responses so far (each one a step: one request to the model). */
+        steps: stats.assistantMessages ?? null,
         toolCalls: stats.toolCalls,
         tokens: stats.tokens.total,
         cost: stats.cost,
