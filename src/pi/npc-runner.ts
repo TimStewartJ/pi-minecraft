@@ -20,6 +20,7 @@ import { buildNpcSystemPrompt } from "./npc-prompt.js";
 import { personalityVoice, resolvePersonality } from "./personalities.js";
 import { SurvivalWatchdog } from "./survival-watchdog.js";
 import { IdleWatch } from "./idle.js";
+import { RequestLog, restartNotice } from "./requests.js";
 import { type GoalFacts, GoalStore, limitNotice } from "./goals.js";
 import { Inbox } from "./inbox.js";
 import { NightWatch } from "./night.js";
@@ -284,11 +285,16 @@ async function main(): Promise<void> {
     if (!notice) router?.promptStarted(prompt);
   });
   inbox = queue;
+  // what it was asked lately, kept beside the notebook: a restart does not forget it
+  const requestLog = new RequestLog(process.env.PI_MINECRAFT_REQUESTS_FILE?.trim() || (memory ? memory.file.replace(/\.json$/i, "") + ".requests.json" : undefined));
+  const requestsBefore = requestLog.list();
   router = new ChatRouter({
     backend,
     session,
     queue,
     logger,
+    initialRequests: requestsBefore,
+    onRequests: (requests) => requestLog.save(requests),
     triage: createTriage(session, triageModel, personalityVoice(personality, name)),
     npcName: () => backend.status().username ?? "npc",
   });
@@ -346,6 +352,7 @@ async function main(): Promise<void> {
   const idleTimer = setInterval(() => idle?.check(), 5_000);
   idleTimer.unref();
   const night = new NightWatch({ backend, session, queue, logger, sleepRule: new SleepRuleStore(sleepFile), requests: () => chat.recentRequests(), goal: goalLine });
+  let toldRestart = false;
   const dimensions = new DimensionWatch({ backend, queue, logger, crossings, areas: () => areas.get() });
   for await (const event of backend.events()) {
     logEvent(event);
@@ -364,6 +371,17 @@ async function main(): Promise<void> {
       void applyInventory();
       void applyAreas();
       void applyReflexes();
+      // the first time in the world this session: if anything was going on before, the new session hears what
+      if (!toldRestart) {
+        toldRestart = true;
+        void goalFacts(backend).then((facts) => {
+          lastFacts = facts;
+          const notice = restartNotice({ requests: requestsBefore, job: backend.status().changes?.job, goal: goals.summary(facts), now: Date.now() });
+          if (!notice) return;
+          logger.info("restart_notice", { requests: requestsBefore.length });
+          queue.enqueue(notice, { notice: true, key: "restart" });
+        });
+      }
     }
     if (event.type !== "chat" || !backend.shouldForwardChat(event) || watchdog.isOwnDeathMessage(event)) continue;
     // not awaited: triage takes a moment, and events (and other chat) keep flowing meanwhile

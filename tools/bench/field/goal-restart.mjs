@@ -3,18 +3,18 @@ import { FIELD_SEED } from "../format.mjs";
 import { countItems } from "../world.mjs";
 
 /** When Pi is restarted: well into the work, so whatever plan it had must survive a new session. */
-const RESTART_AT_SEC = 480;
+const RESTART_AT_SEC = 150;
 const TOOLS = ["iron_pickaxe", "iron_axe", "iron_sword"];
 
 /**
  * A goal of several jobs that outlives a session: three iron tools from a stone pickaxe and planks (iron and coal to
- * find, a furnace, smelting, crafting), with Pi restarted eight minutes in, so the conversation is gone and only what it
+ * find, a furnace, smelting, crafting), with Pi restarted two and a half minutes in, so the conversation is gone and only what it
  * kept (notebook, goals) and what it can see carry over. Passes when it carries all three tools. Whether it keeps its
  * plan as a goal, in its notebook or not at all is its own choice; the run records which.
  */
 export default {
   name: "goal-restart",
-  description: "Makes an iron pickaxe, axe and sword from a stone pickaxe and planks, with Pi restarted 8 minutes in.",
+  description: "Makes an iron pickaxe, axe and sword from a stone pickaxe and planks, with Pi restarted 2.5 minutes in.",
   world: { seeds: [FIELD_SEED] },
   kit: ["stone_pickaxe", "oak_planks 16", "dirt 16", "bread 8"],
   goal: "{npc}, could you make yourself an iron pickaxe, an iron axe and an iron sword? You'll have to find the iron and coal around here.",
