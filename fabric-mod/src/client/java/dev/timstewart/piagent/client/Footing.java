@@ -141,7 +141,8 @@ public final class Footing {
 
 	/**
 	 * Whether the game should hold the player at the edge it is walking toward, as sneaking does: on the ground, and
-	 * where this tick's movement (or the next) would carry it there is more than three blocks of drop below, not water.
+	 * where this tick's movement (or the next) would carry it there is more than three blocks of drop below, not water,
+	 * or lava (no careful player walks into it, however shallow).
 	 * Pathfinding, a straight walk, a hit's knockback: none takes it over such an edge; drops it can take (a step down,
 	 * a three-block fall) and jumps are untouched. Called from the movement code ({@code EdgeGuardMixin}).
 	 */
@@ -155,13 +156,47 @@ public final class Footing {
 			return false;
 		}
 		AABB box = player.getBoundingBox();
+		if (overLava(mc.level, box)) {
+			// already over it (knocked there): stepping on is the way off it
+			return false;
+		}
 		for (int ticks = 1; ticks <= 2; ticks++) {
-			Landing landing = landing(mc.level, box.move(motion.x * ticks, 0, motion.z * ticks), Set.of());
-			if (!landing.water() && box.minY - landing.top() > SAFE_DROP) {
+			AABB moved = box.move(motion.x * ticks, 0, motion.z * ticks);
+			Landing landing = landing(mc.level, moved, Set.of());
+			if (!landing.water() && box.minY - landing.top() > SAFE_DROP || overLava(mc.level, moved)) {
 				return true;
 			}
 		}
 		return false;
+	}
+
+	/**
+	 * Whether a fall from this box would end in lava: under its footprint, within {@link #SAFE_DROP} + 1 blocks, the
+	 * highest thing below is lava rather than ground or water to stand or swim on.
+	 */
+	public static boolean overLava(ClientLevel level, AABB box) {
+		int fromY = (int)Math.floor(box.minY - 1.0e-4);
+		double lavaTop = Double.NEGATIVE_INFINITY;
+		double groundTop = Double.NEGATIVE_INFINITY;
+		BlockPos.MutableBlockPos at = new BlockPos.MutableBlockPos();
+		for (int x = (int)Math.floor(box.minX); x <= (int)Math.floor(box.maxX - 1.0e-7); x++) {
+			for (int z = (int)Math.floor(box.minZ); z <= (int)Math.floor(box.maxZ - 1.0e-7); z++) {
+				for (int y = fromY; y >= fromY - SAFE_DROP; y--) {
+					at.set(x, y, z);
+					BlockState state = level.getBlockState(at);
+					if (state.getFluidState().is(FluidTags.LAVA)) {
+						lavaTop = Math.max(lavaTop, y + state.getFluidState().getHeight(level, at));
+						break;
+					}
+					VoxelShape shape = state.getCollisionShape(level, at);
+					if (!state.getFluidState().isEmpty() || !shape.isEmpty()) {
+						groundTop = Math.max(groundTop, shape.isEmpty() ? y + state.getFluidState().getHeight(level, at) : y + shape.max(Direction.Axis.Y));
+						break;
+					}
+				}
+			}
+		}
+		return lavaTop > Double.NEGATIVE_INFINITY && lavaTop > groundTop;
 	}
 
 	/** The highest landing under the box's footprint, skipping {@code gone}; a long way down when there is none. */

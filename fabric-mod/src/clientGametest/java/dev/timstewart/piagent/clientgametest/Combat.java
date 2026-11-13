@@ -341,6 +341,141 @@ final class Combat {
 		Check.that(behindWall[0], "it never got behind the wall while running from the skeleton: %s", s.findEvent(after, "guardian_ended"));
 	}
 
+	/**
+	 * A skeleton on top of a one-wide stone pillar 6 high, 8 blocks away (slowed so it stays up there), and a long wall
+	 * off to the west: the archer is out of reach of a sword, so with nothing to shoot back with the NPC does not stand at
+	 * the foot of the pillar under its arrows but gets behind the wall and hands back, alive.
+	 */
+	static void unreachableArcherTakesCover(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.STONE_SWORD));
+		s.combatNight();
+		java.util.List<BlockPos> built = archerTower(s);
+		int deaths = s.deaths();
+		long after = s.lastEventSeq();
+		s.atNormalSpeed(() -> {
+			UUID skeleton = spawnOnTower(s);
+			JsonObject ended = s.waitForGuardianEnd(after, 1200);
+			Check.equal("outcome", ended.get("outcome").getAsString(), "took_cover");
+			Check.that(ended.get("summary").getAsString().contains("could not reach"), "the summary does not say it could not reach the skeleton: %s", ended);
+			Check.that(s.alive(skeleton), "the skeleton died (fell?): %s", ended);
+			Check.that(s.server.computeOnServer(srv -> {
+				net.minecraft.world.entity.Mob mob = (net.minecraft.world.entity.Mob)srv.overworld().getEntity(skeleton);
+				var npc = PiAgentClientGameTests.Scenarios.npc(srv);
+				// hidden from it, or out of the range it shoots at
+				return !mob.hasLineOfSight(npc) || mob.distanceTo(npc) > 16;
+			}), "the skeleton can still see it and shoot: %s", ended);
+			s.ctx.waitTicks(100);
+		});
+		Check.equal("deaths", s.deaths(), deaths);
+		clearTower(s, built);
+	}
+
+	/** The same tower, with a bow and arrows: it shoots the skeleton down instead of taking cover. */
+	static void unreachableArcherShot(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.STONE_SWORD), new ItemStack(Items.BOW), new ItemStack(Items.ARROW, 32));
+		s.combatNight();
+		java.util.List<BlockPos> built = archerTower(s);
+		int deaths = s.deaths();
+		long after = s.lastEventSeq();
+		s.atNormalSpeed(() -> {
+			UUID skeleton = spawnOnTower(s);
+			JsonObject ended = s.waitForGuardianEnd(after, 1200);
+			Check.that(!s.alive(skeleton), "the skeleton is still alive: %s", ended);
+			Check.equal("outcome", ended.get("outcome").getAsString(), "won");
+			Check.that(ended.getAsJsonObject("killed").has("minecraft:skeleton"), "the skeleton is not among the kills: %s", ended);
+			Check.that(ended.get("summary").getAsString().contains("shot"), "the summary does not say it shot: %s", ended);
+		});
+		Check.equal("deaths", s.deaths(), deaths);
+		Check.that(s.serverCount(Items.ARROW) < 32, "no arrows were shot");
+		clearTower(s, built);
+	}
+
+	/** A ghast hovering 4 blocks up (ghasts go for players within 4 blocks of their height), and a bow: it shoots the ghast down. */
+	static void ghastShotDown(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.STONE_SWORD), new ItemStack(Items.BOW), new ItemStack(Items.ARROW, 32), new ItemStack(Items.IRON_CHESTPLATE),
+			new ItemStack(Items.IRON_HELMET), new ItemStack(Items.IRON_LEGGINGS), new ItemStack(Items.IRON_BOOTS));
+		s.server.waitFor(srv -> PiAgentClientGameTests.Scenarios.npc(srv).getItemBySlot(net.minecraft.world.entity.EquipmentSlot.FEET).is(Items.IRON_BOOTS), 400);
+		s.combatNight();
+		// no fires from the fireballs: this is about shooting back, the fire escape has its own scenarios
+		s.command("gamerule mob_griefing false");
+		int deaths = s.deaths();
+		long after = s.lastEventSeq();
+		s.atNormalSpeed(() -> {
+			UUID ghast = s.server.computeOnServer(srv -> {
+				var mob = EntityTypes.GHAST.create(srv.overworld(), net.minecraft.world.entity.EntitySpawnReason.COMMAND);
+				mob.snapTo(s.area.getX() + 12.5, GROUND + 4, s.area.getZ() + 0.5, 90, 0);
+				mob.setPersistenceRequired();
+				srv.overworld().addFreshEntity(mob);
+				// a ghast picks players within 4 blocks of its own height; this one has picked the NPC
+				mob.setTarget(PiAgentClientGameTests.Scenarios.npc(srv));
+				return mob.getUUID();
+			});
+			for (int waited = 0; waited < 2400 && s.alive(ghast); waited += 20) {
+				s.ctx.waitTicks(20);
+			}
+			Check.that(!s.alive(ghast), "the ghast is still alive; status %s", s.api.get("/status").json().get("guardian"));
+			s.waitForGuardianEnd(after, 400);
+			java.util.List<String> summaries = new java.util.ArrayList<>();
+			for (var e : s.api.get("/events?after=" + after + "&waitMs=0").json().getAsJsonArray("events")) {
+				if (e.getAsJsonObject().get("type").getAsString().equals("guardian_ended")) {
+					summaries.add(e.getAsJsonObject().get("summary").getAsString());
+				}
+			}
+			Check.that(summaries.stream().anyMatch(summary -> summary.contains("shot") && summary.contains("ghast")), "no fight says it shot at the ghast: %s", summaries);
+		});
+		Check.equal("deaths", s.deaths(), deaths);
+	}
+
+	/**
+	 * A one-wide stone pillar 6 high, 8 blocks east, standing in a lava moat (5 by 5, flush with the ground) so nobody gets to
+	 * its foot, and a 4-high wall 3 blocks west running north (z 1 to 14).
+	 */
+	private static java.util.List<BlockPos> archerTower(PiAgentClientGameTests.Scenarios s) {
+		java.util.List<BlockPos> built = new java.util.ArrayList<>();
+		for (int y = 0; y < 6; y++) {
+			built.add(s.area.offset(8, y, 0));
+		}
+		for (int z = 1; z <= 14; z++) {
+			for (int y = 0; y < 4; y++) {
+				built.add(s.area.offset(-3, y, z));
+			}
+		}
+		java.util.List<BlockPos> moat = new java.util.ArrayList<>();
+		for (int dx = 6; dx <= 10; dx++) {
+			for (int dz = -2; dz <= 2; dz++) {
+				if (dx != 8 || dz != 0) {
+					moat.add(s.area.offset(dx, -1, dz));
+				}
+			}
+		}
+		s.setBlocks(net.minecraft.world.level.block.Blocks.STONE, built.toArray(BlockPos[]::new));
+		s.setBlocks(net.minecraft.world.level.block.Blocks.LAVA, moat.toArray(BlockPos[]::new));
+		built.addAll(moat);
+		return built;
+	}
+
+	private static void clearTower(PiAgentClientGameTests.Scenarios s, java.util.List<BlockPos> built) {
+		s.setBlocks(net.minecraft.world.level.block.Blocks.AIR, built.stream().filter(pos -> pos.getY() >= GROUND).toArray(BlockPos[]::new));
+		s.setBlocks(net.minecraft.world.level.block.Blocks.GRASS_BLOCK, built.stream().filter(pos -> pos.getY() < GROUND).toArray(BlockPos[]::new));
+	}
+
+	/** A skeleton with a bow on top of the tower, slowed to a standstill so it cannot step off. */
+	private static UUID spawnOnTower(PiAgentClientGameTests.Scenarios s) {
+		return s.server.computeOnServer(srv -> {
+			var level = srv.overworld();
+			var mob = EntityTypes.SKELETON.create(level, net.minecraft.world.entity.EntitySpawnReason.COMMAND);
+			mob.snapTo(s.area.getX() + 8.5, GROUND + 6, s.area.getZ() + 0.5, 90, 0);
+			mob.setPersistenceRequired();
+			mob.setItemSlot(net.minecraft.world.entity.EquipmentSlot.MAINHAND, new ItemStack(Items.BOW));
+			mob.addEffect(new net.minecraft.world.effect.MobEffectInstance(net.minecraft.world.effect.MobEffects.SLOWNESS, 100_000, 9, false, false));
+			level.addFreshEntity(mob);
+			return mob.getUUID();
+		});
+	}
+
 	/** A creeper and only a stone pickaxe: the pickaxe is better than a fist, so it fights (hit and back off) rather than running for ever. */
 	static void creeperWithPickaxe(PiAgentClientGameTests.Scenarios s) {
 		s.goToArea();

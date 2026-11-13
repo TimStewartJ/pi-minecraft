@@ -39,6 +39,8 @@ import net.minecraft.world.entity.monster.Enemy;
 import net.minecraft.world.entity.monster.piglin.Piglin;
 import net.minecraft.world.entity.monster.spider.Spider;
 import net.minecraft.world.entity.monster.zombie.ZombifiedPiglin;
+import net.minecraft.world.item.BowItem;
+import net.minecraft.world.item.CrossbowItem;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.GameType;
@@ -60,15 +62,21 @@ import net.minecraft.world.phys.Vec3;
  * <li><b>Creepers</b>: hit and sprint away so the fuse never runs out; unarmed, keep away.</li>
  * <li><b>Escape</b> when outmatched (low health, several mobs, no weapon): pillar up three blocks with blocks carried
  * (melee mobs cannot reach up), or run.</li>
+ * <li><b>Out of reach</b> (flying, up on a pillar or across lava or a drop): never chased; shot with a bow or crossbow
+ * carried with arrows, else a shooter is run from to cover and the body handed back.</li>
+ * <li><b>Hazards</b> (lava, fire, drowning, a knock out over lava) come first, mid-fight too: out along a way it can
+ * swim or climb, standing still once on dry ground.</li>
  * <li>Afterwards <b>eat</b> to heal, and report: {@code guardian_started} / {@code guardian_ended} events, and
  * {@code guardian} in the status.</li>
  * </ul>
  * Never attacks players or passive mobs, never uses commands; every move is a key press, a look or a click.
  */
 final class Guardian {
-	enum Mode { IDLE, FIGHT, CREEPER, PILLAR, FLEE, LOOT, EAT, ESCAPE, DESCEND }
+	enum Mode { IDLE, FIGHT, CREEPER, PILLAR, FLEE, COVER, LOOT, EAT, ESCAPE, DESCEND }
 
 	private static final double SCAN_RADIUS = 24;
+	/** Mobs that hurt the player are tracked this far (a shooter out of the usual radius). */
+	private static final double ATTACKER_RADIUS = 48;
 
 	/**
 	 * When the reflex stops fighting and gets away: the agent's own settings ({@code reflex_policy}), since how much risk
@@ -125,6 +133,10 @@ final class Guardian {
 	/** Ticks of approaching without getting closer before an unreachable mob is left alone. */
 	private static final int STUCK_TICKS = 60;
 	private static final int IGNORE_TICKS = 200;
+	/** A shooter it took cover from is left to the agent this long, unless it hurts the player again. */
+	private static final int LEFT_ALONE_TICKS = 1200;
+	/** Running for cover this long with a shooter still in sight: no cover near; it hands back. */
+	private static final int COVER_TICKS = 200;
 	private static final int PILLAR_HEIGHT = 3;
 	private static final int PILLAR_STALL_TICKS = 30;
 	/** Sprint this long away from a creeper after hitting it: well past its 7-block fuse range. */
@@ -197,6 +209,26 @@ final class Guardian {
 	private List<BlockPos> airRoute;
 	private BlockPos lidDigging;
 	private boolean shieldUp;
+	/** A bow (or crossbow) being drawn by the guardian. */
+	private boolean drawing;
+	/** This engagement: arrows shot at each kind of mob, what it took cover from, how often it had to get out of lava or fire mid-fight. */
+	private final Map<String, Integer> shots = new LinkedHashMap<>();
+	private final Set<String> tookCoverFrom = new java.util.LinkedHashSet<>();
+	private final Map<String, Integer> hazardsMidFight = new LinkedHashMap<>();
+	private int coverTicks;
+	/** Ran for cover and found none: handed back to the agent, and shooters out of reach leave the reflex alone until this clock tick. */
+	private boolean coverFailed;
+	private int handBackUntil;
+	/** Mobs it could not get at (a gap, lava, a wall in the way), until this clock tick. */
+	private final Map<Integer, Integer> outOfReachUntil = new HashMap<>();
+	private int refusedTicks;
+	/** Mobs that hurt the player this engagement. */
+	private final Set<Integer> attackers = new java.util.HashSet<>();
+	/** Shooters it took cover from: left alone while idle, unless they hurt it again, until this clock tick (outlives the engagement). */
+	private final Map<Integer, Integer> leftAloneUntil = new HashMap<>();
+	/** Whether the escape is from lava or fire (stand still once out) rather than water. */
+	private boolean escapeHot;
+	private List<BlockPos> escapeRoute;
 	private final java.util.Set<Integer> itemsBefore = new java.util.HashSet<>();
 	private boolean looted;
 	private boolean lootFound;
@@ -223,6 +255,7 @@ final class Guardian {
 			case PILLAR -> "pillaring up to escape";
 			case DESCEND -> "coming down from its pillar";
 			case FLEE -> "running away";
+			case COVER -> "taking cover";
 			case LOOT -> "picking up the drops";
 			case ESCAPE -> "getting to safety (" + escapeReason + ")";
 			case EAT -> "eating";
@@ -274,25 +307,30 @@ final class Guardian {
 			return;
 		}
 		trackKills();
-		String hazard = hazard(player);
+		String hazard = hazard(player, mode != Mode.IDLE);
 		if (hazard != null && mode != Mode.ESCAPE) {
-			// lava or running out of air comes before anything else, a fight included
+			// lava, fire or running out of air comes before anything else, a fight included: at once, whatever it was doing
 			if (mode == Mode.IDLE) {
 				begin(mc, player, "escape", hazard, List.of());
 			} else {
 				stopNav();
 				release(mc);
 				lowerShield(mc, player);
+				stopDrawing(mc, player);
 				if (eat != null) {
 					eat.stop(mc);
 					eat = null;
 				}
+				hazardsMidFight.merge(hazard.equals("running out of air") ? "water" : hazard.contains("fire") ? "fire" : "lava", 1, Integer::sum);
+				PiAgentClient.LOG.info("pi-agent guardian: {} mid-fight, getting out first", hazard);
 			}
 			mode = Mode.ESCAPE;
 			escapeReason = hazard;
+			escapeHot = !hazard.equals("running out of air");
 			afloatTicks = 0;
 			escapeSafeTicks = 0;
 			escapeTarget = null;
+			escapeRoute = null;
 			airRoute = null;
 			return;
 		}
@@ -329,8 +367,11 @@ final class Guardian {
 			finish(mc, player, "gave up");
 			return;
 		}
-		if (mode != Mode.FIGHT) {
+		if (mode != Mode.FIGHT && mode != Mode.COVER) {
 			lowerShield(mc, player);
+		}
+		if (mode != Mode.FIGHT) {
+			stopDrawing(mc, player);
 		}
 		if (mode == Mode.ESCAPE) {
 			tickEscape(mc, player);
@@ -382,7 +423,7 @@ final class Guardian {
 		switch (mode) {
 			case FIGHT, CREEPER -> tickFight(mc, player, engaging);
 			case PILLAR -> tickPillar(mc, player, engaging);
-			case FLEE -> tickFlee(mc, player, engaging);
+			case FLEE, COVER -> tickFlee(mc, player, engaging);
 			default -> {
 			}
 		}
@@ -391,7 +432,11 @@ final class Guardian {
 	// ---- sensing ----------------------------------------------------------------------------------------------------
 
 	/** {@code defending}: the player the mob is going for, when that is a friend rather than this player. */
-	private record Threat(Mob mob, double distance, boolean creeper, boolean ranged, boolean hurtUs, boolean unreachable, String defending) {
+	/**
+	 * {@code unreachable}: a melee mob that cannot reach the player (below it on a pillar); {@code outOfReach}: one the
+	 * player cannot reach to hit (flying, or up where no step gets it within arm's length).
+	 */
+	private record Threat(Mob mob, double distance, boolean creeper, boolean ranged, boolean hurtUs, boolean unreachable, String defending, boolean outOfReach) {
 	}
 
 	/** Other players this close to the player are friends it stands up for. */
@@ -407,10 +452,15 @@ final class Guardian {
 				friends.add(other);
 			}
 		}
+		if (attacker != null && mode != Mode.IDLE) {
+			attackers.add(attacker.getId());
+		}
 		List<Threat> threats = new ArrayList<>();
-		for (Mob mob : level.getEntitiesOfClass(Mob.class, player.getBoundingBox().inflate(SCAN_RADIUS), m -> m.isAlive() && m instanceof Enemy)) {
+		// a shooter that hurt it counts from further away: some shoot from 60 blocks
+		double radius = attackers.isEmpty() && attacker == null ? SCAN_RADIUS : ATTACKER_RADIUS;
+		for (Mob mob : level.getEntitiesOfClass(Mob.class, player.getBoundingBox().inflate(radius), m -> m.isAlive() && m instanceof Enemy)) {
 			double distance = mob.distanceTo(player);
-			if (distance > SCAN_RADIUS) {
+			if (distance > SCAN_RADIUS && (distance > ATTACKER_RADIUS || mob != attacker && !attackers.contains(mob.getId()))) {
 				continue;
 			}
 			boolean hurtUs = mob == attacker;
@@ -430,7 +480,7 @@ final class Guardian {
 					}
 				}
 			}
-			threats.add(new Threat(mob, distance, creeper, ranged, hurtUs, unreachable, defending));
+			threats.add(new Threat(mob, distance, creeper, ranged, hurtUs, unreachable, defending, outOfReach(level, player, mob)));
 		}
 		threats.sort((a, b) -> Double.compare(a.distance(), b.distance()));
 		return threats;
@@ -459,12 +509,65 @@ final class Guardian {
 		return held.is(Items.BOW) || held.is(Items.CROSSBOW) || held.is(Items.TRIDENT) || RANGED.contains(EntityType.getKey(mob.getType()).toString());
 	}
 
+	/**
+	 * Whether a hit cannot get at the mob from where it can go: not within arm's length now, and flying (nothing to stand
+	 * on under it), or right up above where no step brings it within reach (a pillar, a ledge), or found out of reach
+	 * while closing in (lava or a drop in the way, no way nearer).
+	 */
+	private boolean outOfReach(ClientLevel level, LocalPlayer player, Mob mob) {
+		double reach = player.entityInteractionRange() - 0.25;
+		if (Math.sqrt(mob.getBoundingBox().distanceToSqr(player.getEyePosition())) <= reach) {
+			return false;
+		}
+		Integer until = outOfReachUntil.get(mob.getId());
+		if (until != null && until > clock) {
+			return true;
+		}
+		double above = mob.getBoundingBox().minY - player.getY();
+		double flat = mob.position().subtract(player.position()).horizontalDistance();
+		if (hovering(level, mob) || above > player.getEyeHeight() + reach - 0.3 && flat < 4) {
+			// it stays so a while (a flier dips, the player backs away from the pillar): no flip-flopping between chasing and not
+			outOfReachUntil.put(mob.getId(), clock + IGNORE_TICKS);
+			return true;
+		}
+		return false;
+	}
+
+	/** In the air with nothing to stand on within two blocks under it: a flier, not a mob jumping. */
+	private static boolean hovering(ClientLevel level, Mob mob) {
+		if (mob.onGround() || mob.isInWater() || mob.isInLava() || mob.onClimbable() || mob.isPassenger()) {
+			return false;
+		}
+		net.minecraft.world.phys.AABB box = mob.getBoundingBox();
+		int fromY = Mth.floor(box.minY - 1.0e-4);
+		for (double x : new double[] {box.minX + 0.05, (box.minX + box.maxX) / 2, box.maxX - 0.05}) {
+			for (double z : new double[] {box.minZ + 0.05, (box.minZ + box.maxZ) / 2, box.maxZ - 0.05}) {
+				for (int y = fromY; y >= fromY - 2; y--) {
+					BlockPos pos = BlockPos.containing(x, y, z);
+					BlockState state = level.getBlockState(pos);
+					if (!state.getCollisionShape(level, pos).isEmpty() || !state.getFluidState().isEmpty()) {
+						return false;
+					}
+				}
+			}
+		}
+		return true;
+	}
+
 	private List<Threat> engaging(List<Threat> threats, LocalPlayer player) {
 		double chase = mode == Mode.FLEE ? FLEE_CLEAR_RADIUS : CHASE_RADIUS;
 		List<Threat> result = new ArrayList<>();
 		for (Threat threat : threats) {
 			Integer until = ignoredUntil.get(threat.mob().getId());
 			if (until != null && until > clock && !threat.hurtUs()) {
+				continue;
+			}
+			Integer alone = leftAloneUntil.get(threat.mob().getId());
+			if (mode == Mode.IDLE && threat.outOfReach() && threat.ranged() && handBackUntil > clock) {
+				continue;
+			}
+			if (mode == Mode.IDLE && alone != null && alone > clock && !threat.hurtUs()) {
+				// it took cover from this one and handed back: the agent decides what to do about it now
 				continue;
 			}
 			boolean engages;
@@ -474,7 +577,8 @@ final class Guardian {
 			} else if (threat.creeper()) {
 				engages = threat.distance() <= CREEPER_RADIUS;
 			} else if (threat.ranged()) {
-				engages = threat.hurtUs() || (threat.mob().isAggressive() && player.hasLineOfSight(threat.mob()));
+				// one that shot at it this engagement is still at it while it can see the player (not every shooter shows aggression)
+				engages = threat.hurtUs() || ((threat.mob().isAggressive() || attackers.contains(threat.mob().getId())) && player.hasLineOfSight(threat.mob()));
 			} else {
 				engages = !threat.unreachable()
 					&& (threat.hurtUs() || threat.distance() <= CONTACT_RADIUS || (threat.mob().isAggressive() && threat.distance() <= chase));
@@ -526,6 +630,14 @@ final class Guardian {
 		}
 		bestApproach = Double.MAX_VALUE;
 		approachTicks = 0;
+		shots.clear();
+		tookCoverFrom.clear();
+		hazardsMidFight.clear();
+		outOfReachUntil.clear();
+		refusedTicks = 0;
+		attackers.clear();
+		coverTicks = 0;
+		coverFailed = false;
 		Inventories.closeContainer(player);
 		String interrupted = runner.interruptForGuardian(mc, kind.equals("eat") ? "stopped to eat: " + reason : kind.equals("escape") ? "had to get to safety: " + reason : "had to defend itself: " + reason);
 		JsonObject event = new JsonObject();
@@ -598,19 +710,27 @@ final class Guardian {
 			}
 			return;
 		}
+		if (mode == Mode.COVER && first.outOfReach() && first.ranged() && rangedWeapon(player) < 0) {
+			// still nothing it can hit or shoot back at: stay in cover
+			return;
+		}
 		Mode next = first.creeper() ? Mode.CREEPER : Mode.FIGHT;
-		if (mode == Mode.FLEE) {
+		if (mode == Mode.FLEE || mode == Mode.COVER) {
 			stopNav();
 		}
 		mode = next;
 	}
 
-	/** A creeper close by first, then whatever hurt the player, then the nearest. */
+	/** A creeper close by first, then whatever hurt the player, then the nearest; one it can hit before one it cannot. */
 	private static Threat pick(List<Threat> engaging) {
 		for (Threat threat : engaging) {
 			if (threat.creeper() && threat.distance() <= 5) {
 				return threat;
 			}
+		}
+		List<Threat> reachable = engaging.stream().filter(threat -> !threat.outOfReach()).toList();
+		if (!reachable.isEmpty()) {
+			engaging = reachable;
 		}
 		for (Threat threat : engaging) {
 			if (threat.hurtUs() && threat.distance() <= 6) {
@@ -657,7 +777,17 @@ final class Guardian {
 			bestApproach = Double.MAX_VALUE;
 			approachTicks = 0;
 		}
-		if (!weaponChosen) {
+		double reach = player.entityInteractionRange() - 0.25;
+		double distance = Math.sqrt(mob.getBoundingBox().distanceToSqr(player.getEyePosition()));
+		boolean shooting = threat.outOfReach() && !threat.creeper() && rangedWeapon(player) >= 0;
+		if (!shooting) {
+			stopDrawing(mc, player);
+			if (player.getMainHandItem().is(Items.BOW) || player.getMainHandItem().is(Items.CROSSBOW)) {
+				// back from shooting: the best weapon for a hit goes back in hand
+				weaponChosen = false;
+			}
+		}
+		if (!weaponChosen && !shooting) {
 			weaponChosen = true;
 			int weapon = Inventories.bestWeapon(player);
 			if (weapon >= 0 && Inventories.weaponScore(player.getInventory().getItem(weapon)) > Inventories.weaponScore(player.getMainHandItem())) {
@@ -672,8 +802,6 @@ final class Guardian {
 		Vec3 ledge = player.onGround() ? ledgeNear(mc.level, player) : null;
 		// near a drop: sneak, so no step (back, sideways) takes the player over the edge
 		mc.options.keyShift.setDown(ledge != null);
-		double reach = player.entityInteractionRange() - 0.25;
-		double distance = Math.sqrt(mob.getBoundingBox().distanceToSqr(player.getEyePosition()));
 		boolean ready = player.getAttackStrengthScale(0.5f) >= 0.95f;
 		Vec3 toMob = mob.position().subtract(player.position()).multiply(1, 0, 1);
 		double flat = toMob.length();
@@ -698,21 +826,65 @@ final class Guardian {
 			}
 			return;
 		}
+		if (threat.outOfReach()) {
+			// flying, or up where no step gets within arm's length: chasing it only leads into the open (or the lava)
+			if (shooting) {
+				tickShoot(mc, player, mob);
+				return;
+			}
+			if (threat.ranged()) {
+				startCover(threat);
+				return;
+			}
+			// a flier that dives in to attack: face it, shield up, and hit it when it comes within reach
+			player.lookAt(EntityAnchorArgument.Anchor.EYES, mob.getBoundingBox().getCenter());
+			raiseShield(mc, player);
+			trackApproach(threat, flat);
+			return;
+		}
 		player.lookAt(EntityAnchorArgument.Anchor.EYES, mob.getBoundingBox().getCenter());
 		// close in on archers at once; let melee mobs walk into a charged swing
 		if (threat.ranged() && mob.isUsingItem() && flat > 6 && player.getOffhandItem().is(Items.SHIELD)) {
 			// an archer drawing: walk in behind the shield, sprint once it has shot
 			raiseShield(mc, player);
-			approach(mc, player, toMob, false);
+			trackRefused(threat, approach(mc, player, toMob, false));
 			trackApproach(threat, flat);
 			return;
 		}
 		lowerShield(mc, player);
 		if (threat.ranged() || ready) {
 			// archers: sprint in (they back off); melee mobs: walk into a charged swing
-			approach(mc, player, toMob, threat.ranged() || flat > 6);
+			trackRefused(threat, approach(mc, player, toMob, threat.ranged() || flat > 6));
 			trackApproach(threat, flat);
 		}
+	}
+
+	/** Ticks in a row the way to the mob was not safe to step (lava, fire, a drop): a second of that and it is out of reach. */
+	private void trackRefused(Threat threat, boolean stepped) {
+		refusedTicks = stepped ? 0 : refusedTicks + 1;
+		if (refusedTicks >= 20) {
+			refusedTicks = 0;
+			outOfReachUntil.put(threat.mob().getId(), clock + IGNORE_TICKS);
+			PiAgentClient.LOG.info("pi-agent guardian: cannot get at the {}: the way there is not safe", name(threat.mob()));
+		}
+	}
+
+	/** Runs for cover from a shooter it can neither hit nor shoot back at. */
+	private void startCover(Threat threat) {
+		if (mode != Mode.COVER) {
+			stopNav();
+			mode = Mode.COVER;
+			fleeNav = false;
+			fleeFrom = null;
+			fleeAway = null;
+			coverDir = null;
+			coverAt = ticks;
+			coverLogged = null;
+			coverTicks = 0;
+			PiAgentClient.LOG.info("pi-agent guardian: taking cover from the {} it cannot reach", name(threat.mob()));
+		}
+		tookCoverFrom.add(name(threat.mob()));
+		leftAloneUntil.put(threat.mob().getId(), clock + LEFT_ALONE_TICKS);
 	}
 
 	private void tickCreeper(Minecraft mc, LocalPlayer player, Creeper creeper, double distance, double reach, boolean ready, Vec3 toMob) {
@@ -804,6 +976,165 @@ final class Guardian {
 			}
 			return mob.isRemoved();
 		});
+	}
+
+	// ---- shooting ---------------------------------------------------------------------------------------------------
+
+	/** Arrow speed out of a fully drawn bow and a crossbow, blocks per tick; the game's drag and gravity per tick. */
+	private static final double BOW_SPEED = 3.0;
+	private static final double CROSSBOW_SPEED = 3.15;
+	private static final double ARROW_DRAG = 0.99;
+	private static final double ARROW_GRAVITY = 0.05;
+	/** A bow is fully drawn after 20 ticks; a couple more for the server to agree. */
+	private static final int FULL_DRAW_TICKS = 22;
+
+	/** Inventory index of a bow or crossbow it has arrows for (a loaded crossbow counts), -1 if none. */
+	private static int rangedWeapon(LocalPlayer player) {
+		for (int i = 0; i < Inventories.MAIN_SIZE; i++) {
+			ItemStack stack = player.getInventory().getItem(i);
+			if ((stack.is(Items.BOW) || stack.is(Items.CROSSBOW)) && (CrossbowItem.isCharged(stack) || !player.getProjectile(stack).isEmpty())) {
+				return i;
+			}
+		}
+		return -1;
+	}
+
+	/**
+	 * Shoots at a mob it cannot reach with a hit: stands still, holds the bow (or crossbow), draws to full power and lets
+	 * go when the arrow's arc, worked out the way the game moves arrows, meets the mob where it will be.
+	 */
+	private void tickShoot(Minecraft mc, LocalPlayer player, Mob mob) {
+		int slot = rangedWeapon(player);
+		ItemStack held = player.getMainHandItem();
+		if (!(held.is(Items.BOW) || held.is(Items.CROSSBOW)) || (!CrossbowItem.isCharged(held) && player.getProjectile(held).isEmpty())) {
+			stopDrawing(mc, player);
+			Inventories.holdInMainHand(mc, player, slot);
+			return;
+		}
+		lowerShield(mc, player);
+		release(mc);
+		boolean crossbow = held.is(Items.CROSSBOW);
+		Vec3 from = player.getEyePosition().subtract(0, 0.1, 0);
+		float[] aim = aimAt(from, mob, crossbow ? CROSSBOW_SPEED : BOW_SPEED);
+		player.setYRot(aim[0]);
+		player.setYHeadRot(aim[0]);
+		player.setXRot(aim[1]);
+		boolean clear = player.hasLineOfSight(mob);
+		if (crossbow && CrossbowItem.isCharged(held)) {
+			if (clear) {
+				mc.gameMode.useItem(player, InteractionHand.MAIN_HAND);
+				shot(mob);
+			}
+			return;
+		}
+		if (!player.isUsingItem()) {
+			mc.gameMode.useItem(player, InteractionHand.MAIN_HAND);
+			drawing = player.isUsingItem();
+			mc.options.keyUse.setDown(drawing);
+			return;
+		}
+		int needed = crossbow ? CrossbowItem.getChargeDuration(held, player) + 2 : FULL_DRAW_TICKS;
+		if (player.getTicksUsingItem() >= needed && (crossbow || clear)) {
+			// a bow shoots on letting go; a crossbow loads, and shoots on the next use
+			mc.options.keyUse.setDown(false);
+			mc.gameMode.releaseUsingItem(player);
+			drawing = false;
+			if (!crossbow) {
+				shot(mob);
+			}
+		}
+	}
+
+	private void shot(Mob mob) {
+		hit.put(mob.getId(), mob);
+		shots.merge(name(mob), 1, Integer::sum);
+		PiAgentClient.LOG.info("pi-agent guardian: shot at the {} ({} m)", name(mob), Math.round(mob.distanceTo(Minecraft.getInstance().player)));
+	}
+
+	/** Lets go of a half-drawn bow (the arrow flies short) when the guardian turns to something else. */
+	private void stopDrawing(Minecraft mc, LocalPlayer player) {
+		if (!drawing) {
+			return;
+		}
+		drawing = false;
+		mc.options.keyUse.setDown(false);
+		if (player.isUsingItem() && mc.gameMode != null) {
+			boolean flies = player.getUseItem().is(Items.BOW) && BowItem.getPowerForTime(player.getTicksUsingItem()) >= 0.1f;
+			mc.gameMode.releaseUsingItem(player);
+			if (flies && target != null && target.isAlive()) {
+				shot(target);
+			}
+		}
+	}
+
+	/**
+	 * Yaw and pitch that put an arrow launched from {@code from} at {@code speed} into the middle of the mob, leading it
+	 * by its movement over the flight time: the flattest arc that gets there.
+	 */
+	static float[] aimAt(Vec3 from, Entity mob, double speed) {
+		Vec3 target = mob.getBoundingBox().getCenter();
+		Vec3 velocity = mob.position().subtract(mob.xo, mob.yo, mob.zo);
+		double[] solution = null;
+		for (int pass = 0; pass < 3; pass++) {
+			double dx = target.x - from.x;
+			double dz = target.z - from.z;
+			solution = launch(Math.sqrt(dx * dx + dz * dz), target.y - from.y, speed);
+			target = mob.getBoundingBox().getCenter().add(velocity.scale(solution[1]));
+		}
+		double dx = target.x - from.x;
+		double dz = target.z - from.z;
+		float yaw = (float)(Mth.atan2(dz, dx) * Mth.RAD_TO_DEG) - 90.0F;
+		return new float[] {yaw, (float)-solution[0]};
+	}
+
+	/** Elevation (degrees) and flight time (ticks) of the flattest arc reaching {@code flat} blocks out at {@code rise} up. */
+	static double[] launch(double flat, double rise, double speed) {
+		double previous = Double.NaN;
+		for (int degrees = -85; degrees <= 85; degrees++) {
+			double[] at = heightAt(degrees, flat, speed);
+			if (!Double.isNaN(previous) && !Double.isNaN(at[0]) && at[0] >= rise) {
+				double low = degrees - 1;
+				double high = degrees;
+				for (int i = 0; i < 20; i++) {
+					double mid = (low + high) / 2;
+					double[] h = heightAt(mid, flat, speed);
+					if (!Double.isNaN(h[0]) && h[0] >= rise) {
+						high = mid;
+					} else {
+						low = mid;
+					}
+				}
+				return new double[] {high, heightAt(high, flat, speed)[1]};
+			}
+			previous = at[0];
+		}
+		// out of range: the furthest-reaching arc
+		return new double[] {35, flat / speed};
+	}
+
+	/** Where an arrow at this elevation is when it has gone {@code flat} blocks out: height and ticks; NaN if it falls first. */
+	private static double[] heightAt(double degrees, double flat, double speed) {
+		double r = Math.toRadians(degrees);
+		double vx = Math.cos(r) * speed;
+		double vy = Math.sin(r) * speed;
+		double x = 0;
+		double y = 0;
+		for (int tick = 0; tick < 200; tick++) {
+			double nx = x + vx;
+			double ny = y + vy;
+			if (nx >= flat) {
+				double f = vx <= 0 ? 0 : (flat - x) / vx;
+				return new double[] {y + vy * f, tick + f};
+			}
+			x = nx;
+			y = ny;
+			vx *= ARROW_DRAG;
+			vy = vy * ARROW_DRAG - ARROW_GRAVITY;
+			if (y < -64) {
+				break;
+			}
+		}
+		return new double[] {Double.NaN, Double.NaN};
 	}
 
 	// ---- escaping ---------------------------------------------------------------------------------------------------
@@ -969,6 +1300,29 @@ final class Guardian {
 	 * ground; when that gets stuck, Baritone's run-away goal finds a walkable way out for a few seconds.
 	 */
 	private void tickFlee(Minecraft mc, LocalPlayer player, List<Threat> engaging) {
+		if (mode == Mode.COVER) {
+			for (Threat threat : engaging) {
+				if (!threat.outOfReach() || !threat.ranged()) {
+					// something it can fight came along: that comes first
+					stopNav();
+					release(mc);
+					mode = threat.creeper() ? Mode.CREEPER : Mode.FIGHT;
+					return;
+				}
+			}
+			if (engaging.stream().noneMatch(threat -> threat.mob().hasLineOfSight(player))) {
+				// behind cover: stay there until they lose interest
+				stopNav();
+				release(mc);
+				return;
+			}
+			if (++coverTicks > COVER_TICKS) {
+				coverFailed = true;
+				handBackUntil = clock + COVER_TICKS;
+				finish(mc, player, null);
+				return;
+			}
+		}
 		Vec3 center = Vec3.ZERO;
 		for (Threat threat : engaging) {
 			center = center.add(threat.mob().position());
@@ -1039,6 +1393,10 @@ final class Guardian {
 			double r = Math.toRadians(degrees);
 			Vec3 dir = new Vec3(flat.x * Math.cos(r) - flat.z * Math.sin(r), 0, flat.x * Math.sin(r) + flat.z * Math.cos(r));
 			for (double distance : new double[] {4, 7, 10}) {
+				if (!clearWay(level, player, dir, distance)) {
+					// a wall (the cover itself, often) or lava across the straight way: not that way
+					break;
+				}
 				Vec3 spot = player.position().add(dir.scale(distance));
 				int ground = level.getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, Mth.floor(spot.x), Mth.floor(spot.z));
 				if (Math.abs(ground - player.getY()) > 3) {
@@ -1060,6 +1418,19 @@ final class Guardian {
 			}
 		}
 		return flat;
+	}
+
+	/** Whether a straight run that far that way meets nothing at head height and no lava or fire underfoot. */
+	private static boolean clearWay(ClientLevel level, LocalPlayer player, Vec3 dir, double distance) {
+		for (double along = 0.5; along <= distance; along += 0.5) {
+			Vec3 at = player.position().add(dir.scale(along));
+			BlockPos head = BlockPos.containing(at.x, player.getY() + 1.2, at.z);
+			BlockPos feet = BlockPos.containing(at.x, player.getY() + 0.01, at.z);
+			if (!level.getBlockState(head).getCollisionShape(level, head).isEmpty() || hazard(level, feet) || hazard(level, feet.below())) {
+				return false;
+			}
+		}
+		return true;
 	}
 
 	// ---- eating -----------------------------------------------------------------------------------------------------
@@ -1174,10 +1545,16 @@ final class Guardian {
 
 	// ---- hazards and armor ------------------------------------------------------------------------------------------
 
-	/** "in lava", "standing in fire" or "running out of air", or null. */
-	private static String hazard(LocalPlayer player) {
+	/**
+	 * "in lava", "standing in fire", "knocked over lava" or "running out of air", or null. Knocked over lava: in the air
+	 * with lava under it and no ground nearer, after a hit or in a fight; steering back starts before it lands in it.
+	 */
+	private static String hazard(LocalPlayer player, boolean fighting) {
 		if (player.isInLava()) {
 			return "in lava";
+		}
+		if (!player.onGround() && !player.isInWater() && (fighting || player.hurtTime > 0) && Footing.overLava((ClientLevel)player.level(), player.getBoundingBox())) {
+			return "knocked over lava";
 		}
 		// fire burns as long as it is stood in (a player steps out): a fire on the ground, a fireball's flames
 		if (inFire(player)) {
@@ -1204,8 +1581,14 @@ final class Guardian {
 	private void tickEscape(Minecraft mc, LocalPlayer player) {
 		boolean lava = player.isInLava() || inFire(player);
 		boolean wet = player.isInWater();
-		boolean safe = !lava && (!wet || (!player.isUnderWater() && player.getAirSupply() >= player.getMaxAirSupply()));
-		if (safe && (player.onGround() || !wet)) {
+		boolean overLava = !player.onGround() && Footing.overLava(mc.level, player.getBoundingBox());
+		boolean safe = !lava && !overLava && (!wet || (!player.isUnderWater() && player.getAirSupply() >= player.getMaxAirSupply()));
+		// out of lava or fire only counts standing on the ground: in the air (a jump out, a hop) it can come down in it again
+		if (safe && (player.onGround() || !wet && !escapeHot)) {
+			if (escapeHot) {
+				// stand still on the dry ground: walking on (jump held) can carry it over the far edge, back into it
+				release(mc);
+			}
 			if (++escapeSafeTicks >= 10) {
 				release(mc);
 				if (kind.equals("escape")) {
@@ -1217,8 +1600,14 @@ final class Guardian {
 			return;
 		}
 		escapeSafeTicks = 0;
+
 		if (escapeTarget == null || ticks % 10 == 0) {
-			escapeTarget = drySpot(mc.level, player, SAFE_SPOT_RADIUS);
+			escapeRoute = escapeRoute(mc.level, player, SAFE_SPOT_RADIUS);
+			if (escapeRoute == null) {
+				escapeRoute = escapeRoute(mc.level, player, 2 * SAFE_SPOT_RADIUS);
+			}
+			// no way out it can swim or walk: at least head for the nearest dry ground
+			escapeTarget = escapeRoute != null ? escapeRoute.get(escapeRoute.size() - 1) : drySpot(mc.level, player, SAFE_SPOT_RADIUS);
 			if (escapeTarget == null) {
 				escapeTarget = drySpot(mc.level, player, 2 * SAFE_SPOT_RADIUS);
 			}
@@ -1290,14 +1679,36 @@ final class Guardian {
 		}
 		mc.options.keyJump.setDown(true);
 		if (escapeTarget != null) {
-			Vec3 to = Vec3.atBottomCenterOf(escapeTarget);
+			Vec3 to = Vec3.atBottomCenterOf(waypoint(player));
 			float yaw = (float)(Mth.atan2(to.z - player.getZ(), to.x - player.getX()) * Mth.RAD_TO_DEG) - 90.0F;
 			player.setYRot(yaw);
 			player.setYHeadRot(yaw);
 			player.setXRot(lava ? 0 : -20);
-			mc.options.keyUp.setDown(true);
-			mc.options.keySprint.setDown(!lava);
+			boolean there = to.subtract(player.position()).horizontalDistance() < 0.3 && waypoint(player).equals(escapeTarget);
+			mc.options.keyUp.setDown(!there);
+			mc.options.keySprint.setDown(!lava && !there);
 		}
+	}
+
+	/** The next step of the way out: the route's cell after the one nearest the feet (straight at the spot without a route). */
+	private BlockPos waypoint(LocalPlayer player) {
+		if (escapeRoute == null || !escapeRoute.get(escapeRoute.size() - 1).equals(escapeTarget)) {
+			return escapeTarget;
+		}
+		BlockPos feet = player.blockPosition();
+		int nearest = 0;
+		for (int i = 1; i < escapeRoute.size(); i++) {
+			if (escapeRoute.get(i).distSqr(feet) <= escapeRoute.get(nearest).distSqr(feet)) {
+				nearest = i;
+			}
+		}
+		// steer by the next cell that is somewhere else across: going up or down is the jump key's and gravity's job
+		for (int i = nearest + 1; i < escapeRoute.size(); i++) {
+			if (Vec3.atBottomCenterOf(escapeRoute.get(i)).subtract(player.position()).horizontalDistance() > 0.5) {
+				return escapeRoute.get(i);
+			}
+		}
+		return escapeTarget;
 	}
 
 	private static final int AIR_ROUTE_NODES = 6_000;
@@ -1357,6 +1768,96 @@ final class Guardian {
 			return at.immutable();
 		}
 		return null;
+	}
+
+	/** How much worse than an ordinary step a step through lava or fire counts when looking for the way out. */
+	private static final int HAZARD_STEP_COST = 12;
+	private static final int ESCAPE_ROUTE_NODES = 12_000;
+
+	/**
+	 * The way out of lava, fire or water to the nearest spot it can stand on dry (solid ground under it, nothing hurting
+	 * at feet or head) that a swimmer or walker can actually get to: step by step through open cells, a block up only out
+	 * of the top of a pool or by a jump from the ground (a shore higher than that cannot be climbed out onto), any way
+	 * down. Steps through lava or fire cost more, so the way round them wins when there is one. Feet positions, from where
+	 * it is to the spot (just where it is, when that is such a spot); null if no such spot is within {@code radius}.
+	 */
+	static List<BlockPos> escapeRoute(ClientLevel level, LocalPlayer player, int radius) {
+		BlockPos start = player.blockPosition();
+		Map<BlockPos, BlockPos> from = new HashMap<>();
+		Map<BlockPos, Integer> cost = new HashMap<>();
+		java.util.PriorityQueue<Object[]> queue = new java.util.PriorityQueue<>((a, b) -> Integer.compare((Integer)a[1], (Integer)b[1]));
+		from.put(start, start);
+		cost.put(start, 0);
+		queue.add(new Object[] {start, 0});
+		while (!queue.isEmpty() && cost.size() < ESCAPE_ROUTE_NODES) {
+			Object[] entry = queue.poll();
+			BlockPos at = (BlockPos)entry[0];
+			int spent = (Integer)entry[1];
+			if (spent > cost.get(at)) {
+				continue;
+			}
+			if (standDry(level, at)) {
+				List<BlockPos> route = new ArrayList<>();
+				for (BlockPos step = at; !step.equals(start); step = from.get(step)) {
+					route.add(0, step);
+				}
+				route.add(0, start);
+				return route;
+			}
+			boolean fluid = !level.getBlockState(at).getFluidState().isEmpty();
+			boolean topOfFluid = fluid && level.getBlockState(at.above()).getFluidState().isEmpty();
+			boolean grounded = !fluid && solidUnder(level, at);
+			List<BlockPos> next = new ArrayList<>();
+			// nobody walks on air: sideways only swimming, on the ground, or (knocked out over the lava) steering where it is
+			boolean sideways = fluid || grounded || at.equals(start);
+			for (Direction direction : Direction.Plane.HORIZONTAL) {
+				BlockPos side = at.relative(direction);
+				if (!sideways) {
+					break;
+				}
+				if (open(level, side) && open(level, side.above())) {
+					next.add(side);
+				} else if ((topOfFluid || grounded) && open(level, at.above(2)) && open(level, side.above()) && open(level, side.above(2))) {
+					// out of the top of the pool, or a jump: onto a block one up
+					next.add(side.above());
+				}
+			}
+			if (fluid && open(level, at.above()) && open(level, at.above(2))) {
+				next.add(at.above());
+			}
+			if (open(level, at.below())) {
+				next.add(at.below());
+			}
+			for (BlockPos step : next) {
+				if (Math.abs(step.getX() - start.getX()) > radius || Math.abs(step.getZ() - start.getZ()) > radius || Math.abs(step.getY() - start.getY()) > 6) {
+					continue;
+				}
+				// a drop on dry land costs more than a level step: the way that keeps its height wins
+				int price = spent + 1 + (hazard(level, step) || hazard(level, step.above()) ? HAZARD_STEP_COST : 0) + (step.getY() < at.getY() && !fluid ? 2 : 0);
+				Integer known = cost.get(step);
+				if (known == null || price < known) {
+					cost.put(step.immutable(), price);
+					from.put(step.immutable(), at);
+					queue.add(new Object[] {step.immutable(), price});
+				}
+			}
+		}
+		return null;
+	}
+
+	/** Nothing solid in the way (fluids, fire and the like are open). */
+	private static boolean open(ClientLevel level, BlockPos pos) {
+		return level.getBlockState(pos).getCollisionShape(level, pos).isEmpty();
+	}
+
+	private static boolean solidUnder(ClientLevel level, BlockPos pos) {
+		BlockState below = level.getBlockState(pos.below());
+		return !below.getCollisionShape(level, pos.below()).isEmpty() && below.getFluidState().isEmpty() && !below.is(Blocks.MAGMA_BLOCK);
+	}
+
+	/** Dry air for feet and head, on solid ground that does not burn. */
+	private static boolean standDry(ClientLevel level, BlockPos pos) {
+		return dry(level, pos) && dry(level, pos.above()) && solidUnder(level, pos);
 	}
 
 	/** The nearest spot within reach of a swim with solid ground under it and dry air for feet and head; null if none. */
@@ -1480,7 +1981,9 @@ final class Guardian {
 		stopDescendDig(mc);
 		if (player != null) {
 			lowerShield(mc, player);
+			stopDrawing(mc, player);
 		}
+		escapeRoute = null;
 		stopNav();
 		if (eat != null) {
 			eat.stop(mc);
@@ -1511,6 +2014,8 @@ final class Guardian {
 			outcome = "escaped";
 		} else if (!killed.isEmpty()) {
 			outcome = "won";
+		} else if (!tookCoverFrom.isEmpty()) {
+			outcome = "took_cover";
 		} else {
 			outcome = "clear";
 		}
@@ -1518,6 +2023,21 @@ final class Guardian {
 		JsonObject kills = new JsonObject();
 		killed.forEach(kills::addProperty);
 		json.add("killed", kills);
+		if (!shots.isEmpty()) {
+			JsonObject shot = new JsonObject();
+			shots.forEach(shot::addProperty);
+			json.add("shots", shot);
+		}
+		if (!tookCoverFrom.isEmpty()) {
+			JsonArray cover = new JsonArray();
+			tookCoverFrom.forEach(cover::add);
+			json.add("tookCoverFrom", cover);
+		}
+		if (!hazardsMidFight.isEmpty()) {
+			JsonObject hazards = new JsonObject();
+			hazardsMidFight.forEach(hazards::addProperty);
+			json.add("hazardsMidFight", hazards);
+		}
 		json.add("nearby", threatsJson(remaining));
 		if (ate != null) {
 			json.addProperty("ate", ate);
@@ -1548,13 +2068,29 @@ final class Guardian {
 			case "died" -> parts.add("died fighting");
 			case "gave_up" -> parts.add("stopped defending after 90 s without an end to the fight");
 			case "ate" -> parts.add("ate because it was hungry");
-			case "safe" -> parts.add(reason.contains("lava") ? "got out of the lava" : reason.contains("fire") ? "got out of the fire" : "got out of the water for air");
+			case "safe" -> parts.add(reason.contains("knocked") ? "kept out of the lava it was knocked over" : reason.contains("lava") ? "got out of the lava"
+				: reason.contains("fire") ? "got out of the fire" : "got out of the water for air");
 			case "sheltered" -> parts.add("pillared " + PILLAR_HEIGHT + " blocks up out of reach at "
 				+ pillarBase.getX() + " " + (pillarBase.getY() + PILLAR_HEIGHT) + " " + pillarBase.getZ());
 			case "escaped" -> parts.add("ran away");
 			case "stopped" -> parts.add("stopped");
 			default -> {
 			}
+		}
+		if (!hazardsMidFight.isEmpty()) {
+			List<String> got = new ArrayList<>();
+			hazardsMidFight.forEach((what, count) -> got.add(what + (count > 1 ? " " + count + " times" : "")));
+			parts.add("had to get out of " + String.join(" and ", got) + " mid-fight");
+		}
+		if (!tookCoverFrom.isEmpty()) {
+			String from = String.join(" and ", tookCoverFrom.stream().map(Guardian::aMob).toList());
+			parts.add(coverFailed ? "ran for cover from " + from + " it could not reach, found none within " + COVER_TICKS / 20 + " s and handed back"
+				: "took cover from " + from + " it could not reach");
+		}
+		if (!shots.isEmpty()) {
+			List<String> shot = new ArrayList<>();
+			shots.forEach((name, count) -> shot.add(count + " arrow" + (count > 1 ? "s" : "") + " at " + aMob(name)));
+			parts.add("shot " + String.join(", ", shot));
 		}
 		if (!killed.isEmpty()) {
 			List<String> kills = new ArrayList<>();
@@ -1609,7 +2145,16 @@ final class Guardian {
 		if (threat.creeper()) {
 			return String.format(Locale.ROOT, "creeper %.0f blocks away", threat.distance());
 		}
+		if (threat.ranged() && !threat.mob().isAggressive()) {
+			return String.format(Locale.ROOT, "%s shooting at it %.0f blocks away", name, threat.distance());
+		}
 		return String.format(Locale.ROOT, "%s %s %.0f blocks away", name, threat.mob().isAggressive() ? "coming at it" : "right next to it", threat.distance());
+	}
+
+	/** "a skeleton", "an enderman" for a mob id. */
+	private static String aMob(String id) {
+		String name = id.replace("minecraft:", "").replace('_', ' ');
+		return ("aeiou".indexOf(name.charAt(0)) >= 0 ? "an " : "a ") + name;
 	}
 
 	private static String name(Entity entity) {

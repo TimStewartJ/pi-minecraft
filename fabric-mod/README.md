@@ -104,6 +104,13 @@ player's hands do, and the agent plans around it (`Guardian.java`).
   stepping back while the swing recharges (a zombie's reach is shorter than a sword's), sprinting in on archers (behind
   the shield while one draws from afar). Melee mobs it cannot get closer to are left alone for a while.
 - **Creepers:** hit, then sprint away well past the fuse range; unarmed, keep away.
+- **Out of reach:** a mob it cannot get within arm's length of (flying with nothing under it, right up above on a pillar
+  or ledge, or across lava or a drop it will not step into) is never chased. With a bow or crossbow and arrows it stands
+  and shoots (fully drawn, aimed along the arrow's real arc and ahead of the mob); else, from a shooter, it runs for
+  cover (the nearest way within a right angle of straight away whose spot the shooters cannot see, along a straight run
+  with no wall or lava in it), stays there and hands back (outcome `took_cover`; that shooter is then left to the agent
+  for a minute unless it hurts the player again; no cover within 10 s also hands back). A shooter that hurt it stays
+  engaged while it can see the player, tracked up to 48 blocks. The summary says what it shot and took cover from.
 - **Escape** when outmatched: at or below the agent's `reflex_policy` limits (defaults: health 6; 10 while shot at; a
   pack of four of any kind; when two more hits as hard as the hardest taken in this fight would kill it, re-decided
   the moment a hit lands: a drowned's trident takes 8; unarmed, against two or at health 11 or less; every one of these
@@ -117,9 +124,10 @@ player's hands do, and the agent plans around it (`Guardian.java`).
   from the edge rather than from the mob.
 - **Afterwards:** after a won fight, pick up what the mobs dropped (within 10 blocks); eat if hurt or hungry; resume a
   `follow_player` it stopped. Also eats on its own at food 6.
-- **Hazards** (`kind` escape), before anything else, a fight included: in lava, standing in fire (feet or head in a fire block: a player steps out), or under water with less than 40% air,
-  it swims (jump held) to the nearest dry spot to stand on within 10 blocks and ends once it stands there safe (outcome
-  `safe`). With its head under water it first swims the way the water goes to the nearest air (a search through the
+- **Hazards** (`kind` escape), before anything else, a fight included (at once, mid-fight too, named in the fight's summary): in lava, standing in fire (fire touching its body: a player steps out), knocked out over lava (in the air with lava under it, steering back before it lands), or under water with less than 40% air,
+  it swims (jump held) to the nearest dry spot to stand on within 10 blocks that it can get to (a search through open cells: a shore more than a block above the lava cannot be climbed onto, so the way to a low one wins; through lava or fire only when there is no way round) and ends once it stands there safe (outcome
+  `safe`); out of lava or fire that means standing still on the ground, not in the air of a jump, so it does not hop on over the far edge.
+  The edge guard also holds it at the edge of lava, as at a deep drop. With its head under water it first swims the way the water goes to the nearest air (a search through the
   connected water, up first), so the shaft it fell down beats a dry pocket behind rock.
 - **Armor:** while no action runs and no screen is open, it puts on the best armor carried for each slot (by armor points
   and toughness), one piece every 2 seconds.
@@ -128,8 +136,8 @@ player's hands do, and the agent plans around it (`Guardian.java`).
   `data.busy: "guardian"`. The TypeScript backend waits these out, so Pi's tool returns once the fight is over, with how
   it went.
 - **Reports:** `guardian_started` (`kind` fight, eat or escape, `reason`, `interrupted`) and `guardian_ended` (`outcome`: won,
-  clear, escaped, sheltered, ate, safe, died, gave_up; `summary` such as "killed 1 zombie; health 16/20, food 20/20";
-  `killed`, `health`, `food`, `seconds`) events, and `guardian` in `/status` (`state`: idle, fight, creeper, pillar, flee,
+  clear, escaped, sheltered, took_cover, ate, safe, died, gave_up; `summary` such as "killed 1 zombie; health 16/20, food 20/20" or
+  "shot 2 arrows at a ghast; killed 1 ghast; ..."; `killed`, `shots`, `tookCoverFrom`, `hazardsMidFight`, `health`, `food`, `seconds`) events, and `guardian` in `/status` (`state`: idle, fight, creeper, pillar, flee, cover,
   loot, eat, escape; `doing`, `last`).
 - Gives up after 90 s of real time. `"guardian": false` in the config (or `-Dpiagent.guardian=false`) turns it off.
 ## Inventory (housekeeping reflex)
@@ -248,7 +256,7 @@ skeleton with a bow (with and without a shield), a zombie whose drop is picked u
 and stays alive), a zombie on a narrow platform 6 up (won without falling), digging and collecting where a fall would
 hurt (the block under its feet on a ledge 7 up broken from beside it, a lone block 7 up refused with the drop named, the
 top of a pillar still dug; dirt overhanging a 7-block drop collected without stepping on it; walking with a run-up down
-into a notch in a 7-high rim, open on the far side, and stopping there), and a walk the guardian interrupts (chat still
+into a notch in a 7-high rim, open on the far side, and stopping there), a skeleton on a pillar in a lava moat (no bow: takes cover behind a wall; a bow: shoots it down), a ghast 4 up (shot down with a bow), into a lava pool mid-fight (out at once, wins), a deep lava pool walled by a too-high rim with one low gap (swims to the gap), lava lake split by a one-wide strip (stays on the strip), and a walk the guardian interrupts (chat still
 works, movement is refused until the fight is over). The guardian also has to put on the best of the armor carried, get
 out of a lava pool and up out of a pond with little air left. Item and world use: find_block and collect_block by tag
 and list, shearing (the wool picked up), breeding and milking cows, a bucket filled from and emptied into water, flint
