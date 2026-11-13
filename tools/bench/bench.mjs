@@ -304,7 +304,11 @@ function startPi(runDir, model, stack) {
     if (event === "control_server_listening") pi.ready = true;
     if (event === "chat_prompt_sent" || event === "tool_start" || event === "guardian_started") pi.busy = true;
     if (event === "agent_end") pi.busy = false;
-    if (event === "npc_model") pi.thinking = details?.thinking;
+    if (event === "npc_model") {
+      pi.thinking = details?.thinking;
+      // known from the start: a long job's turn may never end with session stats
+      pi.model = details?.model ?? pi.model;
+    }
     if (event === "session_stats") {
       pi.stats = details;
       pi.model = details?.model ?? pi.model;
