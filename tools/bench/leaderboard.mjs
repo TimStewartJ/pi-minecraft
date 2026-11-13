@@ -484,12 +484,19 @@ apply();
 `;
 }
 
-/** Writes <benchDir>/leaderboard.html from its history.jsonl; returns its path. */
-export async function buildLeaderboard(benchDir = DEFAULT_BENCH_DIR, { info, perScenario = PER_SCENARIO, now } = {}) {
+/** Held-out runs' history: kept in bench-heldout/results/ (never read by the agent developing the NPC); read here for totals only. */
+export const HELDOUT_HISTORY = path.join(here, "..", "..", "bench-heldout", "results", "history.jsonl");
+
+/** Writes <benchDir>/leaderboard.html from its history.jsonl (and the held-out history, for totals); returns its path. */
+export async function buildLeaderboard(benchDir = DEFAULT_BENCH_DIR, { info, perScenario = PER_SCENARIO, now, heldoutHistory } = {}) {
   const dir = path.resolve(benchDir);
   const historyFile = path.join(dir, "history.jsonl");
   if (!existsSync(historyFile)) throw new Error(`no history.jsonl in ${dir}`);
   const { lines, unreadable } = readHistory(historyFile);
+  if (heldoutHistory && existsSync(heldoutHistory)) {
+    const heldout = readHistory(heldoutHistory);
+    lines.push(...heldout.lines);
+  }
   const runs = normalizeRuns(lines, { info: info ?? (await loadScenarioInfo()), benchDir: dir });
   const file = path.join(dir, "leaderboard.html");
   writeFileSync(file, renderLeaderboard(runs, { perScenario, now, unreadable }));
@@ -500,7 +507,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const dir = process.argv.slice(2).find((arg) => !arg.startsWith("--")) ?? DEFAULT_BENCH_DIR;
   const perScenario = Number(process.argv.find((arg) => arg.startsWith("--runs="))?.slice(7) ?? PER_SCENARIO);
   try {
-    console.log(await buildLeaderboard(dir, { perScenario: Number.isInteger(perScenario) && perScenario > 0 ? perScenario : PER_SCENARIO }));
+    console.log(await buildLeaderboard(dir, { perScenario: Number.isInteger(perScenario) && perScenario > 0 ? perScenario : PER_SCENARIO, heldoutHistory: HELDOUT_HISTORY }));
   } catch (error) {
     console.error(`[leaderboard] ${error.message}`);
     process.exitCode = 1;

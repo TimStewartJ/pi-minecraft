@@ -59,7 +59,7 @@ import readline from "node:readline";
 import { Rcon } from "../live/rcon.mjs";
 import { FIELD_SEED, isNatural, kitCommands, loadScenarios, planJobs, renderGoal, worldKey } from "./format.mjs";
 import { createRecorder, parseFramesOption } from "./record.mjs";
-import { buildLeaderboard } from "./leaderboard.mjs";
+import { buildLeaderboard, HELDOUT_HISTORY } from "./leaderboard.mjs";
 import { buildIndex, buildReplay } from "./replay.mjs";
 import { formatRate, scoreScenario, scoreSuite } from "./scores.mjs";
 import {
@@ -115,7 +115,19 @@ const FRAMES = parseFramesOption(option("frames"));
 
 const benchDir = path.join(headless, "bench");
 const stateFile = path.join(benchDir, FIELD ? "state-field.json" : "state.json");
-const log = createLog("bench");
+/**
+ * Held-out output (run folders, history lines and the full log, which name the scenarios and say what they ask) goes to
+ * bench-heldout/results/, which the agent developing the NPC never reads; the console gets anonymous progress and totals
+ * (2026-11-13: held-out lines in the shared history.jsonl were read by accident while checking development runs).
+ */
+const resultsDir = HELDOUT ? path.join(root, "bench-heldout", "results") : benchDir;
+const consoleLog = createLog("bench");
+const log = HELDOUT
+  ? (message) => {
+      mkdirSync(resultsDir, { recursive: true });
+      appendFileSync(path.join(resultsDir, "bench.log"), `[${new Date().toISOString()}] ${message}\n`);
+    }
+  : consoleLog;
 
 // ---- the stacks: one server, NPC client and scripted player client each -------------------------------------
 
@@ -867,7 +879,9 @@ function summarize(results, sessionDir, model, scenarios) {
   } catch (error) {
     log(`no index.html: ${error.message}`);
   }
-  console.log(`\n${lines.join("\n")}\n\nDetails: ${sessionDir} (replays: ${path.join(sessionDir, "index.html")})`);
+  // held-out: totals only on the console (the table names the scenarios)
+  const shown = HELDOUT ? lines.slice(0, lines.findIndex((line) => line.startsWith("By category:")) + 1) : lines;
+  console.log(`\n${shown.join("\n")}\n\nDetails: ${sessionDir}${HELDOUT ? " (not for the agent developing the NPC)" : ` (replays: ${path.join(sessionDir, "index.html")})`}`);
   return rows;
 }
 
@@ -900,7 +914,9 @@ async function main() {
   mkdirSync(benchDir, { recursive: true });
   const loaded = await loadScenarios(SUITE);
   if (flag("list")) {
-    listScenarios(loaded);
+    // held-out: counts only (the list names the scenarios and describes them)
+    if (HELDOUT) console.log(`${loaded.length} held-out scenarios (${loaded.filter((scenario) => isNatural(scenario)).length} natural-world); names and descriptions are not printed`);
+    else listScenarios(loaded);
     return;
   }
   // a held-out run takes the scenarios of its kind of world
@@ -944,8 +960,9 @@ async function main() {
   const bySeed = planJobs(selected, { runs, seeds: seedsWanted, costLimit: costLimitWanted });
 
   const stamp = `${HELDOUT ? "heldout-" : ""}${new Date().toISOString().replace(/[-:]/g, "").replace("T", "-").slice(0, 15)}`;
-  const sessionDir = path.join(benchDir, stamp);
+  const sessionDir = path.join(resultsDir, stamp);
   mkdirSync(sessionDir, { recursive: true });
+  if (HELDOUT) consoleLog(`${selected.length} held-out scenario(s) x ${runs} run(s) on ${parallel} stack(s); the details go to bench-heldout/results/ (not for the agent developing the NPC)`);
   const worlds = FIELD ? `, seed${bySeed.size > 1 ? "s" : ""} ${[...bySeed.keys()].join(", ")}` : "";
   log(`${selected.length} scenario(s) x ${runs} run(s)${worlds} on ${parallel} stack(s), tick rate ${tickRate}, model ${model ?? "from the Pi profile"}, thinking ${option("thinking") ?? "default"}; output ${sessionDir}`);
 
@@ -970,7 +987,8 @@ async function main() {
         const result = await runOnce(job, stack.entry.nextArea++, sessionDir, stack, model, prefix);
         writeFileSync(stateFile, JSON.stringify(state));
         results.push(result);
-        appendFileSync(path.join(benchDir, "history.jsonl"), `${JSON.stringify({ session: stamp, suite: SUITE, tickRate, parallel, disabledTools: option("disable-tools") ?? null, commit, ...result, npcChat: undefined })}\n`);
+        appendFileSync(path.join(resultsDir, "history.jsonl"), `${JSON.stringify({ session: stamp, suite: SUITE, tickRate, parallel, disabledTools: option("disable-tools") ?? null, commit, ...result, npcChat: undefined })}\n`);
+        if (HELDOUT) consoleLog(`held-out run ${results.length} done: ${result.pass ? "pass" : "fail"}`);
       }
     };
     try {
@@ -990,7 +1008,7 @@ async function main() {
   const rows = summarize(results, sessionDir, model, scenarios);
   // the leaderboard over every session so far; a page that cannot be made never fails the runs
   try {
-    log(`leaderboard: ${await buildLeaderboard(benchDir)}`);
+    consoleLog(`leaderboard: ${await buildLeaderboard(benchDir, { heldoutHistory: HELDOUT_HISTORY })}`);
   } catch (error) {
     log(`no leaderboard.html: ${error.message}`);
   }

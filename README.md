@@ -708,9 +708,10 @@ that an agent developing the NPC never reads, lists or searches (AGENTS.md, Gene
 generalization rather than fitting; do not look at them or their `--list` while working on the NPC. They mix superflat and
 natural worlds, and one run uses one kind, so give the kind: `npm run bench:heldout -- --world=flat` (the superflat ones,
 on the flat suite's stacks) and `npm run bench:heldout -- --world=field` (the natural ones, on the field suite's stacks,
-per seed as there); the other options work as above. Results are kept apart from the development suites: the output
-folder is `.headless\bench\heldout-<timestamp>\`, the summary is titled held-out, and `history.jsonl` lines say
-`"suite": "heldout"`. Report its pass rates on their own, never pooled with the flat or field suite.
+per seed as there); the other options work as above. Results are kept apart from the development suites, where the
+developing agent does not look: run folders, `history.jsonl` and the full bench log go to `bench-heldout\results\`
+(git-ignored), and the console shows only anonymous progress and totals (`--list` only counts). The leaderboard reads
+that history for its held-out totals. Report its pass rates on their own, never pooled with the flat or field suite.
 
 ### Reasoning effort
 

@@ -11,3 +11,6 @@ Thumbs.db
 .headless/
 # bench replay fixtures include a pi.log
 !tools/bench/fixtures/**/*.log
+
+# held-out run output (names the scenarios): never read by the agent developing the NPC
+bench-heldout/results/
