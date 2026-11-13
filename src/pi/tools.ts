@@ -1008,8 +1008,10 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
         ),
       }),
       async execute(_toolCallId, params, signal) {
-        if (params.plan && params.mode !== "begin") throw new Error("A plan is given when the job begins.");
-        const plan = params.plan ? planParts(params.plan.boxes ?? [], params.plan.blocks ?? []) : undefined;
+        // an empty plan (boxes and blocks both empty, an optional field filled in) is no plan
+        const given = params.plan && (params.plan.boxes?.length ?? 0) + (params.plan.blocks?.length ?? 0) > 0 ? params.plan : undefined;
+        if (given && params.mode !== "begin") throw new Error("A plan is given when the job begins.");
+        const plan = given ? planParts(given.boxes ?? [], given.blocks ?? []) : undefined;
         const result = await backend.act({ type: "job", mode: params.mode, name: params.name, from: spot(params.from), to: spot(params.to), plan }, signal);
         const now = options.usage?.();
         if (result.ok && isObject(result.data)) {

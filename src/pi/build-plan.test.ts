@@ -60,4 +60,10 @@ describe("planParts", () => {
     // a hollow box counts its shell: 10x10x10 is 488 spots, a plain build
     expect(needsPlan([{ ...small, to: { x: 9, y: 9, z: 9 }, fill: "hollow" }])).toBe(false);
   });
+
+  it("takes an empty only and keep: false as no rule (models fill optional fields; long-job and dig-room 2026-11-13 lost calls to it)", () => {
+    const box = { from: { x: 0, y: 0, z: 0 }, to: { x: 2, y: 2, z: 2 }, block: "air", only: "", keep: false };
+    expect(needsPlan([box])).toBe(false);
+    expect(planParts([box])[0]).not.toHaveProperty("only");
+  });
 });

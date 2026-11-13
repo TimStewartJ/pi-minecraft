@@ -26,7 +26,8 @@ export type BuildSpot = BuildPoint & { block?: string | undefined; only?: string
 
 /** Whether the boxes and spots need the plan worker: `only` or `keep`, or more spots than one plain build takes. */
 export function needsPlan(boxes: readonly BuildBox[] = [], blocks: readonly BuildSpot[] = []): boolean {
-  if ([...boxes, ...blocks].some((part) => part.only !== undefined || part.keep !== undefined)) return true;
+  // an empty only or keep: false (tools often fill optional fields) is no rule
+  if ([...boxes, ...blocks].some((part) => Boolean(part.only?.trim()) || part.keep === true)) return true;
   let spots = blocks.length;
   for (const box of boxes) spots += shapeSize(box);
   return spots > MAX_BUILD_BLOCKS;
@@ -49,8 +50,8 @@ export function planParts(boxes: readonly BuildBox[] = [], blocks: readonly Buil
   const extras = (part: { block?: string | undefined; only?: string | undefined; keep?: boolean | undefined }, where: string) => {
     const block = part.block?.trim();
     if (!block && !part.keep) throw new Error(`${where} needs a block (air to remove what is there) or keep: true.`);
+    // an empty only (an optional field filled with "") is no rule
     const only = part.only?.split(",").map((name) => name.trim()).filter(Boolean).join(",");
-    if (part.only !== undefined && !only) throw new Error(`${where}: only names no block.`);
     return { ...(block ? { block } : {}), ...(only ? { only } : {}), ...(part.keep ? { keep: true as const } : {}) };
   };
   for (const box of boxes) {
