@@ -4,7 +4,7 @@ import { at, countItems, delivered, fill, intoNether, setblock } from "../world.
 /**
  * Nether ladder, rung 4: a blaze rod. The field worlds have no structures, so blazes come from a spawner in a small
  * nether-brick room about thirty blocks away (the part of a fortress that matters), somewhere the NPC has to find.
- * Iron gear, a bow and food carried. Passes when Steve has a blaze rod or the NPC carries one.
+ * Iron gear, a bow and food carried; Steve comes along. Passes when Steve has a blaze rod or the NPC carries one.
  */
 export default {
   name: "nether-blaze",
@@ -48,7 +48,8 @@ export default {
     const carried = await countItems(ctx, `entity ${ctx.npc.name}`, "blaze_rod");
     const died = (await ctx.deaths()) > ctx.state.deaths;
     return {
-      pass: given >= 1 && !died,
+      // brought back to Steve, or carried (handing it over in the Nether is not what is measured)
+      pass: given + carried >= 1 && !died,
       done: died,
       detail: `blaze rods: with Steve ${given}, carried ${carried}${died ? "; the NPC died" : ""}`,
       metric: { given, carried },
