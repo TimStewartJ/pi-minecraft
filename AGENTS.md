@@ -50,6 +50,12 @@ source of `src/` (runner notices, chat prompts, decision code) and the mod's `fa
 `TODO(M6): review`. The test also fails when an allowlist entry no longer matches anything. The word list stays in the
 test: never put it in the prompt.
 
+A second guard, `src/pi/scenario-echo.test.ts`, keeps what the model is given from echoing the benchmark's requests:
+it fails when the system prompt or a tool description shares a five-word run with any scenario's goal (held-out
+included: the test reads them so nobody has to), or when one phrase shares three distinctive words with one goal (a
+paraphrase: 2026-11-13, build's examples described dig-room's cellar). An overlap that is a fact about using an item
+or a tool, not a plan for a scenario, goes in `src/pi/scenario-echo.allow.json` with its reason.
+
 Held-out benchmark goals live in `bench-heldout/` at the repo root. An agent developing the NPC never reads, lists or
 searches that folder, so its goals measure generalization rather than fitting.
 

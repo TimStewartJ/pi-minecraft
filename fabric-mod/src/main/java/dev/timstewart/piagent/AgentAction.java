@@ -312,10 +312,39 @@ public sealed interface AgentAction {
 	}
 
 	/**
-	 * Jobs: {@code begin} names the work and, optionally, the box it is meant to change; {@code finish} (or
+	 * One part of a plan: a box ({@code from} to {@code to}; {@code fill} solid, hollow or walls) or a single spot
+	 * ({@code from} equal to {@code to}, solid), and what it should end as ({@code block}: a block state; air = removed).
+	 * {@code only} (a block matcher: names, #tags, comma list) limits the part to the spots holding a matching block when
+	 * the plan is made; {@code keep} takes the part's spots out of the plan (left as they are). Later parts win per spot.
+	 */
+	record PlanPart(IntPos from, IntPos to, String block, String fill, String only, boolean keep) {
+	}
+
+	/** Most parts one plan takes. */
+	int MAX_PLAN_PARTS = 256;
+
+	/**
+	 * Work toward a plan, the way {@code build} works, stopping after {@code limit} spots were changed: {@code parts}
+	 * (made into a plan now), or with {@code job} the open job's plan. Removals first (top layer down, nearest first),
+	 * through the same digging as collect_block, then placements through BuildTask. {@code preview}: report only.
+	 */
+	record PlanBuild(java.util.List<PlanPart> parts, boolean job, int limit, long timeoutMs, boolean preview) implements AgentAction {
+		@Override
+		public String type() {
+			return "build";
+		}
+	}
+
+	/**
+	 * Jobs: {@code begin} names the work and, optionally, the box it is meant to change and its {@code plan} (parts, made
+	 * into a plan at begin: what the job should end as, which its progress is measured against); {@code finish} (or
 	 * {@code review}, which keeps it running) reports what changed outside the box and what was left behind.
 	 */
-	record Job(String mode, String name, IntPos from, IntPos to) implements AgentAction {
+	record Job(String mode, String name, IntPos from, IntPos to, java.util.List<PlanPart> plan) implements AgentAction {
+		Job(String mode, String name, IntPos from, IntPos to) {
+			this(mode, name, from, to, java.util.List.of());
+		}
+
 		@Override
 		public String type() {
 			return "job";
@@ -476,6 +505,22 @@ public sealed interface AgentAction {
 	}
 
 	/**
+	 * What the game's own data says about an item, block, mob, potion or #tag ({@code name}): the recipes making and
+	 * using it, what drops it, and which tool mines it. Facts read from the game jar, answered at once.
+	 */
+	record Lookup(String name) implements AgentAction {
+		@Override
+		public String type() {
+			return "lookup";
+		}
+
+		@Override
+		public long timeoutMs() {
+			return 10_000;
+		}
+	}
+
+	/**
 	 * The agent's areas, replacing the previous list when {@code areas} is given: each {name, kind protect|mine, from,
 	 * to, note}; {@code onlyMineInMineAreas} keeps collect_block to mine areas. Answers with the current areas.
 	 */
@@ -624,6 +669,7 @@ public sealed interface AgentAction {
 					has(json, "area") ? stringField(json, "area").strip() : null, java.util.List.copyOf(positions));
 			}
 			case "survey_area" -> new SurveyArea(intField(json, "radius", 24, 4, 48), intField(json, "height", 12, 4, 32));
+			case "lookup" -> new Lookup(lookupName(json));
 			case "area_policy" -> new AreaPolicy(has(json, "areas") && json.get("areas").isJsonArray() ? json.getAsJsonArray("areas") : null, optionalBoolean(json, "onlyMineInMineAreas"));
 			case "look_at" -> lookAt(json);
 			case "equip_item" -> new EquipItem(itemName(json, "item"), destination(json));
@@ -654,15 +700,31 @@ public sealed interface AgentAction {
 			case "fish" -> new Fish(intField(json, "count", 1, 1, 64), timeout(json, 120_000));
 			case "smelt" -> new Smelt(has(json, "position") ? IntPos.parse(json, "position") : null, itemName(json, "item"), intField(json, "count", 1, 1, 64),
 				optionalItem(json, "fuel"), intField(json, "radius", 32, 1, 64), !Boolean.FALSE.equals(optionalBoolean(json, "wait")), timeout(json, 120_000));
-			case "build" -> new Build(buildEntries(json), timeout(json, 120_000), Boolean.TRUE.equals(optionalBoolean(json, "onlyEmpty")),
-				Boolean.TRUE.equals(optionalBoolean(json, "followGround")), Boolean.TRUE.equals(optionalBoolean(json, "preview")));
+			case "build" -> {
+				boolean job = Boolean.TRUE.equals(optionalBoolean(json, "job"));
+				if (!job && !has(json, "parts")) {
+					yield new Build(buildEntries(json), timeout(json, 120_000), Boolean.TRUE.equals(optionalBoolean(json, "onlyEmpty")),
+						Boolean.TRUE.equals(optionalBoolean(json, "followGround")), Boolean.TRUE.equals(optionalBoolean(json, "preview")));
+				}
+				if (has(json, "blocks") || (job && has(json, "parts"))) {
+					throw new IllegalArgumentException(job ? "job works toward the open job's plan: give no parts or blocks" : "give blocks or parts, not both");
+				}
+				if (Boolean.TRUE.equals(optionalBoolean(json, "onlyEmpty")) || Boolean.TRUE.equals(optionalBoolean(json, "followGround"))) {
+					throw new IllegalArgumentException("onlyEmpty and followGround are for a build of blocks; a plan part uses only instead");
+				}
+				yield new PlanBuild(job ? java.util.List.of() : planParts(json, "parts"), job, intField(json, "limit", 64, 1, 512), timeout(json, 120_000),
+					Boolean.TRUE.equals(optionalBoolean(json, "preview")));
+			}
 			case "job" -> {
 				String mode = has(json, "mode") ? stringField(json, "mode").strip().toLowerCase(java.util.Locale.ROOT) : "review";
 				if (!java.util.Set.of("begin", "finish", "review").contains(mode)) {
 					throw new IllegalArgumentException("mode must be begin, review or finish");
 				}
+				if (has(json, "plan") && !mode.equals("begin")) {
+					throw new IllegalArgumentException("a plan is given when the job begins");
+				}
 				yield new Job(mode, has(json, "name") ? stringField(json, "name").strip() : "", has(json, "from") ? IntPos.parse(json, "from") : null,
-					has(json, "to") ? IntPos.parse(json, "to") : null);
+					has(json, "to") ? IntPos.parse(json, "to") : null, has(json, "plan") ? planParts(json, "plan") : java.util.List.of());
 			}
 			case "changes" -> new ListChanges(has(json, "from") ? IntPos.parse(json, "from") : null, has(json, "to") ? IntPos.parse(json, "to") : null,
 				intField(json, "radius", 0, 0, 512), has(json, "job") ? stringField(json, "job").strip() : null, intField(json, "minutes", 0, 0, 100_000));
@@ -772,6 +834,67 @@ public sealed interface AgentAction {
 			entries.put(pos, new BuildEntry(pos, block));
 		}
 		return java.util.List.copyOf(entries.values());
+	}
+
+	/**
+	 * Plan parts, in order: boxes {@code {from, to, block, fill?, only?, keep?}} and single spots
+	 * {@code {x, y, z, block, only?, keep?}}.
+	 */
+	static java.util.List<PlanPart> planParts(JsonObject json, String field) {
+		JsonElement element = json.get(field);
+		if (element == null || !element.isJsonArray() || element.getAsJsonArray().isEmpty()) {
+			throw new IllegalArgumentException(field + " must be a non-empty array of boxes {from, to, block} and spots {x, y, z, block}");
+		}
+		if (element.getAsJsonArray().size() > MAX_PLAN_PARTS) {
+			throw new IllegalArgumentException("at most " + MAX_PLAN_PARTS + " parts in a plan");
+		}
+		java.util.List<PlanPart> parts = new java.util.ArrayList<>();
+		for (JsonElement item : element.getAsJsonArray()) {
+			if (!item.isJsonObject()) {
+				throw new IllegalArgumentException("each part must be an object: a box {from, to, block} or a spot {x, y, z, block}");
+			}
+			JsonObject part = item.getAsJsonObject();
+			IntPos from;
+			IntPos to;
+			if (has(part, "from") || has(part, "to")) {
+				from = IntPos.parse(part, "from");
+				to = IntPos.parse(part, "to");
+			} else {
+				JsonObject wrapper = new JsonObject();
+				wrapper.add("position", part);
+				from = IntPos.parse(wrapper, "position");
+				to = from;
+			}
+			boolean keep = Boolean.TRUE.equals(optionalBoolean(part, "keep"));
+			String block = has(part, "block") ? blockStateName(stringField(part, "block")) : null;
+			if (block == null && !keep) {
+				throw new IllegalArgumentException("a part needs a block (air to remove what is there), or keep: true");
+			}
+			String fill = has(part, "fill") ? stringField(part, "fill").strip().toLowerCase(java.util.Locale.ROOT) : "solid";
+			if (!java.util.Set.of("solid", "hollow", "walls").contains(fill)) {
+				throw new IllegalArgumentException("fill must be solid, hollow or walls");
+			}
+			String only = null;
+			if (has(part, "only")) {
+				java.util.List<String> names = new java.util.ArrayList<>();
+				for (String name : stringField(part, "only").split(",")) {
+					String clean = name.strip().toLowerCase(java.util.Locale.ROOT).replace(' ', '_');
+					if (clean.isEmpty()) {
+						continue;
+					}
+					if (!clean.matches("#?([a-z0-9_.-]+:)?[a-z0-9_./-]+")) {
+						throw new IllegalArgumentException("only must be block names or #tags, comma-separated: " + name);
+					}
+					names.add(clean);
+				}
+				if (names.isEmpty()) {
+					throw new IllegalArgumentException("only names no block");
+				}
+				only = String.join(",", names);
+			}
+			parts.add(new PlanPart(from, to, block, fill, only, keep));
+		}
+		return java.util.List.copyOf(parts);
 	}
 
 	/**
@@ -894,6 +1017,14 @@ public sealed interface AgentAction {
 
 	private static String itemName(JsonObject json, String field) {
 		return normalizeItemName(stringField(json, field));
+	}
+
+	/** An id to look up ({@code iron_ingot}, {@code Iron Ingot}, {@code minecraft:torch}) or a tag ({@code #planks}). */
+	private static String lookupName(JsonObject json) {
+		String raw = stringField(json, "name").strip();
+		boolean tag = raw.startsWith("#");
+		String id = normalizeItemName(tag ? raw.substring(1) : raw);
+		return tag ? "#" + id : id;
 	}
 
 	private static String optionalItem(JsonObject json, String field) {

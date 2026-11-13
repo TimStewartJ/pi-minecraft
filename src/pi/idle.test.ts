@@ -54,6 +54,14 @@ describe("IdleWatch", () => {
     expect(queued).toHaveLength(1);
   });
 
+  it("says how far the open job is toward its plan, measured from the world", () => {
+    const { watch, queued, advance } = setup({ status: { changes: { spots: 182, job: "cellar", progress: { done: 182, total: 500, left: 318, leftLowestY: 54 } } } });
+    watch.turnEnded();
+    advance(60_000);
+    watch.check();
+    expect(queued[0]).toContain("\nYour open job: cellar, 182 of 500 positions as planned (318 left, lowest layer left y54).\n");
+  });
+
   it("waits longer each time a reminder leads to no work, stops after three, and starts over when something new is asked", () => {
     const { watch, queued, advance, requests, now } = setup();
     watch.turnEnded();

@@ -30,6 +30,7 @@ const READ_ONLY_ACTIONS: ReadonlySet<MinecraftActionType> = new Set<MinecraftAct
   "count_item",
   "inventory_policy",
   "survey_area",
+  "lookup",
   "area_policy",
   "job",
   "changes",
@@ -1050,6 +1051,8 @@ function toModAction(action: MinecraftAction): Record<string, JsonValue> {
     }
     case "survey_area":
       return withOptional(withOptional({ type: "survey_area" }, "radius", clamp(action.radius, 4, 48)), "height", clamp(action.height, 4, 32));
+    case "lookup":
+      return { type: "lookup", name: action.name };
     case "area_policy": {
       const body: Record<string, JsonValue> = { type: "area_policy" };
       if (action.areas) body.areas = action.areas.map((area) => ({ ...area, from: blockOf(area.from), to: blockOf(area.to) }) as unknown as Record<string, JsonValue>);
@@ -1099,11 +1102,14 @@ function toModAction(action: MinecraftAction): Record<string, JsonValue> {
       return body;
     }
     case "build": {
-      const body: Record<string, JsonValue> = {
-        type: "build",
-        blocks: action.blocks.map((entry) => ({ ...blockOf(entry), block: entry.block })),
-        timeoutMs: actionTimeout(action),
-      };
+      const body: Record<string, JsonValue> = { type: "build", timeoutMs: actionTimeout(action) };
+      if (action.job || action.parts) {
+        if (action.job) body.job = true;
+        if (action.parts) body.parts = action.parts as unknown as JsonValue;
+        if (action.limit !== undefined) body.limit = clamp(action.limit, 1, 512) ?? 64;
+      } else {
+        body.blocks = (action.blocks ?? []).map((entry) => ({ ...blockOf(entry), block: entry.block }));
+      }
       if (action.onlyEmpty) body.onlyEmpty = true;
       if (action.followGround) body.followGround = true;
       if (action.preview) body.preview = true;
@@ -1115,6 +1121,7 @@ function toModAction(action: MinecraftAction): Record<string, JsonValue> {
         body.from = blockOf(action.from);
         body.to = blockOf(action.to);
       }
+      if (action.plan?.length) body.plan = action.plan as unknown as JsonValue;
       return body;
     }
     case "changes": {
@@ -1265,7 +1272,8 @@ function actionTimeout(action: MinecraftAction): number {
     // a furnace takes 10 s an item, plus the walk there and back
     requested = Math.max(requested, (action.count ?? 1) * SMELT_MS_PER_ITEM + 30_000);
   } else if (action.type === "build") {
-    requested = Math.max(requested, action.blocks.length * BUILD_MS_PER_BLOCK + 30_000);
+    // a plan's worker digs its way to each spot, as collecting does; a plain build places
+    requested = Math.max(requested, action.job || action.parts ? (action.limit ?? 64) * COLLECT_MS_PER_BLOCK : (action.blocks?.length ?? 0) * BUILD_MS_PER_BLOCK + 30_000);
   } else if (action.type === "fish") {
     requested = Math.max(requested, (action.count ?? 1) * 45_000);
   }

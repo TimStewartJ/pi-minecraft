@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { MinecraftActionType, MinecraftBackend } from "../backend/types.js";
-import { createMinecraftTools, serpentine, toolActionType } from "./tools.js";
+import { createMinecraftTools, dropEmptyOptional, serpentine, toolActionType } from "./tools.js";
 
 function fakeBackend(overrides: Partial<MinecraftBackend> = {}): MinecraftBackend {
   return {
@@ -49,6 +49,7 @@ describe("createMinecraftTools", () => {
         "minecraft_inventory_rules",
         "minecraft_job",
         "minecraft_look_at",
+        "minecraft_lookup",
         "minecraft_map",
         "minecraft_move_to",
         "minecraft_observe",
@@ -81,7 +82,7 @@ describe("createMinecraftTools", () => {
       "go_to_player", "follow_player", "find_block", "dig_block", "collect_block", "find_container", "container_contents",
       "deposit_item", "withdraw_item", "equip_item", "place_block", "activate_block", "craft_item", "eat", "attack_entity",
       "cancel", "use_item", "interact_entity", "trade", "fish", "smelt", "build", "inventory_policy", "tidy_inventory",
-      "pick_up_items", "clean_up", "survey_area", "area_policy", "job", "changes", "undo", "map", "view", "reflex_policy",
+      "pick_up_items", "clean_up", "survey_area", "area_policy", "job", "changes", "undo", "map", "view", "reflex_policy", "lookup",
     ];
     for (const tool of createMinecraftTools(fakeBackend())) {
       const action = toolActionType(tool.name);
@@ -94,6 +95,16 @@ describe("createMinecraftTools", () => {
     const observe = createMinecraftTools(fakeBackend()).find((tool) => tool.name === "minecraft_observe");
     const result = await observe?.execute("call", {}, undefined, undefined, undefined as never);
     expect(result?.content[0]).toMatchObject({ type: "text" });
+  });
+
+  it("looks up the game's data by name and answers with the facts as text", async () => {
+    const sent: unknown[] = [];
+    const facts = "torch (item, block), from the game's data:\nMade by (1 recipe):\n- crafting 1x2 (fits the 2x2 inventory grid): 1 coal or charcoal + 1 stick -> 4";
+    const tools = createMinecraftTools(fakeBackend({ act: async (action) => (sent.push(action), { ok: true, action: "lookup", message: facts, data: null }) }));
+    const lookup = tools.find((tool) => tool.name === "minecraft_lookup");
+    const result = await lookup?.execute("call", { name: "torch" }, undefined, undefined, undefined as never);
+    expect(sent).toEqual([{ type: "lookup", name: "torch" }]);
+    expect(result?.content[0]).toMatchObject({ type: "text", text: facts });
   });
 
   it("answers with the message and data, and turns a failed action into a tool error Pi can read", async () => {
@@ -131,6 +142,33 @@ describe("createMinecraftTools", () => {
     expect(action.blocks).toHaveLength(16);
     expect(action.blocks.at(-1)).toEqual({ x: 1, y: 0, z: 0, block: "air" });
     await expect(build?.execute("call", {}, undefined, undefined, undefined as never)).rejects.toThrow(/Nothing to build/);
+  });
+
+  it("sends a plan's parts unexpanded to the mod's worker, and job: true without parts", async () => {
+    const sent: Record<string, unknown>[] = [];
+    const tools = createMinecraftTools(
+      fakeBackend({
+        act: async (action) => {
+          sent.push(action as unknown as Record<string, unknown>);
+          return { ok: true, action: action.type, message: "removed 64, placed 0; job cellar: 64 of 500 as planned" };
+        },
+      }),
+    );
+    const build = tools.find((tool) => tool.name === "minecraft_build");
+    const job = tools.find((tool) => tool.name === "minecraft_job");
+    const room = { from: { x: 0, y: 60, z: 0 }, to: { x: 9, y: 64, z: 9 }, block: "air" };
+    const ground = { from: { x: 0, y: 64, z: 0 }, to: { x: 9, y: 64, z: 9 }, keep: true };
+    await job?.execute("call", { mode: "begin", name: "cellar", plan: { boxes: [room, ground] } }, undefined, undefined, undefined as never);
+    expect(sent[0]).toMatchObject({ type: "job", mode: "begin", name: "cellar", plan: [room, { from: ground.from, to: ground.to, keep: true }] });
+    await build?.execute("call", { job: true, limit: 32 }, undefined, undefined, undefined as never);
+    expect(sent[1]).toEqual({ type: "build", job: true, limit: 32, timeoutMs: undefined, preview: undefined });
+    await build?.execute("call", { boxes: [{ ...room, only: "andesite" }] }, undefined, undefined, undefined as never);
+    expect(sent[2]).toMatchObject({ type: "build", parts: [{ ...room, only: "andesite" }] });
+    expect(sent[2]).not.toHaveProperty("blocks");
+    await expect(build?.execute("call", { job: true, boxes: [room] }, undefined, undefined, undefined as never)).rejects.toThrow(/leave out boxes/);
+    await expect(build?.execute("call", { boxes: [ground], onlyEmpty: true }, undefined, undefined, undefined as never)).rejects.toThrow(/onlyEmpty/);
+    await expect(job?.execute("call", { mode: "review", plan: { boxes: [room] } }, undefined, undefined, undefined as never)).rejects.toThrow(/when the job begins/);
+    expect(sent).toHaveLength(3);
   });
   it("shows the map as an image beside its facts, without the picture in the text", async () => {
     const tools = createMinecraftTools(
@@ -216,5 +254,24 @@ describe("createMinecraftTools", () => {
     const text = (result.content[0] as { text: string }).text;
     expect(text).toContain("A = spruce_stairs[facing=west,half=bottom,shape=straight]");
     expect(text).toContain("  z0 .A.");
+  });
+});
+
+describe("optional fields filled with empty strings", () => {
+  it("are read as not given, at any depth, while required ones stay", async () => {
+    const schema = {
+      type: "object",
+      required: ["message"],
+      properties: { message: { type: "string" }, item: { type: "string" }, plan: { type: "object", properties: { boxes: { type: "array", items: { type: "object", required: ["block"], properties: { only: { type: "string" }, block: { type: "string" } } } } } } },
+    };
+    expect(dropEmptyOptional({ message: "", item: "", plan: { boxes: [{ block: "", only: "" }] } }, schema)).toEqual({ message: "", plan: { boxes: [{ block: "" }] } });
+
+    // through a real tool: the job's name "" does not reach the body as a name
+    const acts: unknown[] = [];
+    const backend = { act: async (action: unknown) => (acts.push(action), { ok: true, action: "job", data: {} }), status: () => ({ connected: true, spawned: true, host: "", port: 0 }) } as unknown as MinecraftBackend;
+    const job = createMinecraftTools(backend).find((tool) => tool.name === "minecraft_job");
+    await (job?.execute as (...args: unknown[]) => Promise<unknown>)("id", { mode: "review", name: "" }, undefined, undefined, undefined);
+    expect(acts[0]).toMatchObject({ type: "job", mode: "review" });
+    expect((acts[0] as { name?: string }).name).toBeUndefined();
   });
 });

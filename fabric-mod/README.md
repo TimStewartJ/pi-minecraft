@@ -85,6 +85,7 @@ the last 500 events with increasing `seq` numbers and sets `dropped` when a call
 | `equip_item` | hotbar select or number-key swap for the hand, F-key swap for the off-hand, pick up and click for armor |
 | `drop_item`, `drop_inventory` | hold each stack and press the drop key |
 | `look_at`, `find_block`, `chat` | immediate |
+| `lookup` | immediate: `name` (an item, block, mob or potion id, or a `#tag`) answered as short text from the game's own data (`GameData` in the main source set, loaded once by `GameFacts` from `data/minecraft` in the game jar: recipes, loot tables, item and block tags; `ManualRecipes` reads the same recipes): recipes making it and using it (capped), the blocks, mobs, fishing, chest and other loot tables giving it with their conditions, and for a block its hardness, fastest tool (`mineable/*` tags) and the tool tiers that make it drop nothing (`incorrect_for_*_tool` tags, when the block requires the right tool) |
 | `eat` | hold the best (or named) food with the use key down; harmful foods are skipped |
 | `attack_entity` | full-strength hits with the best weapon until the mob dies (`maxHits`, `chase`) |
 | `retreat` | sprint away from a point, with Baritone's run-away goal when installed (kept for agents; the guardian runs on its own) |
@@ -174,7 +175,7 @@ turning to dirt (trampled). Entries hold the spot, the state before and now, the
 `combat reflex`, `trampled`) and the job of the latest change; a spot back to its state or to the same kind of ground is
 dropped, and an entry someone else has since overwritten (or noted in a world whose clock has gone back: a replaced
 world) starts afresh. Saved in
-`config/pi-agent-changes.json`. Actions: `job` (`mode` begin/review/finish, `name`, `from`/`to`), `changes` (`from`/`to`,
+`config/pi-agent-changes.json`. Actions: `job` (`mode` begin/review/finish, `name`, `from`/`to`, `plan`), `changes` (`from`/`to`,
 `radius`, `job`, `minutes`) and `undo` (`from`/`to`, `radius` default 16, `job`, `what` all/dug/placed, `preview`), which
 runs as a `BuildTask` (`Restore.java`; a bot standing in a hole it fills climbs out on the blocks). `Terrain.java` finds ground heights, holes (priority flood: what
 water would fill) and how exposed a block is; `find_block` takes `exposed` and `source` and reports `exposed`
@@ -203,7 +204,28 @@ default 70; `distance` 8-96, default 48; `width`/`height` up to the default 384x
 blocks under the top; `mode` blocks (`from`, `to`, up to 4096 blocks) lists every block of the box with its full state as
 `data.legend` (a letter per state, `waterlogged=false` left out) and `data.grid` (layers top down, rows z, columns x;
 `.` air, `~` water), for reading a build exactly. `Canvas.java` holds
-the drawing helpers and PNG encoder; `map` and a look report `renderMs` (time on the client thread). `/status` has `changes` (`spots`, `byKind`, `job`) and `protection` (`armor` points worn, `shield` in the off hand).
+the drawing helpers and PNG encoder; `map` and a look report `renderMs` (time on the client thread). `/status` has `changes` (`spots`, `byKind`, `job`, and `progress` `{done, total, left, leftLowestY}` when the job has a plan) and `protection` (`armor` points worn, `shield` in the off hand).
+
+Plans (`Plan.java`, `PlanTask.java`, `Jobs.java`): `job` begin and `build` take `plan`/`parts`, an ordered list of boxes
+`{from, to, block, fill?, only?, keep?}` and spots `{x, y, z, block, only?, keep?}` (at most 256; a later part wins per
+spot; `only` is a `BlockMatcher` spec, `air` in it counting cave air too; `keep` takes spots out). `Plan.freeze` reads
+`only` once against the client's world and holds one code per spot of the bounds (none, kept, or an index into the
+targets; bounds up to 2^21 spots, at most 2^17 planned), run-length encoded in `config/pi-agent-job.json` with the job
+(`Changes.Job`: name, box, start, place, plan; restored at start-up, dropped in another world: another server or seed, or a clock gone back). `Plan.progress` measures it from the client's
+world, at most once a second: `total`, `done` (air target: air, or replaceable without fluid; block target: that
+block), `left`, `unloaded`, `byLayer` (top down, 12 shown, `moreLayers`), `leftLowestY`, `nearestLeft` (3, with `now`
+and `want`), `fluid` (`count`, up to 3 `at` with `fluid` and `source`), `stuck` (6, `stuckCount`), `ratePerHour`. Job
+begin, review and finish carry it as `data.progress`. `build` with `parts` or `job: true` runs `PlanTask` (`limit`,
+default 64, 1-512; `preview` answers at once with what it would remove and place and what it lacks): removals first,
+in batches of up to 16 spots of the top layer left, nearest first, each batch an `AreaMineTask` in positions mode (it
+digs its way to buried spots, picks up drops); a spot it skips is kept in the plan's `stuck` with the reason and is tried
+again in a later call only after the others. A spot in a protected area or one that cannot be broken is given up; a
+missing tool stops it with that reason; no room in the inventory for what the batch drops stops it. Then placements
+bottom up, nearest first, as many as the carried blocks cover, through a `BuildTask`. Meanwhile `Areas.workingToPlan`
+makes the break guard refuse protected areas and kept spots on the way (its own placed blocks excepted), although
+`build` is otherwise deliberate. The answer: `removed`, `placed`, `limit`, `progress`, `gaveUp`, `dugThrough` (blocks
+outside the plan dug on the way), `itemsLying` (drops not picked up), `missing`, `stopped`. A `build` with `blocks` is the
+plain `BuildTask` as before.
 
 `Litter.java` lists the blocks the bot put down only for itself and left standing: escape pillars, and the pillar or
 scaffolding of a tree or build that stopped early. `clean_up` (`radius`, default 32) digs them away (from on top when

@@ -181,6 +181,15 @@ describe("FabricBackend", () => {
     expect(mod.acts[1]).toEqual({ type: "find_block", block: "oak_log", radius: 128, count: 64 });
   });
 
+  it("sends a lookup with the name asked for", async () => {
+    const mod = await fakeMod();
+    mod.actHandler = () => ({ status: 200, body: { ok: true, action: "lookup", message: "iron_ingot (item), from the game's data:" } });
+    const backend = backendFor(mod);
+    const result = await backend.act({ type: "lookup", name: "iron_ingot" });
+    expect(mod.acts[0]).toEqual({ type: "lookup", name: "iron_ingot" });
+    expect(result.message).toContain("iron_ingot (item)");
+  });
+
   it("passes the mod's refusals through", async () => {
     const mod = await fakeMod();
     mod.actHandler = () => ({ status: 400, body: { ok: false, action: "chat", message: "bad request: slash commands are not allowed" } });

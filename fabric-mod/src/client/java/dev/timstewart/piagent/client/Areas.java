@@ -7,6 +7,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.function.Predicate;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.phys.AABB;
@@ -21,7 +22,8 @@ import net.minecraft.world.phys.AABB;
  * <p>
  * What the agent does on purpose is its own call: {@code dig_block}, {@code place_block}, {@code build},
  * {@code activate_block} and the like are not stopped, nor is the combat reflex, nor taking away the bot's own
- * leftovers. Nothing here says what kind of block may be broken: that is the agent's discernment.
+ * leftovers. Working to a plan, only the plan's own spots are on purpose: what lies on the way keeps to the areas, and
+ * the plan's kept spots are guarded too. Nothing here says what kind of block may be broken: that is the agent's discernment.
  */
 final class Areas {
 	enum Kind { PROTECT, MINE, PLACE }
@@ -147,7 +149,9 @@ final class Areas {
 	 */
 	static boolean mayBreak(BlockPos pos) {
 		Area area = protecting(pos);
-		if (area == null) {
+		Predicate<BlockPos> keep = planKeep;
+		boolean kept = keep != null && keep.test(pos);
+		if (area == null && !kept) {
 			return true;
 		}
 		Guardian guardian = PiAgentClient.guardian();
@@ -155,7 +159,8 @@ final class Areas {
 			return true;
 		}
 		String action = PiAgentClient.runner().currentType();
-		if (action != null && DELIBERATE.contains(action)) {
+		// working to a plan, only the plan's own spots are deliberate: what lies on the way keeps the areas' rules
+		if (keep == null && action != null && DELIBERATE.contains(action)) {
 			return true;
 		}
 		Litter litter = PiAgentClient.litter();
@@ -163,13 +168,29 @@ final class Areas {
 		if (litter != null && mc.level != null && litter.isEntry(mc.level, pos)) {
 			return true;
 		}
+		if (keep != null && mc.level != null && Changes.placedByBot(mc.level, pos)) {
+			// its own scaffolding and footholds
+			return true;
+		}
+		String where = area != null ? "the protected area " + area.name : "a part of the plan to keep";
 		if (!pos.equals(lastRefused)) {
-			PiAgentClient.LOG.info("pi-agent areas: kept {} from breaking {} (protected area {})", action == null ? "pathfinding" : action, pos.toShortString(), area.name);
+			PiAgentClient.LOG.info("pi-agent areas: kept {} from breaking {} ({})", action == null ? "pathfinding" : action, pos.toShortString(), where);
 		}
 		lastRefused = pos.immutable();
-		lastRefusedArea = area.name;
+		lastRefusedArea = where;
 		refusals++;
 		return false;
+	}
+
+	/** While a plan is worked: the spots it keeps as they are; null when none is. */
+	private static volatile Predicate<BlockPos> planKeep;
+
+	/**
+	 * A plan is being worked ({@code keep}: the spots it keeps), or no longer (null): meanwhile breaking on the way keeps
+	 * to protected areas and the kept spots, though the work itself is deliberate.
+	 */
+	static void workingToPlan(Predicate<BlockPos> keep) {
+		planKeep = keep;
 	}
 
 	/** How many breaks the guard has refused so far (tasks compare before and after). */
@@ -179,7 +200,7 @@ final class Areas {
 
 	/** "a block at x y z in protected area NAME", for a task's report. */
 	static String lastRefusal() {
-		return lastRefused == null ? "" : "a block at " + lastRefused.toShortString() + " in the protected area " + lastRefusedArea;
+		return lastRefused == null ? "" : "a block at " + lastRefused.toShortString() + " in " + lastRefusedArea;
 	}
 
 	/** {@code areas} for the status: counts, the rule, and the area the bot stands in, if any. */

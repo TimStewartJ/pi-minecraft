@@ -52,7 +52,8 @@ docs/           # durable design docs
   one call), `minecraft_craft_item`, `minecraft_smelt` (furnace, smoker, blast
   furnace: fuel, wait, take the output), `minecraft_build` (up to 512 blocks from boxes and single blocks in one action:
   materials checked first, blocks in their named state such as `oak_stairs[facing=north]`, doors and beds,
-  scaffolding and pillars placed and taken down again, never shut in). `minecraft_collect_block` on a crop harvests the
+  scaffolding and pillars placed and taken down again, never shut in; or a plan of any size, worked a limited number
+  of spots a call: see "Plans" below). `minecraft_collect_block` on a crop harvests the
   ripe plants and replants them
 - Items and mobs: `minecraft_use_item` (throw, drink, draw a bow), `minecraft_interact_entity` (shear, breed, milk,
   name, leash, ride), `minecraft_trade` (list a villager's offers or trade), `minecraft_fish`
@@ -66,8 +67,14 @@ docs/           # durable design docs
   `minecraft_clean_up` (take away blocks it put down only for itself: escape pillars, leftover scaffolding).
 - Judging places: `minecraft_survey` (the non-terrain blocks around as structures, people, owned animals, natural
   resources) and `minecraft_areas` (protect and mine areas, remembered). See "Judging what to break" below.
-- Seeing and mending its own changes: `minecraft_job` (begin a named job with its area; review or finish it to see
-  what changed outside the area and what was left behind, and what it cost), `minecraft_changes` (every spot it dug,
+- Game facts: `minecraft_lookup` (for an item, block, mob, potion or `#tag`, what the game's own data says: every
+  recipe making it with its grid or ingredients, output count and cooking time, the recipes using it, which blocks and
+  mobs drop it and under which conditions (silk touch, fortune, killed by a player), the fishing and chest loot it is
+  in, and for a block its hardness, fastest tool and the tool tiers that make it drop nothing). Read from the recipe,
+  loot table and tag files in the game jar the client runs, since the server only shows unlocked recipes.
+- Seeing and mending its own changes: `minecraft_job` (begin a named job with its area and, optionally, its plan;
+  review or finish it to see what changed outside the area, what was left behind, how far the plan is, and what it
+  cost), `minecraft_changes` (every spot it dug,
   placed or replaced that is still different) and `minecraft_undo` (put them back). See "Its own changes" below.
 - Seeing: `minecraft_map` (a top-down picture of the land) and `minecraft_view` (what it would see from its eyes, the
   ground cut open along a line, an area's heights as numbers, or every block of a box with its exact state, like a
@@ -129,12 +136,15 @@ The body notes every block the bot changes, whoever drives it (the agent's actio
 what was there and what is there now, the action and the job it happened in. A spot back to what it was (or to the
 same kind of ground: dirt where grass was, cobblestone where stone was) is forgotten; farmland trampled to dirt counts
 until it is farmland again. The ledger is saved with the client (`config\pi-agent-changes.json`, per server and
-dimension); `minecraft_status` has `changes` (how many spots, and the job running).
+dimension); `minecraft_status` has `changes` (how many spots, the job running and, with a plan, `progress`).
 
 - `minecraft_job` begins a named job with the box it is meant to change; review or finish reports what changed
   outside the box (grouped into places), blocks put down for itself and left, trampled farmland, logs left hanging
   where it felled, items lying around, a build that stopped half-done, and what the job cost so far (tool calls,
   tokens, dollars).
+- Plans: a job can carry a plan, what it should end as (see "Plans" below); its review, the status, the idle and
+  morning notices ("Your open job: cellar, 182 of 500 positions as planned (318 left, lowest layer left y54)"), the
+  dashboard and the console footer say how far it is, measured from the world.
 - `minecraft_changes` lists what is still different, in a box, a radius, one job or the last few minutes.
   `minecraft_undo` takes away what it placed and fills what it dug with what was there, or the same kind of ground it
   carries; felled trees and trampled farmland are reported instead (plant a sapling, till again).
@@ -187,6 +197,33 @@ there is more to do is its call. A reminder that leads to no work (only looking 
 four times longer, and after three it stops until someone asks for something new; nothing is said while it sleeps,
 fights or has nothing asked. The notebook shows each note's length and the room left, so a note is rewritten short
 rather than refused for being too long.
+
+### Plans: what a job should end as
+
+A plan is ordered parts, a later one winning per spot: boxes `{from, to, block, fill?, only?, keep?}` and single
+blocks `{x, y, z, block, only?, keep?}`. `block` is what a spot should end as (`air`: removed). `only` (block names,
+`#tags`, a comma list) limits a part to the spots whose block matches when the plan is made; `keep` leaves its spots as
+they are. A cellar is an air box, a keep box for the ground above it and air boxes for a stair down; a floor is a stone
+box with `only: "air,water"`; taking every andesite in a box is an air box with `only: "andesite"`. Parts travel to the
+mod unexpanded (`src/pi/build-plan.ts` checks them; up to 256 parts, bounds up to 2,097,152 spots, 131,072 planned).
+
+- `minecraft_job` begin with `plan`: the mod fixes the plan then (`only` is read once, so a spot left out stays out),
+  keeps it with the job in `config\pi-agent-job.json` (it outlasts a restart of the client; a job from another world is dropped) and makes the plan's bounds
+  the job's box unless one is given. Its progress is measured from the world: `total`, `done` (a removal is done at
+  air or anything replaceable without fluid; a placement once the block is there), `left`, `unloaded`, `byLayer`,
+  `leftLowestY`, `nearestLeft`, `fluid` (planned spots holding water or lava), `stuck` (spots the worker gave up on,
+  and why) and `ratePerHour`; begin, review and finish carry it, `/status` has `changes.progress`
+  (`done`, `total`, `left`, `leftLowestY`).
+- `minecraft_build` with `job: true` works toward the open job's plan, or takes a plan's parts directly (a plan
+  without a job): at most `limit` changed spots a call (default 64). Removals first, the top layer down and the nearest
+  spots of the layer first, a batch at a time through collect_block's digging (it digs its way to buried spots and
+  picks up the drops); then placements bottom up through the build engine. On the way it breaks nothing in protected
+  areas or kept spots; it stops when the inventory has no room for what it digs, and says so. Water or lava in a
+  planned spot is left and named (where, source or flowing): what to do about it is the agent's call. The answer:
+  "removed 64 (layer y61 done; y60: 38 left), placed 0; job cellar: 182 of 500 as planned (318 left, lowest layer
+  left y58); gave up on …". A build without `only`, `keep`, `limit` or `job` and up to 512 blocks is a plain build as
+  before.
+
 ## Play with it locally (one command)
 
 ```powershell
