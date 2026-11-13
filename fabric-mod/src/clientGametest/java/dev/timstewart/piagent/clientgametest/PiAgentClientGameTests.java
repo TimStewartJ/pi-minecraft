@@ -90,6 +90,9 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 			new Scenario("craft-by-hand", Gathering::craftByHand),
 			new Scenario("chest", Scenarios::chest),
 			new Scenario("hurt-report", Scenarios::hurtReport),
+			new Scenario("dig-no-fall", Scenarios::digNoFall),
+			new Scenario("collect-no-fall", Scenarios::collectNoFall),
+			new Scenario("walk-no-fall", Scenarios::walkNoFall),
 			new Scenario("drop-and-look", Scenarios::dropAndLook),
 			new Scenario("eat", Scenarios::eat),
 			new Scenario("attack-and-retreat", Scenarios::attackAndRetreat),
@@ -658,6 +661,117 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 			});
 		}
 
+		/**
+		 * Breaking where a fall would hurt (on a server's quarry rim it fell 4 and 7 blocks digging): on a ledge seven up,
+		 * the block under its own feet is broken from beside it; a lone block seven up that it stands on is refused, saying
+		 * why; the top of a pillar it stands on is dug as ever (a one-block drop onto the next). Every part runs and the
+		 * problems are reported together.
+		 */
+		static void digNoFall(Scenarios s) {
+			s.goToArea();
+			s.clearAround(12);
+			s.giveOnly(new ItemStack(Items.STONE_PICKAXE));
+			int top = GROUND + 6;
+			s.fill(Blocks.STONE, s.area.offset(2, 6, -2), s.area.offset(6, 6, 2));
+			BlockPos lone = s.area.offset(-4, 6, 0);
+			s.setBlocks(Blocks.STONE, lone);
+			s.fill(Blocks.STONE, s.area.offset(-8, 0, 0), s.area.offset(-8, 6, 0));
+			long after = s.lastEventSeq();
+			List<String> problems = new ArrayList<>();
+
+			BlockPos ledge = s.area.offset(4, 6, 0);
+			s.standOn(ledge);
+			double[] lowest = {Double.MAX_VALUE};
+			Api.Response fromSide = s.actWatchingY(lowest, "{\"type\":\"dig_block\",\"position\":%s,\"pickup\":false,\"timeoutMs\":40000}", posJson(ledge));
+			if (!fromSide.ok() || !s.serverAir(ledge)) {
+				problems.add("the ledge block under its feet was not dug: " + fromSide.json());
+			}
+			if (lowest[0] < top + 0.5) {
+				problems.add(String.format(Locale.ROOT, "fell digging the ledge block under its feet (lowest y %.1f, ledge top %d): %s", lowest[0], top + 1, fromSide.json()));
+			}
+
+			s.standOn(lone);
+			lowest[0] = Double.MAX_VALUE;
+			Api.Response refused = s.actWatchingY(lowest, "{\"type\":\"dig_block\",\"position\":%s,\"pickup\":false,\"timeoutMs\":40000}", posJson(lone));
+			if (refused.ok() || !refused.message().contains("would drop 7 blocks")) {
+				problems.add("digging the lone block under its feet was not refused with the drop: " + refused.json());
+			}
+			if (lowest[0] < top + 0.5 || s.serverAir(lone)) {
+				problems.add(String.format(Locale.ROOT, "dug the lone block under its feet (lowest y %.1f, top %d): %s", lowest[0], top + 1, refused.json()));
+			}
+
+			BlockPos pillarTop = s.area.offset(-8, 6, 0);
+			s.standOn(pillarTop);
+			lowest[0] = Double.MAX_VALUE;
+			Api.Response down = s.actWatchingY(lowest, "{\"type\":\"dig_block\",\"position\":%s,\"pickup\":false,\"timeoutMs\":40000}", posJson(pillarTop));
+			if (!down.ok() || !s.serverAir(pillarTop)) {
+				problems.add("the pillar top under its feet (a one-block drop) was not dug: " + down.json());
+			}
+			if (lowest[0] < top - 0.5) {
+				problems.add(String.format(Locale.ROOT, "fell further than onto the pillar (lowest y %.1f, pillar now tops at %d)", lowest[0], top));
+			}
+
+			JsonObject hurt = s.findEvent(after, "hurt");
+			if (hurt != null) {
+				problems.add("hurt: " + hurt);
+			}
+			Check.that(problems.isEmpty(), "%s", String.join("\n", problems));
+		}
+
+		/**
+		 * Walking down into a notch in the rim of a seven-block drop, open on the far side (where a block on the rim was
+		 * dug out), with a ten-block run-up: pathfinding steps down into it with momentum and must stop there, not carry on
+		 * over the edge (before the edge guard it did).
+		 */
+		static void walkNoFall(Scenarios s) {
+			s.goToArea();
+			s.clearAround(12);
+			int top = GROUND + 6;
+			s.fill(Blocks.STONE, s.area.offset(-11, 0, -3), s.area.offset(1, 6, 3));
+			BlockPos notch = s.area.offset(1, 6, 0);
+			s.setBlocks(Blocks.AIR, notch);
+			long after = s.lastEventSeq();
+			double[] lowest = {Double.MAX_VALUE};
+			for (int attempt = 0; attempt < 3; attempt++) {
+				s.standOn(s.area.offset(-10, 6, 0));
+				Api.Response walked = s.actWatchingY(lowest, "{\"type\":\"move_to\",\"position\":%s,\"range\":0.5,\"timeoutMs\":30000}", posJson(notch));
+				Check.that(lowest[0] > top - 0.5, "walked off the rim (lowest y %.1f, the notch floor at %d): %s", lowest[0], top, walked.json());
+				Check.that(walked.ok(), "move_to into the notch: %s", walked.json());
+			}
+			JsonObject hurt = s.findEvent(after, "hurt");
+			Check.that(hurt == null, "hurt walking on the rim: %s", hurt);
+		}
+
+		/**
+		 * collect_block on the rim of a drop: the blocks it names overhang a seven-block drop and it starts standing on the
+		 * first. Each is broken from beside it, never from on top (their drops fall out of reach), and the one on solid
+		 * ground is collected as ever.
+		 */
+		static void collectNoFall(Scenarios s) {
+			s.goToArea();
+			s.clearAround(12);
+			s.giveOnly(new ItemStack(Items.STONE_SHOVEL));
+			int top = GROUND + 6;
+			s.fill(Blocks.STONE, s.area.offset(-3, 0, -3), s.area.offset(1, 6, 3));
+			s.fill(Blocks.DIRT, s.area.offset(2, 6, -1), s.area.offset(4, 6, 1));
+			BlockPos rim = s.area.offset(1, 6, 0);
+			s.setBlocks(Blocks.DIRT, rim);
+			List<BlockPos> chosen = List.of(s.area.offset(4, 6, 0), s.area.offset(3, 6, 0), s.area.offset(2, 6, 0), rim);
+			s.standOn(chosen.get(0));
+			long after = s.lastEventSeq();
+			double[] lowest = {Double.MAX_VALUE};
+			Api.Response got = s.actWatchingY(lowest, "{\"type\":\"collect_block\",\"block\":\"dirt\",\"count\":4,\"positions\":[%s],\"timeoutMs\":120000}",
+				chosen.stream().map(Scenarios::posJson).collect(Collectors.joining(",")));
+			// on the rim block itself it may break it underfoot: a one-block drop, no more
+			Check.that(lowest[0] > top - 0.5, "fell collecting on the rim (lowest y %.1f, rim top %d): %s", lowest[0], top + 1, got.json());
+			JsonObject hurt = s.findEvent(after, "hurt");
+			Check.that(hurt == null, "hurt collecting on the rim: %s; %s", hurt, got.json());
+			for (BlockPos pos : chosen) {
+				Check.that(s.serverAir(pos), "dirt still at %s: %s", pos, got.json());
+			}
+			Check.that(got.ok() && got.data().get("collected").getAsInt() >= 1, "collect on the rim: %s", got.json());
+		}
+
 		static void dropAndLook(Scenarios s) {
 			s.goToArea();
 			s.giveOnly(new ItemStack(Items.DIRT, 10), new ItemStack(Items.STICK, 3));
@@ -820,6 +934,60 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 
 		void waitForBlock(BlockPos pos, Block block) {
 			ctx.waitFor(mc -> mc.level.getBlockState(pos).is(block), 200);
+		}
+
+		/** The world outlives a run: puts the superflat back within {@code radius} of the area (grass and dirt, air above) and clears items. */
+		void clearAround(int radius) {
+			BlockPos a = area.offset(-radius, 0, -radius);
+			BlockPos b = area.offset(radius, 0, radius);
+			command("fill %d %d %d %d %d %d minecraft:dirt", a.getX(), GROUND - 3, a.getZ(), b.getX(), GROUND - 2, b.getZ());
+			command("fill %d %d %d %d %d %d minecraft:grass_block", a.getX(), GROUND - 1, a.getZ(), b.getX(), GROUND - 1, b.getZ());
+			command("fill %d %d %d %d %d %d minecraft:air", a.getX(), GROUND, a.getZ(), b.getX(), GROUND + 14, b.getZ());
+			command("kill @e[type=minecraft:item]");
+		}
+
+		/** Fills the box between two corners with a block, once the client has it. */
+		void fill(Block block, BlockPos from, BlockPos to) {
+			command("fill %d %d %d %d %d %d %s", from.getX(), from.getY(), from.getZ(), to.getX(), to.getY(), to.getZ(),
+				net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(block));
+			waitForBlock(from, block);
+			waitForBlock(to, block);
+		}
+
+		/** Teleports the NPC onto the middle of a block's top and waits until it stands there. */
+		void standOn(BlockPos block) {
+			double x = block.getX() + 0.5;
+			double y = block.getY() + 1;
+			double z = block.getZ() + 0.5;
+			server.runOnServer(srv -> npc(srv).teleportTo(srv.overworld(), x, y, z, Set.of(), 0, 0, true));
+			ctx.waitFor(mc -> mc.player.onGround() && mc.player.position().distanceToSqr(x, y, z) < 0.01, 200);
+			ctx.waitTicks(5);
+		}
+
+		/** Runs an action, keeping in {@code lowest[0]} the lowest the NPC stood (server side) while it ran and until it lands after. */
+		Api.Response actWatchingY(double[] lowest, String format, Object... args) {
+			CompletableFuture<HttpResponse<String>> pending = api.actLater(format, args);
+			while (!pending.isDone()) {
+				lowest[0] = Math.min(lowest[0], server.computeOnServer(srv -> npc(srv).getY()));
+				ctx.waitTick();
+			}
+			// an action can end as the ground goes from under the feet: watch the fall that follows too
+			for (int tick = 0; tick < 100 && (tick < 10 || !ctx.computeOnClient(mc -> mc.player.onGround())); tick++) {
+				lowest[0] = Math.min(lowest[0], server.computeOnServer(srv -> npc(srv).getY()));
+				ctx.waitTick();
+			}
+			lowest[0] = Math.min(lowest[0], server.computeOnServer(srv -> npc(srv).getY()));
+			Api.Response response = api.await(pending);
+			LOG.info("{} -> {} (lowest y {})", format.formatted(args), response.json(), lowest[0]);
+			return response;
+		}
+
+		boolean serverAir(BlockPos pos) {
+			return server.computeOnServer(srv -> srv.overworld().getBlockState(pos).isAir());
+		}
+
+		static String posJson(BlockPos pos) {
+			return "{\"x\":%d,\"y\":%d,\"z\":%d}".formatted(pos.getX(), pos.getY(), pos.getZ());
 		}
 
 		/** A stone wall 3 high and 13 wide across the straight line east of the area, {@code dx} blocks away. */

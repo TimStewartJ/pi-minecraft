@@ -592,7 +592,7 @@ async function onConsoleLine(line) {
   if (text === "/stop") return void shutdown(0);
   if (text === "/help") return term.print(view.help());
   const piRunning = Boolean(runner) && runner.exitCode === null;
-  const ownCommand = /^\/(cancel|status|look|map|stream)(\s|$)/.test(text);
+  const ownCommand = /^\/(cancel|status|look|map|stream|limit)(\s|$)/.test(text);
   if (ownCommand || !text.startsWith("/")) {
     if (!piRunning) return log(flag("no-pi") ? "Pi is not running (--no-pi); only /commands work here" : "Pi is not running yet");
   }
@@ -615,6 +615,18 @@ async function onConsoleLine(line) {
   }
   if (/^\/(look|map)(\s|$)/.test(text)) return showPicture(text);
   if (/^\/stream(\s|$)/.test(text)) return streamCommand(text.split(/\s+/)[1]);
+  if (/^\/limit(\s|$)/.test(text)) {
+    // /limit <goal> <usd>: a spending limit for one of the NPC's goals (0 removes it)
+    const [, goal, usd] = text.split(/\s+/);
+    if (!goal || usd === undefined || !Number.isFinite(Number(usd.replace(/^\$/, "")))) return log("usage: /limit <goal> <dollars>   (0 removes the limit)");
+    try {
+      const answer = await control("/command", { command: "goal_limit", goal, usd: Number(usd.replace(/^\$/, "")) });
+      log(answer.limit === null ? `no limit on ${answer.goal} (spent so far: $${answer.spent.toFixed(2)})` : `limit on ${answer.goal}: $${answer.limit.toFixed(2)} (spent so far: $${answer.spent.toFixed(2)})`);
+    } catch (error) {
+      log(`could not set the limit: ${error.message}`, "bad");
+    }
+    return;
+  }
   if (text.startsWith("/")) {
     if (remote) return log(`no server console on a remote server; /help lists what works here`);
     if (!rcon) return log("the server is still starting; try again in a moment");

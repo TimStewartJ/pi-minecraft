@@ -22,6 +22,8 @@ export interface NightWatchDependencies {
   logger: NpcLogger;
   /** What the server's sleeping messages taught about this server (kept across restarts). */
   sleepRule?: SleepRuleStore | undefined;
+  /** Its goal's progress in one line, if it has one. */
+  goal?: () => string | undefined;
   /** The latest requests players made, oldest first. */
   requests?: () => LastRequest[];
   now?: () => number;
@@ -125,6 +127,8 @@ export class NightWatch {
     }
     const job = openJobLine(this.deps.backend.status().changes);
     if (job) lines.push(job);
+    const goal = this.deps.goal?.();
+    if (goal) lines.push(goal);
     return lines.length ? `\n${lines.join("\n")}` : "";
   }
 

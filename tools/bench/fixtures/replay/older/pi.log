@@ -1,0 +1,15 @@
+[pi-minecraft:info] control_server_listening {"host":"127.0.0.1","port":3370}
+[minecraft:public] Steve: Alex, bring me 4 logs from those trees
+[pi-minecraft:info] minecraft_event {"type":"chat","timestamp":1794550000500,"kind":"public","username":"Steve","message":"Alex, bring me 4 logs from those trees","addressedToBot":true}
+[pi-minecraft:info] chat_prompt_queued {"queueLength":1}
+[pi-minecraft:info] prompt_read {"from":"Steve","text":"Alex, bring me 4 logs from those trees"}
+[pi-minecraft:info] tool_start {"name":"minecraft_say","id":"call_a|c2lnbmF0dXJl","args":{"message":"Sure!"}}
+[pi-minecraft:info] tool_end {"name":"minecraft_say","id":"call_a|c2lnbmF0dXJl","isError":false,"durationMs":20}
+[pi-minecraft:info] tool_start {"name":"minecraft_collect_block","id":"call_b|c2lnbmF0dXJl","args":{"block":"minecraft:oak_log","count":4}}
+[pi-minecraft:info] minecraft_event {"type":"hurt","timestamp":1794550008000,"cause":"fall","amount":2,"health":18,"fell":4,"inFight":false,"text":"fell 4 blocks (-2)"}
+[pi-minecraft:info] tool_end {"name":"minecraft_collect_block","id":"call_b|c2lnbmF0dXJl","isError":true,"error":"no oak log within 32 blocks\n{\"collected\":0}","durationMs":9000}
+I could not find any logs.
+[pi-minecraft:info] agent_text {"text":"I could not find any logs."}
+[pi-minecraft:info] agent_end
+[pi-minecraft:info] session_stats {"model":"gpt-6.1-terra","assistantMessages":3,"cost":0.004}
+[stderr] a warning nobody reads

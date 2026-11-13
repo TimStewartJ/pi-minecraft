@@ -104,6 +104,7 @@ export class ConsoleView {
     // no day or night outside the overworld: where it is says more
     parts.push(elsewhere(body.dimension) ?? (dark ? "night" : "day"));
     if (state.mind.waiting) parts.push(`${state.mind.waiting} waiting`);
+    if (state.goal) parts.push(`${state.goal.name} ${state.goal.done}/${state.goal.steps}`);
     parts.push(`$${state.mind.cost.toFixed(2)}`);
     if (state.mind.context !== null && state.mind.contextBudget) parts.push(`ctx ${compact(state.mind.context)}/${compact(state.mind.contextBudget)}`);
     return this.fit(` ${parts.join(this.paint("2", " · "))}`);

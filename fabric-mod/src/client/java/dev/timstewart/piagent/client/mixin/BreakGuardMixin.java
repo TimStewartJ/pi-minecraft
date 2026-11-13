@@ -15,7 +15,8 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 /**
  * Every block the player breaks or places goes through the game mode, whoever drives it (the agent's tasks, Baritone,
- * the reflexes). Breaking asks the agent's areas first ({@code Areas.mayBreak}); placing is noted so blocks pathfinding
+ * the reflexes). Breaking asks the agent's areas first ({@code Areas.mayBreak}), and is refused when it would take the
+ * ground from under the player's feet over a drop ({@code Footing.mayBreak}); placing is noted so blocks pathfinding
  * puts down to climb out of a hole can be taken away again.
  */
 @Mixin(MultiPlayerGameMode.class)

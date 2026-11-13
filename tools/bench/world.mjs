@@ -111,3 +111,23 @@ async function countOnce(ctx, [x1, y1, z1], [x2, y2, z2], block, scratchDy) {
   await ctx.cmd(`fill ${at(ctx, ...scratch[0])} ${at(ctx, ...scratch[1])} minecraft:air strict`);
   return Number(/filled (\d+)/i.exec(out)?.[1] ?? 0);
 }
+/**
+ * Moves the NPC and the scripted player into the Nether, onto safe ground near x, z (spreadplayers finds a floor under
+ * y 100 with nothing dangerous on it), and makes the run's origin the NPC's new spot.
+ */
+export async function intoNether(ctx, x = 0, z = 0, range = 24) {
+  const out = await ctx.cmd(`execute in minecraft:the_nether run spreadplayers ${x} ${z} 2 ${range} under 100 false @a[name=${ctx.npc.name}]`, 120_000);
+  if (!/spread/i.test(out)) throw new Error(`could not move into the Nether: ${out}`);
+  // the player goes along, beside the NPC (a prop: it stands where it is put)
+  await ctx.cmd(`execute in minecraft:the_nether at ${ctx.npc.name} run tp ${ctx.player.name} ~2 ~ ~2`);
+  await ctx.sleep(5_000);
+  const npc = await ctx.npc.status();
+  Object.assign(ctx.origin, { x: Math.floor(npc.position.x), y: Math.floor(npc.position.y), z: Math.floor(npc.position.z) });
+  ctx.log(`in the Nether at ${ctx.origin.x} ${ctx.origin.y} ${ctx.origin.z}: ${out.trim()}`);
+}
+
+/** The dimension a player is in now, from the server (minecraft:overworld, minecraft:the_nether...). */
+export async function dimensionOf(ctx, name) {
+  const out = await ctx.cmd(`data get entity ${name} Dimension`);
+  return /"([a-z0-9_:]+)"/.exec(out)?.[1];
+}

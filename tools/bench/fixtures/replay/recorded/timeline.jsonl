@@ -1,0 +1,24 @@
+{"t":1794549998000,"type":"event","event":"control_server_listening","details":{"host":"127.0.0.1","port":3370}}
+{"t":1794550000000,"type":"start","scenario":"fetch-logs","run":1,"frames":{"viewSec":10,"mapSec":30,"width":192,"height":108,"radius":24}}
+{"t":1794550000500,"type":"event","event":"minecraft_event","details":{"type":"chat","timestamp":1794550000500,"kind":"public","username":"Steve","message":"Alex, bring me 4 logs from those trees","addressedToBot":true}}
+{"t":1794550001000,"type":"event","event":"prompt_read","details":{"from":"Steve","text":"Alex, bring me 4 logs from those trees"}}
+{"t":1794550001200,"type":"frame","kind":"view","file":"frames/0001-view.png","renderMs":7}
+{"t":1794550001300,"type":"frame","kind":"map","file":"frames/0001-map.png"}
+{"t":1794550003000,"type":"state","x":3000.5,"y":-60,"z":0.5,"dimension":"minecraft:overworld","health":20,"food":20,"time":1000,"steps":1,"toolCalls":0,"cost":0.001,"tokens":5000,"waiting":0,"busy":true,"action":null,"task":"Steve: Alex, bring me 4 logs from those trees"}
+{"t":1794550003500,"type":"event","event":"tool_start","details":{"name":"minecraft_say","id":"call_a","args":{"message":"Sure, on my way!"}}}
+{"t":1794550003600,"type":"event","event":"tool_end","details":{"name":"minecraft_say","id":"call_a","isError":false,"durationMs":100}}
+{"t":1794550004000,"type":"event","event":"tool_start","details":{"name":"minecraft_collect_block","id":"call_b","args":{"block":"minecraft:oak_log","count":4}}}
+{"t":1794550006000,"type":"state","x":3004.2,"y":-60,"z":3.1,"dimension":"minecraft:overworld","health":20,"food":20,"time":1060,"steps":2,"toolCalls":2,"cost":0.002,"tokens":9000,"waiting":0,"busy":true,"action":"collect 4 oak log","task":"Steve: Alex, bring me 4 logs from those trees"}
+{"t":1794550008000,"type":"event","event":"minecraft_event","details":{"type":"hurt","timestamp":1794550008000,"cause":"fall","amount":2,"health":18,"fell":4,"inFight":false,"text":"fell 4 blocks (-2)"}}
+{"t":1794550011000,"type":"frame","kind":"view","file":"frames/0002-view.png","renderMs":6}
+{"t":1794550011500,"type":"frame","kind":"view","file":"frames/0003-view.png"}
+{"t":1794550014000,"type":"event","event":"tool_end","details":{"name":"minecraft_collect_block","id":"call_b","isError":false,"durationMs":10000}}
+{"t":1794550015000,"type":"event","event":"tool_start","details":{"name":"minecraft_give_player_item","id":"call_c","args":{"username":"Steve","item":"minecraft:oak_log","count":4}}}
+{"t":1794550016000,"type":"event","event":"tool_end","details":{"name":"minecraft_give_player_item","id":"call_c","isError":true,"error":"Steve is too far away (9 blocks)\n{\"distance\":9}","durationMs":1000}}
+{"t":1794550018000,"type":"state","x":3001,"y":-60,"z":1,"dimension":"minecraft:overworld","health":18,"food":19,"time":1300,"steps":1,"toolCalls":1,"cost":0.0005,"tokens":2000,"waiting":1,"busy":true,"action":null,"task":null}
+{"t":1794550019000,"type":"event","event":"minecraft_event","details":{"type":"guardian_started","timestamp":1794550019000,"kind":"fight","reason":"zombie coming at it 5 blocks away"}}
+{"t":1794550021000,"type":"event","event":"minecraft_event","details":{"type":"guardian_ended","timestamp":1794550021000,"kind":"fight","outcome":"won","summary":"killed a zombie in 2 s"}}
+{"t":1794550021500,"type":"event","event":"model_stalled","level":"error","details":{"quietSec":90}}
+{"t":1794550022000,"type":"event","event":"agent_end"}
+{"t":1794550023000,"type":"goals","goals":[{"title":"bring Steve 4 logs","status":"done","children":[{"title":"collect 4 oak logs","status":"done"}]}]}
+{"t":1794550024000,"type":"end","pass":true,"reason":"passed","seconds":24}

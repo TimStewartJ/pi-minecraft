@@ -89,6 +89,9 @@ public final class ActionRunner {
 		JsonObject pickupData;
 		int pickupFrom;
 		boolean pickupNav;
+		/** dig_block: it was standing on the block over a drop and went to a spot beside it (once); walking there now. */
+		boolean footingTried;
+		boolean footingNav;
 
 		Running(AgentAction action, CompletableFuture<ActionResult> result, Vec3 start) {
 			this.action = action;
@@ -903,6 +906,9 @@ public final class ActionRunner {
 		// the server put the block back (or something replaced it): dig again
 		run.airTicks = 0;
 		run.brokenBlock = BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString();
+		if (!run.digStarted && !footing(mc, player, run, dig, pos)) {
+			return;
+		}
 
 		Vec3 center = Vec3.atCenterOf(pos);
 		Vec3 eye = player.getEyePosition();
@@ -924,8 +930,15 @@ public final class ActionRunner {
 				} else if (navState.phase() == Navigator.Phase.FAILED) {
 					end(mc, ActionResult.fail(dig.type(), "could not reach the block: " + navState.message()));
 				} else if (navState.phase() == Navigator.Phase.DONE) {
-					// arrived but still out of reach (the goal allows standing next to it): get closer on foot
-					walkToward(mc, player, center, Math.sqrt(Math.max(0, reach * reach - Math.pow(center.y - eye.y, 2))));
+					// arrived but still out of reach (the goal allows standing next to it): get closer on foot, but not off a ledge
+					double range = Math.sqrt(Math.max(0, reach * reach - Math.pow(center.y - eye.y, 2)));
+					int drop = Math.hypot(center.x - player.getX(), center.z - player.getZ()) > range ? Footing.dropAhead(mc.level, player, center) : 0;
+					if (drop > Footing.SAFE_DROP) {
+						end(mc, ActionResult.fail(dig.type(), "cannot get within reach of " + BuiltInRegistries.BLOCK.getKey(state.getBlock()).getPath() + " at "
+							+ pos.toShortString() + " without stepping off a drop of " + drop + " blocks; get there another way (a way down, or from below)"));
+						return;
+					}
+					walkToward(mc, player, center, range);
 				}
 				return;
 			}
@@ -984,6 +997,36 @@ public final class ActionRunner {
 		}
 		// as vanilla's Minecraft.continueAttack does after continueDestroyBlock
 		player.swing(InteractionHand.MAIN_HAND, player.getMainHandItem().getAttackAnimation(), false);
+	}
+
+	/**
+	 * Whether {@code pos} can be broken from where the player stands without dropping it more than three blocks (a
+	 * player does not dig out the ground from under its own feet over a drop). When not, it walks once to a spot beside
+	 * the block to break it from, and fails saying so when there is none it can get to.
+	 */
+	private boolean footing(Minecraft mc, LocalPlayer player, Running run, AgentAction.DigBlock dig, BlockPos pos) {
+		Navigator nav = navigator();
+		if (run.footingNav) {
+			if (nav != null && nav.poll().phase() == Navigator.Phase.RUNNING) {
+				return false;
+			}
+			run.footingNav = false;
+		}
+		int drop = Footing.dropIfBroken(mc.level, player, pos);
+		if (drop <= Footing.SAFE_DROP) {
+			return true;
+		}
+		List<BlockPos> spots = run.footingTried || nav == null ? List.of() : Footing.standingSpots(mc.level, player, pos, player.blockInteractionRange() - REACH_MARGIN);
+		if (!spots.isEmpty()) {
+			run.footingTried = true;
+			run.footingNav = true;
+			run.navStarted = true;
+			releaseMovement(mc);
+			nav.goToAny(spots);
+			return false;
+		}
+		end(mc, ActionResult.fail(dig.type(), Footing.standingOn(mc.level, pos, drop)));
+		return false;
 	}
 
 	/** Ticks to wait for a broken block's drop to appear, and the most spent walking to pick drops up. */

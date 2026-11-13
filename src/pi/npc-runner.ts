@@ -20,10 +20,12 @@ import { buildNpcSystemPrompt } from "./npc-prompt.js";
 import { personalityVoice, resolvePersonality } from "./personalities.js";
 import { SurvivalWatchdog } from "./survival-watchdog.js";
 import { IdleWatch } from "./idle.js";
+import { RequestLog, restartNotice } from "./requests.js";
+import { type GoalFacts, GoalStore, limitNotice } from "./goals.js";
 import { Inbox } from "./inbox.js";
 import { NightWatch } from "./night.js";
 import { SleepRuleStore } from "./sleep-rule.js";
-import { createMinecraftTools } from "./tools.js";
+import { createMinecraftTools, goalFacts } from "./tools.js";
 
 /** PI_MINECRAFT_CONSOLE=quiet: the launcher draws its own console from the activity feed, so nothing is printed here. */
 const quietConsole = process.env.PI_MINECRAFT_CONSOLE?.trim().toLowerCase() === "quiet";
@@ -149,6 +151,9 @@ async function main(): Promise<void> {
   // the crossings it has made between dimensions: beside the notebook, kept across restarts
   const crossingsFile = process.env.PI_MINECRAFT_CROSSINGS_FILE?.trim() || (memory ? memory.file.replace(/\.json$/i, "") + ".crossings.json" : undefined);
   const crossings = new CrossingStore(crossingsFile);
+  // its goals and their steps: beside the notebook, kept across restarts
+  const goalsFile = process.env.PI_MINECRAFT_GOALS_FILE?.trim() || (memory ? memory.file.replace(/\.json$/i, "") + ".goals.json" : undefined);
+  const goals = new GoalStore(goalsFile);
   logger.info("npc_identity", { name, personality: personality.id, memoryFile: memory?.file ?? null, notes: memory?.list().length ?? 0, areas: areas.get().areas.length });
   // the NPC's own standing instructions, not a coding agent's, and none of the repository's developer files
   const resourceLoader = new DefaultResourceLoader({
@@ -160,6 +165,7 @@ async function main(): Promise<void> {
       memory,
       reflexes: describeReflexes(reflexes.get()),
       areas: areas.get().areas.length > 0 ? describeAreas(areas.get()) : undefined,
+      goals: goals.list().length > 0 ? goals.render() : undefined,
     }),
     noContextFiles: true,
     noSkills: true,
@@ -177,7 +183,7 @@ async function main(): Promise<void> {
   const { session } = await createAgentSession({
     agentDir: piRuntime.agentDir,
     noTools: "builtin",
-    customTools: createMinecraftTools(backend, { memory, inventory, areas, reflexes, crossings, usage, disabled }),
+    customTools: createMinecraftTools(backend, { memory, inventory, areas, reflexes, crossings, goals, usage, disabled }),
     resourceLoader,
     sessionManager: SessionManager.create(process.cwd(), piRuntime.sessionDir),
   });
@@ -279,11 +285,16 @@ async function main(): Promise<void> {
     if (!notice) router?.promptStarted(prompt);
   });
   inbox = queue;
+  // what it was asked lately, kept beside the notebook: a restart does not forget it
+  const requestLog = new RequestLog(process.env.PI_MINECRAFT_REQUESTS_FILE?.trim() || (memory ? memory.file.replace(/\.json$/i, "") + ".requests.json" : undefined));
+  const requestsBefore = requestLog.list();
   router = new ChatRouter({
     backend,
     session,
     queue,
     logger,
+    initialRequests: requestsBefore,
+    onRequests: (requests) => requestLog.save(requests),
     triage: createTriage(session, triageModel, personalityVoice(personality, name)),
     npcName: () => backend.status().username ?? "npc",
   });
@@ -304,7 +315,8 @@ async function main(): Promise<void> {
     session,
     queue,
     logger,
-    dashboard: new Dashboard({ backend, session, queue, feed, router, areas, crossings, memory, personality: personality.id, contextBudget }),
+    goals,
+    dashboard: new Dashboard({ backend, session, queue, feed, router, areas, crossings, goals, memory, personality: personality.id, contextBudget }),
   });
   const watchdog = new SurvivalWatchdog(backend, session, logger, {
     suspendPrompts: () => queue.suspend("survival_watchdog"),
@@ -315,10 +327,32 @@ async function main(): Promise<void> {
   });
   // what the server's sleeping messages taught about it: beside the notebook, kept across restarts
   const sleepFile = process.env.PI_MINECRAFT_SLEEP_FILE?.trim() || (memory ? memory.file.replace(/\.json$/i, "") + ".sleep.json" : undefined);
-  idle = new IdleWatch({ backend, session, queue, logger, requests: () => chat.recentRequests(), lastWords: () => lastWords });
+  // what the goal checks last measured (refreshed in the background: notices are written without waiting for the world)
+  let lastFacts: GoalFacts = {};
+  const refreshFacts = () => void goalFacts(backend).then((facts) => (lastFacts = facts), () => undefined);
+  const factsTimer = setInterval(refreshFacts, 30_000);
+  factsTimer.unref();
+  refreshFacts();
+  const goalLine = () => goals.summary(lastFacts);
+  // model spend goes to the goal being worked on; a player's limit reached is told once
+  let spentSoFar = session.getSessionStats().cost;
+  const countSpend = () => {
+    const cost = session.getSessionStats().cost;
+    const over = goals.addSpend(cost - spentSoFar);
+    spentSoFar = cost;
+    if (over) {
+      logger.info("goal_limit_reached", { goal: over.name, spent: over.spent, limit: over.limit ?? null });
+      queue.enqueue(limitNotice(over), { notice: true, key: `goal-limit:${over.name}` });
+    }
+  };
+  session.subscribe((event) => {
+    if (event.type === "tool_execution_end" || event.type === "agent_end") countSpend();
+  });
+  idle = new IdleWatch({ backend, session, queue, logger, requests: () => chat.recentRequests(), lastWords: () => lastWords, goal: goalLine });
   const idleTimer = setInterval(() => idle?.check(), 5_000);
   idleTimer.unref();
-  const night = new NightWatch({ backend, session, queue, logger, sleepRule: new SleepRuleStore(sleepFile), requests: () => chat.recentRequests() });
+  const night = new NightWatch({ backend, session, queue, logger, sleepRule: new SleepRuleStore(sleepFile), requests: () => chat.recentRequests(), goal: goalLine });
+  let toldRestart = false;
   const dimensions = new DimensionWatch({ backend, queue, logger, crossings, areas: () => areas.get() });
   for await (const event of backend.events()) {
     logEvent(event);
@@ -337,6 +371,17 @@ async function main(): Promise<void> {
       void applyInventory();
       void applyAreas();
       void applyReflexes();
+      // the first time in the world this session: if anything was going on before, the new session hears what
+      if (!toldRestart) {
+        toldRestart = true;
+        void goalFacts(backend).then((facts) => {
+          lastFacts = facts;
+          const notice = restartNotice({ requests: requestsBefore, job: backend.status().changes?.job, goal: goals.summary(facts), now: Date.now() });
+          if (!notice) return;
+          logger.info("restart_notice", { requests: requestsBefore.length });
+          queue.enqueue(notice, { notice: true, key: "restart" });
+        });
+      }
     }
     if (event.type !== "chat" || !backend.shouldForwardChat(event) || watchdog.isOwnDeathMessage(event)) continue;
     // not awaited: triage takes a moment, and events (and other chat) keep flowing meanwhile

@@ -3,7 +3,8 @@ import { CATEGORIES, loadScenarios, planJobs, scenarioProblems } from "./format.
 import { scoreScenario, scoreSuite, wilson } from "./scores.mjs";
 
 describe("bench scenario format", () => {
-  it.each(["flat", "field"])("every %s scenario loads and is valid", async (suite) => {
+  // heldout: bench-heldout/ (only loaded and validated here; its goals are not for reading while developing)
+  it.each(["flat", "field", "heldout"])("every %s scenario loads and is valid", async (suite) => {
     const scenarios = await loadScenarios(suite);
     expect(scenarios.length).toBeGreaterThan(0);
     for (const scenario of scenarios) expect(CATEGORIES).toContain(scenario.category);

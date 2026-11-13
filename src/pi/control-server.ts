@@ -1,4 +1,5 @@
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
+import type { GoalStore } from "./goals.js";
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import type { MinecraftBackend } from "../backend/types.js";
 import type { JsonValue } from "../protocol/types.js";
@@ -24,6 +25,8 @@ export interface ControlServerDependencies {
   logger: NpcLogger;
   /** The status page at / (and its /api/state and /api/map), if any. */
   dashboard?: Dashboard | undefined;
+  /** The agent's goals, for a player's spending limit. */
+  goals?: GoalStore | undefined;
 }
 
 interface ControlPromptRequest {
@@ -188,6 +191,16 @@ async function handleCommand(deps: ControlServerDependencies, body: unknown): Pr
       const pi = deps.session.clearQueue();
       deps.logger.info("control_command_clear_queue", { local: local.length, steering: pi.steering.length, followUp: pi.followUp.length });
       return { ok: true, local, pi };
+    }
+    case "goal_limit": {
+      // a player's spending limit for one of the agent's goals (USD; 0 removes it)
+      if (!deps.goals) throw new Error("no goals are kept");
+      const name = typeof body.goal === "string" ? body.goal : "";
+      const usd = Number(body.usd);
+      if (!name || !Number.isFinite(usd)) throw new Error("goal_limit needs goal (a name) and usd (a number)");
+      const goal = deps.goals.setLimit(name, usd);
+      deps.logger.info("goal_limit_set", { goal: goal.name, limit: goal.limit ?? null, spent: goal.spent });
+      return { ok: true, goal: goal.name, limit: goal.limit ?? null, spent: goal.spent };
     }
     default:
       throw new Error(`Unknown command: ${body.command}`);

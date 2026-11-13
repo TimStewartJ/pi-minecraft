@@ -7,6 +7,7 @@ import baritone.api.event.events.PathEvent;
 import baritone.api.event.listener.AbstractGameEventListener;
 import baritone.api.pathing.goals.Goal;
 import baritone.api.pathing.goals.GoalBlock;
+import baritone.api.pathing.goals.GoalComposite;
 import baritone.api.pathing.goals.GoalGetToBlock;
 import baritone.api.pathing.goals.GoalNear;
 import baritone.api.pathing.goals.GoalRunAway;
@@ -77,6 +78,11 @@ final class BaritoneNavigator implements Navigator {
 		// except leaves: pushing through foliage is how a player gets out of a tree canopy or a dense forest
 		settings.allowBreakAnyway.value = new java.util.ArrayList<>(LEAVES);
 		settings.blocksToDisallowBreaking.value = new java.util.ArrayList<>();
+		// no falls that hurt: at most three blocks (Baritone's default, kept explicitly), and no planned long fall onto a
+		// water bucket placed on the way down (the default with a bucket in the hotbar: up to 20 blocks, and a missed
+		// placement on a laggy server is a 20-block fall)
+		settings.maxFallHeightNoWater.value = Footing.SAFE_DROP;
+		settings.allowWaterBucketFall.value = false;
 		// mine with the right tool or by hand, never with a weapon, and stop using a tool before it breaks
 		settings.autoTool.value = true;
 		settings.useSwordToMine.value = false;
@@ -111,6 +117,11 @@ final class BaritoneNavigator implements Navigator {
 	@Override
 	public void goToReach(BlockPos block) {
 		startGoal(new GoalGetToBlock(block));
+	}
+
+	@Override
+	public void goToAny(List<BlockPos> spots) {
+		startGoal(new GoalComposite(spots.stream().map(GoalBlock::new).toArray(Goal[]::new)));
 	}
 
 	@Override

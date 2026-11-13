@@ -121,7 +121,13 @@ final class Reach {
 			failure = target.toShortString() + " is out of vertical reach" + (nav == null ? " and pathfinding is not installed" : "");
 			return Status.FAILED;
 		}
-		ActionRunner.walkToward(mc, player, center, feetRange > 0 ? feetRange : Math.sqrt(reach * reach - dy * dy));
+		double range = feetRange > 0 ? feetRange : Math.sqrt(reach * reach - dy * dy);
+		int drop = Math.hypot(center.x - player.getX(), center.z - player.getZ()) > range ? Footing.dropAhead(mc.level, player, center) : 0;
+		if (drop > Footing.SAFE_DROP) {
+			failure = "cannot get within reach of " + target.toShortString() + " without stepping off a drop of " + drop + " blocks";
+			return Status.FAILED;
+		}
+		ActionRunner.walkToward(mc, player, center, range);
 		return Status.RUNNING;
 	}
 

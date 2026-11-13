@@ -34,7 +34,8 @@
     "test:all": "npm run test:fast && npm run test:game && npm run test:live",
     "bench": "npm run build && node tools/bench/bench.mjs",
     "hooks:install": "git config core.hooksPath .githooks",
-    "bench:field": "npm run build && node tools/bench/bench.mjs --suite=field"
+    "bench:field": "npm run build && node tools/bench/bench.mjs --suite=field",
+    "bench:heldout": "npm run build && node tools/bench/bench.mjs --suite=heldout"
   },
   "keywords": [
     "minecraft",

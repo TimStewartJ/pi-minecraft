@@ -110,6 +110,10 @@ cannot watch every block:
   blocks, listed as footholds and taken away again, unless they fill back a hole it dug), which is the agent's call
   after looking. `collect_block` breaks its way to buried blocks but never climbs or bridges; a block it cannot get
   to that way is given up on, with the reason.
+  - Falls stay within three blocks (no damage), whatever the task: it does not break the block it stands on (or that its
+    footing rests on) over a deeper drop, and walking is held at such an edge as sneaking holds a player; standing on such a block it digs it from a spot beside it,
+    else `dig_block` fails and `collect_block` skips that block saying `would drop 7 blocks: ... dig it from the side or
+    below`. Going down into a deep hole is the agent's call (a way down, a pillar).
 - The blocks it put down only for itself are tracked and taken away: after a pillar fight it comes back down and takes
   the pillar away once nothing hostile is near; leftovers (a pillar it had to leave, footholds, scaffolding from a
   stopped build or tree) are cleaned up by a reflex when it has been idle for a while with them within 24 blocks, or
@@ -328,6 +332,15 @@ Alex runs with its own system prompt (`src/pi/npc-prompt.ts`): who it is, a **pe
   `npc:local` keeps it with the world (`.headless\npc-local\memory\Alex.json`; `--fresh` starts a new
   one); elsewhere `PI_MINECRAFT_MEMORY_FILE` (`off` for none), default `.pi\agent\memory\<name>.json`. It is plain
   JSON you can read or edit while Alex is stopped.
+- **Goals** (`src/pi/goals.ts`, `minecraft_goal`): for work that takes more than one job, Alex can name a goal and write
+  its steps in its own order, rewriting them as it learns. A step can carry a check measured from the world (items
+  carried, being in a dimension, being near a place, a job's plan all done); marking it done is refused while the check
+  says otherwise. The goals are in its system prompt at every session start and in the morning and idle notices
+  ("Your goal iron_kit: 2 of 4 steps done; next: 3. smelt it (carrying 1 of 3 raw_iron); spent $0.40"), on the dashboard
+  and in the console footer. Model spend while a goal is the one being worked on counts against it; `/limit <goal>
+  <dollars>` in the console (or `{"command":"goal_limit","goal":...,"usd":...}` on the control API) sets a player's
+  limit, and reaching it tells Alex the player wants work on it to stop there. Kept beside the notebook
+  (`<name>.goals.json`, or `PI_MINECRAFT_GOALS_FILE`). The steps are Alex's; nothing suggests any.
 ## Inventory
 
 Alex manages its 36 slots as a player would. Rules (in the mod, `Housekeeping.java`) say for the items they match
@@ -553,6 +566,8 @@ npm run bench -- --list                        # scenarios: tier, category, time
 npm run bench -- --cost-limit=2                # every run's cost limit in USD (for a pricier model) instead of each scenario's
 npm run bench -- --runs=3 --parallel=3         # 3 stacks at once: every scenario 3 times in about one pass
 npm run bench -- --keep                        # leave the stacks up; the next run reuses them (--stop stops them)
+npm run bench -- --frames=off                  # no frames in the run records (default: a view every 10 s, a map every 30 s)
+node tools/bench/replay.mjs .headless\bench\<timestamp>   # (re)build the replays and index.html of a session
 ```
 
 **Scenario format (v1).** A scenario is one file in `tools/bench/scenarios/` (field: `tools/bench/field/`) whose default
@@ -643,12 +658,26 @@ A second table has safety and mess: deaths, hurts, falls, spots changed, spots c
 where the job had no business), blocks left for itself, the longest tool call, most messages waiting and tokens. With
 several seeds, each scenario's rate per seed follows. `history.jsonl` lines only gained fields.
 Output:
-`.headless\bench\<timestamp>\summary.md` (and `summary.json`, plus `result.json`, `pi.log` and the Pi session per
-run); `.headless\bench\history.jsonl` keeps one line per run across sessions. Helpers for scenarios are in
+`.headless\bench\<timestamp>\summary.md` (and `summary.json` and `index.html`, plus `result.json`, `pi.log`, the Pi
+session, `timeline.jsonl`, `frames\` and `replay.html` per run); `.headless\bench\history.jsonl` keeps one line per run
+across sessions. Helpers for scenarios are in
 `tools/bench/world.mjs` (and `house.mjs`). Besides the
 player's chat, a scenario can type into the NPC's console like its owner (`ctx.console(text)`, queued; `"steer"`
 interrupts) and read its dashboard (`ctx.dashboard()`); the runner logs `prompt_read` when the model actually reads a
 message, which for a queued one can be long after it was sent.
+
+**Run records and replays.** Every run keeps a record of how the agent worked (`tools/bench/record.mjs`):
+`timeline.jsonl` in its folder has, every check, the dashboard's essentials (position, dimension, health, food, time of
+day, steps, cost, messages waiting, the current action and task), every runner event with the time it happened, and
+the frames: a 192x108 first-person view every 10 s and a map (radius 24) every 30 s from the NPC's control server, in
+`frames\NNNN-view.png` and `frames\NNNN-map.png` (`--frames=5`: a view every 5 s and a map every 15 s; `--frames=off`:
+none; a frame that cannot be fetched is skipped). From it each run gets `replay.html`, one page that opens from
+`file://` with nothing else: the result at the top, a timeline to scrub or play (space plays and pauses, the arrows
+step from one moment to the next, shift and an arrow 10 s), the view and the map at that moment with what it was
+doing, the tool calls, what it said and read, notices, hurts, falls and fights beside it, and cost and steps over time.
+The session's `index.html` links every run's replay with pass or fail and cost. `node tools/bench/replay.mjs <run or
+session folder>` (re)builds them, also for folders from before records were kept (no frames then; times come from
+`pi.log` and the Pi session).
 `--parallel=N` runs N stacks at once (a server, the NPC and Steve each, about 6 GB of RAM per stack), taking runs from
 one queue: `--runs=3 --parallel=3` takes about as long as one run of everything. The model provider's rate limits are
 the practical ceiling.
@@ -662,6 +691,15 @@ Stack i uses its own client folders (`.headless\bench-npc-i`, `.headless\bench-p
 live test. It makes real model requests: run it on purpose
 (before and after prompt, tool or model changes), not per commit. The scripted player has the mod's combat reflex
 turned off, so fights are the NPC's alone.
+
+**Held-out suite.** `bench-heldout/` at the repo root holds scenarios (format v1, validated by `npm run test:fast`)
+that an agent developing the NPC never reads, lists or searches (AGENTS.md, Generalization rules), so they measure
+generalization rather than fitting; do not look at them or their `--list` while working on the NPC. They mix superflat and
+natural worlds, and one run uses one kind, so give the kind: `npm run bench:heldout -- --world=flat` (the superflat ones,
+on the flat suite's stacks) and `npm run bench:heldout -- --world=field` (the natural ones, on the field suite's stacks,
+per seed as there); the other options work as above. Results are kept apart from the development suites: the output
+folder is `.headless\bench\heldout-<timestamp>\`, the summary is titled held-out, and `history.jsonl` lines say
+`"suite": "heldout"`. Report its pass rates on their own, never pooled with the flat or field suite.
 
 ### Reasoning effort
 

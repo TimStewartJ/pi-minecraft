@@ -18,6 +18,8 @@ export interface IdleWatchDependencies {
   logger: NpcLogger;
   /** The latest requests, oldest first. */
   requests: () => IdleRequest[];
+  /** Its goal's progress in one line, if it has one. */
+  goal?: () => string | undefined;
   /** What the agent last said or wrote, if anything. */
   lastWords?: () => string | undefined;
   now?: () => number;
@@ -131,6 +133,8 @@ export class IdleWatch {
     lines.push(`Latest requests, newest first: ${asked.join("; ")}.`);
     const job = openJobLine(changes);
     if (job) lines.push(job);
+    const goal = this.deps.goal?.();
+    if (goal) lines.push(goal);
     const words = this.deps.lastWords?.();
     if (words) lines.push(`Your last words: "${words.length > 300 ? `${words.slice(0, 300)}…` : words}"`);
     return lines.join("\n");

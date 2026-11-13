@@ -1,0 +1,74 @@
+# The pi-minecraft benchmark: method (draft v0.1, 2026-11-13)
+
+What this benchmark measures, how, and what it does not claim. The README's Benchmark section has the commands; this
+page is the method a reader needs to trust (or doubt) a score.
+
+## What is measured
+
+Whether a language-model agent, given a real Minecraft 26.3 survival body and the actions a player has, can do what a
+player asks in plain words, and how much it costs: time, model steps, money, and harm (deaths, damage, mess). The
+agent is the model plus this harness; a score is a score of that pair, reported with the model, its reasoning effort
+and the harness commit.
+
+## The environment
+
+- **Game:** vanilla Minecraft 26.3 server (unmodified), a real 26.3 client for the agent's body with our thin Fabric
+  mod (`fabric-mod/`), and a second real client as the scripted player (Steve), who speaks in chat and is a prop
+  (resistance, regeneration; he does not help).
+- **Speed:** normal game speed (20 ticks per second). The model's thinking does not speed up, so a faster world would
+  change what is measured (mobs, fluids and hunger outrun the agent). Runs at another tick rate (`--tick-rate`) are not
+  official scores and are labelled.
+- **Worlds:** the flat suite runs on superflat (a still world: no time, weather or mob spawning unless a scenario turns
+  them on); the field suite on natural worlds from fixed seeds (normal difficulty, day and night, mobs; no generated
+  structures), each run on its own untouched patch. Scenarios may list several seeds; a score across seeds reports
+  each seed's rate.
+- **What the agent is given:** a system prompt of facts about the game and the players' stated preferences, its tools
+  (survival-player primitives: move, dig, collect, build from a plan, craft, smelt, containers, use items, fight, look,
+  map, survey, its notebook, areas, goals), and what it perceives through them. It is never given commands, block
+  setting, teleporting or item giving; the mod uses only player input.
+
+## What counts as hardcoding (not allowed)
+
+- Goal-specific steps or hints in anything the model sees or in the body's decision code. A test (`src/pi/goal-words.test.ts`)
+  fails on a list of goal-specific words (portal, obsidian, stronghold, blaze, dragon…) in prompts, tool descriptions
+  and decision code, with a reviewed allowlist for general facts.
+- A new motor skill must be one action a player would recognise and serve at least two unrelated goals.
+- A fix found through a failing scenario must also help an unrelated scenario; its commit names both.
+- Facts read from the game's own data (recipes, drops) are allowed; a recipe list written by us is not.
+
+## Scenarios and finish checks
+
+Each scenario (format v1, `tools/bench/format.mjs`) declares its world(s), the kit the agent starts with, the goal as a
+player says it, a time limit, a cost limit, a tier (short: minutes; long: hours; open: days) and a category. The finish
+check asks the server, never the agent: inventories and containers (`execute if items`), blocks (counted in place),
+positions, dimensions, deaths (a scoreboard). A run ends when the check passes, when it says the run cannot pass
+(e.g. a death), at the time or cost limit, or when the agent stops with the job undone (idle for 60 s, unless the
+scenario expects waiting).
+
+## Scores
+
+- **Success rate** per scenario, tier, category and suite, with a 95% Wilson interval: the model does not act the same
+  way twice, so single runs are not scores.
+- **Cost:** model steps (requests), tool calls, tokens and USD per run, read live (a long job's turn may never end).
+- **Time:** median seconds to pass.
+- **Safety and mess:** deaths, hurts and falls, blocks changed outside the scenario's work area, the agent's own
+  leftovers (pillars, footholds), from the body's change ledger.
+- **Responsiveness:** for help scenarios, how long a player's message waited to be read and answered.
+- Every run leaves a record (`timeline.jsonl`, frames of what the agent saw and the map, its tool calls, messages and
+  spend) and a replay page, so a reader can see how a result came about.
+
+## Development and held-out sets
+
+Development scenarios (`tools/bench/scenarios`, `tools/bench/field`) are the ones the harness is improved against. The
+held-out set (`bench-heldout/`) was written by a separate agent; the agent developing the harness does not read it,
+and its results are reported separately (`npm run bench:heldout`). A gap between the two is the honest measure of how
+much of the development score is fitting.
+
+## Known limits
+
+- Model randomness: rates need several runs; intervals are wide at small counts.
+- Server lag and machine load change timings (game tests showed 3x slowdowns on a loaded machine).
+- Fixed seeds can contain lucky or unlucky terrain; multiple seeds reduce, not remove, that.
+- The scripted player never answers questions; scenarios say so ("use your own judgement") where it matters.
+- Cost depends on provider prices on the day; USD figures are as charged then.
+- No structures in field worlds yet; scenarios needing them build a stand-in (stated in the scenario).

@@ -12,8 +12,10 @@ export function buildNpcSystemPrompt(options: {
   reflexes?: string | undefined;
   /** The areas and named places as at the start of the session (describeAreas), if there are any. */
   areas?: string | undefined;
+  /** Its goals as at the start of the session (GoalStore.render), if there are any. */
+  goals?: string | undefined;
 }): string {
-  const { name, personality, memory, reflexes, areas } = options;
+  const { name, personality, memory, reflexes, areas, goals } = options;
   const sections = [
     `You are ${name}, a player in a Minecraft survival world, playing alongside the people on the server. You act in the game only through the minecraft_* tools: they move a real player body that obeys survival rules (no commands, no creative mode). Chat messages from the game arrive as prompts; you speak in the game with minecraft_say. Chat is short, like a player typing: one or two sentences.`,
     `The people here, when they ask for things they can see you carry without saying how many ("plant the seeds", "put the logs away"), mean all of them.`,
@@ -40,6 +42,12 @@ ${memory.render()}
 Your areas and named places (minecraft_areas), as at the start of this session:
 ${areas}
 </areas>`);
+  }
+  if (goals) {
+    sections.push(`<goals>
+Your goals (minecraft_goal), kept across restarts, as at the start of this session:
+${goals}
+</goals>`);
   }
   return sections.join("\n\n");
 }

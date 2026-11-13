@@ -58,8 +58,14 @@ export class ChatRouter {
       triage: Triage;
       npcName: () => string;
       now?: () => number;
+      /** Requests from before this session (kept across restarts), oldest first. */
+      initialRequests?: Request[] | undefined;
+      /** Told the latest requests whenever one is added, to keep them. */
+      onRequests?: ((requests: Request[]) => void) | undefined;
     },
-  ) {}
+  ) {
+    this.requests.push(...(deps.initialRequests ?? []).slice(-RECENT_REQUESTS));
+  }
 
   private now(): number {
     return this.deps.now?.() ?? Date.now();
@@ -84,6 +90,7 @@ export class ChatRouter {
   private addRequest(request: Request): void {
     this.requests.push(request);
     if (this.requests.length > RECENT_REQUESTS) this.requests.shift();
+    this.deps.onRequests?.([...this.requests]);
   }
 
   /** The last thing a player (or someone outside the game) asked, and when. */
