@@ -16,7 +16,8 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.BlockHitResult;
 
 /**
- * The mod's block-edit hooks (called from its mixin, in another package): the areas guard for breaking; every block the
+ * The mod's block-edit hooks (called from its mixin, in another package): the areas guard for breaking (and the footing guard: no
+ * break that drops the player more than three blocks); every block the
  * player breaks or places, confirmed a few ticks later (the server can refuse), goes into the change ledger
  * ({@link Changes}); placements pathfinding makes while digging a way out also go on the litter list; farmland under the
  * player that turns to dirt was trampled. Client thread.
@@ -38,7 +39,7 @@ public final class WorldEdits {
 	}
 
 	public static boolean mayBreak(BlockPos pos) {
-		return Areas.mayBreak(pos);
+		return Areas.mayBreak(pos) && Footing.mayBreak(pos);
 	}
 
 	/** The game is about to break a block (the player's own breaking, whoever drives it). */

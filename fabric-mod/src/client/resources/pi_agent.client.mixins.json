@@ -8,6 +8,7 @@
 		"LoginRefusedLogMixin",
 		"MinecraftTickRateMixin",
 		"BreakGuardMixin",
+		"EdgeGuardMixin",
 		"BiomeManagerAccessor"
 	],
 	"injectors": {
