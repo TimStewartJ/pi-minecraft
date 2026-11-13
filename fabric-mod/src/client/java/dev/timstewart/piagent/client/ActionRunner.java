@@ -1123,7 +1123,8 @@ public final class ActionRunner {
 		player.setYHeadRot(yaw);
 		player.setXRot(0.0F);
 		mc.options.keyUp.setDown(true);
-		mc.options.keyJump.setDown(player.horizontalCollision && player.onGround());
+		// up what it bumps into, unless the jump would carry it over the edge of a drop
+		mc.options.keyJump.setDown(player.horizontalCollision && player.onGround() && Footing.safeToJump(mc.level, player, new Vec3(dx, 0, dz)));
 		return false;
 	}
 

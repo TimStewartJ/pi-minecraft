@@ -11,6 +11,8 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.tags.FluidTags;
+import net.minecraft.util.Mth;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.block.FallingBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.AABB;
@@ -19,7 +21,8 @@ import net.minecraft.world.phys.shapes.VoxelShape;
 
 /**
  * Where the player's weight rests, so it breaks and steps the way a careful player does: it does not take the block
- * from under its own feet over a drop, and it is held at the edge of one rather than walking off (whoever moves it). A motor skill
+ * from under its own feet over a drop, it is held at the edge of one rather than walking off (whoever moves it), and it
+ * does not jump at such an edge (in the air nothing holds it). A motor skill
  * for every task, not a judgement: whether to go down into a hole is the agent's call (a way down, a pillar), falling
  * into it by accident is not. Water breaks any fall. Client thread.
  */
@@ -141,10 +144,10 @@ public final class Footing {
 
 	/**
 	 * Whether the game should hold the player at the edge it is walking toward, as sneaking does: on the ground, and
-	 * where this tick's movement (or the next) would carry it there is more than three blocks of drop below, not water,
-	 * or lava (no careful player walks into it, however shallow).
-	 * Pathfinding, a straight walk, a hit's knockback: none takes it over such an edge; drops it can take (a step down,
-	 * a three-block fall) and jumps are untouched. Called from the movement code ({@code EdgeGuardMixin}).
+	 * where this tick's movement (or the next) would carry it, walls stopping it, there is more than three blocks of drop
+	 * below, not water, or lava (no careful player walks into it, however shallow). Pathfinding, a straight walk, a hit's
+	 * knockback: none takes it over such an edge; drops it can take (a step down, a three-block fall) and jumps are
+	 * untouched (the motor skills' own jumps ask {@link #safeToJump}). Called from the movement code ({@code EdgeGuardMixin}).
 	 */
 	public static boolean holdAtEdge(LocalPlayer player) {
 		Minecraft mc = Minecraft.getInstance();
@@ -161,7 +164,10 @@ public final class Footing {
 			return false;
 		}
 		for (int ticks = 1; ticks <= 2; ticks++) {
-			AABB moved = box.move(motion.x * ticks, 0, motion.z * ticks);
+			// where the move really takes it: pressed against a wall at the edge it slides along the edge, and the ground
+			// under the wall (which the bare motion would reach into) is no landing for it
+			Vec3 step = Entity.collideBoundingBox(player, new Vec3(motion.x * ticks, 0, motion.z * ticks), box, mc.level, List.of());
+			AABB moved = box.move(step.x, 0, step.z);
 			Landing landing = landing(mc.level, moved, Set.of());
 			if (!landing.water() && box.minY - landing.top() > SAFE_DROP || overLava(mc.level, moved)) {
 				return true;
@@ -198,6 +204,48 @@ public final class Footing {
 		}
 		return lavaTop > Double.NEGATIVE_INFINITY && lavaTop > groundTop;
 	}
+
+	/**
+	 * Whether a jump now, heading toward {@code toward}, comes down within {@link #SAFE_DROP} blocks of where it took off.
+	 * Off the ground nothing holds the player at an edge, so a jump made there (bumping into a wall while held at the edge
+	 * of a drop, with the push toward the drop still in it) carries it over. Where a jump can carry it: what it is moving
+	 * at now as the air slows it, a sprint jump's push, and a block toward where it is headed. A column it cannot enter at
+	 * its feet (a wall, a step up) stops it or is landed on; any other with no ground or water within three blocks below
+	 * makes the jump unsafe.
+	 */
+	static boolean safeToJump(ClientLevel level, LocalPlayer player, Vec3 toward) {
+		if (!player.onGround() || player.isInWater() || player.getAbilities().flying) {
+			return true;
+		}
+		Vec3 motion = player.getDeltaMovement().multiply(1, 0, 1);
+		if (player.isSprinting()) {
+			float yaw = player.getYRot() * Mth.DEG_TO_RAD;
+			motion = motion.add(-Mth.sin(yaw) * 0.2, 0, Mth.cos(yaw) * 0.2);
+		}
+		Vec3 drift = motion.scale(AIR_DRIFT_TICKS);
+		Vec3 ahead = toward.multiply(1, 0, 1);
+		ahead = ahead.lengthSqr() < 1.0e-6 ? Vec3.ZERO : ahead.normalize();
+		AABB reach = player.getBoundingBox().expandTowards(drift.x, 0, drift.z).expandTowards(ahead.x, 0, ahead.z);
+		double feet = player.getY();
+		int feetY = (int)Math.floor(feet + 0.01);
+		BlockPos.MutableBlockPos at = new BlockPos.MutableBlockPos();
+		for (int x = (int)Math.floor(reach.minX); x <= (int)Math.floor(reach.maxX - 1.0e-7); x++) {
+			for (int z = (int)Math.floor(reach.minZ); z <= (int)Math.floor(reach.maxZ - 1.0e-7); z++) {
+				at.set(x, feetY, z);
+				if (!level.getBlockState(at).getCollisionShape(level, at).isEmpty()) {
+					continue;
+				}
+				Landing landing = landing(level, new AABB(x + 0.5 - 0.01, feet, z + 0.5 - 0.01, x + 0.5 + 0.01, feet + 1, z + 0.5 + 0.01), Set.of());
+				if (!landing.water() && feet - landing.top() > SAFE_DROP) {
+					return false;
+				}
+			}
+		}
+		return true;
+	}
+
+	/** Ticks of a jump's sideways drift counted: the air slows it by 9% a tick and it is back at take-off height in about twelve. */
+	private static final double AIR_DRIFT_TICKS = 8;
 
 	/** The highest landing under the box's footprint, skipping {@code gone}; a long way down when there is none. */
 	private static Landing landing(ClientLevel level, AABB box, Set<BlockPos> gone) {
