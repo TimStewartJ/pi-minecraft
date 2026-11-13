@@ -144,7 +144,7 @@ export class NightWatch {
     const lines: string[] = [];
     lines.push(
       day >= NIGHT_FROM
-        ? `[nightfall] It is getting dark (time ${day} of 24000; morning comes at 24000). Beds can be slept in from now until it is light again.`
+        ? `[nightfall] It is getting dark (time ${day} of 24000; morning comes at 24000, ${untilMorning(day)} of real time from now at normal game speed unless the night is slept through). Beds can be slept in from now until it is light again.`
         : `[dark] A thunderstorm has made it dark (time ${day} of 24000). Beds can be slept in while it lasts.`,
     );
     lines.push("Monsters spawn wherever the block light is 0, and nobody can get into a bed while a monster is within about 8 blocks of it.");
@@ -160,6 +160,10 @@ export class NightWatch {
       const active = 1 + observation.players.filter((player) => player.username !== status.username && player.gamemode !== "spectator").length;
       lines.push(describeSleepRule(this.deps.sleepRule?.get(), active));
     }
+    // what it is working toward, so a long night does not hide it (nether-from-scratch: notices with the goal never fired
+    // in two 3-hour runs, and it never marked a step)
+    const goal = this.deps.goal?.();
+    if (goal) lines.push(goal);
     return lines.join("\n");
   }
 
@@ -207,6 +211,12 @@ export function players(observation: Observation | undefined, self: string | und
 }
 
 const round = (p: Vec3Like) => `${Math.floor(p.x)} ${Math.floor(p.y)} ${Math.floor(p.z)}`;
+
+/** How long until time 24000 at 20 ticks a second (nightfall at 12500: about 9.5 minutes). */
+export function untilMorning(day: number): string {
+  const minutes = Math.max(0, (24_000 - day) / 20 / 60);
+  return minutes < 1 ? "under a minute" : `about ${Math.round(minutes)} minutes`;
+}
 /** In the overworld, or nothing says otherwise (a body that does not report its dimension). */
 const inOverworld = (status: NpcStatus) => status.dimension === undefined || dimensionId(status.dimension) === OVERWORLD;
 /** Around sunrise: from just before the night ends (23460) to a little after (1000). */

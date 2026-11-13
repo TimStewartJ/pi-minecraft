@@ -7,7 +7,7 @@ import path from "node:path";
 import { NightWatch, type LastRequest } from "./night.js";
 import { SleepRuleStore } from "./sleep-rule.js";
 
-function setup(options: { streaming?: boolean; status?: Partial<NpcStatus>; sleepRule?: SleepRuleStore; requests?: LastRequest[] } = {}) {
+function setup(options: { streaming?: boolean; status?: Partial<NpcStatus>; sleepRule?: SleepRuleStore; requests?: LastRequest[]; goal?: string } = {}) {
   let now = 1_000_000;
   const queued: string[] = [];
   const keys: (string | undefined)[] = [];
@@ -62,6 +62,7 @@ function setup(options: { streaming?: boolean; status?: Partial<NpcStatus>; slee
     logger: { info: () => {}, error: () => {} },
     sleepRule: options.sleepRule,
     requests: () => options.requests ?? [],
+    goal: () => options.goal,
     now: () => now,
   });
   return { watch, queued, keys, acts, advance: (ms: number) => (now += ms), status };
@@ -74,7 +75,7 @@ describe("NightWatch", () => {
     expect(acts).toEqual([{ type: "find_block", block: "#beds", radius: 48, count: 8 }]);
     expect(queued).toHaveLength(1);
     const text = queued[0] ?? "";
-    expect(text).toContain("[nightfall] It is getting dark (time 12600 of 24000");
+    expect(text).toContain("[nightfall] It is getting dark (time 12600 of 24000; morning comes at 24000, about 10 minutes of real time from now at normal game speed unless the night is slept through).");
     expect(text).toContain("You are at -1151 67 -141, out under the sky, block light 0.");
     expect(text).toContain("Beds within 48 blocks: red bed at -1155 67 -137, 6 blocks away; blue bed at -1130 64 -150, 22 blocks away.");
     expect(text).toContain("You carry 1 white bed.");
@@ -82,6 +83,12 @@ describe("NightWatch", () => {
     expect(text).toContain("How many players must be asleep for the night to pass is a server setting not seen here yet");
     // facts only: no instruction to sleep
     expect(text).not.toMatch(/you should|go to bed|sleep now/i);
+  });
+
+  it("ends the nightfall facts with the goal being worked on, when there is one", async () => {
+    const { watch, queued } = setup({ goal: "Your goal nether_trip: 1 of 3 steps done; next: 2. Build and light a portal; spent $0.80." });
+    await watch.handle({ type: "dusk", timestamp: 0, day: 12_600 });
+    expect(queued[0]?.split("\n").at(-1)).toBe("Your goal nether_trip: 1 of 3 steps done; next: 2. Build and light a portal; spent $0.80.");
   });
 
   it("says nothing of night and beds outside the overworld, and speaks again once back", async () => {
