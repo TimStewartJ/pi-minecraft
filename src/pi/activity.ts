@@ -166,7 +166,7 @@ export class ActivityFeed {
         return;
       }
       case "guardian_ended": {
-        const kind = d.kind === "eat" ? "eat" : d.kind === "escape" || ["escaped", "sheltered"].includes(String(d.outcome)) ? "escape" : "fight";
+        const kind = d.kind === "eat" ? "eat" : d.kind === "escape" || ["escaped", "sheltered", "took_cover"].includes(String(d.outcome)) ? "escape" : "fight";
         this.add({ type: "event", kind, tone: d.outcome === "died" ? "bad" : "info", text: str(d.summary) ?? "Fight over" });
         return;
       }

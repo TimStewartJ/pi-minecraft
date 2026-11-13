@@ -123,6 +123,138 @@ final class Hazards {
 		s.setBlocks(Blocks.GRASS_BLOCK, rack);
 	}
 
+	/**
+	 * In a lava lake (one deep, flush with the ground) cut in two by a one-wide strip of grass, two blocks from the strip:
+	 * it gets out onto the strip and stays there, instead of carrying on over it into the lava on the other side (the
+	 * soul-sand ridges between lava in the Nether).
+	 */
+	static void escapeLavaOntoStrip(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly();
+		BlockPos a = s.area.offset(-5, -1, -5);
+		BlockPos b = s.area.offset(5, -1, 5);
+		s.command("fill %d %d %d %d %d %d minecraft:lava", a.getX(), a.getY(), a.getZ(), b.getX(), b.getY(), b.getZ());
+		s.command("fill %d %d %d %d %d %d minecraft:grass_block", s.area.getX(), a.getY(), a.getZ(), s.area.getX(), b.getY(), b.getZ());
+		s.waitForBlock(s.area.offset(2, -1, 0), Blocks.LAVA);
+		s.waitForBlock(s.area.offset(0, -1, 3), Blocks.GRASS_BLOCK);
+		int deaths = s.deaths();
+		s.command("effect give %s minecraft:resistance 60 1 true", PiAgentClientGameTests.NPC);
+		s.atNormalSpeed(() -> {
+			long after = s.lastEventSeq();
+			s.server.runOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).teleportTo(srv.overworld(), s.area.getX() + 2.5, GROUND - 1, s.area.getZ() + 0.5, Set.of(), 0, 0, true));
+			int[] lava = watchLava(s, after, 400);
+			JsonObject ended = s.findEvent(after, "guardian_ended");
+			Check.notNull(ended, "the guardian did not finish");
+			Check.equal("outcome", ended.get("outcome").getAsString(), "safe");
+			Check.equal("times it went into the lava (the first time is the drop)", lava[0], 1);
+			Check.that(s.server.computeOnServer(srv -> !PiAgentClientGameTests.Scenarios.npc(srv).isInLava()), "still in the lava: %s", ended);
+		});
+		s.command("effect clear %s", PiAgentClientGameTests.NPC);
+		s.server.runOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).clearFire());
+		Check.equal("deaths", s.deaths(), deaths);
+		s.command("fill %d %d %d %d %d %d minecraft:grass_block", a.getX(), a.getY(), a.getZ(), b.getX(), b.getY(), b.getZ());
+	}
+
+	/**
+	 * Deep in a lava pool walled by a rim a block higher than the lava (too high to climb out of the lava), with one gap
+	 * where the ground is level with it on the far side: it swims to the gap rather than at the nearest bit of dry ground
+	 * it cannot climb onto. Fire resistance: this is about finding the way out, not about the damage.
+	 */
+	static void escapeLavaPastHighShore(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly();
+		BlockPos c = s.area;
+		s.command("fill %d %d %d %d %d %d minecraft:stone", c.getX() - 5, GROUND - 4, c.getZ() - 5, c.getX() + 5, GROUND, c.getZ() + 5);
+		s.command("fill %d %d %d %d %d %d minecraft:lava", c.getX() - 3, GROUND - 3, c.getZ() - 3, c.getX() + 3, GROUND - 1, c.getZ() + 3);
+		s.command("fill %d %d %d %d %d %d minecraft:air", c.getX() - 3, GROUND, c.getZ() - 3, c.getX() + 3, GROUND, c.getZ() + 3);
+		s.command("fill %d %d %d %d %d %d minecraft:air", c.getX() + 4, GROUND, c.getZ() - 1, c.getX() + 5, GROUND, c.getZ() + 1);
+		s.waitForBlock(c.offset(0, -1, 0), Blocks.LAVA);
+		s.ctx.waitFor(mc -> mc.level.getBlockState(c.offset(4, 0, 0)).isAir() && mc.level.getBlockState(c.offset(0, 0, 0)).isAir() && mc.level.getBlockState(c.offset(-4, 0, 0)).is(Blocks.STONE), 200);
+		int deaths = s.deaths();
+		s.command("effect give %s minecraft:fire_resistance 120 0 true", PiAgentClientGameTests.NPC);
+		s.atNormalSpeed(() -> {
+			long after = s.lastEventSeq();
+			s.server.runOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).teleportTo(srv.overworld(), c.getX() - 1.5, GROUND - 2, c.getZ() + 0.5, Set.of(), 0, 0, true));
+			watchLava(s, after, 700);
+			JsonObject ended = s.findEvent(after, "guardian_ended");
+			Check.notNull(ended, "the guardian did not get it out within 35 s; status %s", s.api.get("/status").json().get("guardian"));
+			Check.equal("outcome", ended.get("outcome").getAsString(), "safe");
+			Check.that(s.server.computeOnServer(srv -> !PiAgentClientGameTests.Scenarios.npc(srv).isInLava()), "still in the lava: %s", ended);
+		});
+		s.command("effect clear %s", PiAgentClientGameTests.NPC);
+		s.server.runOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).clearFire());
+		Check.equal("deaths", s.deaths(), deaths);
+		s.command("fill %d %d %d %d %d %d minecraft:dirt", c.getX() - 5, GROUND - 4, c.getZ() - 5, c.getX() + 5, GROUND - 2, c.getZ() + 5);
+		s.command("fill %d %d %d %d %d %d minecraft:grass_block", c.getX() - 5, GROUND - 1, c.getZ() - 5, c.getX() + 5, GROUND - 1, c.getZ() + 5);
+		s.command("fill %d %d %d %d %d %d minecraft:air", c.getX() - 5, GROUND, c.getZ() - 5, c.getX() + 5, GROUND, c.getZ() + 5);
+	}
+
+	/**
+	 * Fighting a zombie with a lava pool (two deep, flush with the ground) behind it, and knocked back hard into the
+	 * lava mid-fight: it gets out at once, finishes the fight and lives.
+	 */
+	static void fightKnockedIntoLava(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.IRON_SWORD), new ItemStack(Items.IRON_CHESTPLATE), new ItemStack(Items.IRON_LEGGINGS), new ItemStack(Items.IRON_HELMET),
+			new ItemStack(Items.IRON_BOOTS));
+		s.server.waitFor(srv -> PiAgentClientGameTests.Scenarios.npc(srv).getItemBySlot(EquipmentSlot.FEET).is(Items.IRON_BOOTS), 400);
+		BlockPos a = s.area.offset(2, -2, -3);
+		BlockPos b = s.area.offset(7, -1, 3);
+		s.command("fill %d %d %d %d %d %d minecraft:lava", a.getX(), a.getY(), a.getZ(), b.getX(), b.getY(), b.getZ());
+		s.waitForBlock(s.area.offset(4, -1, 0), Blocks.LAVA);
+		s.combatNight();
+		int deaths = s.deaths();
+		s.atNormalSpeed(() -> {
+			long after = s.lastEventSeq();
+			UUID zombie = s.spawn(EntityTypes.ZOMBIE, -6, 0, null);
+			for (int waited = 0; waited < 400 && !"fight".equals(s.guardianState()); waited += 2) {
+				s.ctx.waitTicks(2);
+			}
+			Check.equal("guardian state before the knock", s.guardianState(), "fight");
+			s.ctx.waitTicks(10);
+			// a hard knock east, a block and a half into the pool (the client moves its own player, as with a real hit); kept up for
+			// a few ticks so a swing of its own in the same tick (which slows a sprinting player) does not cancel it
+			for (int tick = 0; tick < 3; tick++) {
+				boolean first = tick == 0;
+				s.ctx.runOnClient(mc -> mc.player.setDeltaMovement((s.area.getX() + 3.5 - mc.player.getX()) / 7, first ? 0.42 : mc.player.getDeltaMovement().y, 0));
+				s.ctx.waitTick();
+			}
+			s.server.waitFor(srv -> PiAgentClientGameTests.Scenarios.npc(srv).isInLava(), 100);
+			JsonObject ended = s.waitForGuardianEnd(after, 1600);
+			Check.that(!ended.get("outcome").getAsString().equals("died"), "died: %s", ended);
+			Check.that(ended.get("summary").getAsString().contains("lava mid-fight"), "the summary does not say it got out of the lava: %s", ended);
+			s.ctx.waitTicks(40);
+			Check.that(s.server.computeOnServer(srv -> !PiAgentClientGameTests.Scenarios.npc(srv).isInLava()), "still in the lava: %s", ended);
+			Check.that(!s.alive(zombie), "the zombie is still alive: %s", ended);
+		});
+		s.server.runOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).clearFire());
+		Check.equal("deaths", s.deaths(), deaths);
+		s.command("fill %d %d %d %d %d %d minecraft:dirt", a.getX(), a.getY(), a.getZ(), b.getX(), b.getY() - 1, b.getZ());
+		s.command("fill %d %d %d %d %d %d minecraft:grass_block", a.getX(), b.getY(), a.getZ(), b.getX(), b.getY(), b.getZ());
+	}
+
+	/**
+	 * Watches the NPC (server side) until the guardian's next {@code guardian_ended} or {@code ticks}: how many times it
+	 * went into lava, and for how many ticks it was in it.
+	 */
+	private static int[] watchLava(PiAgentClientGameTests.Scenarios s, long after, int ticks) {
+		int[] lava = {0, 0};
+		boolean was = false;
+		for (int waited = 0; waited <= ticks && s.findEvent(after, "guardian_ended") == null; waited += 2) {
+			boolean in = s.server.computeOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).isInLava());
+			if (in && !was) {
+				lava[0]++;
+			}
+			if (in) {
+				lava[1] += 2;
+			}
+			was = in;
+			s.ctx.waitTicks(2);
+		}
+		PiAgentClientGameTests.LOG.info("lava: went in {} time(s), {} ticks in it", lava[0], lava[1]);
+		return lava;
+	}
+
 	/** At the bottom of a pond, nearly out of air: up and out before drowning. */
 	/**
 	 * Short of breath in the middle of a wide lake, no shore within reach of a swim: it comes up for air, and once its
