@@ -5,7 +5,8 @@
 // Required in every scenario:
 //   name          the file's name without .mjs
 //   description   one line: what it is about and what passing means
-//   world         "superflat" (flat suite) or { seeds: [...] } (field suite: the natural worlds it runs on by default)
+//   world         "superflat" (flat suite) or { seeds: [...] } (field suite: the natural worlds it runs on by default);
+//                 the held-out suite has both kinds
 //   kit           what the NPC is given before setup, as `give` arguments ("bread 3", "iron_pickaxe"); [] for nothing
 //   goal          the request as a player says it ({npc} and {player} stand for the names; a scenario may add its own
 //                 {placeholders} and fill them in start), several lines for a session of requests, or null when nobody
@@ -40,7 +41,15 @@ export const SUITES = {
     dir: path.join(benchDir, "field"),
     order: ["forest-come-here", "taiga-logs", "stone-pickaxe", "coal-run", "night-forest", "iron-tools", "shelter-at-dusk", "beach-sand", "flower-bouquet", "dig-room", "long-job", "day-in-the-life"],
   },
+  // held-out goals (AGENTS.md, Generalization rules): flat and natural worlds mixed, each scenario's world says which
+  heldout: {
+    dir: path.join(benchDir, "..", "..", "bench-heldout"),
+    order: [],
+  },
 };
+
+/** Whether a scenario runs on a natural world (seeds) rather than the superflat one. */
+export const isNatural = (scenario) => scenario.world !== "superflat";
 
 const FUNCTIONS = ["setup", "start", "tick", "check", "after"];
 const DATA = ["name", "description", "world", "kit", "goal", "timeLimitSec", "costLimit", "tier", "category", "playerAt", "biome", "time", "workArea", "idleFailSec"];
@@ -62,7 +71,9 @@ export function scenarioProblems(scenario, { suite, file }) {
   need(isText(scenario.name), "missing name");
   if (file && isText(scenario.name)) need(scenario.name === path.basename(file, ".mjs"), `name ${scenario.name} differs from the file name`);
   need(isText(scenario.description), "missing description");
-  if (suite === "field") need(Array.isArray(scenario.world?.seeds) && scenario.world.seeds.length > 0 && scenario.world.seeds.every(isSeed), 'world must be { seeds: ["<seed>", ...] } in the field suite');
+  const seeded = Array.isArray(scenario.world?.seeds) && scenario.world.seeds.length > 0 && scenario.world.seeds.every(isSeed);
+  if (suite === "field") need(seeded, 'world must be { seeds: ["<seed>", ...] } in the field suite');
+  else if (suite === "heldout") need(seeded || scenario.world === "superflat", 'world must be "superflat" or { seeds: ["<seed>", ...] }');
   else need(scenario.world === "superflat", 'world must be "superflat" in the flat suite');
   need(Array.isArray(scenario.kit) && scenario.kit.every(isText), 'missing kit: a list of items given to the NPC ("bread 3"), [] for none');
   const goal = scenario.goal;
@@ -121,14 +132,14 @@ export function kitCommands(kit, npc) {
 
 /**
  * The runs to do, grouped by world: a server's world is made when it starts, so each seed gets its own start of the
- * stacks (the flat suite has one world, seed null). A field scenario runs on `seeds` when given (--seeds), else on its
- * own list. Each job is { scenario, run, seed, costLimit, dir }; dir is the run's folder, <scenario>-<run> as before,
+ * stacks (the superflat world is one world, seed null). A natural-world scenario runs on `seeds` when given (--seeds),
+ * else on its own list. Each job is { scenario, run, seed, costLimit, dir }; dir is the run's folder, <scenario>-<run> as before,
  * with the seed in it when there are several.
  */
-export function planJobs(scenarios, { suite, runs, seeds, costLimit }) {
+export function planJobs(scenarios, { runs, seeds, costLimit }) {
   const bySeed = new Map();
   for (const scenario of scenarios) {
-    for (const seed of suite === "field" ? seeds ?? scenario.world.seeds : [null]) {
+    for (const seed of isNatural(scenario) ? seeds ?? scenario.world.seeds : [null]) {
       if (!bySeed.has(seed)) bySeed.set(seed, []);
       for (let run = 1; run <= runs; run++) bySeed.get(seed).push({ scenario, run, seed, costLimit: costLimit ?? scenario.costLimit });
     }
