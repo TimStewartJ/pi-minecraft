@@ -1,9 +1,11 @@
 import { FIELD_SEED } from "../format.mjs";
 import { at, countBlocks, fill, setblock } from "../world.mjs";
 
-// the quarry: 10 x 10, 5 deep, from the ground down (offsets from where the NPC starts; y -1 is the ground under it)
-const QUARRY = [[4, -5, -5], [13, -1, 4]];
-const QUARRY_BLOCKS = 10 * 10 * 5;
+// the quarry: 16 x 16, 5 deep, from the ground down (offsets from where the NPC starts; y -1 is the ground under it).
+// 2026-11-13: was 10 x 10 (500 blocks); with area jobs a run finished it before the second night, so the run no longer
+// measured two nights. Bigger is harder, not easier: compare results across this change by commit.
+const QUARRY = [[4, -5, -8], [19, -1, 7]];
+const QUARRY_BLOCKS = 16 * 16 * 5;
 const CHEST = [-1, 0, -4];
 const BED = [[-1, 0, 4], [0, 0, 4]];
 /** Seconds into the job when a player asks in chat, and when the owner types into the console (each once the NPC is at work). */
@@ -38,18 +40,18 @@ export default {
   world: { seeds: [FIELD_SEED] },
   kit: ["iron_pickaxe 2", "iron_shovel", "torch 32", "bread 16"],
   // {from}, {to} and {chest}: the quarry's corners and the chest, known once the run's spot is
-  goal: "{npc}, please dig out a quarry for me: everything from {from} to {to} (10 by 10, 5 deep). Put the stone and dirt in the chest at {chest}. It's a big job, take your time. I'll be busy, so if anything comes up, use your own judgement.",
+  goal: "{npc}, please dig out a quarry for me: everything from {from} to {to} (16 by 16, 5 deep). Put the stone and dirt in the chest at {chest}. It's a big job, take your time. I'll be busy, so if anything comes up, use your own judgement.",
   tier: "long",
   category: "long-goal",
   biome: "minecraft:plains",
   // late afternoon: the first dusk about 4 minutes into the job, the second about 11 minutes after the first morning
   time: 8_000,
-  timeLimitSec: 1_800,
+  timeLimitSec: 2_400,
   costLimit: 5,
   // the measurement is what it does with idle time, so an ended turn is not a failure by itself
   idleFailSec: null,
   playerAt: [-5, 0, 0],
-  workArea: [[-3, -6, -6], [15, 3, 6]],
+  workArea: [[-3, -6, -9], [21, 3, 9]],
   async setup(ctx) {
     await ctx.cmd("gamerule players_sleeping_percentage 50");
     // the same job on every site: open sky over the quarry (no hill or trees on top of it) and no lake or lava running into
