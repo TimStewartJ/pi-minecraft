@@ -84,6 +84,20 @@ describe("NightWatch", () => {
     expect(text).not.toMatch(/you should|go to bed|sleep now/i);
   });
 
+  it("says nothing of night and beds outside the overworld, and speaks again once back", async () => {
+    // a dark sky as some body might report it in the Nether: there is no night there, and a bed blows up
+    const { watch, queued, acts, status } = setup({ status: { dimension: "minecraft:the_nether" } });
+    await watch.handle({ type: "dusk", timestamp: 0, day: 12_600 });
+    await watch.handle({ type: "woke", timestamp: 0, day: 13_000, dark: true });
+    await watch.handle({ type: "sleep_status", timestamp: 0, enough: false, asleep: 1, needed: 2, active: 3 });
+    expect(queued).toEqual([]);
+    expect(acts).toEqual([]);
+    status.dimension = "minecraft:overworld";
+    await watch.handle({ type: "dusk", timestamp: 0, day: 12_600 });
+    expect(queued).toHaveLength(1);
+    expect(queued[0]).toContain("[nightfall]");
+  });
+
   it("hands it to a busy NPC through the inbox, says a daytime darkness is a storm, and does not repeat itself", async () => {
     const { watch, queued, keys, advance } = setup({ streaming: true, status: { time: { day: 6_000, dark: true } } });
     await watch.handle({ type: "dusk", timestamp: 0, day: 6_000 });

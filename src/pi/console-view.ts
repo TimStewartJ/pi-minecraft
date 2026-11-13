@@ -100,7 +100,8 @@ export class ConsoleView {
     parts.push(this.paint(this.doingColor(state), this.doing(state)));
     if (body.standingIn) parts.push(body.standingIn.replace(/ \((protect|mine|place)\)$/, ""));
     const dark = body.time ? body.time.dark : state.world.game?.isDay === false;
-    parts.push(dark ? "night" : "day");
+    // no day or night outside the overworld: where it is says more
+    parts.push(elsewhere(body.dimension) ?? (dark ? "night" : "day"));
     if (state.mind.waiting) parts.push(`${state.mind.waiting} waiting`);
     parts.push(`$${state.mind.cost.toFixed(2)}`);
     if (state.mind.context !== null && state.mind.contextBudget) parts.push(`ctx ${compact(state.mind.context)}/${compact(state.mind.contextBudget)}`);
@@ -110,7 +111,7 @@ export class ConsoleView {
   /** /status: a few lines of how the NPC is. */
   status(state: DashboardState): string[] {
     const body = state.body;
-    const where = body.position ? `${Math.floor(body.position.x)} ${Math.floor(body.position.y)} ${Math.floor(body.position.z)}` : "unknown";
+    const where = body.position ? `${Math.floor(body.position.x)} ${Math.floor(body.position.y)} ${Math.floor(body.position.z)}${elsewhere(body.dimension) ? ` in ${elsewhere(body.dimension)}` : ""}` : "unknown";
     const players = state.world.players.map((p) => `${p.name}${p.distance !== null ? ` ${Math.round(p.distance)} blocks` : " out of sight"}${p.sleeping ? " (asleep)" : ""}`);
     const task = state.now.task ? `${state.now.task.from ? `${state.now.task.from}: ` : ""}${state.now.task.text}` : "nothing asked";
     const lines: Array<[string, string]> = [
@@ -291,6 +292,8 @@ export class ConsoleView {
         return ["✚", entry.tone === "bad" ? "91" : "33"];
       case "time":
         return /morning|out of bed/i.test(entry.text) && !/still dark/i.test(entry.text) ? ["☀", "93"] : ["☾", "94"];
+      case "travel":
+        return ["⇄", "95"];
       default:
         return ["•", entry.tone === "bad" ? "91" : "2"];
     }
@@ -388,4 +391,9 @@ function compact(n: number): string {
 function duration(s: number): string {
   if (s < 60) return `${s} s`;
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+
+/** The dimension's name when it is not the overworld. */
+function elsewhere(dimension: string | null | undefined): string | undefined {
+  return dimension && dimension !== "minecraft:overworld" ? dimension.replace(/^minecraft:/, "") : undefined;
 }

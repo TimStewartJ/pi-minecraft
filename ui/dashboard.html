@@ -497,8 +497,10 @@ function renderBody(state) {
   $("light").textContent = body.light ? `${body.light.block} block, ${body.light.sky} sky` : "–";
   $("slots").textContent = body.slots ? `${body.slots.free} of ${body.slots.total} free` : "–";
   const game = state.world.game;
+  const dimension = body.dimension || (game && game.dimension) || null;
+  const elsewhere = dimension && !/overworld/.test(dimension) ? pretty(dimension) : null;
   $("world").textContent = game
-    ? [(state.body.time ? state.body.time.dark : game.isDay === false) ? "night" : "day", game.isRaining ? "rain" : null, game.dimension && !/overworld/.test(game.dimension) ? pretty(game.dimension) : null].filter(Boolean).join(", ")
+    ? [elsewhere ? null : (state.body.time ? state.body.time.dark : game.isDay === false) ? "night" : "day", game.isRaining && !elsewhere ? "rain" : null, elsewhere].filter(Boolean).join(", ")
     : "–";
   $("players").textContent = state.world.players.length
     ? state.world.players.map((p) => `${p.name}${p.distance !== null ? ` (${Math.round(p.distance)} blocks${p.sleeping ? ", asleep" : ""})` : ""}`).join(", ")
@@ -627,6 +629,7 @@ function renderPlaces(areas) {
     swatch.title = area.kind;
     const single = area.from.x === area.to.x && area.from.y === area.to.y && area.from.z === area.to.z;
     item.append(swatch, el("b", null, pretty(area.name)), document.createTextNode(" "), el("span", "coords", single ? at(area.from) : `${at(area.from)} to ${at(area.to)}`));
+    if (area.dimension && !/overworld/.test(area.dimension)) item.append(el("span", "coords", ` in ${pretty(area.dimension)}`));
     if (area.note) item.append(el("div", "why", area.note));
     return item;
   }));

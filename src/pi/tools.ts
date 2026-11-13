@@ -5,6 +5,7 @@ import type { MinecraftActionType, MinecraftBackend } from "../backend/types.js"
 import type { ActionResult, MinecraftAction } from "../protocol/types.js";
 import { materials, planBuild } from "./build-plan.js";
 import { AreaStore, describeAreas } from "./areas.js";
+import { type CrossingStore, dimensionFacts } from "./dimensions.js";
 import { describePolicy, InventoryPolicyStore } from "./inventory-policy.js";
 import { describeReflexes, ReflexStore } from "./reflexes.js";
 import type { NpcMemory } from "./memory.js";
@@ -125,6 +126,8 @@ export interface MinecraftToolOptions {
   areas?: AreaStore | undefined;
   /** Where the NPC's reflex settings are kept (default: in memory only). */
   reflexes?: ReflexStore | undefined;
+  /** The crossings it has made between dimensions, told with its status. */
+  crossings?: CrossingStore | undefined;
   /** What the agent has used so far (tool calls, tokens, cost), for what a job cost. */
   usage?: (() => Usage | undefined) | undefined;
   /** Tool names (with or without the minecraft_ prefix) to leave out, for comparisons such as map on and off. */
@@ -181,7 +184,8 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
       parameters: Type.Object({}),
       async execute() {
         const status = backend.status();
-        return textResult(JSON.stringify(status), status);
+        const facts = [dimensionFacts(status.dimension), options.crossings?.describe()].filter((line): line is string => Boolean(line));
+        return textResult([JSON.stringify(status), ...facts].join("\n"), status);
       },
     }),
     defineTool({
@@ -492,7 +496,7 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
       name: "minecraft_areas",
       label: "Minecraft Areas",
       description:
-        "See or change named areas, remembered across restarts. protect: your body never breaks anything there while walking, digging a way, mining or felling (dig_block, place_block and build still do what you ask). mine: collect_block with area mines only inside it, and onlyMineInMineAreas keeps all collect_block mining inside mine areas. place: a name for a spot or an area (the potato farm, the dig site), with nothing different there for your body. An area is two corners (from, to), a center and radius, or (a place) just a center, with a note. All are outlined on minecraft_map. With no parameters it lists them.",
+        "See or change named areas, remembered across restarts. protect: your body never breaks anything there while walking, digging a way, mining or felling (dig_block, place_block and build still do what you ask). mine: collect_block with area mines only inside it, and onlyMineInMineAreas keeps all collect_block mining inside mine areas. place: a name for a spot or an area (the potato farm, the dig site), with nothing different there for your body. An area is two corners (from, to), a center and radius, or (a place) just a center, with a note. Each lies in one dimension (the one you are in, unless you name another); only those of the dimension you are in apply and are outlined on minecraft_map. With no parameters it lists them.",
       promptSnippet: "minecraft_areas: see or set protect and mine areas that your body's digging respects, and named places (remembered).",
       parameters: Type.Object({
         set: Type.Optional(
@@ -506,19 +510,21 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
               radius: Type.Optional(Type.Number({ description: "Blocks around the center." })),
               height: Type.Optional(Type.Number({ description: "Blocks above and below the center (default: radius)." })),
               note: Type.Optional(Type.String({ description: "Why, or who asked." })),
+              dimension: Type.Optional(Type.String({ description: "Dimension it lies in, for example overworld or the_nether (default: the one you are in)." })),
             }),
-            { description: "Areas to add (or replace, same name)." },
+            { description: "Areas to add (or replace, same name in the same dimension)." },
           ),
         ),
-        remove: Type.Optional(Type.Array(Type.String(), { description: "Names of areas to remove." })),
+        remove: Type.Optional(Type.Array(Type.String(), { description: "Names of areas to remove (in the dimension you are in, if one there has the name)." })),
         onlyMineInMineAreas: Type.Optional(Type.Boolean({ description: "Keep all mining to mine areas." })),
       }),
       async execute(_toolCallId, params, signal) {
         const changing = params.set !== undefined || params.remove !== undefined || params.onlyMineInMineAreas !== undefined;
-        if (!changing) return textResult(describeAreas(areaStore.get()), areaStore.get());
+        const here = () => backend.status().dimension;
+        if (!changing) return textResult(describeAreas(areaStore.get(), here()), areaStore.get());
         const result = await areaStore.change(backend, { set: params.set, remove: params.remove, onlyMineInMineAreas: params.onlyMineInMineAreas }, signal);
         if (!result.ok) throw new Error(result.message ?? "the areas were not accepted");
-        return textResult(`Areas updated (remembered).\n${describeAreas(areaStore.get())}`, areaStore.get());
+        return textResult(`Areas updated (remembered).\n${describeAreas(areaStore.get(), here())}`, areaStore.get());
       },
     }),
     defineTool({

@@ -418,6 +418,30 @@ describe("FabricBackend", () => {
     expect(backend.status()).toMatchObject({ time: { day: 0, dark: false }, sleeping: false });
   });
 
+  it("tells a change of dimension from the last position in the old one, with no nightfall or morning from it", async () => {
+    const mod = await fakeMod();
+    mod.status = { ...mod.status, dimension: "minecraft:overworld", position: { x: -1200.5, y: 64, z: -90.2 }, time: { day: 14_000, dark: true } };
+    const backend = backendFor(mod);
+    await backend.connect();
+    const watched = (event: MinecraftEvent) => ["dimension", "dusk", "dawn", "death"].includes(event.type);
+    // an older body might still report a time there: the change of dimension is not a morning
+    mod.status = { ...mod.status, dimension: "minecraft:the_nether", position: { x: -150, y: 70, z: -11 }, time: { day: 0, dark: false } };
+    expect(await nextEvents(backend, 1, watched)).toEqual([
+      expect.objectContaining({ type: "dimension", from: "minecraft:overworld", to: "minecraft:the_nether", fromPosition: { x: -1200.5, y: 64, z: -90.2 }, toPosition: { x: -150, y: 70, z: -11 } }),
+    ]);
+    expect(backend.status().dimension).toBe("minecraft:the_nether");
+    // dying over there and coming back to life at home is the respawn, not a crossing
+    mod.status = { ...mod.status, health: 0 };
+    expect((await nextEvents(backend, 1, watched)).map((event) => event.type)).toEqual(["death"]);
+    mod.status = { ...mod.status, health: 20, dimension: "minecraft:overworld", position: { x: 0, y: 64, z: 0 }, time: { day: 14_100, dark: true } };
+    expect(await nextEvents(backend, 1, watched)).toEqual([
+      expect.objectContaining({ type: "dimension", from: "minecraft:the_nether", to: "minecraft:overworld", fromPosition: { x: -150, y: 70, z: -11 }, respawn: true }),
+    ]);
+    // and nothing else came from those changes: no morning on the way out, no nightfall on the way back
+    mod.status = { ...mod.status, health: 0 };
+    expect((await nextEvents(backend, 1, watched)).map((event) => event.type)).toEqual(["death"]);
+  });
+
   it("notices getting into bed when an observation sees it before the next poll, and passes on the server's word on sleeping", async () => {
     const mod = await fakeMod();
     mod.status = { ...mod.status, time: { day: 12_600, dark: true }, sleeping: false };

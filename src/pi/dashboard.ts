@@ -3,6 +3,7 @@ import type { MinecraftBackend } from "../backend/types.js";
 import type { Observation } from "../protocol/types.js";
 import type { ActivityFeed } from "./activity.js";
 import type { AreaStore } from "./areas.js";
+import type { CrossingStore } from "./dimensions.js";
 import { summarizePrompt } from "./chat-prompts.js";
 import { describeCall } from "./describe-call.js";
 import type { NpcMemory } from "./memory.js";
@@ -33,6 +34,7 @@ export interface DashboardDependencies {
   feed: ActivityFeed;
   router?: { snapshot(): { task?: string | undefined; activity?: { tool: string; args: unknown; startedAt: number } | undefined } } | undefined;
   areas?: AreaStore | undefined;
+  crossings?: CrossingStore | undefined;
   memory?: NpcMemory | undefined;
   personality?: string | undefined;
   /** Context tokens at which older turns are summarised (the runner's budget). */
@@ -88,6 +90,7 @@ export class Dashboard {
         food: status.food ?? null,
         held: status.heldItem?.replace(/^minecraft:/, "") ?? null,
         position: status.position ?? null,
+        dimension: status.dimension ?? null,
         light: status.light ?? null,
         time: status.time ?? null,
         sleeping: status.sleeping ?? false,
@@ -124,6 +127,7 @@ export class Dashboard {
       },
       inventory: [...inventory].map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count),
       areas: areas?.get().areas ?? [],
+      crossings: this.deps.crossings?.list() ?? [],
       notes: memory?.list().map((note) => ({ key: note.key, text: note.text, updated: note.updated })) ?? [],
       feed: feed.list(),
     };

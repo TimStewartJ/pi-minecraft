@@ -36,12 +36,15 @@ final class StatusSnapshot {
 			json.add("protection", protection);
 			if (mc.level != null) {
 				net.minecraft.core.BlockPos feet = player.blockPosition();
+				json.addProperty("dimension", mc.level.dimension().identifier().toString());
 				// the time of day, and whether it is dark outside: what decides whether a bed can be slept in (night, or a
-				// thunderstorm); always false where time stands still (the Nether, the End)
-				JsonObject time = new JsonObject();
-				time.addProperty("day", Math.floorMod(mc.level.getDefaultClockTime(), 24_000L));
-				time.addProperty("dark", mc.level.isDarkOutside());
-				json.add("time", time);
+				// thunderstorm); left out where time stands still (the Nether, the End): there is no day or night there
+				if (!mc.level.dimensionType().hasFixedTime()) {
+					JsonObject time = new JsonObject();
+					time.addProperty("day", Math.floorMod(mc.level.getDefaultClockTime(), 24_000L));
+					time.addProperty("dark", mc.level.isDarkOutside());
+					json.add("time", time);
+				}
 				json.addProperty("sleeping", player.isSleeping());
 				JsonObject light = new JsonObject();
 				// block light 0 is where monsters can spawn; sky 0 means underground

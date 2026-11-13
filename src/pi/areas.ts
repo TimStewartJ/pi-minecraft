@@ -2,12 +2,14 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import path from "node:path";
 import type { MinecraftBackend } from "../backend/types.js";
 import type { ActionResult, AreaSpec, Vec3Like } from "../protocol/types.js";
+import { dimensionId, dimensionName, spokenName } from "./dimensions.js";
 
 /**
  * The NPC's own decisions about places, kept across restarts: areas to protect (someone's build, farm or garden; what
  * players said to leave alone), areas where mining is welcome, and named places (a spot or area to call by name: the
  * potato farm, the dig site), plus whether mining keeps to the mine areas. The body applies protect and mine areas where
- * the agent cannot watch every block (pathfinding, mining, felling); what goes in them is the agent's call.
+ * the agent cannot watch every block (pathfinding, mining, felling); what goes in them is the agent's call. Each area
+ * lies in one dimension (saved ones without one are in the overworld); the body gets only those of the dimension it is in.
  */
 export interface AreaSettings {
   areas: AreaSpec[];
@@ -15,9 +17,9 @@ export interface AreaSettings {
 }
 
 export interface AreaChange {
-  /** Areas to add, or to replace the area with the same name. */
+  /** Areas to add, or to replace the area with the same name in the same dimension. */
   set?: AreaInput[] | undefined;
-  /** Names of areas to remove. */
+  /** Names of areas to remove: in the dimension the change is made in, or wherever one has the name if none there does. */
   remove?: string[] | undefined;
   onlyMineInMineAreas?: boolean | undefined;
 }
@@ -26,6 +28,8 @@ export interface AreaChange {
 export interface AreaInput {
   name: string;
   kind: AreaSpec["kind"];
+  /** The dimension it lies in (default: where the change is made). */
+  dimension?: string | undefined;
   from?: Vec3Like | undefined;
   to?: Vec3Like | undefined;
   center?: Vec3Like | undefined;
@@ -66,6 +70,7 @@ export function toArea(input: AreaInput): AreaSpec {
   const area: AreaSpec = {
     name,
     kind: input.kind,
+    ...(input.dimension?.trim() ? { dimension: dimensionId(input.dimension) } : {}),
     from: { x: corner(from.x, to.x, Math.min), y: corner(from.y, to.y, Math.min), z: corner(from.z, to.z, Math.min) },
     to: { x: corner(from.x, to.x, Math.max), y: corner(from.y, to.y, Math.max), z: corner(from.z, to.z, Math.max) },
   };
@@ -76,17 +81,29 @@ export function toArea(input: AreaInput): AreaSpec {
   return area;
 }
 
-/** Applies a change (pure). */
-export function changeAreas(current: AreaSettings, change: AreaChange): AreaSettings {
-  let areas = [...current.areas];
-  for (const name of change.remove ?? []) areas = areas.filter((area) => !sameName(area.name, name));
+/** Applies a change made in `dimension` (pure); every area comes out with its dimension. */
+export function changeAreas(current: AreaSettings, change: AreaChange, dimension?: string): AreaSettings {
+  const here = dimensionId(dimension);
+  const inDimension = (area: AreaSpec) => dimensionId(area.dimension);
+  let areas: AreaSpec[] = current.areas.map((area) => ({ ...area, dimension: inDimension(area) }));
+  for (const name of change.remove ?? []) {
+    const anyHere = areas.some((area) => sameName(area.name, name) && area.dimension === here);
+    areas = areas.filter((area) => !(sameName(area.name, name) && (!anyHere || area.dimension === here)));
+  }
   for (const input of change.set ?? []) {
     const area = toArea(input);
-    areas = [...areas.filter((existing) => !sameName(existing.name, area.name)), area];
+    area.dimension = dimensionId(area.dimension ?? here);
+    areas = [...areas.filter((existing) => !(sameName(existing.name, area.name) && existing.dimension === area.dimension)), area];
   }
   if (areas.length > MAX_AREAS) throw new Error(`At most ${MAX_AREAS} areas; merge some.`);
   const onlyMine = change.onlyMineInMineAreas ?? current.onlyMineInMineAreas;
   return { areas, ...(onlyMine === undefined ? {} : { onlyMineInMineAreas: onlyMine }) };
+}
+
+/** The areas that apply in one dimension. */
+export function areasIn(settings: AreaSettings, dimension: string | undefined): AreaSpec[] {
+  const here = dimensionId(dimension);
+  return settings.areas.filter((area) => dimensionId(area.dimension) === here);
 }
 
 export class AreaStore {
@@ -108,14 +125,15 @@ export class AreaStore {
     return this.settings;
   }
 
-  /** Sends the areas to the mod (they replace what it had). */
+  /** Sends the areas of the dimension the NPC is in to the mod (they replace what it had). */
   async apply(backend: MinecraftBackend, settings: AreaSettings = this.settings, signal?: AbortSignal): Promise<ActionResult> {
-    return await backend.act({ type: "area_policy", areas: settings.areas, onlyMineInMineAreas: settings.onlyMineInMineAreas ?? false }, signal);
+    const areas = areasIn(settings, currentDimension(backend)).map(({ dimension: _dimension, ...area }) => area);
+    return await backend.act({ type: "area_policy", areas, onlyMineInMineAreas: settings.onlyMineInMineAreas ?? false }, signal);
   }
 
-  /** Changes the areas: the mod must accept them first, then they are saved. */
+  /** Changes the areas (new ones lie in the dimension the NPC is in): the mod must accept them first, then they are saved. */
   async change(backend: MinecraftBackend, change: AreaChange, signal?: AbortSignal): Promise<ActionResult> {
-    const next = changeAreas(this.settings, change);
+    const next = changeAreas(this.settings, change, currentDimension(backend));
     const result = await this.apply(backend, next, signal);
     if (!result.ok) return result;
     this.settings = next;
@@ -132,13 +150,16 @@ export class AreaStore {
   }
 }
 
-/** The areas as short lines for the agent. */
-export function describeAreas(settings: AreaSettings): string {
+/** The areas as short lines for the agent, each with its dimension; `here`: the dimension it is in now. */
+export function describeAreas(settings: AreaSettings, here?: string): string {
   const lines: string[] = [];
   if (settings.areas.length === 0) lines.push("No areas yet.");
   for (const area of settings.areas) {
     const box = sameSpot(area.from, area.to) ? `${area.from.x} ${area.from.y} ${area.from.z}` : `${area.from.x} ${area.from.y} ${area.from.z} to ${area.to.x} ${area.to.y} ${area.to.z}`;
-    lines.push(`- ${area.name} (${area.kind}): ${box}${area.note ? ` - ${area.note}` : ""}`);
+    lines.push(`- ${area.name} (${area.kind}, ${dimensionName(area.dimension)}): ${box}${area.note ? ` - ${area.note}` : ""}`);
+  }
+  if (here !== undefined && settings.areas.some((area) => dimensionId(area.dimension) !== dimensionId(here))) {
+    lines.push(`You are in ${spokenName(here)}: only the areas there apply now.`);
   }
   lines.push(
     settings.onlyMineInMineAreas
@@ -146,4 +167,9 @@ export function describeAreas(settings: AreaSettings): string {
       : "Mining may go anywhere outside protected areas; a mine area is used when you name it.",
   );
   return lines.join("\n");
+}
+
+/** The dimension the NPC is in, as far as the body has said (the overworld before it says). */
+function currentDimension(backend: MinecraftBackend): string {
+  return dimensionId(backend.status?.()?.dimension);
 }

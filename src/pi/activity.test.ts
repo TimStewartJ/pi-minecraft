@@ -50,6 +50,16 @@ describe("ActivityFeed", () => {
     ]);
   });
 
+  it("shows a change of dimension, and a respawn in another one", () => {
+    const feed = new ActivityFeed(() => "Dobby");
+    feed.record("minecraft_event", { type: "dimension", from: "minecraft:overworld", to: "minecraft:the_nether", fromPosition: { x: -1200.5, y: 64, z: -90 }, toPosition: { x: -150, y: 70, z: -11 } }, "info");
+    feed.record("minecraft_event", { type: "dimension", from: "minecraft:the_nether", to: "minecraft:overworld", toPosition: { x: 0, y: 64, z: 0 }, respawn: true }, "info");
+    expect(feed.list()).toMatchObject([
+      { type: "event", kind: "travel", text: "Changed dimension: overworld -1201 64 -90 → the_nether -150 70 -11" },
+      { type: "event", kind: "travel", text: "Respawned in overworld 0 64 0" },
+    ]);
+  });
+
   it("keeps only the latest entries", () => {
     const feed = new ActivityFeed(() => "Dobby");
     for (let i = 0; i < 250; i++) feed.record("minecraft_event", { type: "chat", kind: "public", username: "a", message: String(i), addressedToBot: false }, "info");

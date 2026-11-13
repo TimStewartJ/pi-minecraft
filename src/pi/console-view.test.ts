@@ -94,6 +94,9 @@ describe("ConsoleView", () => {
     expect(new ConsoleView({ color: false, width: () => 160 }).footer({ ...state, body: { ...state.body, sleeping: true }, now: { task: null, action: null } } as DashboardState)).toContain(
       "· asleep ·",
     );
+    // no day or night elsewhere: the dimension instead
+    const nether = { ...state, body: { ...state.body, standingIn: null, time: null, dimension: "minecraft:the_nether" }, now: { task: null, action: null } } as unknown as DashboardState;
+    expect(new ConsoleView({ color: false, width: () => 160 }).footer(nether)).toContain("· the_nether ·");
   });
 
   it("shows what fits a typed /command on the bottom line, as much as the width takes, and lists every command in /help", () => {
