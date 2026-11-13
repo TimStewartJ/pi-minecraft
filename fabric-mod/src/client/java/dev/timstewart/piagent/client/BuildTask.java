@@ -575,7 +575,7 @@ final class BuildTask implements Task {
 	}
 
 	private PlaceTask place(BlockPos pos, Item item, Placement.Wanted wanted) {
-		return new PlaceTask(runner, new AgentAction.PlaceBlock(new AgentAction.IntPos(pos.getX(), pos.getY(), pos.getZ()), Inventories.id(item), 30_000), wanted);
+		return new PlaceTask(runner, new AgentAction.PlaceBlock(new AgentAction.IntPos(pos.getX(), pos.getY(), pos.getZ()), Inventories.id(item), 30_000), wanted, false);
 	}
 
 	private ActionResult tickPlace(Minecraft mc, LocalPlayer player) {

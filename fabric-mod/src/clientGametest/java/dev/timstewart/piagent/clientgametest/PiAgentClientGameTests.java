@@ -171,6 +171,8 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 			new Scenario("drop-on-ledge", Mess::dropOnLedge),
 			new Scenario("collect-says-why", Mess::collectSaysWhy),
 			new Scenario("place-says-why", Mess::placeSaysWhy),
+			new Scenario("place-steps-aside", Mess::placeStepsAside),
+			new Scenario("craft-carried-table", Mess::craftWithCarriedTable),
 			new Scenario("feed-over-fence", Using::feedOverFence),
 			new Scenario("wide-roof-from-inside", Building::wideRoofFromInside),
 			new Scenario("closes-door-behind", Building::closesDoorBehind),
@@ -569,14 +571,20 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 
 			Api.Response noTable = s.api.act("{\"type\":\"craft_item\",\"item\":\"wooden_pickaxe\",\"useCraftingTable\":false}");
 			Check.that(!noTable.ok() && noTable.message().contains("needs a crafting table"), "3x3 recipe without a table: %s", noTable.json());
-			Api.Response nowhere = s.api.act("{\"type\":\"craft_item\",\"item\":\"wooden_pickaxe\"}");
-			Check.that(!nowhere.ok() && nowhere.message().contains("none within"), "3x3 recipe with no table placed: %s", nowhere.json());
+			Api.Response carried = s.api.act("{\"type\":\"craft_item\",\"item\":\"wooden_pickaxe\"}");
+			Check.that(carried.ok() && carried.data().get("placedCarriedCraftingTable").getAsBoolean() && carried.data().get("craftingTableTakenBack").getAsBoolean(),
+				"3x3 recipe with no table placed, one carried: %s", carried.json());
+			Check.equal("crafting table carried again", s.serverCount(Items.CRAFTING_TABLE), 1);
+			s.server.runOnServer(srv -> npc(srv).getInventory().add(new ItemStack(Items.OAK_PLANKS, 3)));
+			s.server.runOnServer(srv -> npc(srv).getInventory().add(new ItemStack(Items.STICK, 2)));
+			s.ctx.waitTicks(10);
 
 			BlockPos tableAt = s.area.offset(6, 0, 2);
 			s.placeAndCheck(tableAt, Blocks.CRAFTING_TABLE);
 			Api.Response pickaxe = s.api.act("{\"type\":\"craft_item\",\"item\":\"wooden_pickaxe\"}");
-			Check.that(pickaxe.ok() && pickaxe.data().get("usedCraftingTable").getAsBoolean(), "craft pickaxe at the table: %s", pickaxe.json());
-			Check.equal("pickaxes on the server", s.serverCount(Items.WOODEN_PICKAXE), 1);
+			Check.that(pickaxe.ok() && pickaxe.data().get("usedCraftingTable").getAsBoolean() && !pickaxe.data().has("placedCarriedCraftingTable"),
+				"craft pickaxe at the table: %s", pickaxe.json());
+			Check.equal("pickaxes on the server", s.serverCount(Items.WOODEN_PICKAXE), 2);
 			Check.equal("sticks left", s.serverCount(Items.STICK), 2);
 			Check.that(s.ctx.computeOnClient(mc -> mc.player.containerMenu == mc.player.inventoryMenu), "the crafting table was left open");
 			Check.that(s.server.computeOnServer(srv -> npc(srv).inventoryMenu.getCraftSlots().isEmpty()), "items left in the 2x2 grid");

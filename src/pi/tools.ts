@@ -726,7 +726,8 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
     defineTool({
       name: "minecraft_place_block",
       label: "Minecraft Place Block",
-      description: "Place the held block, or a named inventory block, at target coordinates using normal player placement.",
+      description:
+        "Place the held block, or a named inventory block, at target coordinates using normal player placement (standing in the target spot, the NPC first steps to a safe spot beside it).",
       promptSnippet: "minecraft_place_block: place a held/named block at an empty target coordinate next to a solid reference block.",
       parameters: Type.Object({
         x: Type.Number({ description: "Target block x coordinate where the new block should appear." }),
@@ -924,7 +925,8 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
     }),    defineTool({
       name: "minecraft_craft_item",
       label: "Minecraft Craft Item",
-      description: "Craft an item by registry/display name using available inventory and, if useful, a nearby crafting table.",
+      description:
+        "Craft an item by registry/display name using available inventory and, if useful, a nearby crafting table (with none near, one carried is put down next to the NPC and taken back afterwards).",
       promptSnippet: "minecraft_craft_item: craft a named item/count from inventory, optionally using a nearby crafting table.",
       parameters: Type.Object({
         item: Type.String({ description: "Minecraft item registry name or display name." }),

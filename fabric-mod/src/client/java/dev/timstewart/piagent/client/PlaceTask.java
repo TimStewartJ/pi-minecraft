@@ -14,22 +14,28 @@ import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.Vec3;
 
 /**
  * place_block: hold the block, walk into reach, then sneak and right-click a solid neighbor's face so the block appears
- * at the target (sneaking means a chest or crafting table next to the target is not opened instead). Done once the
+ * at the target (sneaking means a chest or crafting table next to the target is not opened instead). Standing where the
+ * block would go, it first steps to a safe spot beside it ({@link Footing#stepAside}), as a player does. Done once the
  * block has stayed for {@link ActionRunner#CONFIRM_TICKS} ticks, so a placement the server undid is not reported as done.
  */
 final class PlaceTask implements Task {
 	private static final Direction[] REFERENCE_ORDER = {Direction.DOWN, Direction.NORTH, Direction.SOUTH, Direction.EAST, Direction.WEST, Direction.UP};
 	private static final int SNEAK_TICKS = 2;
 	private static final int CONFIRM_LIMIT_TICKS = 30;
+	private static final int STEP_LIMIT_TICKS = 40;
 
-	private enum Phase { PREPARE, APPROACH, SNEAK, CONFIRM }
+	private enum Phase { PREPARE, APPROACH, STEP_ASIDE, SNEAK, CONFIRM }
 
 	private final AgentAction.PlaceBlock action;
 	private final BlockPos target;
 	private final Reach reach;
+	/** Whether standing in the way is solved by stepping aside here; a build steps aside itself, off the spots it still fills. */
+	private final boolean stepAside;
+	private BlockPos stepTo;
 	private Phase phase = Phase.PREPARE;
 	private Item item;
 	private BlockPos reference;
@@ -41,12 +47,13 @@ final class PlaceTask implements Task {
 	private int stayedTicks;
 
 	PlaceTask(ActionRunner runner, AgentAction.PlaceBlock action) {
-		this(runner, action, null);
+		this(runner, action, null, true);
 	}
 
-	PlaceTask(ActionRunner runner, AgentAction.PlaceBlock action, Placement.Wanted wanted) {
+	PlaceTask(ActionRunner runner, AgentAction.PlaceBlock action, Placement.Wanted wanted, boolean stepAside) {
 		this.action = action;
 		this.wanted = wanted;
+		this.stepAside = stepAside;
 		this.target = new BlockPos(action.position().x(), action.position().y(), action.position().z());
 		this.reach = new Reach(runner, target);
 	}
@@ -57,6 +64,7 @@ final class PlaceTask implements Task {
 		return switch (phase) {
 			case PREPARE -> prepare(mc, player);
 			case APPROACH -> approach(mc, player);
+			case STEP_ASIDE -> stepAside(mc, player);
 			case SNEAK -> sneakAndPlace(mc, player);
 			case CONFIRM -> confirm(mc, player);
 		};
@@ -108,13 +116,45 @@ final class PlaceTask implements Task {
 			case FAILED -> ActionResult.fail(action.type(), reach.failure());
 			case IN_REACH -> {
 				if (player.getBoundingBox().intersects(new AABB(target))) {
-					yield ActionResult.fail(action.type(), "the NPC is standing where the block would go (" + target.toShortString() + "); move first");
+					if (!stepAside) {
+						yield ActionResult.fail(action.type(), "the NPC is standing where the block would go (" + target.toShortString() + "); move first");
+					}
+					stepTo = Footing.stepAside(mc.level, player, target, Reach.reach(player));
+					if (stepTo == null) {
+						yield ActionResult.fail(action.type(), "the NPC is standing where the block would go (" + target.toShortString()
+							+ ") and there is no safe spot next to it to step to (no room, a drop of more than " + Footing.SAFE_DROP + " blocks, or fluid); move first");
+					}
+					next(Phase.STEP_ASIDE);
+					yield null;
 				}
 				mc.options.keyShift.setDown(true);
 				next(Phase.SNEAK);
 				yield null;
 			}
 		};
+	}
+
+	/** Out of the target's way: walk to the spot beside it, then place from there. */
+	private ActionResult stepAside(Minecraft mc, LocalPlayer player) {
+		Vec3 to = Vec3.atBottomCenterOf(stepTo);
+		boolean there = ActionRunner.walkToward(mc, player, to, 0.2) && player.onGround();
+		if (!there) {
+			int drop = Footing.dropAhead(mc.level, player, to);
+			if (drop > Footing.SAFE_DROP || phaseTicks > STEP_LIMIT_TICKS) {
+				ActionRunner.releaseMovement(mc);
+				return ActionResult.fail(action.type(), "the NPC is standing where the block would go (" + target.toShortString() + ") and could not step aside to "
+					+ stepTo.toShortString() + (drop > Footing.SAFE_DROP ? " without a drop of " + drop + " blocks" : ""));
+			}
+			return null;
+		}
+		ActionRunner.releaseMovement(mc);
+		if (player.getBoundingBox().intersects(new AABB(target)) || !Reach.inReach(player, target)) {
+			return ActionResult.fail(action.type(), "the NPC is standing where the block would go (" + target.toShortString() + ") and stepping aside to "
+				+ stepTo.toShortString() + " did not clear it");
+		}
+		mc.options.keyShift.setDown(true);
+		next(Phase.SNEAK);
+		return null;
 	}
 
 	private ActionResult sneakAndPlace(Minecraft mc, LocalPlayer player) {
@@ -162,6 +202,28 @@ final class PlaceTask implements Task {
 			data.addProperty("asWanted", wanted.matches(state));
 		}
 		return ActionResult.ok(action.type(), "placed " + name(state) + " at " + target.toShortString(), data);
+	}
+
+	/** A free spot with solid ground next to the player (not where it stands), to put a block down for a while; null if none. */
+	static BlockPos spotBeside(Minecraft mc, LocalPlayer player) {
+		BlockPos feet = player.blockPosition();
+		for (int radius = 1; radius <= 2; radius++) {
+			for (int dx = -radius; dx <= radius; dx++) {
+				for (int dz = -radius; dz <= radius; dz++) {
+					for (int dy = 0; dy >= -1; dy--) {
+						BlockPos pos = feet.offset(dx, dy, dz);
+						if ((dx == 0 && dz == 0) || player.getBoundingBox().intersects(new AABB(pos))) {
+							continue;
+						}
+						if (mc.level.getBlockState(pos).canBeReplaced() && mc.level.getBlockState(pos).getFluidState().isEmpty()
+							&& !mc.level.getBlockState(pos.below()).canBeReplaced()) {
+							return pos;
+						}
+					}
+				}
+			}
+		}
+		return null;
 	}
 
 	private void next(Phase next) {
