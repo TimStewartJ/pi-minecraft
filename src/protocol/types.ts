@@ -87,8 +87,13 @@ export interface NpcStatus {
   lastDeath?: DeathInfo | undefined;
   /** Blocks the NPC put down only for itself and left standing (taken away by minecraft_clean_up). */
   litter?: { count: number; nearest: LitterEntry[] } | undefined;
-  /** Spots the NPC changed that still differ from before (dug, placed, replaced), and the job running, if any. */
-  changes?: { spots: number; byKind?: Record<string, number> | undefined; job?: string | undefined } | undefined;
+  /**
+   * Spots the NPC changed that still differ from before (dug, placed, replaced), the job running, if any, and how far
+   * that job is toward its plan, when it has one.
+   */
+  changes?:
+    | { spots: number; byKind?: Record<string, number> | undefined; job?: string | undefined; progress?: Pick<PlanProgress, "done" | "total" | "left" | "leftLowestY"> | undefined }
+    | undefined;
   lastError?: string | undefined;
 }
 
@@ -402,18 +407,22 @@ export type MinecraftAction =
   | { type: "clean_up"; radius?: number | undefined; timeoutMs?: number | undefined }
   /**
    * Place (or with block "air", clear) up to 512 blocks; scaffolding is used and removed. onlyEmpty: never break what is
-   * there; followGround: heights relative to the ground under each column; preview: report only.
+   * there; followGround: heights relative to the ground under each column; preview: report only. Or work toward a plan:
+   * parts (made into a plan now) or job (the open job's plan), at most limit changed spots (default 64).
    */
   | {
       type: "build";
-      blocks: BuildBlock[];
+      blocks?: BuildBlock[] | undefined;
+      parts?: PlanPart[] | undefined;
+      job?: boolean | undefined;
+      limit?: number | undefined;
       timeoutMs?: number | undefined;
       onlyEmpty?: boolean | undefined;
       followGround?: boolean | undefined;
       preview?: boolean | undefined;
     }
-  /** Begin a named job (optionally with the box it is meant to change), review it, or finish it (with a review). */
-  | { type: "job"; mode: "begin" | "review" | "finish"; name?: string | undefined; from?: Vec3Like | undefined; to?: Vec3Like | undefined }
+  /** Begin a named job (optionally with the box it is meant to change and its plan), review it, or finish it (with a review). */
+  | { type: "job"; mode: "begin" | "review" | "finish"; name?: string | undefined; from?: Vec3Like | undefined; to?: Vec3Like | undefined; plan?: PlanPart[] | undefined }
   /** The spots the NPC changed that still differ: in a box, within a radius, or of one job (everywhere when none). */
   | { type: "changes"; from?: Vec3Like | undefined; to?: Vec3Like | undefined; radius?: number | undefined; job?: string | undefined; minutes?: number | undefined }
   /** Put back what the NPC changed (in a box, radius or job): take away what it placed, fill what it dug. */
@@ -475,6 +484,31 @@ export type AreaSpec = { name: string; kind: "protect" | "mine" | "place"; dimen
 export type BlockFace = "up" | "down" | "north" | "south" | "east" | "west";
 
 export type BuildBlock = { x: number; y: number; z: number; block: string };
+
+/**
+ * One part of a plan, as the mod takes it: a box (`from`, `to`, `fill`) or a single spot (`x`, `y`, `z`), and what it
+ * should end as (`block`; air = removed). `only` (block names, #tags, comma-separated) limits the part to spots holding a
+ * matching block when the plan is made; `keep` leaves its spots as they are. Later parts win per spot.
+ */
+export type PlanPart =
+  | { from: Vec3Like; to: Vec3Like; block?: string; fill?: "hollow" | "walls"; only?: string; keep?: true }
+  | { x: number; y: number; z: number; block?: string; only?: string; keep?: true };
+
+/**
+ * A plan measured against the world (the mod's job and build answers carry it whole; the status the first four):
+ * spots as planned, of all, still to do (in loaded chunks), the lowest layer with spots left, and more.
+ */
+export type PlanProgress = {
+  done: number;
+  total: number;
+  left: number;
+  leftLowestY?: number | undefined;
+  unloaded?: number | undefined;
+  byLayer?: { y: number; left: number }[] | undefined;
+  nearestLeft?: (Vec3Like & { now: string; want: string })[] | undefined;
+  stuck?: (Vec3Like & { reason: string })[] | undefined;
+  ratePerHour?: number | undefined;
+};
 
 export interface ActionResult {
   ok: boolean;

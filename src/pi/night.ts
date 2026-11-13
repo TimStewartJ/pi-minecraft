@@ -2,6 +2,7 @@ import type { MinecraftBackend } from "../backend/types.js";
 import type { JsonValue, MinecraftEvent, NpcStatus, Observation, SleepStatusEvent, Vec3Like } from "../protocol/types.js";
 import type { NpcLogger } from "./logger.js";
 import { dimensionId, OVERWORLD } from "./dimensions.js";
+import { openJobLine } from "./job-progress.js";
 import { describeSleepRule, type SleepRuleStore } from "./sleep-rule.js";
 
 type TimeEvent = Extract<MinecraftEvent, { type: "dusk" | "dawn" | "slept" | "woke" }> | SleepStatusEvent;
@@ -122,8 +123,8 @@ export class NightWatch {
       });
       lines.push(`Latest requests before that, newest first: ${described.join("; ")}.`);
     }
-    const job = this.deps.backend.status().changes?.job;
-    if (job) lines.push(`Your open job: ${job}.`);
+    const job = openJobLine(this.deps.backend.status().changes);
+    if (job) lines.push(job);
     return lines.length ? `\n${lines.join("\n")}` : "";
   }
 

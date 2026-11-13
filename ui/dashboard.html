@@ -244,6 +244,7 @@
         <dt>In</dt><dd id="area">–</dd>
         <dt>Light</dt><dd id="light">–</dd>
         <dt>Pockets</dt><dd id="slots">–</dd>
+        <dt>Job</dt><dd id="job">–</dd>
         <dt>World</dt><dd id="world">–</dd>
         <dt>Near</dt><dd id="players">–</dd>
         <dt id="death-label" hidden>Died</dt><dd id="death" hidden></dd>
@@ -496,6 +497,8 @@ function renderBody(state) {
   $("area").textContent = body.standingIn || "no area";
   $("light").textContent = body.light ? `${body.light.block} block, ${body.light.sky} sky` : "–";
   $("slots").textContent = body.slots ? `${body.slots.free} of ${body.slots.total} free` : "–";
+  const job = body.job;
+  $("job").textContent = !job ? "none" : job.total === null ? job.name : `${job.name}: ${job.done} of ${job.total} as planned${job.left ? `, ${job.left} left (lowest y${job.lowestY})` : ""}`;
   const game = state.world.game;
   const dimension = body.dimension || (game && game.dimension) || null;
   const elsewhere = dimension && !/overworld/.test(dimension) ? pretty(dimension) : null;

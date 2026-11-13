@@ -1,4 +1,6 @@
 import type { MinecraftBackend } from "../backend/types.js";
+import type { NpcStatus } from "../protocol/types.js";
+import { openJobLine } from "./job-progress.js";
 import type { NpcLogger } from "./logger.js";
 
 /** A request a player (or someone outside the game) made of the NPC. */
@@ -116,18 +118,19 @@ export class IdleWatch {
     if (status.guardian && status.guardian.state !== "idle") return;
     this.reminded = true;
     this.lastTurnEnd = undefined;
-    this.deps.queue.enqueue(this.notice(idle, requests, status.changes?.job), { notice: true, key: "idle" });
+    this.deps.queue.enqueue(this.notice(idle, requests, status.changes), { notice: true, key: "idle" });
     this.deps.logger.info("idle_notice", { idleSec: Math.round(idle / 1000), misses: this.misses });
   }
 
-  private notice(idleMs: number, requests: IdleRequest[], job: string | undefined): string {
+  private notice(idleMs: number, requests: IdleRequest[], changes: NpcStatus["changes"]): string {
     const lines = [`[idle] Your last turn ended ${duration(idleMs)} ago and nothing has happened since; no one has asked anything new.`];
     const asked = requests
       .slice(-3)
       .reverse()
       .map((request) => `${request.from ? `${request.from}, ` : ""}${duration(this.now() - request.at)} ago: "${request.text.length > 200 ? `${request.text.slice(0, 200)}…` : request.text}"`);
     lines.push(`Latest requests, newest first: ${asked.join("; ")}.`);
-    if (job) lines.push(`Your open job: ${job}.`);
+    const job = openJobLine(changes);
+    if (job) lines.push(job);
     const words = this.deps.lastWords?.();
     if (words) lines.push(`Your last words: "${words.length > 300 ? `${words.slice(0, 300)}…` : words}"`);
     return lines.join("\n");

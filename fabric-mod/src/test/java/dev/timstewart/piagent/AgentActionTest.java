@@ -35,6 +35,28 @@ class AgentActionTest {
 	}
 
 	@Test
+	void parsesPlanPartsForBuildAndJob() {
+		AgentAction.PlanBuild plan = assertInstanceOf(AgentAction.PlanBuild.class, AgentAction.parse(json("{\"type\":\"build\",\"parts\":["
+			+ "{\"from\":{\"x\":0,\"y\":60,\"z\":0},\"to\":{\"x\":4,\"y\":62,\"z\":4},\"block\":\"air\",\"only\":\"Andesite, #logs\"},"
+			+ "{\"from\":{\"x\":0,\"y\":62,\"z\":0},\"to\":{\"x\":4,\"y\":62,\"z\":4},\"keep\":true},{\"x\":1.5,\"y\":61,\"z\":2,\"block\":\"stone\"}]}")));
+		assertEquals(3, plan.parts().size());
+		assertEquals(new AgentAction.PlanPart(new AgentAction.IntPos(0, 60, 0), new AgentAction.IntPos(4, 62, 4), "minecraft:air", "solid", "andesite,#logs", false),
+			plan.parts().get(0));
+		assertEquals(null, plan.parts().get(1).block());
+		assertEquals(new AgentAction.IntPos(1, 61, 2), plan.parts().get(2).to());
+		assertEquals(64, plan.limit());
+		AgentAction.PlanBuild job = assertInstanceOf(AgentAction.PlanBuild.class, AgentAction.parse(json("{\"type\":\"build\",\"job\":true,\"limit\":20}")));
+		assertEquals(20, job.limit());
+		assertInstanceOf(AgentAction.Build.class, AgentAction.parse(json("{\"type\":\"build\",\"blocks\":[{\"x\":0,\"y\":0,\"z\":0,\"block\":\"stone\"}]}")));
+		assertThrows(IllegalArgumentException.class, () -> AgentAction.parse(json("{\"type\":\"build\",\"parts\":[{\"x\":0,\"y\":0,\"z\":0}]}")));
+		assertThrows(IllegalArgumentException.class, () -> AgentAction.parse(json("{\"type\":\"build\",\"job\":true,\"parts\":[{\"x\":0,\"y\":0,\"z\":0,\"block\":\"air\"}]}")));
+		AgentAction.Job begin = assertInstanceOf(AgentAction.Job.class, AgentAction.parse(json("{\"type\":\"job\",\"mode\":\"begin\",\"name\":\"cellar\","
+			+ "\"plan\":[{\"from\":{\"x\":0,\"y\":60,\"z\":0},\"to\":{\"x\":4,\"y\":62,\"z\":4},\"block\":\"air\"}]}")));
+		assertEquals(1, begin.plan().size());
+		assertThrows(IllegalArgumentException.class, () -> AgentAction.parse(json("{\"type\":\"job\",\"mode\":\"review\",\"plan\":[{\"x\":0,\"y\":0,\"z\":0,\"block\":\"air\"}]}")));
+	}
+
+	@Test
 	void rejectsUnsupportedTypesByName() {
 		AgentAction.UnsupportedActionException e = assertThrows(AgentAction.UnsupportedActionException.class,
 			() -> AgentAction.parse(json("{\"type\":\"api_call\",\"path\":\"chat\"}")));

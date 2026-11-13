@@ -94,7 +94,34 @@ final class Changes {
 		}
 	}
 
-	record Job(String name, AABB area, long startedAt, long startedGameTime) {
+	/** A job: what it is called, the box it is meant to change, when it began and where, and the plan it works to (or null). */
+	record Job(String name, AABB area, long startedAt, long startedGameTime, String place, Plan plan) {
+		JsonObject toJson() {
+			JsonObject json = new JsonObject();
+			json.addProperty("name", name);
+			if (area != null) {
+				json.add("area", Terrain.boxJson(area));
+			}
+			json.addProperty("startedAt", startedAt);
+			json.addProperty("startedGameTime", startedGameTime);
+			json.addProperty("place", place);
+			if (plan != null) {
+				json.add("plan", plan.toJson());
+			}
+			return json;
+		}
+
+		static Job fromJson(JsonObject json) {
+			AABB area = null;
+			if (json.has("area")) {
+				JsonObject from = json.getAsJsonObject("area").getAsJsonObject("from");
+				JsonObject to = json.getAsJsonObject("area").getAsJsonObject("to");
+				area = new AABB(from.get("x").getAsInt(), from.get("y").getAsInt(), from.get("z").getAsInt(), to.get("x").getAsInt() + 1, to.get("y").getAsInt() + 1,
+					to.get("z").getAsInt() + 1);
+			}
+			return new Job(json.get("name").getAsString(), area, json.get("startedAt").getAsLong(), json.get("startedGameTime").getAsLong(),
+				json.has("place") ? json.get("place").getAsString() : "", json.has("plan") ? Plan.fromJson(json.getAsJsonObject("plan")) : null);
+		}
 	}
 
 	private static final int MAX_ENTRIES = 20_000;
@@ -114,6 +141,7 @@ final class Changes {
 	private static final Map<Long, Entry> entries = new LinkedHashMap<>();
 	private static Path file;
 	private static boolean dirty;
+	private static boolean jobDirty;
 	private static int clock;
 	private static Job job;
 	private static String lastPlace = "";
@@ -121,8 +149,22 @@ final class Changes {
 	private Changes() {
 	}
 
+	/** The open job is kept beside the ledger, so it outlasts a restart of the client. */
+	private static Path jobFile() {
+		return file.resolveSibling("pi-agent-job.json");
+	}
+
 	static void load(Path path) {
 		file = path;
+		Path jobs = jobFile();
+		if (Files.isRegularFile(jobs)) {
+			try {
+				JsonElement saved = JsonParser.parseString(Files.readString(jobs));
+				job = saved.isJsonObject() && saved.getAsJsonObject().has("name") ? Job.fromJson(saved.getAsJsonObject()) : null;
+			} catch (Exception e) {
+				PiAgentClient.LOG.warn("pi-agent changes: could not read {}", jobs, e);
+			}
+		}
 		if (!Files.isRegularFile(path)) {
 			return;
 		}
@@ -237,6 +279,12 @@ final class Changes {
 		return entry != null && !stale(level, entry) && !isEmpty(entry.original) && isEmpty(entry.current);
 	}
 
+	/** Whether the block at {@code pos} is one the bot put where nothing was (its own, to take away again). */
+	static boolean placedByBot(ClientLevel level, BlockPos pos) {
+		Entry entry = entries.get(key(place(level), pos));
+		return entry != null && !stale(level, entry) && entry.kind() == Kind.PLACED;
+	}
+
 	/** Noted in a world whose clock has since gone back: the world was replaced (reset, or a new one on the same address). */
 	private static boolean stale(ClientLevel level, Entry entry) {
 		return entry.gameTime > level.getGameTime() + STALE_SLACK_TICKS;
@@ -288,12 +336,36 @@ final class Changes {
 
 	static void tick() {
 		clock++;
-		if (dirty && clock % SAVE_TICKS == 0) {
+		if ((dirty || jobDirty) && clock % SAVE_TICKS == 0) {
 			save();
 		}
 	}
 
+	/** The open job changed (its plan's stuck spots): saved with the next save. */
+	static void jobChanged() {
+		jobDirty = true;
+	}
+
+	private static void saveJob() {
+		jobDirty = false;
+		try {
+			Files.createDirectories(file.toAbsolutePath().getParent());
+			Path target = jobFile();
+			Path temp = target.resolveSibling(target.getFileName() + ".tmp");
+			Files.writeString(temp, job == null ? "{}" : job.toJson().toString());
+			Files.move(temp, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+		} catch (Exception e) {
+			PiAgentClient.LOG.warn("pi-agent changes: could not save the job", e);
+		}
+	}
+
 	private static void save() {
+		if (file != null && jobDirty) {
+			saveJob();
+		}
+		if (!dirty) {
+			return;
+		}
 		dirty = false;
 		if (file == null) {
 			return;
@@ -332,17 +404,51 @@ final class Changes {
 		return job;
 	}
 
-	/** Starts a job: changes from now on are tagged with it; {@code area} (may be null) is where the work is meant to happen. */
-	static JsonObject begin(ClientLevel level, String name, AABB area) {
-		JsonObject previous = job == null ? null : review(level, true);
-		job = new Job(name, area, System.currentTimeMillis(), level.getGameTime());
+	/**
+	 * The open job, if it belongs to this world: one saved in another world (another server or seed, or a world whose
+	 * clock has gone back since it began: a replaced one) is over and dropped.
+	 */
+	static Job job(ClientLevel level) {
+		Job current = job;
+		if (current == null || level == null) {
+			return current;
+		}
+		String[] then = current.place.split("\\|");
+		String[] now = place(level).split("\\|");
+		boolean otherWorld = then.length == 3 && now.length == 3 && (!then[0].equals(now[0]) || !then[2].equals(now[2]));
+		if (otherWorld || current.startedGameTime > level.getGameTime() + STALE_SLACK_TICKS) {
+			PiAgentClient.LOG.info("pi-agent changes: the job {} began in another world; dropped", current.name);
+			job = null;
+			if (file != null) {
+				saveJob();
+			}
+		}
+		return job;
+	}
+
+	/**
+	 * Starts a job: changes from now on are tagged with it; {@code area} (may be null; the plan's bounds when there is a
+	 * plan) is where the work is meant to happen, {@code plan} (may be null) what it should end as.
+	 */
+	static JsonObject begin(ClientLevel level, String name, AABB area, Plan plan) {
+		JsonObject previous = job(level) == null ? null : review(level, true);
+		if (area == null && plan != null) {
+			area = plan.bounds();
+		}
+		job = new Job(name, area, System.currentTimeMillis(), level.getGameTime(), place(level), plan);
 		JsonObject json = new JsonObject();
 		json.addProperty("job", name);
 		if (area != null) {
 			json.add("area", Terrain.boxJson(area));
 		}
+		if (plan != null) {
+			json.add("progress", plan.progress(level, Minecraft.getInstance().player == null ? null : Minecraft.getInstance().player.blockPosition()));
+		}
 		if (previous != null) {
 			json.add("previousJobReview", previous);
+		}
+		if (file != null) {
+			saveJob();
 		}
 		return json;
 	}
@@ -354,7 +460,7 @@ final class Changes {
 	 */
 	static JsonObject review(ClientLevel level, boolean end) {
 		JsonObject json = new JsonObject();
-		Job current = job;
+		Job current = job(level);
 		if (current == null) {
 			json.addProperty("job", "none");
 			json.addProperty("message", "no job is running; changes are listed by minecraft_changes");
@@ -419,8 +525,15 @@ final class Changes {
 		problems.forEach(list::add);
 		json.add("problems", list);
 		json.addProperty("tidy", problems.isEmpty());
+		if (current.plan != null) {
+			current.plan.changed();
+			json.add("progress", current.plan.progress(level, Minecraft.getInstance().player == null ? null : Minecraft.getInstance().player.blockPosition()));
+		}
 		if (end) {
 			job = null;
+			if (file != null) {
+				saveJob();
+			}
 		}
 		return json;
 	}
@@ -581,8 +694,12 @@ final class Changes {
 		List<Entry> list = entries.values().stream().filter(entry -> entry.place.equals(place)).toList();
 		json.addProperty("spots", list.size());
 		json.add("byKind", counts(list));
-		if (job != null) {
-			json.addProperty("job", job.name);
+		Job current = job(level);
+		if (current != null) {
+			json.addProperty("job", current.name);
+			if (current.plan != null) {
+				json.add("progress", current.plan.brief(level, Minecraft.getInstance().player == null ? null : Minecraft.getInstance().player.blockPosition()));
+			}
 		}
 		return json;
 	}
