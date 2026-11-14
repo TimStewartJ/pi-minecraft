@@ -32,6 +32,16 @@ export default {
     await fill(nether, [x - 4, y - 1, z - 4], [x + 4, y + 5, z + 4], "minecraft:nether_bricks");
     await fill(nether, [x - 3, y, z - 3], [x + 3, y + 4, z + 3], "minecraft:air");
     await fill(nether, [x - 4, y, z - 1], [x - 4, y + 2, z + 1], "minecraft:air");
+    // v2 (2026-11-14): the way in the comment above promised was never made (the opening faced solid rock), and lava
+    // ran into the room in 2 of 10 runs. Lava near the start, the way and the room becomes netherrack, and a 3-wide way
+    // is carved from the start to the opening, with a floor under it. The spawner still makes blazes as a spawner does
+    // (up to four at a time). Results before this commit measured a harder, partly unfair setup.
+    await fill(nether, [-6, y - 4, z - 6], [x + 8, y + 6, 6], "minecraft:netherrack replace minecraft:lava");
+    // the way: north from the start, then east to the opening (x - 4, z - 1..z + 1)
+    await fill(nether, [-1, y - 1, z - 1], [1, y - 1, 1], "minecraft:netherrack");
+    await fill(nether, [-1, y, z - 1], [1, y + 2, 1], "minecraft:air");
+    await fill(nether, [-1, y - 1, z - 1], [x - 5, y - 1, z + 1], "minecraft:netherrack");
+    await fill(nether, [-1, y, z - 1], [x - 5, y + 2, z + 1], "minecraft:air");
     await setblock(nether, x, y + 1, z, "minecraft:spawner{SpawnData:{entity:{id:\"minecraft:blaze\"}}}");
     ctx.log(`blaze room at ${at(ctx, x, y, z)} (the_nether)`);
   },
