@@ -160,19 +160,25 @@ const log = HELDOUT
  * bench never touches the main client that npc:local and the live test use.
  */
 function stackPorts(i) {
-  // control ports start above every client API port (stacks reach 4 + 8 * 3 + 7 = 35 with lanes): 3370 + i once
-  // collided with them, and Pi could not listen in 14 of 16 runs on lane 3 (held-out heldout-20261114-074936, void)
-  return { server: 25600 + 10 * i, rcon: 25601 + 10 * i, npcApi: 3340 + 2 * i, playerApi: 3341 + 2 * i, control: 3500 + i };
+  // a stack's API and control ports are three in a row from 41000, clear of each other, of other software's ports and
+  // of Windows' dynamic range (49152 up). Before: 3340 + 2i and 3370 + i collided with each other from stack 15 up
+  // (Pi could not listen in 14 of 16 held-out runs, heldout-20261114-074936, void), and stack 24's player API was
+  // 3389, Remote Desktop's port (chest-store x6 could not start, 2026-11-14)
+  const api = 41000 + 3 * i;
+  return { server: 25600 + 10 * i, rcon: 25601 + 10 * i, npcApi: api, playerApi: api + 1, control: api + 2 };
 }
 
-/** Every port of every stack from 0 to `last`, each used once (checked at load: a clash makes Pi exit while starting). */
+/** Ports other software on this machine uses: Remote Desktop, npc:local's control (the live NPC), the login test's client. */
+const RESERVED_PORTS = new Map([[3389, "Remote Desktop"], [3334, "npc:local's control"], [3346, "the login test's client"]]);
+
+/** Every port of every stack from 0 to `last`, each used once and none reserved (checked at load: a clash makes Pi exit while starting). */
 export function portClashes(last = 4 + 8 * 3 + 7) {
-  const seen = new Map();
+  const seen = new Map(RESERVED_PORTS);
   const clashes = [];
   for (let i = 0; i <= last; i++) {
     for (const [role, port] of Object.entries(stackPorts(i))) {
-      if (seen.has(port)) clashes.push(`${port}: stack ${seen.get(port)} and stack ${i} ${role}`);
-      else seen.set(port, `${i} ${role}`);
+      if (seen.has(port)) clashes.push(`${port}: ${seen.get(port)} and stack ${i} ${role}`);
+      else seen.set(port, `stack ${i} ${role}`);
     }
   }
   return clashes;
