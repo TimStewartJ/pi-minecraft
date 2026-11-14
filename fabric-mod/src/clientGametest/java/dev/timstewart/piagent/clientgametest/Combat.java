@@ -521,4 +521,136 @@ final class Combat {
 		Check.equal("deaths", s.deaths(), deaths);
 		Check.equal("ground blocks blown up", craters(s, 24), 0);
 		Check.that(!s.alive(creeper) && ended.getAsJsonObject("killed").has("minecraft:creeper"), "the creeper was not killed: %s", ended);
+	}
+
+	/**
+	 * Shot at by a skeleton it cannot see (it stands in a one-block shaft three high; the skeleton is 10 blocks off): the
+	 * fight ends once nothing is in sight, and the report says the shooter is still there out of sight, not that the
+	 * threat went away. Then, with the agent's pack limit at 2, a second hidden shooter makes a pack of two with the
+	 * first, though only one is hurting it at a time: it gets away, saying so. The skeletons stand still (no AI), so the
+	 * hits are dealt as theirs by command.
+	 */
+	static void shooterOutOfSight(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.STONE_SWORD));
+		s.combatNight();
+		java.util.List<BlockPos> shaft = new java.util.ArrayList<>();
+		for (int dx = -1; dx <= 1; dx++) {
+			for (int dz = -1; dz <= 1; dz++) {
+				for (int dy = 0; dy < 3; dy++) {
+					if (dx != 0 || dz != 0) {
+						shaft.add(s.area.offset(dx, dy, dz));
+					}
+				}
+			}
+		}
+		s.setBlocks(net.minecraft.world.level.block.Blocks.STONE, shaft.toArray(BlockPos[]::new));
+		try {
+			UUID east = stillSkeleton(s, s.area.getX() + 10.5, GROUND, s.area.getZ() + 0.5);
+			clientEntity(s, east);
+			long after = s.lastEventSeq();
+			s.command("damage %s 2 minecraft:arrow by %s", PiAgentClientGameTests.NPC, east);
+			JsonObject ended = s.waitForGuardianEnd(after, 800);
+			String summary = ended.get("summary").getAsString();
+			Check.equal("outcome", ended.get("outcome").getAsString(), "lost_sight");
+			Check.that(!summary.contains("went away"), "says the threat went away with the skeleton still there: %s", ended);
+			Check.that(summary.contains("not over: lost sight of 1 skeleton shooting at it, ") && summary.contains("blocks away"), "the summary does not say where the shooter is: %s", ended);
+			Check.that(ended.has("shootersOutOfSight") && ended.getAsJsonArray("shootersOutOfSight").size() == 1
+				&& Math.abs(ended.getAsJsonArray("shootersOutOfSight").get(0).getAsJsonObject().get("distance").getAsDouble() - 10) < 1.5, "no shootersOutOfSight 10 blocks off: %s", ended);
+
+			Api.Response set = s.api.act("{\"type\":\"reflex_policy\",\"fleeFromPackOf\":2}");
+			Check.that(set.ok(), "set: %s", set.json());
+			UUID west = stillSkeleton(s, s.area.getX() - 9.5, GROUND, s.area.getZ() + 0.5);
+			clientEntity(s, west);
+			long again = s.lastEventSeq();
+			s.command("damage %s 2 minecraft:arrow by %s", PiAgentClientGameTests.NPC, east);
+			// past the invulnerable ticks after a hit, so the second one counts
+			s.ctx.waitTicks(25);
+			s.command("damage %s 2 minecraft:arrow by %s", PiAgentClientGameTests.NPC, west);
+			JsonObject pack = s.waitForGuardianEnd(again, 800);
+			Check.that(pack.has("gotAwayBecause") && pack.get("gotAwayBecause").getAsString().contains("2 hostile mobs at once (1 of them shooting from out of sight)"),
+				"two shooters, one out of sight, are not a pack of two: %s", pack);
+		} finally {
+			s.setBlocks(net.minecraft.world.level.block.Blocks.AIR, shaft.toArray(BlockPos[]::new));
+		}
+	}
+
+	/**
+	 * attack_entity on a skeleton up on the tower (6 high, in a lava moat: no way to within reach), carrying a bow and
+	 * arrows: it shoots the skeleton dead and says how many arrows it shot and how many hit. The skeleton stands still (no
+	 * AI): the reflex has no fight here, this is the agent's own attack.
+	 */
+	static void attackShootsOutOfReach(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.STONE_SWORD), new ItemStack(Items.BOW), new ItemStack(Items.ARROW, 16));
+		s.combatNight();
+		java.util.List<BlockPos> built = archerTower(s);
+		try {
+			s.atNormalSpeed(() -> {
+				UUID skeleton = stillSkeleton(s, s.area.getX() + 8.5, GROUND + 6, s.area.getZ() + 0.5);
+				int id = clientEntity(s, skeleton);
+				Api.Response attacked = s.api.act("{\"type\":\"attack_entity\",\"entityId\":%d,\"timeoutMs\":30000}", id);
+				PiAgentClientGameTests.LOG.info("attack out of reach with a bow: {}", attacked.json());
+				Check.that(attacked.ok() && attacked.data().get("killed").getAsBoolean(), "the skeleton was not shot dead: %s", attacked.json());
+				Check.that(!s.alive(skeleton), "the server still has the skeleton alive: %s", attacked.json());
+				Check.that(attacked.data().has("arrowsShot") && attacked.data().get("arrowsHit").getAsInt() >= 1, "no arrows shot and hit in the result: %s", attacked.json());
+				Check.that(attacked.message().contains("arrow"), "the message does not say it shot: %s", attacked.json());
+			});
+			Check.that(s.serverCount(Items.ARROW) < 16, "no arrows were shot");
+		} finally {
+			clearTower(s, built);
+		}
+	}
+
+	/** The same skeleton on the tower with only a sword: the attack fails within seconds, saying it is out of reach and no bow is carried. */
+	static void attackOutOfReachNoBow(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.STONE_SWORD));
+		s.combatNight();
+		java.util.List<BlockPos> built = archerTower(s);
+		try {
+			s.atNormalSpeed(() -> {
+				UUID skeleton = stillSkeleton(s, s.area.getX() + 8.5, GROUND + 6, s.area.getZ() + 0.5);
+				int id = clientEntity(s, skeleton);
+				long start = System.nanoTime();
+				Api.Response attacked = s.api.act("{\"type\":\"attack_entity\",\"entityId\":%d,\"timeoutMs\":30000}", id);
+				double seconds = (System.nanoTime() - start) / 1e9;
+				PiAgentClientGameTests.LOG.info("attack out of reach without a bow ({} s): {}", seconds, attacked.json());
+				Check.that(!attacked.ok() && attacked.message().contains("out of reach") && attacked.message().contains("no bow"),
+					"the attack does not fail saying it is out of reach with no bow: %s", attacked.json());
+				Check.that(seconds < 15, "took %.1f s to give up (the time limit is 30 s): %s", seconds, attacked.json());
+				Check.that(s.alive(skeleton), "the skeleton died: %s", attacked.json());
+			});
+		} finally {
+			clearTower(s, built);
+		}
+	}
+
+	/** A skeleton with a bow that stands still (no AI: it neither moves nor shoots), at a spot; returns its id. */
+	private static UUID stillSkeleton(PiAgentClientGameTests.Scenarios s, double x, double y, double z) {
+		return s.server.computeOnServer(srv -> {
+			var level = srv.overworld();
+			var mob = EntityTypes.SKELETON.create(level, net.minecraft.world.entity.EntitySpawnReason.COMMAND);
+			mob.snapTo(x, y, z, 90, 0);
+			mob.setPersistenceRequired();
+			mob.setNoAi(true);
+			mob.setItemSlot(net.minecraft.world.entity.EquipmentSlot.MAINHAND, new ItemStack(Items.BOW));
+			level.addFreshEntity(mob);
+			return mob.getUUID();
+		});
+	}
+
+	/** The client's id for a server entity, once the client has it. */
+	private static int clientEntity(PiAgentClientGameTests.Scenarios s, UUID uuid) {
+		s.ctx.waitFor(mc -> findClient(mc, uuid) != null, 200);
+		return s.ctx.computeOnClient(mc -> findClient(mc, uuid).getId());
+	}
+
+	private static net.minecraft.world.entity.Entity findClient(net.minecraft.client.Minecraft mc, UUID uuid) {
+		for (net.minecraft.world.entity.Entity entity : mc.level.entitiesForRendering()) {
+			if (entity.getUUID().equals(uuid)) {
+				return entity;
+			}
+		}
+		return null;
 	}}
