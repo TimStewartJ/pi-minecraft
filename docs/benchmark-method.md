@@ -68,6 +68,16 @@ scenario expects waiting).
 - **Responsiveness:** for help scenarios, how long a player's message waited to be read and answered.
 - Every run leaves a record (`timeline.jsonl`, frames of what the agent saw and the map, its tool calls, messages and
   spend) and a replay page, so a reader can see how a result came about.
+- **Void runs:** a run during which the computer paused (a gap of over 60 s in the bench's own clock, e.g. the machine
+  slept) measured nothing and is left out of every score; the leaderboard counts how many.
+
+## Changing a scenario
+
+A scenario change that makes passing easier or harder is a new version of the task: the commit says which way and why,
+and results are compared within the same harness commit (history lines record it). Examples: the long-job quarry grew
+from 10x10x5 to 16x16x5 so a run spans two nights (harder); nether-from-scratch lets a night the agent sleeps through
+pass and sets the world spawn at the start (easier), because the scripted player never sleeps and a player alone on a
+server would not face ten unskippable minutes of dark each night.
 
 ## Development and held-out sets
 
@@ -81,7 +91,8 @@ much of the development score is fitting.
 - Model randomness: rates need several runs; intervals are wide at small counts.
 - Server lag and machine load change timings (game tests showed 3x slowdowns on a loaded machine).
 - Fixed seeds can contain lucky or unlucky terrain; multiple seeds reduce, not remove, that.
-- The scripted player never answers questions; scenarios say so ("use your own judgement") where it matters.
+- The scripted player never answers questions or sleeps; scenarios say so ("use your own judgement") where it matters,
+  and scenarios with nights let one sleeper pass them.
 - Cost depends on provider prices on the day; USD figures are as charged then.
 - Field worlds have no structures unless a scenario asks (`structures: true`); older scenarios needing one build a
   stand-in (stated in the scenario).
