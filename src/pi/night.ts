@@ -177,6 +177,9 @@ export class NightWatch {
     // in two 3-hour runs, and it never marked a step)
     const goal = this.deps.goal?.();
     if (goal) lines.push(goal);
+    // deaths are most often at night (nether-from-scratch: 4 of 7 in the open after dark)
+    const deaths = this.deps.deaths?.();
+    if (deaths) lines.push(deaths);
     return lines.join("\n");
   }
 
