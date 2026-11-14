@@ -38,7 +38,8 @@ import net.minecraft.world.phys.Vec3;
  * build: place (and clear) many blocks in one action, the way a player builds, so the agent can plan a structure and
  * hand it over at once instead of one block per call.
  * <ul>
- * <li>Spots marked {@code air} are cleared first, top down (natural terrain, plants and the like; never containers).</li>
+ * <li>Spots marked {@code air} are cleared first, top down (natural terrain, plants and the like; never containers). One
+ * out of reach from anywhere it can walk to (hanging over a hole) is broken from a pillar put up beside it.</li>
  * <li>Blocks are placed bottom up, nearest first, each once it has something to be placed against. A block with
  * nothing under or beside it gets a temporary column of scaffold blocks (dirt or cobblestone carried) from the ground.
  * A block too high to reach from the ground is placed from a pillar the player builds under itself.</li>
@@ -768,7 +769,11 @@ final class BuildTask implements Task {
 				case FAILED -> {
 					stopDigging(mc);
 					if (current != null && current.pos().equals(digging)) {
-						skip(current, digReach.failure());
+						String noClimb = current.clear() ? climbToClear(mc, player) : "";
+						if (noClimb == null) {
+							return null;
+						}
+						skip(current, digReach.failure() + noClimb);
 						pending.remove(current);
 					} else {
 						scaffold.remove(digging);
@@ -826,8 +831,7 @@ final class BuildTask implements Task {
 			if (climbAfter && !Reach.inReach(player, current.pos())) {
 				return startClimb(player);
 			}
-			placeTask = place(current.pos(), current.item(), current.wanted());
-			return go(Step.PLACE);
+			return work();
 		}
 		Navigator nav = runner.navigator();
 		Navigator.Phase phase = nav == null || !climbNav ? null : nav.poll().phase();
@@ -847,7 +851,7 @@ final class BuildTask implements Task {
 			if (nav != null) {
 				nav.cancel();
 			}
-			BlockPos pillarFrom = scaffoldItem(player) == null ? null : climbSpot(mc.level, player, current.pos());
+			BlockPos pillarFrom = scaffoldItem(player) == null ? null : climbSpot(mc.level, player, current.pos(), current.clear());
 			PiAgentClient.LOG.info("pi-agent build: could not get to {} to place {}; {}", climbSpot.toShortString(), current.pos().toShortString(),
 				pillarFrom == null ? "placing the ordinary way" : "pillaring up from " + pillarFrom.toShortString());
 			if (pillarFrom != null && current.pos().getY() > pillarFrom.getY() + 1) {
@@ -858,8 +862,7 @@ final class BuildTask implements Task {
 				stepTicks = 0;
 				return null;
 			}
-			placeTask = place(current.pos(), current.item(), current.wanted());
-			return go(Step.PLACE);
+			return work();
 		}
 		if (nav != null && !climbNav) {
 			climbNav = true;
@@ -995,6 +998,15 @@ final class BuildTask implements Task {
 	 * a wall to pillar up). Nearest to where it can walk (its own level) and to the block first; null if none.
 	 */
 	private BlockPos climbSpot(ClientLevel level, LocalPlayer player, BlockPos pos) {
+		return climbSpot(level, player, pos, false);
+	}
+
+	/**
+	 * {@code toBreak}: for a block to break rather than place, only spots it is above (so climbing helps) and near enough
+	 * across that climbing gets it within reach.
+	 */
+	private BlockPos climbSpot(ClientLevel level, LocalPlayer player, BlockPos pos, boolean toBreak) {
+		double across = Reach.reach(player) - 0.5;
 		BlockPos best = null;
 		double bestScore = Double.MAX_VALUE;
 		// up to five out: the middle of a roof is reached by climbing up beside the eaves and stepping onto the roof
@@ -1014,6 +1026,9 @@ final class BuildTask implements Task {
 					for (BlockPos up = stand; up.getY() <= pos.getY() + 1; up = up.above()) {
 						clear &= !targetSpots.contains(up) && free(level, up);
 					}
+					if (toBreak && (stand.getY() + 1 >= pos.getY() || Math.hypot(dx, dz) > across)) {
+						break;
+					}
 					if (clear && !unreachable(stand, player) && !targetSpots.contains(stand.below())) {
 						double score = Math.abs(dx) + Math.abs(dz) + 4 * Math.abs(stand.getY() - player.getBlockY()) + Math.sqrt(stand.distSqr(player.blockPosition())) / 4;
 						if (score < bestScore) {
@@ -1028,6 +1043,43 @@ final class BuildTask implements Task {
 		return best;
 	}
 
+	/** In reach of the current target: place it, or break it when it is a spot to clear. */
+	private ActionResult work() {
+		if (current.clear()) {
+			startDig(current.pos());
+			return null;
+		}
+		placeTask = place(current.pos(), current.item(), current.wanted());
+		return go(Step.PLACE);
+	}
+
+	/** Spots to clear it has climbed for already (once each). */
+	private final Set<BlockPos> climbedFor = new HashSet<>();
+
+	/**
+	 * A spot to clear it could not get within reach of on foot: as a player does for a block hanging over a hole, go
+	 * below it and put up a pillar beside it to break it from (taken down afterwards). Null when it is on its way; else
+	 * why not, to add to the reason it is given up.
+	 */
+	private String climbToClear(Minecraft mc, LocalPlayer player) {
+		if (!pillar.isEmpty() || !climbedFor.add(current.pos())) {
+			return "";
+		}
+		if (scaffoldItem(player) == null) {
+			return "; no dirt or cobblestone to climb on to it";
+		}
+		BlockPos spot = climbSpot(mc.level, player, current.pos(), true);
+		if (spot == null) {
+			return "; nowhere below it to climb up to it from";
+		}
+		climbSpot = spot;
+		climbAfter = true;
+		climbNav = false;
+		climbStall = 0;
+		go(Step.GO_CLIMB);
+		return null;
+	}
+
 	private ActionResult startClimb(LocalPlayer player) {
 		climbStall = 0;
 		climbBase = player.blockPosition();
@@ -1039,8 +1091,7 @@ final class BuildTask implements Task {
 		ClientLevel level = mc.level;
 		if (Reach.inReach(player, current.pos()) && player.onGround()) {
 			mc.options.keyJump.setDown(false);
-			placeTask = place(current.pos(), current.item(), current.wanted());
-			return go(Step.PLACE);
+			return work();
 		}
 		BlockPos feet = player.blockPosition();
 		if (player.onGround() && feet.getY() >= current.pos().getY() && !pillar.isEmpty()) {

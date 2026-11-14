@@ -260,6 +260,55 @@ final class Planning {
 		s.command("kill @e[type=minecraft:item]");
 	}
 
+	/**
+	 * What a quarry leaves once its lower layers are dug: a pit nine across and seven deep with a way down cut into its
+	 * north wall, and left in it a bridge strip three long hanging over the middle of the pit at the top layer, and two
+	 * blocks stuck to the east wall low down. The strip's middle block is out of reach from the rims and the steps (four
+	 * across and more) and from the pit floor (five up); the wall blocks are out of reach from the rim. A player goes down to the floor for the wall blocks and
+	 * puts a block or two under itself there to reach the strip, then takes them away. The job's spots all get dug, the
+	 * bot never falls more than three blocks and is not hurt, and no foothold is left standing.
+	 */
+	static void pitReach(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.clearAround(12);
+		BlockPos c = s.area.offset(-2, 0, -3);
+		s.fill(Blocks.STONE, c.offset(-4, 0, -4), c.offset(12, 6, 12));
+		s.fill(Blocks.AIR, c, c.offset(8, 6, 8));
+		// the way down: steps one block apart along the north side
+		for (int i = 0; i <= 6; i++) {
+			s.fill(Blocks.AIR, c.offset(i, 6 - i, -1), c.offset(i, 6, -1));
+		}
+		List<BlockPos> strip = List.of(c.offset(3, 6, 4), c.offset(4, 6, 4), c.offset(5, 6, 4));
+		List<BlockPos> wall = List.of(c.offset(8, 1, 6), c.offset(8, 2, 6));
+		List<BlockPos> spots = new ArrayList<>(strip);
+		spots.addAll(wall);
+		s.setBlocks(Blocks.STONE, spots.toArray(BlockPos[]::new));
+		s.command("kill @e[type=minecraft:item]");
+		s.giveOnly(new ItemStack(Items.IRON_PICKAXE), new ItemStack(Items.COBBLESTONE, 16), new ItemStack(Items.BREAD, 8));
+		s.standOn(c.offset(-2, 6, 4));
+		String plan = "[" + box(c, c.offset(8, 6, 8), "\"block\":\"air\",\"only\":\"stone\"") + "]";
+		Api.Response begin = s.api.act("{\"type\":\"job\",\"mode\":\"begin\",\"name\":\"pit\",\"plan\":%s}", plan);
+		Check.that(begin.ok() && begin.data().getAsJsonObject("progress").get("total").getAsInt() == spots.size(), "begin the pit job: %s", begin.json());
+		long after = s.lastEventSeq();
+		double[] fallen = {0};
+		CompletableFuture<HttpResponse<String>> pending = s.api.actLater("{\"type\":\"build\",\"job\":true,\"timeoutMs\":240000}");
+		while (!pending.isDone()) {
+			fallen[0] = Math.max(fallen[0], s.server.computeOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).fallDistance));
+			s.ctx.waitTick();
+		}
+		Api.Response built = s.api.await(pending);
+		PiAgentClientGameTests.LOG.info("plan-pit-reach: {}", built.json());
+		Check.that(fallen[0] <= 3.5, "fell %.1f blocks: %s", fallen[0], built.json());
+		JsonObject hurt = s.findEvent(after, "hurt");
+		Check.that(hurt == null, "hurt in the pit: %s; %s", hurt, built.json());
+		Check.that(built.ok() && built.data().getAsJsonObject("progress").get("left").getAsInt() == 0, "dig every spot: %s", built.json());
+		Check.equal("spots not dug", notOf(s, spots, Blocks.AIR), List.of());
+		List<BlockPos> inPit = between(c, c.offset(8, 6, 8));
+		Check.equal("footholds left in the pit", notOf(s, inPit, Blocks.AIR), List.of());
+		Check.that(s.api.act("{\"type\":\"job\",\"mode\":\"finish\"}").ok(), "finish the job");
+		s.command("kill @e[type=minecraft:item]");
+	}
+
 	/** Holes in the grass: a floor plan of stone with only air fills the holes and leaves the grass. */
 	static void floorOnlyAir(PiAgentClientGameTests.Scenarios s) {
 		s.goToArea();

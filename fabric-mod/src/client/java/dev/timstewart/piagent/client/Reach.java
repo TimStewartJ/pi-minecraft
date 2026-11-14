@@ -78,6 +78,11 @@ final class Reach {
 		return player.getEyePosition().distanceTo(Vec3.atCenterOf(pos)) <= reach(player);
 	}
 
+	/** Within the game's own interaction range (no margin): a break already going on can go on from here. */
+	static boolean withinRange(LocalPlayer player, BlockPos pos) {
+		return player.getEyePosition().distanceTo(Vec3.atCenterOf(pos)) <= player.blockInteractionRange();
+	}
+
 	Status tick(Minecraft mc, LocalPlayer player) {
 		if (inReach(player, target) && closeEnough(player)) {
 			stop(mc);

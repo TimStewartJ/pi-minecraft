@@ -27,8 +27,10 @@ import net.minecraft.world.level.block.state.BlockState;
  * build toward a plan (the open job's, or parts given): one worker for the whole plan, {@code limit} changed spots per
  * call. Removals first, a layer at a time from the top down, the nearest spots of the layer first, a few at a time
  * through collect_block's digging ({@link AreaMineTask} with chosen positions: it digs its way to buried spots and
- * picks up what they drop); then placements, bottom up, through {@link BuildTask} (scaffolding, pillars, taking them
- * down). While it works, breaking on the way keeps to the agent's protected areas and the plan's kept spots. Water or
+ * picks up what they drop, and walks to any other spot within reach of one it cannot get to); a spot it still cannot
+ * get within reach of (hanging over a hole it dug) is broken next by {@link BuildTask}, from a pillar beside it taken
+ * down afterwards; then placements, bottom up, through {@link BuildTask} (scaffolding, pillars, taking them down).
+ * While it works, breaking on the way keeps to the agent's protected areas and the plan's kept spots. Water or
  * lava in a planned spot is left and named; what to do about it is the agent's call.
  */
 final class PlanTask implements Task {
@@ -64,6 +66,10 @@ final class PlanTask implements Task {
 	private int dropsBaseline;
 	private String needsTool;
 	private final Map<String, Integer> missing = new TreeMap<>();
+	/** Spots the digging could not get within reach of, and why: next, the build worker climbs to them. */
+	private final Map<BlockPos, String> toClimb = new LinkedHashMap<>();
+	/** The child is the build worker climbing to those. */
+	private boolean climbing;
 	private int ticks;
 
 	PlanTask(ActionRunner runner, AgentAction.PlanBuild action) {
@@ -112,6 +118,12 @@ final class PlanTask implements Task {
 			return finish(mc, player, "the time given ran out");
 		}
 		if (phase == Phase.REMOVE) {
+			if (!toClimb.isEmpty()) {
+				startClimbs(level);
+				if (child != null) {
+					return null;
+				}
+			}
 			String why = startRemovals(level, player);
 			if (child != null) {
 				return null;
@@ -214,6 +226,21 @@ final class PlanTask implements Task {
 		return null;
 	}
 
+	/** Hands the spots the digging could not get within reach of to the build worker, which climbs to them; no child when all are done. */
+	private void startClimbs(ClientLevel level) {
+		List<BlockPos> chosen = toClimb.keySet().stream().filter(pos -> !plan.done(level, pos)).toList();
+		if (chosen.isEmpty()) {
+			toClimb.clear();
+			return;
+		}
+		List<AgentAction.BuildEntry> entries = chosen.stream()
+			.map(pos -> new AgentAction.BuildEntry(new AgentAction.IntPos(pos.getX(), pos.getY(), pos.getZ()), "minecraft:air")).toList();
+		long msLeft = Math.max(10_000, (deadlineNanos - System.nanoTime()) / 1_000_000L - 3_000);
+		child = new BuildTask(runner, new AgentAction.Build(entries, msLeft, false, false, false));
+		batch = chosen;
+		climbing = true;
+	}
+
 	private int dropCount(LocalPlayer player) {
 		int count = 0;
 		for (Identifier id : drops) {
@@ -296,22 +323,33 @@ final class PlanTask implements Task {
 		ended.stop(mc);
 		plan.changed();
 		if (ended instanceof AreaMineTask mining) {
-			mining.skipReasons().forEach((pos, reason) -> giveUp(pos, reason.startsWith("only through a protected area") && !Areas.lastRefusal().isEmpty()
-				? "only by breaking " + Areas.lastRefusal() : reason));
+			mining.skipReasons().forEach((pos, reason) -> {
+				if (result != null && mining.outOfReach().contains(pos)) {
+					// not given up yet: the build worker climbs to it next
+					toClimb.put(pos, reason);
+				} else {
+					giveUp(pos, reason.startsWith("only through a protected area") && !Areas.lastRefusal().isEmpty() ? "only by breaking " + Areas.lastRefusal() : reason);
+				}
+			});
 			LocalPlayer player = mc.player;
 			boolean pickedUpEnough = player != null && dropCount(player) - dropsBaseline >= batch.size();
 			// it ends early when what it picked up on the way already makes the count: dig on with the next batch
 			if (result != null && !pickedUpEnough && batch.stream().noneMatch(pos -> plan.done(level, pos)) && mining.skipReasons().isEmpty()) {
 				batch.forEach(pos -> giveUp(pos, "no way found to dig to it"));
 			}
-		} else if (result != null) {
-			Map<BlockPos, String> reasons = new java.util.HashMap<>();
-			if (result.data() != null && result.data().has("skippedBlocks")) {
-				for (var element : result.data().getAsJsonArray("skippedBlocks")) {
-					JsonObject skipped = element.getAsJsonObject();
-					reasons.put(new BlockPos(skipped.get("x").getAsInt(), skipped.get("y").getAsInt(), skipped.get("z").getAsInt()), skipped.get("reason").getAsString());
+		} else if (climbing) {
+			climbing = false;
+			if (result != null) {
+				Map<BlockPos, String> reasons = skippedBlocks(result);
+				for (BlockPos pos : batch) {
+					if (!plan.done(level, pos)) {
+						giveUp(pos, toClimb.getOrDefault(pos, "out of reach") + "; then climbing to it: " + reasons.getOrDefault(pos, result.ok() ? "not dug" : result.message()));
+					}
 				}
 			}
+			toClimb.clear();
+		} else if (result != null) {
+			Map<BlockPos, String> reasons = skippedBlocks(result);
 			for (BlockPos pos : batch) {
 				if (!plan.done(level, pos)) {
 					giveUp(pos, reasons.getOrDefault(pos, result.ok() ? "not placed" : "not placed: " + result.message()));
@@ -319,6 +357,18 @@ final class PlanTask implements Task {
 			}
 		}
 		batch = List.of();
+	}
+
+	/** The spots a build skipped, and why. */
+	private static Map<BlockPos, String> skippedBlocks(ActionResult result) {
+		Map<BlockPos, String> reasons = new java.util.HashMap<>();
+		if (result.data() != null && result.data().has("skippedBlocks")) {
+			for (var element : result.data().getAsJsonArray("skippedBlocks")) {
+				JsonObject skipped = element.getAsJsonObject();
+				reasons.put(new BlockPos(skipped.get("x").getAsInt(), skipped.get("y").getAsInt(), skipped.get("z").getAsInt()), skipped.get("reason").getAsString());
+			}
+		}
+		return reasons;
 	}
 
 	private void giveUp(BlockPos pos, String reason) {

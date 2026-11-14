@@ -25,7 +25,11 @@ import net.minecraft.world.phys.Vec3;
  * open to the sky or a cave rather than buried: stone in a cliff before stone under the grass), outside protected areas
  * (and inside the mine area, if one is given), digging a way to it, breaking it and picking up what it dropped. A block
  * it cannot get to without breaking into a protected area is passed over, and so is one it could only break by taking
- * the ground from under its own feet over a drop (it first tries a spot beside it). The result says what else it broke on the way.
+ * the ground from under its own feet over a drop (it first tries a spot beside it). When the way to a block fails, it
+ * first walks to any other spot within reach of it to break it from (the floor below, a rim across); on its feet only,
+ * so a jump or fall passing through reach does not start a break it would be carried out of reach of, and moved out of
+ * reach while breaking it gets within reach again. It does not climb or bridge. The result says what else it broke on
+ * the way.
  */
 final class AreaMineTask implements Task {
 	private enum Phase { PICK, GO, DIG, SWEEP }
@@ -88,21 +92,15 @@ final class AreaMineTask implements Task {
 				sightTried = false;
 				footingTried = false;
 				footingNav = false;
+				spotsTried = 0;
+				reapproaches = 0;
 				obstacle = null;
 				if (target == null) {
 					return finish(have, have > 0 ? "no more within reach and allowed" : "none");
 				}
 				go(Phase.GO);
 				refusalsAtStart = Areas.refusals();
-				// a block lying open is reached by walking near it (a cliff face has no floor beside it to stand on);
-				// a buried one by digging down to it
-				walking = Terrain.exposure(mc.level, target) > 0;
-				if (walking) {
-					runner.navigator().goTo(target, WALK_RANGE);
-				} else {
-					runner.navigator().digToReach(target);
-				}
-				navStarted = true;
+				approach(mc);
 			}
 			case GO -> {
 				if (!matches(mc, target)) {
@@ -110,7 +108,8 @@ final class AreaMineTask implements Task {
 					return null;
 				}
 				Navigator.State state = runner.navigator().poll();
-				if (Reach.inReach(player, target)) {
+				// in reach on its feet: a jump or a fall passing through reach would carry it out again before the block breaks
+				if (Reach.inReach(player, target) && settled(player)) {
 					BlockPos blocking = Reach.blockingSight(mc.level, player, target);
 					if (blocking == null) {
 						stopNav();
@@ -144,8 +143,12 @@ final class AreaMineTask implements Task {
 				}
 				if (state.phase() == Navigator.Phase.FAILED || phaseTicks > GO_LIMIT_TICKS || walled) {
 					walledOff += walled ? 1 : 0;
-					skip(walled ? "only through a protected area" : state.phase() == Navigator.Phase.FAILED
-						? "no way there, walking or breaking through (it does not climb or bridge)" : "took too long getting there");
+					if (walled) {
+						skip("only through a protected area");
+					} else if (!standWithinReach(mc, player)) {
+						skipOutOfReach(state.phase() == Navigator.Phase.FAILED ? "no way there, walking or breaking through" + nearSpots()
+							+ " (it does not climb or bridge)" : "took too long getting there" + nearSpots());
+					}
 				} else if (state.phase() == Navigator.Phase.DONE) {
 					// next to it but not quite in reach: step closer, but not off a ledge (digging a way may find another)
 					Vec3 center = Vec3.atCenterOf(target);
@@ -156,7 +159,9 @@ final class AreaMineTask implements Task {
 						phaseTicks = 0;
 						runner.navigator().digToReach(target);
 					} else if (drop > Footing.SAFE_DROP) {
-						skip("not in reach without stepping off a drop of " + drop + " blocks");
+						if (!standWithinReach(mc, player)) {
+							skipOutOfReach("not in reach without stepping off a drop of " + drop + " blocks" + nearSpots());
+						}
 					} else {
 						ActionRunner.walkToward(mc, player, center, range);
 					}
@@ -191,9 +196,21 @@ final class AreaMineTask implements Task {
 					go(Phase.SWEEP);
 					return null;
 				}
-				if (!Reach.inReach(player, target) || phaseTicks > DIG_LIMIT_TICKS) {
+				if (phaseTicks > DIG_LIMIT_TICKS) {
 					stopDigging(mc);
-					skip(phaseTicks > DIG_LIMIT_TICKS ? "took too long to break" : "out of reach while breaking it");
+					skip("took too long to break");
+					return null;
+				}
+				// once breaking, the whole interaction range counts (the margin is for starting): a little drift does not stop it
+				if (digStarted ? !Reach.withinRange(player, target) : !Reach.inReach(player, target)) {
+					// moved out of reach (stepping aside to a footing, pushed, a slip): get within reach again, as a player would
+					stopDigging(mc);
+					if (reapproaches++ < REAPPROACHES) {
+						go(Phase.GO);
+						approach(mc);
+						return null;
+					}
+					skipOutOfReach("out of reach while breaking it, " + REAPPROACHES + " times after getting within reach again");
 					return null;
 				}
 				if (!digStarted && !footing(mc, player, target)) {
@@ -233,6 +250,56 @@ final class AreaMineTask implements Task {
 		return null;
 	}
 
+	/** Starts the way to the target: walking near a block lying open (a cliff face has no floor beside it to stand on), digging down to a buried one. */
+	private void approach(Minecraft mc) {
+		walking = Terrain.exposure(mc.level, target) > 0;
+		if (walking) {
+			runner.navigator().goTo(target, WALK_RANGE);
+		} else {
+			runner.navigator().digToReach(target);
+		}
+		navStarted = true;
+	}
+
+	/** On its feet (or swimming, or on a ladder): where it stands is where it will break from. */
+	private static boolean settled(LocalPlayer player) {
+		return player.onGround() || player.isInWater() || player.onClimbable();
+	}
+
+	/**
+	 * The way to the block failed: walk (once per block) to any spot from which it is within reach and breaking it
+	 * leaves firm ground underfoot (on the floor below it, inside the dug area, on a rim across), as a player looks for
+	 * somewhere else to stand. False when there is none to try.
+	 */
+	private boolean standWithinReach(Minecraft mc, LocalPlayer player) {
+		if (spotsTried != 0) {
+			return false;
+		}
+		BlockPos feet = player.blockPosition();
+		List<BlockPos> spots = Footing.standingSpots(mc.level, player, target, Reach.reach(player)).stream().filter(spot -> !spot.equals(feet)).toList();
+		spotsTried = spots.isEmpty() ? -1 : spots.size();
+		if (spots.isEmpty()) {
+			return false;
+		}
+		stopNav();
+		ActionRunner.releaseMovement(mc);
+		walking = false;
+		phaseTicks = 0;
+		runner.navigator().goToAny(spots);
+		navStarted = true;
+		return true;
+	}
+
+	/** What a reason adds about the spots within reach it tried. */
+	private String nearSpots() {
+		return spotsTried > 0 ? ", nor to any of " + spotsTried + " spots within reach of it" : ", with nowhere to stand within reach of it";
+	}
+
+	private void skipOutOfReach(String why) {
+		outOfReach.add(target);
+		skip(why);
+	}
+
 	private void go(Phase next) {
 		if (next == Phase.SWEEP) {
 			beforeSweep = collected.getAsInt();
@@ -250,6 +317,13 @@ final class AreaMineTask implements Task {
 	private boolean sightTried;
 
 	private final java.util.Map<BlockPos, String> skipReasons = new java.util.LinkedHashMap<>();
+	/** Blocks given up on because it could not get within reach of them (rather than walled off or unbreakable). */
+	private final Set<BlockPos> outOfReach = new HashSet<>();
+	/** Spots within reach walked toward after the way to the block failed: 0 not looked for yet, -1 none found. */
+	private int spotsTried;
+	/** Times it got within reach again after moving out of reach while breaking the block. */
+	private int reapproaches;
+	private static final int REAPPROACHES = 2;
 
 	private void skip(String why) {
 		skipReasons.put(target, why);
@@ -447,5 +521,10 @@ final class AreaMineTask implements Task {
 	/** The blocks it gave up on, and why (a plan's worker keeps them with the plan). */
 	java.util.Map<BlockPos, String> skipReasons() {
 		return skipReasons;
+	}
+
+	/** Of those, the ones it could not get within reach of. */
+	Set<BlockPos> outOfReach() {
+		return outOfReach;
 	}
 }
