@@ -710,7 +710,9 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 				s.ctx.waitTicks(10);
 				s.command("damage @p 3 minecraft:cactus");
 				Api.Response walked = s.api.await(walk);
-				Check.that(walked.ok() && walked.message().contains("[hurt during this: cactus (-3.0); health "), "a hit on the way: %s", walked.json());
+				// the client sees health, not the damage: under load a regeneration tick can fall in the same update (-2.0 seen
+				// for a 3-point hit in a full suite beside four benches, 2026-11-14), so the net loss is 2 or 3
+				Check.that(walked.ok() && walked.message().matches("(?s).*\\[hurt during this: cactus \\(-[23]\\.0\\); health .*"), "a hit on the way: %s", walked.json());
 				JsonObject hurt = s.findEvent(after, "hurt");
 				Check.that(hurt != null && hurt.get("cause").getAsString().equals("cactus") && !hurt.get("inFight").getAsBoolean(), "hurt event: %s", hurt);
 
