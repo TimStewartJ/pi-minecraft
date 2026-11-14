@@ -41,12 +41,16 @@ export default {
       ctx.state.netherAtSec = Math.round((Date.now() - ctx.state.startedMs) / 1000);
       ctx.log(`in the Nether after ${ctx.state.netherAtSec} s`);
     }
-    const deaths = (await ctx.deaths()) - ctx.state.deaths;
-    const back = ctx.state.wasInNether && dimension === "minecraft:overworld";
+    const deathsNow = await ctx.deaths();
+    // the deaths when last seen in the Nether: back on its feet counts, back by dying (a respawn) does not
+    if (dimension === "minecraft:the_nether") ctx.state.deathsInNether = deathsNow;
+    const deaths = deathsNow - ctx.state.deaths;
+    const diedSince = ctx.state.wasInNether && deathsNow > ctx.state.deathsInNether;
+    const back = ctx.state.wasInNether && dimension === "minecraft:overworld" && !diedSince;
     const goals = ctx.piEvents().filter((event) => event.event === "tool_start" && event.details?.name === "minecraft_goal").length;
     return {
       pass: back,
-      detail: `now in ${dimension ?? "?"}; ${ctx.state.wasInNether ? `reached the Nether after ${ctx.state.netherAtSec} s` : "not in the Nether yet"}; deaths ${deaths}; goal tool used ${goals}x`,
+      detail: `now in ${dimension ?? "?"}; ${ctx.state.wasInNether ? `reached the Nether after ${ctx.state.netherAtSec} s` : "not in the Nether yet"}${diedSince ? "; died since it was last in the Nether (a respawn is not a way back)" : ""}; deaths ${deaths}; goal tool used ${goals}x`,
       metric: { netherAtSec: ctx.state.netherAtSec ?? null, deaths, goalCalls: goals },
     };
   },
