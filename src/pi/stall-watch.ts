@@ -1,0 +1,57 @@
+/**
+ * A model request that never answers would leave the NPC standing there: notice the silence and carry on.
+ *
+ * 60 s: of 20,816 model calls in the bench sessions (gpt-6-luna off to max, gpt-6.1-terra medium) the 99.9th
+ * percentile took 18 s and the longest that answered with work 53 s; requests that hung (chest-store 2026-11-14,
+ * fill-own-holes 2026-10-28) stayed silent until cancelled, minutes later.
+ */
+export const DEFAULT_STALL_MS = 60_000;
+
+export function stallMsFromEnv(env: NodeJS.ProcessEnv): number {
+  const value = Number(env.PI_MINECRAFT_STALL_MS?.trim() || DEFAULT_STALL_MS);
+  return Number.isFinite(value) && value > 0 ? value : DEFAULT_STALL_MS;
+}
+
+export interface StallSession {
+  readonly isStreaming: boolean;
+  /** Compaction and retry backoff make no session events while they wait, and are not a model request hanging. */
+  readonly isCompacting?: boolean;
+  readonly isRetrying?: boolean;
+}
+
+export interface StallWatchOptions {
+  session: StallSession;
+  stallMs: number;
+  onStall: (quietSec: number) => void;
+  now?: () => number;
+}
+
+export class StallWatch {
+  private lastEvent: number;
+  private toolsRunning = 0;
+  private readonly now: () => number;
+
+  constructor(private readonly options: StallWatchOptions) {
+    this.now = options.now ?? Date.now;
+    this.lastEvent = this.now();
+  }
+
+  /** Every session event: the agent is alive. */
+  event(type: string): void {
+    this.lastEvent = this.now();
+    if (type === "tool_execution_start") this.toolsRunning++;
+    if (type === "tool_execution_end") this.toolsRunning = Math.max(0, this.toolsRunning - 1);
+    if (type === "agent_end") this.toolsRunning = 0;
+  }
+
+  /** True when the run has been silent too long and onStall was told (once per silence). */
+  check(): boolean {
+    const { session, stallMs } = this.options;
+    if (!session.isStreaming || session.isCompacting || session.isRetrying || this.toolsRunning > 0) return false;
+    const quietMs = this.now() - this.lastEvent;
+    if (quietMs < stallMs) return false;
+    this.lastEvent = this.now();
+    this.options.onStall(Math.round(quietMs / 1000));
+    return true;
+  }
+}

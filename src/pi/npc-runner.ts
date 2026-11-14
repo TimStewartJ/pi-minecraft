@@ -26,6 +26,7 @@ import { Inbox } from "./inbox.js";
 import { NightWatch, players } from "./night.js";
 import { DeathLog, spawnBedNotice } from "./deaths.js";
 import { SleepRuleStore } from "./sleep-rule.js";
+import { StallWatch, stallMsFromEnv } from "./stall-watch.js";
 import { createMinecraftTools, goalFacts } from "./tools.js";
 import { wikiFromEnv } from "./wiki.js";
 
@@ -215,14 +216,10 @@ async function main(): Promise<void> {
   let idle: IdleWatch | undefined;
   // messages waiting for the current action to end (set up below)
   let inbox: Inbox | undefined;
-  // a model request that never answers would leave the NPC standing there for good: notice it and carry on
-  let lastSessionEvent = Date.now();
-  let toolsRunning = 0;
+  // a model request that never answers would leave the NPC standing there for good: notice it and carry on (set up below)
+  let stall: StallWatch | undefined;
   session.subscribe((event) => {
-    lastSessionEvent = Date.now();
-    if (event.type === "tool_execution_start") toolsRunning++;
-    if (event.type === "tool_execution_end") toolsRunning = Math.max(0, toolsRunning - 1);
-    if (event.type === "agent_end") toolsRunning = 0;
+    stall?.event(event.type);
     // a turn starting or ending, an action starting or ending: whatever waits can go now (once the session's state has moved on)
     if (event.type === "agent_start" || event.type === "agent_end" || event.type === "tool_execution_start" || event.type === "tool_execution_end") {
       setImmediate(() => inbox?.flush());
@@ -306,16 +303,18 @@ async function main(): Promise<void> {
     npcName: () => backend.status().username ?? "npc",
   });
   const chat = router;
-  const stallMs = Number(process.env.PI_MINECRAFT_STALL_MS ?? 180_000);
-  const stallTimer = setInterval(() => {
-    if (!session.isStreaming || toolsRunning > 0 || Date.now() - lastSessionEvent < stallMs) return;
-    logger.info("model_stalled", { quietSec: Math.round((Date.now() - lastSessionEvent) / 1000) });
-    lastSessionEvent = Date.now();
-    void session
-      .abort()
-      .then(() => queue.enqueue("(Your last request to the model got no answer for several minutes and was cancelled. Nothing else changed: carry on from where you were.)", { notice: true, key: "stall" }))
-      .catch((error: unknown) => logger.error("stall_abort_failed", { message: error instanceof Error ? error.message : String(error) }));
-  }, 10_000);
+  stall = new StallWatch({
+    session,
+    stallMs: stallMsFromEnv(process.env),
+    onStall: (quietSec) => {
+      logger.info("model_stalled", { quietSec });
+      void session
+        .abort()
+        .then(() => queue.enqueue("(Your last request to the model got no answer and was cancelled. Nothing else changed: carry on from where you were.)", { notice: true, key: "stall" }))
+        .catch((error: unknown) => logger.error("stall_abort_failed", { message: error instanceof Error ? error.message : String(error) }));
+    },
+  });
+  const stallTimer = setInterval(() => stall?.check(), 5_000);
   stallTimer.unref();
   const controlServer = createControlServer(loadControlServerOptionsFromEnv(), {
     backend,
