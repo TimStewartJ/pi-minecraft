@@ -12,6 +12,7 @@ import net.minecraft.core.Direction;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.item.Item;
+import net.minecraft.world.phys.Vec3;
 
 /**
  * activate_block: walk into reach and right-click the block (doors, levers, buttons, beds...), holding a named item
@@ -86,6 +87,9 @@ final class ActivateTask implements Task {
 			if (pour != null && !pour.placeBody(mc, player, runner)) {
 				return null;
 			}
+			if (pour != null && pour.failure() != null) {
+				return ActionResult.fail(action.type(), pour.failure(), pour.refusalData());
+			}
 			switch (reach.tick(mc, player)) {
 				case RUNNING -> {
 					return null;
@@ -99,12 +103,20 @@ final class ActivateTask implements Task {
 					if (item != null && !player.getMainHandItem().is(item) && !Inventories.holdInMainHand(mc, player, item)) {
 						return ActionResult.fail(action.type(), "no " + Inventories.id(item) + " in the inventory");
 					}
+					// a bucket empties where its ray from the eyes goes: the aim from where the body is now, or not at all
+					Vec3 pourAim = pour == null ? null : pour.aimAtClick(mc.level, player);
+					if (pour != null && pour.failure() != null) {
+						return ActionResult.fail(action.type(), pour.failure(), pour.refusalData());
+					}
+					if (pour != null && pourAim == null) {
+						return null;
+					}
 					before = mc.level.getBlockState(target).toString();
 					usedItem = player.getMainHandItem().isEmpty() ? null : Inventories.id(player.getMainHandItem().getItem());
 					heldBefore = item == null ? 0 : Inventories.count(player, item);
 					Direction face = pour != null ? pour.face : action.face() == null ? BlockUse.visibleFace(mc.level, player, target) : Direction.byName(action.face());
 					if (pour != null) {
-						pour.beforeClick(mc.level);
+						pour.beforeClick(mc.level, player);
 					}
 					clickedAt = System.currentTimeMillis();
 					if (mc.level.getBlockState(target).getBlock() instanceof net.minecraft.world.level.block.BedBlock) {
@@ -114,7 +126,7 @@ final class ActivateTask implements Task {
 						bedHead = bed.getValue(net.minecraft.world.level.block.BedBlock.PART) == net.minecraft.world.level.block.state.properties.BedPart.HEAD ? target
 							: target.relative(bed.getValue(net.minecraft.world.level.block.BedBlock.FACING));
 					}
-					result = BlockUse.use(mc, player, target, face);
+					result = pourAim != null ? BlockUse.use(mc, player, target, face, pourAim) : BlockUse.use(mc, player, target, face);
 					if (result instanceof InteractionResult.Pass && usedItem != null) {
 						// nothing happened with the block: use the item where the player looks (a bucket on water)
 						result = mc.gameMode.useItem(player, InteractionHand.MAIN_HAND);

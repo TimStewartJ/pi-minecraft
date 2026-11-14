@@ -34,10 +34,12 @@ import net.minecraft.world.phys.Vec3;
 /**
  * Emptying a bucket of water or lava onto a block the way a careful player does. The liquid goes into the cell beside
  * the clicked face (water into a block that can hold it), and spreads from there: on level ground lava 3 blocks in the
- * overworld (further where it runs fast), water 7, and wherever it can fall it starts again lower down. The player
- * stands where that spread cannot reach it and the face can be aimed at, when there is such a spot within reach, and
- * afterwards says where the liquid went. Whether and where to pour is the agent's call; this is how to stand. Client
- * thread.
+ * overworld (further where it runs fast), water 7, and wherever it can fall it starts again lower down. The bucket
+ * empties by the use key's ray from the eyes, into the cell beside the face that ray meets first, so the player stands
+ * where that ray meets the asked face (aiming at its middle, else nearer an edge) and, for lava, where the cell is not
+ * in or beside its own cells; outside where the spread can reach it when there is such a spot it can get to. With no
+ * such spot it does not pour and says where the liquid would have gone; after pouring, where it went. Whether and
+ * where to pour is the agent's call; this is how to stand and aim. Client thread.
  */
 final class Pour {
 	/** Cells looked at for the spread, how far down it is followed and how far across. */
@@ -46,8 +48,10 @@ final class Pour {
 	private static final int MAX_ACROSS = 20;
 	/** Ticks spent centering on the spot after pathfinding gets there. */
 	private static final int CENTER_TICKS = 20;
+	/** Ticks the body may take at the click to come to rest before the aim is judged from where it is. */
+	private static final int STEADY_TICKS = 10;
 
-	private enum Stage { PLAN, WALK, CENTER, READY }
+	private enum Stage { PLAN, WALK, CENTER, READY, FAILED }
 
 	final FlowingFluid fluid;
 	final BlockPos target;
@@ -63,6 +67,16 @@ final class Pour {
 	/** What it did about where to stand, for the result. */
 	private String stance;
 	private Set<BlockPos> sourcesBefore;
+	/** Corners of the box around the target and the body looked through for the new source. */
+	private BlockPos scanFrom;
+	private BlockPos scanTo;
+	/** No spot outside the spread to be had: any spot from which the aim is right will do. */
+	private boolean anySpot;
+	/** The aim was off at the click once and where to stand was planned again. */
+	private boolean replanned;
+	private int steadyTicks;
+	private String failure;
+	private JsonObject refusal;
 
 	private Pour(FlowingFluid fluid, BlockPos target, Direction face, BlockPos cell) {
 		this.fluid = fluid;
@@ -83,6 +97,10 @@ final class Pour {
 			return null;
 		}
 		BlockState clicked = level.getBlockState(target);
+		if (clicked.getBlock() instanceof net.minecraft.world.level.block.AbstractCauldronBlock) {
+			// a cauldron takes the bucket's liquid itself, wherever the ray goes
+			return null;
+		}
 		boolean into = clicked.getBlock() instanceof LiquidBlockContainer && fluid.isSame(Fluids.WATER);
 		if (face == null) {
 			face = !into && takes(level, target.above(), fluid) ? Direction.UP : BlockUse.visibleFace(level, player, target);
@@ -172,69 +190,146 @@ final class Pour {
 		return new AABB(spot.getX() + 0.5 - half, spot.getY(), spot.getZ() + 0.5 - half, spot.getX() + 0.5 + half, spot.getY() + player.getBbHeight(), spot.getZ() + 0.5 + half);
 	}
 
-	/** Whether from these eyes the use key's aim at the face's middle meets that face of the target first, within reach. */
-	private boolean aims(ClientLevel level, LocalPlayer player, Vec3 eye) {
-		Vec3 aim = BlockUse.faceCenter(target, face);
-		if (eye.distanceTo(aim) > Reach.reach(player) || eye.distanceTo(Vec3.atCenterOf(target)) > Reach.reach(player)
-			|| eye.subtract(aim).dot(face.getUnitVec3()) <= 0.01) {
-			return false;
-		}
-		Vec3 end = eye.add(aim.subtract(eye).normalize().scale(player.blockInteractionRange()));
-		BlockHitResult hit = level.clip(new ClipContext(eye, end, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, player));
-		return hit.getType() == HitResult.Type.BLOCK && hit.getBlockPos().equals(target) && hit.getDirection() == face;
+	/**
+	 * Where the bucket puts the liquid when used from these eyes looking at {@code point}: the game casts the use key's
+	 * ray as far as the player reaches, and the liquid goes into the cell beside the face it meets first (water into
+	 * a block that can hold it). The cell is null when the ray meets nothing.
+	 */
+	private record Landing(BlockHitResult hit, BlockPos cell) {
 	}
 
-	/** Spots to stand on clear of the spread from which the face can be aimed at: those a step clear of it first, then nearest. */
-	private List<BlockPos> spots(ClientLevel level, LocalPlayer player) {
+	private Landing landing(ClientLevel level, LocalPlayer player, Vec3 eye, Vec3 point) {
+		Vec3 end = eye.add(point.subtract(eye).normalize().scale(player.blockInteractionRange()));
+		BlockHitResult hit = level.clip(new ClipContext(eye, end, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, player));
+		if (hit.getType() != HitResult.Type.BLOCK) {
+			return new Landing(hit, null);
+		}
+		BlockPos at = hit.getBlockPos().immutable();
+		boolean into = level.getBlockState(at).getBlock() instanceof LiquidBlockContainer && fluid.isSame(Fluids.WATER);
+		return new Landing(hit, into ? at : at.relative(hit.getDirection()));
+	}
+
+	/** Points on the face to aim at: its middle, then nearer its edges (a block in front of the middle may leave a corner open). */
+	private List<Vec3> facePoints() {
+		Vec3 center = BlockUse.faceCenter(target, face);
+		Direction.Axis[] across = java.util.Arrays.stream(Direction.Axis.values()).filter(axis -> axis != face.getAxis()).toArray(Direction.Axis[]::new);
+		List<Vec3> points = new ArrayList<>();
+		points.add(center);
+		for (int a = -1; a <= 1; a++) {
+			for (int b = -1; b <= 1; b++) {
+				if (a != 0 || b != 0) {
+					points.add(center.add(offset(across[0], a * 0.3)).add(offset(across[1], b * 0.3)));
+				}
+			}
+		}
+		return points;
+	}
+
+	private static Vec3 offset(Direction.Axis axis, double by) {
+		return new Vec3(axis.choose(by, 0, 0), axis.choose(0, by, 0), axis.choose(0, 0, by));
+	}
+
+	/**
+	 * A point on the face to look at from these eyes so the bucket's ray meets the target first and the liquid goes
+	 * into {@link #cell}, within reach; null when there is none.
+	 */
+	private Vec3 aimPoint(ClientLevel level, LocalPlayer player, Vec3 eye) {
+		if (eye.distanceTo(Vec3.atCenterOf(target)) > Reach.reach(player)) {
+			return null;
+		}
+		for (Vec3 point : facePoints()) {
+			if (eye.distanceTo(point) > Reach.reach(player) || eye.subtract(point).dot(face.getUnitVec3()) <= 0.01) {
+				continue;
+			}
+			Landing landing = landing(level, player, eye, point);
+			if (landing.cell() != null && landing.hit().getBlockPos().equals(target) && landing.cell().equals(cell)) {
+				return point;
+			}
+		}
+		return null;
+	}
+
+	/**
+	 * Whether lava in {@code pos} would be in the cells of a body with this box or right beside them (on its level,
+	 * diagonally too, or a level above), from where it flows into them at once. Water is never in the way like that.
+	 */
+	private boolean besideBody(BlockPos pos, AABB box) {
+		if (!fluid.isSame(Fluids.LAVA)) {
+			return false;
+		}
+		AABB around = new AABB(box.minX - 1, box.minY, box.minZ - 1, box.maxX + 1, box.maxY + 1, box.maxZ + 1).deflate(0.001);
+		return around.intersects(new AABB(pos));
+	}
+
+	/** Whether from where it stands now the bucket would put the liquid in {@link #cell}, not beside the body. */
+	private boolean aimsFromHere(ClientLevel level, LocalPlayer player) {
+		return !besideBody(cell, player.getBoundingBox()) && aimPoint(level, player, player.getEyePosition()) != null;
+	}
+
+	/**
+	 * Spots to stand on from which the face can be aimed at with the liquid going into its cell, not beside the body:
+	 * with {@code clearOfSpread}, only those outside where it can spread, a step clear of it first; then nearest.
+	 */
+	private List<BlockPos> spots(ClientLevel level, LocalPlayer player, boolean clearOfSpread) {
 		Set<BlockPos> wet = spread(level);
 		double eyeHeight = player.getEyeHeight(Pose.STANDING);
 		int range = (int)Math.ceil(Reach.reach(player)) + 1;
 		List<BlockPos> found = new ArrayList<>();
 		for (BlockPos pos : BlockPos.betweenClosed(target.offset(-range, -range - 1, -range), target.offset(range, range, range))) {
 			if (!Pocket.canStand(level, pos) || !level.getFluidState(pos).isEmpty() || !level.getFluidState(pos.above()).isEmpty()
-				|| !clear(wet, boxAt(player, pos), false) || !aims(level, player, Vec3.atBottomCenterOf(pos).add(0, eyeHeight, 0))) {
+				|| (clearOfSpread && !clear(wet, boxAt(player, pos), false)) || besideBody(cell, boxAt(player, pos))
+				|| aimPoint(level, player, Vec3.atBottomCenterOf(pos).add(0, eyeHeight, 0)) == null) {
 				continue;
 			}
 			found.add(pos.immutable());
 		}
 		BlockPos feet = player.blockPosition();
-		found.sort(Comparator.<BlockPos>comparingInt(pos -> clear(wet, boxAt(player, pos), true) ? 0 : 1).thenComparingDouble(pos -> pos.distSqr(feet)));
+		found.sort(Comparator.<BlockPos>comparingInt(pos -> clear(wet, boxAt(player, pos), true) ? 0 : clear(wet, boxAt(player, pos), false) ? 1 : 2)
+			.thenComparingDouble(pos -> pos.distSqr(feet)));
 		return found.size() > 64 ? found.subList(0, 64) : found;
 	}
 
 	/**
-	 * Gets the body to a spot clear of where the liquid can spread, from which the face is in reach and in sight. True
-	 * once it is ready to click (there, or already fine where it stood, or there is no such spot: then the ordinary walk
-	 * into reach goes on and the result says so).
+	 * Gets the body to a spot from which the bucket's ray meets the face, so the liquid goes into its cell and (lava)
+	 * not into or beside the body: one outside where the liquid can spread when there is such a spot it can get to,
+	 * else any such spot. True once it is ready to click, or once there is no such spot ({@link #failure()} says why).
 	 */
 	boolean placeBody(Minecraft mc, LocalPlayer player, ActionRunner runner) {
 		ClientLevel level = mc.level;
 		switch (stage) {
 			case PLAN -> {
 				Set<BlockPos> wet = spread(level);
-				if (clear(wet, player.getBoundingBox(), true) && aims(level, player, player.getEyePosition())) {
+				boolean aimsHere = aimsFromHere(level, player);
+				if (aimsHere && clear(wet, player.getBoundingBox(), true)) {
 					stage = Stage.READY;
 					return true;
 				}
-				List<BlockPos> spots = spots(level, player);
+				if (!anySpot) {
+					List<BlockPos> spots = spots(level, player, true);
+					if (!spots.isEmpty()) {
+						// fine where it stands (only right beside the spread) when no spot within reach is a step clear of it either
+						if (aimsHere && clear(wet, player.getBoundingBox(), false) && !clear(wet, boxAt(player, spots.get(0)), true)) {
+							stage = Stage.READY;
+							return true;
+						}
+						walk(runner, spots);
+						return false;
+					}
+					anySpot = true;
+					stance = "found no spot within reach outside where the " + name + " can spread";
+				}
+				if (aimsHere) {
+					stance = join(stance, "poured from where it stood");
+					stage = Stage.READY;
+					return true;
+				}
+				List<BlockPos> spots = spots(level, player, false);
 				if (spots.isEmpty()) {
-					stance = "found no spot within reach outside where the " + name + " can spread, so it poured from where it could reach";
-					stage = Stage.READY;
+					refuse(level, player, "there is no spot within reach from which the bucket's aim meets that face"
+						+ (fluid.isSame(Fluids.LAVA) ? " with " + at(cell) + " clear of the body's cells and those beside them" : ""));
 					return true;
 				}
-				// fine where it stands (only right beside the spread) when no spot within reach is a step clear of it either
-				boolean fineHere = clear(wet, player.getBoundingBox(), false) && aims(level, player, player.getEyePosition());
-				if (fineHere && !clear(wet, boxAt(player, spots.get(0)), true)) {
-					stage = Stage.READY;
-					return true;
-				}
-				spot = spots.get(0);
-				Navigator nav = runner.navigator();
-				if (nav != null) {
-					nav.goToAny(spots);
-					navStarted = true;
-				}
-				stage = Stage.WALK;
+				walk(runner, spots);
 				return false;
 			}
 			case WALK -> {
@@ -246,8 +341,13 @@ final class Pour {
 					}
 					navStarted = false;
 					if (state.phase() == Navigator.Phase.FAILED) {
-						stance = "could not get to a spot outside where the " + name + " can spread (" + state.message() + ")";
-						stage = Stage.READY;
+						if (!anySpot) {
+							anySpot = true;
+							stance = "could not get to a spot outside where the " + name + " can spread (" + state.message() + ")";
+							stage = Stage.PLAN;
+							return false;
+						}
+						refuse(level, player, "could not get to a spot from which the bucket's aim meets that face (" + state.message() + ")");
 						return true;
 					}
 					spot = player.blockPosition();
@@ -260,8 +360,8 @@ final class Pour {
 				// the middle of the spot: an arrival at its edge can leave the body half over the next cell
 				if (ActionRunner.walkToward(mc, player, Vec3.atBottomCenterOf(spot), 0.15) || ++centerTicks >= CENTER_TICKS * (runner.navigator() == null ? 10 : 1)) {
 					ActionRunner.releaseMovement(mc);
-					stance = "stood at " + spot.getX() + " " + spot.getY() + " " + spot.getZ() + (clear(spread(level), player.getBoundingBox(), false)
-						? ", outside where the " + name + " can spread" : "");
+					stance = join(stance, "stood at " + at(spot) + (clear(spread(level), player.getBoundingBox(), false)
+						? ", outside where the " + name + " can spread" : ""));
 					stage = Stage.READY;
 					return true;
 				}
@@ -273,10 +373,112 @@ final class Pour {
 		}
 	}
 
-	/** Remembers the sources of this liquid around the target before the click, to tell where the new one went. */
-	void beforeClick(ClientLevel level) {
+	private void walk(ActionRunner runner, List<BlockPos> spots) {
+		spot = spots.get(0);
+		Navigator nav = runner.navigator();
+		if (nav != null) {
+			nav.goToAny(spots);
+			navStarted = true;
+		}
+		stage = Stage.WALK;
+	}
+
+	private static String join(String first, String then) {
+		return first == null ? then : first + "; " + then;
+	}
+
+	/** Why it did not pour (null while it may), with {@link #refusalData()}. */
+	String failure() {
+		return failure;
+	}
+
+	JsonObject refusalData() {
+		return refusal;
+	}
+
+	/**
+	 * At the click: the point to look at, from where the body is now, for the bucket's ray to put the liquid into its
+	 * cell. Null to wait a tick: while the body still moves or crouches (the server casts the ray from where it has the
+	 * eyes), or when the aim from here is off and it plans where to stand again (once); after that {@link #failure()}.
+	 */
+	Vec3 aimAtClick(ClientLevel level, LocalPlayer player) {
+		if (stage != Stage.READY) {
+			return null;
+		}
+		boolean settling = player.getDeltaMovement().horizontalDistanceSqr() > 1.0E-4 || player.isCrouching() || !player.onGround();
+		if (settling && ++steadyTicks < STEADY_TICKS) {
+			return null;
+		}
+		Vec3 point = besideBody(cell, player.getBoundingBox()) ? null : aimPoint(level, player, player.getEyePosition());
+		if (point != null) {
+			return point;
+		}
+		if (!replanned) {
+			replanned = true;
+			steadyTicks = 0;
+			anySpot = false;
+			stance = "at the click the aim from " + at(player.blockPosition()) + " was off";
+			stage = Stage.PLAN;
+			return null;
+		}
+		refuse(level, player, null);
+		return null;
+	}
+
+	/**
+	 * Does not pour, and says why: where the bucket's ray from where the body stands meets a block first and so where
+	 * the liquid would go, how that cell lies to the body, and {@code why} no other spot did.
+	 */
+	private void refuse(ClientLevel level, LocalPlayer player, String why) {
+		stage = Stage.FAILED;
+		Vec3 eye = player.getEyePosition();
+		BlockPos feet = player.blockPosition();
+		Landing landing = landing(level, player, eye, BlockUse.faceCenter(target, face));
+		JsonObject data = new JsonObject();
+		data.addProperty("fluid", name);
+		data.add("aimedAt", pos(cell));
+		data.add("standing", pos(feet));
+		List<String> words = new ArrayList<>();
+		String faceName = "the " + face.getName() + " face of " + at(target) + " (" + BuiltInRegistries.BLOCK.getKey(level.getBlockState(target).getBlock()).getPath() + ")";
+		if (landing.cell() == null) {
+			words.add("from " + at(feet) + " the bucket's aim at " + faceName + " meets nothing within reach");
+			data.add("wouldGoTo", null);
+		} else {
+			BlockPos hit = landing.hit().getBlockPos();
+			BlockPos into = landing.cell();
+			String inBody = clear(Set.of(into), player.getBoundingBox(), false) ? besideBody(into, player.getBoundingBox()) ? ", beside the body" : "" : ", in the body's own cells";
+			if (into.equals(cell)) {
+				words.add("from " + at(feet) + " the bucket's aim at " + faceName + " puts the " + name + " in " + at(into) + inBody);
+			} else {
+				words.add("from " + at(feet) + " the bucket's aim at " + faceName + " first meets " + BuiltInRegistries.BLOCK.getKey(level.getBlockState(hit).getBlock()).getPath()
+					+ " at " + at(hit) + " (its " + landing.hit().getDirection().getName() + " face), so the " + name + " would go into " + at(into) + inBody + ", not " + at(cell));
+			}
+			data.add("wouldGoTo", pos(into));
+			JsonObject meets = new JsonObject();
+			meets.add("block", Observer.block(level, hit));
+			meets.addProperty("face", landing.hit().getDirection().getName());
+			data.add("rayMeets", meets);
+		}
+		words.add(at(cell) + " holds " + BuiltInRegistries.BLOCK.getKey(level.getBlockState(cell).getBlock()).getPath());
+		if (stance != null) {
+			words.add(stance);
+		}
+		if (why != null) {
+			words.add(why);
+		}
+		failure = "did not pour the " + name + ": " + String.join("; ", words);
+		JsonObject wrapper = new JsonObject();
+		wrapper.add("notPoured", data);
+		refusal = wrapper;
+	}
+
+	/** Remembers the sources of this liquid around the target and the body before the click, to tell where the new one went. */
+	void beforeClick(ClientLevel level, LocalPlayer player) {
+		BlockPos feet = player.blockPosition();
+		scanFrom = new BlockPos(Math.min(target.getX(), feet.getX()) - 3, Math.min(target.getY(), feet.getY()) - 3, Math.min(target.getZ(), feet.getZ()) - 3);
+		scanTo = new BlockPos(Math.max(target.getX(), feet.getX()) + 3, Math.max(target.getY(), feet.getY()) + 4, Math.max(target.getZ(), feet.getZ()) + 3);
 		sourcesBefore = new HashSet<>();
-		for (BlockPos pos : BlockPos.betweenClosed(target.offset(-3, -3, -3), target.offset(3, 3, 3))) {
+		for (BlockPos pos : BlockPos.betweenClosed(scanFrom, scanTo)) {
 			FluidState state = level.getFluidState(pos);
 			if (state.isSource() && state.getType().isSame(fluid)) {
 				sourcesBefore.add(pos.immutable());
@@ -292,7 +494,7 @@ final class Pour {
 			source = cell;
 		} else if (sourcesBefore != null) {
 			double best = Double.MAX_VALUE;
-			for (BlockPos pos : BlockPos.betweenClosed(target.offset(-3, -3, -3), target.offset(3, 3, 3))) {
+			for (BlockPos pos : BlockPos.betweenClosed(scanFrom, scanTo)) {
 				FluidState state = level.getFluidState(pos);
 				if (state.isSource() && state.getType().isSame(fluid) && !sourcesBefore.contains(pos) && pos.distSqr(cell) < best) {
 					source = pos.immutable();

@@ -56,7 +56,11 @@ final class BlockUse {
 	}
 
 	static InteractionResult use(Minecraft mc, LocalPlayer player, BlockPos pos, Direction face) {
-		Vec3 hit = faceCenter(pos, face);
+		return use(mc, player, pos, face, faceCenter(pos, face));
+	}
+
+	/** As {@link #use(Minecraft, LocalPlayer, BlockPos, Direction)}, looking at {@code hit} on the face (the item's own ray, a bucket's, goes that way). */
+	static InteractionResult use(Minecraft mc, LocalPlayer player, BlockPos pos, Direction face, Vec3 hit) {
 		player.lookAt(EntityAnchorArgument.Anchor.EYES, hit);
 		InteractionResult result = mc.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, new BlockHitResult(hit, face, pos, false));
 		if (result instanceof InteractionResult.Success success && success.swingSource() == InteractionResult.SwingSource.PREDICTED) {

@@ -140,6 +140,67 @@ final class Hazards {
 		}
 	}
 
+	/**
+	 * The shape of three lava deaths while casting obsidian: walled into one cell (obsidian at feet and head height on
+	 * all four sides, nothing to build with), told to empty a lava bucket onto the top of the ground block two south
+	 * and one east. Every line from its eyes to that face first meets the wall south of its head, whose north face
+	 * opens onto its own head cell: the bucket would put the lava there. It must not pour, keep the bucket, and say
+	 * where the lava would have gone.
+	 */
+	static void pourLavaAimBlocked(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.clearAround(8);
+		s.giveOnly(new ItemStack(Items.LAVA_BUCKET));
+		BlockPos[] walls = {s.area.offset(-1, 0, 0), s.area.offset(-1, 1, 0), s.area.offset(1, 0, 0), s.area.offset(1, 1, 0),
+			s.area.offset(0, 0, -1), s.area.offset(0, 1, -1), s.area.offset(0, 0, 1), s.area.offset(0, 1, 1)};
+		s.setBlocks(Blocks.OBSIDIAN, walls);
+		BlockPos ground = s.area.offset(1, -1, 2);
+		BlockPos head = s.area.above();
+		int deaths = s.deaths();
+		s.command("effect give %s minecraft:fire_resistance 120 0 true", PiAgentClientGameTests.NPC);
+		try {
+			java.util.concurrent.CompletableFuture<java.net.http.HttpResponse<String>> pending = s.api.actLater(
+				"{\"type\":\"activate_block\",\"position\":%s,\"item\":\"lava_bucket\",\"face\":\"up\",\"timeoutMs\":30000}", PiAgentClientGameTests.Scenarios.posJson(ground));
+			boolean touched = false;
+			while (!pending.isDone()) {
+				touched |= s.server.computeOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).isInLava());
+				s.ctx.waitTick();
+			}
+			Api.Response poured = s.api.await(pending);
+			PiAgentClientGameTests.LOG.info("pour with the aim blocked: {}", poured.json());
+			for (int i = 0; i < 40 && !touched; i++) {
+				touched = s.server.computeOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).isInLava());
+				s.ctx.waitTick();
+			}
+			List<BlockPos> lava = s.server.computeOnServer(srv -> {
+				List<BlockPos> found = new ArrayList<>();
+				for (BlockPos pos : BlockPos.betweenClosed(s.area.offset(-4, -1, -4), s.area.offset(4, 3, 5))) {
+					if (srv.overworld().getFluidState(pos).isSource()) {
+						found.add(pos.immutable());
+					}
+				}
+				return found;
+			});
+			Check.that(lava.isEmpty(), "lava was poured, sources at %s (its head is at %s): %s", lava, head, poured.json());
+			Check.that(!touched, "it was in lava: %s", poured.json());
+			Check.that(!poured.ok(), "said it poured: %s", poured.json());
+			Check.equal("lava buckets kept", s.serverCount(Items.LAVA_BUCKET), 1);
+			String at = head.getX() + " " + head.getY() + " " + head.getZ();
+			Check.that(poured.message().contains(at), "the refusal does not say the lava would go to %s, its head: %s", at, poured.json());
+			// use_item on the block aims the same way
+			Api.Response used = s.api.act("{\"type\":\"use_item\",\"item\":\"lava_bucket\",\"block\":%s,\"timeoutMs\":30000}", PiAgentClientGameTests.Scenarios.posJson(ground));
+			PiAgentClientGameTests.LOG.info("use_item with the aim blocked: {}", used.json());
+			Check.that(!used.ok() && used.message().contains(at), "use_item did not refuse saying the lava would go to %s: %s", at, used.json());
+			Check.equal("lava buckets kept after use_item", s.serverCount(Items.LAVA_BUCKET), 1);
+			Check.that(s.server.computeOnServer(srv -> srv.overworld().getFluidState(head).isEmpty()), "use_item poured lava at its head");
+			Check.equal("deaths", s.deaths(), deaths);
+		} finally {
+			s.command("effect clear %s", PiAgentClientGameTests.NPC);
+			s.clearAround(8);
+			s.server.runOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).clearFire());
+		}
+	}
+
 	/** Put down in the middle of a burning patch of netherrack (a fire that never goes out): it steps out, alive. */
 	static void escapeFire(PiAgentClientGameTests.Scenarios s) {
 		s.goToArea();

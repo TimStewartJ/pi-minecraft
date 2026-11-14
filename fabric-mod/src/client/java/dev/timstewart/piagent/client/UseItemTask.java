@@ -72,6 +72,9 @@ final class UseItemTask implements Task {
 				if (pour != null && !pour.placeBody(mc, player, runner)) {
 					return null;
 				}
+				if (pour != null && pour.failure() != null) {
+					return ActionResult.fail(action.type(), pour.failure(), pour.refusalData());
+				}
 				switch (reach.tick(mc, player)) {
 					case RUNNING -> {
 						return null;
@@ -87,12 +90,23 @@ final class UseItemTask implements Task {
 				if (target == null && action.entityId() != null) {
 					return ActionResult.fail(action.type(), "no entity with id " + action.entityId() + " is visible");
 				}
+				if (pour != null) {
+					// a bucket empties where its ray from the eyes goes: the aim from where the body is now, or not at all
+					target = pour.aimAtClick(mc.level, player);
+					if (pour.failure() != null) {
+						return ActionResult.fail(action.type(), pour.failure(), pour.refusalData());
+					}
+					if (target == null) {
+						next(Phase.APPROACH);
+						return null;
+					}
+				}
 				if (target != null) {
 					player.lookAt(EntityAnchorArgument.Anchor.EYES, target);
 				}
 				before = InventorySnapshot.of(player);
 				if (pour != null) {
-					pour.beforeClick(mc.level);
+					pour.beforeClick(mc.level, player);
 				}
 				result = mc.gameMode.useItem(player, InteractionHand.MAIN_HAND);
 				if (action.holdTicks() > 0 && player.isUsingItem()) {
