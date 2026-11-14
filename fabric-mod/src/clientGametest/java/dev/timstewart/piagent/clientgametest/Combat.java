@@ -532,6 +532,60 @@ final class Combat {
 	}
 
 	/**
+	 * A creeper at the bottom of a one-wide shaft five deep, the player on the rock beside the shaft: neither can get at
+	 * the other. It leaves the creeper alone within seconds, saying where it is, does not take it up again while it stays
+	 * down there, and the agent's own walk runs; put up on the rock nearer the player than it was, the creeper is taken
+	 * up again.
+	 */
+	static void creeperOutOfReach(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.clearAround(10);
+		s.giveOnly(new ItemStack(Items.STONE_SWORD));
+		BlockPos c = s.area;
+		s.fill(net.minecraft.world.level.block.Blocks.STONE, c.offset(-10, 0, -6), c.offset(6, 4, 6));
+		s.fill(net.minecraft.world.level.block.Blocks.AIR, c.offset(3, 0, 0), c.offset(3, 4, 0));
+		s.standOn(c.offset(0, 4, 0));
+		s.combatNight();
+		int deaths = s.deaths();
+		try {
+			s.atNormalSpeed(() -> {
+				long after = s.lastEventSeq();
+				UUID creeper = s.spawn(EntityTypes.CREEPER, 3, 0, null);
+				JsonObject ended = s.waitForGuardianEnd(after, 2000);
+				long endedSeq = ended.get("seq").getAsLong();
+				s.ctx.waitTicks(200);
+				JsonObject again = s.findEvent(endedSeq, "guardian_started");
+				Check.that(again == null, "took the creeper up again at once: %s after %s", again, ended);
+				Check.that(ended.get("seconds").getAsDouble() <= 20, "%s s on a creeper it cannot get at: %s", ended.get("seconds"), ended);
+				Check.equal("outcome", ended.get("outcome").getAsString(), "left_alone");
+				String where = (c.getX() + 3) + " " + PiAgentClientGameTests.GROUND + " " + c.getZ();
+				Check.that(ended.get("summary").getAsString().contains("could not get at") && ended.get("summary").getAsString().contains(where),
+					"the summary does not say it could not get at the creeper at %s: %s", where, ended);
+				Check.that(s.alive(creeper), "the creeper died: %s", ended);
+
+				// the agent's own actions run beside it
+				Api.Response walked = s.api.act("{\"type\":\"move_to\",\"position\":{\"x\":%d,\"y\":%d,\"z\":%d},\"timeoutMs\":30000}",
+					c.getX() - 3, PiAgentClientGameTests.GROUND + 5, c.getZ());
+				Check.that(walked.ok(), "walking with the creeper left alone: %s", walked.json());
+
+				// up on the rock, nearer than when it was left alone (on the side away from the shaft, so the hits do not knock it back
+				// down; not yet within its fuse range of 3): it is taken up again and fought
+				long before = s.lastEventSeq();
+				s.server.runOnServer(srv -> {
+					var npc = PiAgentClientGameTests.Scenarios.npc(srv);
+					srv.overworld().getEntity(creeper).teleportTo(npc.getX() - 3.7, npc.getY(), npc.getZ());
+				});
+				JsonObject fought = s.waitForGuardianEnd(before, 1200);
+				Check.that(s.findEvent(before, "guardian_started").get("reason").getAsString().contains("creeper"), "not taken up again: %s", fought);
+				Check.that(!s.alive(creeper) && s.npcHealth() >= 14, "the creeper that came up is still alive or hurt it badly (health %.1f): %s", s.npcHealth(), fought);
+			});
+			Check.equal("deaths", s.deaths(), deaths);
+		} finally {
+			s.clearAround(10);
+		}
+	}
+
+	/**
 	 * Shot at by a skeleton it cannot see (it stands in a one-block shaft three high; the skeleton is 10 blocks off): the
 	 * fight ends once nothing is in sight, and the report says the shooter is still there out of sight, not that the
 	 * threat went away. Then, with the agent's pack limit at 2, a second hidden shooter makes a pack of two with the

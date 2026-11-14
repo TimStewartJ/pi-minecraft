@@ -134,6 +134,17 @@ final class Guardian {
 	private static final int IGNORE_TICKS = 200;
 	/** A shooter it took cover from is left to the agent this long, unless it hurts the player again. */
 	private static final int LEFT_ALONE_TICKS = 1200;
+	/**
+	 * A mob it gave up on (one it could not get at, or still there when a fight ran out of time) is left alone this long,
+	 * across engagements, unless it hurts the player, comes {@link #GIVEN_UP_NEARER} blocks nearer than it was, or (a
+	 * creeper) lights its fuse.
+	 */
+	private static final int GIVEN_UP_TICKS = 6000;
+	private static final double GIVEN_UP_NEARER = 1.5;
+	/** A creeper not coming any nearer this long, the player waiting with the swing charged: it steps in (where it is safe to). */
+	private static final int CREEPER_WAIT_TICKS = 20;
+	/** A creeper neither in reach nor any nearer for this long, not lit: one it cannot get at from here. */
+	private static final int CREEPER_STUCK_TICKS = 100;
 	/** Running for cover this long with a shooter still in sight: no cover near; it hands back. */
 	private static final int COVER_TICKS = 200;
 	private static final int PILLAR_HEIGHT = 3;
@@ -259,6 +270,19 @@ final class Guardian {
 	private static final int SHOOTER_REPORT_TICKS = 1200;
 	/** Shooters it took cover from: left alone while idle, unless they hurt it again, until this clock tick (outlives the engagement). */
 	private final Map<Integer, Integer> leftAloneUntil = new HashMap<>();
+	/** Mobs it gave up on: until when, and how far away they were then (outlives the engagement). */
+	private final Map<Integer, GivenUp> givenUp = new HashMap<>();
+	private record GivenUp(int until, double distance) {
+	}
+	/** This engagement: the mobs it gave up on, where they were and why, for the report. */
+	private final List<JsonObject> leftAlone = new ArrayList<>();
+	/** Out of the lava or fire: the way on to a spot with none in or beside it, and how long it has been at that. */
+	private List<BlockPos> clearRoute;
+	private int clearTicks;
+	private boolean clearFailed;
+	private String clearWhy;
+	/** Lava or fire still in or beside a cell the body stands in when the escape ended (no clear spot it could get to). */
+	private BlockPos heatLeft;
 	/** Whether the escape is from lava or fire (stand still once out) rather than water. */
 	private boolean escapeHot;
 	private List<BlockPos> escapeRoute;
@@ -413,6 +437,10 @@ final class Guardian {
 			fireWater = null;
 			burnWaitFrom = -1;
 			fireNextCheck = 0;
+			clearRoute = null;
+			clearTicks = 0;
+			clearFailed = false;
+			heatLeft = null;
 			return;
 		}
 		List<Threat> threats = scan(mc.level, player);
@@ -448,6 +476,12 @@ final class Guardian {
 		if (System.nanoTime() - startedNanos > MAX_ENGAGEMENT_NANOS) {
 			if (mode == Mode.ESCAPE && !escapeHot) {
 				holdAir(player, false);
+			}
+			if (kind.equals("fight") && mode != Mode.ESCAPE) {
+				// still there after all that: not taken up again straight away (it would be the same fight over again)
+				for (Threat threat : engaging(threats, player)) {
+					leaveAlone(player, threat.mob(), "still there when the fight ran out of time");
+				}
 			}
 			finish(mc, player, "gave up");
 			return;
@@ -647,6 +681,16 @@ final class Guardian {
 			if (until != null && until > clock && !threat.hurtUs()) {
 				continue;
 			}
+			GivenUp given = givenUp.get(threat.mob().getId());
+			if (given != null) {
+				// one it gave up on stays given up until it comes for the player after all
+				boolean back = threat.hurtUs() || given.until() <= clock || threat.distance() <= given.distance() - GIVEN_UP_NEARER
+					|| threat.mob() instanceof Creeper creeper && lit(creeper);
+				if (!back) {
+					continue;
+				}
+				givenUp.remove(threat.mob().getId());
+			}
 			Integer alone = leftAloneUntil.get(threat.mob().getId());
 			if (mode == Mode.IDLE && threat.outOfReach() && threat.ranged() && handBackUntil > clock) {
 				continue;
@@ -749,6 +793,12 @@ final class Guardian {
 		fireWater = null;
 		burnWaitFrom = -1;
 		fireNextCheck = 0;
+		clearRoute = null;
+		clearTicks = 0;
+		clearFailed = false;
+		heatLeft = null;
+		leftAlone.clear();
+		givenUp.values().removeIf(given -> given.until() <= clock);
 		Inventories.closeContainer(player);
 		String interrupted = runner.interruptForGuardian(mc, kind.equals("eat") ? "stopped to eat: " + reason : kind.equals("escape") ? "had to get to safety: " + reason : "had to defend itself: " + reason);
 		JsonObject event = new JsonObject();
@@ -1008,22 +1058,61 @@ final class Guardian {
 			runAway(mc, player, toMob);
 			return;
 		}
-		boolean lit = creeper.getSwelling(1.0f) > 0.15f || creeper.getSwellDir() > 0;
+		boolean lit = lit(creeper);
 		if (distance <= reach && ready && player.hasLineOfSight(creeper)) {
 			player.lookAt(EntityAnchorArgument.Anchor.EYES, creeper.getBoundingBox().getCenter());
 			attack(mc, player, creeper);
 			runTicks = CREEPER_RUN_TICKS;
+			bestApproach = Double.MAX_VALUE;
+			approachTicks = 0;
 			return;
 		}
 		if (lit && toMob.length() < 6) {
 			runAway(mc, player, toMob);
+			bestApproach = Double.MAX_VALUE;
+			approachTicks = 0;
 			return;
 		}
 		player.lookAt(EntityAnchorArgument.Anchor.EYES, creeper.getBoundingBox().getCenter());
-		if (ready && distance > reach && toMob.length() > 3.5) {
-			// it comes to us; stepping in only when the swing is charged keeps the first hit ours
+		if (distance < bestApproach - 0.3) {
+			bestApproach = distance;
+			approachTicks = 0;
+		} else if (++approachTicks > CREEPER_STUCK_TICKS && !lit) {
+			// neither of them gets any nearer (down a hole, up a ledge, across lava or a drop): nothing a hit can do
+			release(mc);
+			leaveAlone(player, creeper, "could not get at");
+			return;
+		}
+		// it comes to us; stepping in only when the swing is charged keeps the first hit ours (and when it stays put, we go)
+		if (ready && distance > reach && (toMob.length() > 3.5 || approachTicks > CREEPER_WAIT_TICKS)) {
 			approach(mc, player, toMob, false);
 		}
+	}
+
+	/** A creeper with its fuse burning. */
+	private static boolean lit(Creeper creeper) {
+		return creeper.getSwelling(1.0f) > 0.15f || creeper.getSwellDir() > 0;
+	}
+
+	/**
+	 * Gives up on a mob: it is left alone, this engagement and after, until it hurts the player, comes nearer or (a
+	 * creeper) lights its fuse, or for {@link #GIVEN_UP_TICKS}; the report says what it left where.
+	 */
+	private void leaveAlone(LocalPlayer player, Mob mob, String why) {
+		givenUp.put(mob.getId(), new GivenUp(clock + GIVEN_UP_TICKS, mob.distanceTo(player)));
+		JsonObject json = new JsonObject();
+		json.addProperty("name", name(mob));
+		json.addProperty("why", why);
+		json.add("position", block(mob.blockPosition()));
+		json.addProperty("distance", Math.round(mob.distanceTo(player) * 10) / 10.0);
+		json.addProperty("below", player.getBlockY() - mob.getBlockY());
+		leftAlone.add(json);
+		approachTicks = 0;
+		bestApproach = Double.MAX_VALUE;
+		if (target == mob) {
+			target = null;
+		}
+		PiAgentClient.LOG.info("pi-agent guardian: left the {} at {} alone ({})", name(mob), mob.blockPosition().toShortString(), why);
 	}
 
 	private void attack(Minecraft mc, LocalPlayer player, Mob mob) {
@@ -1577,6 +1666,12 @@ final class Guardian {
 			if (escapeHot && !wet && burning(player) && putOutFire(mc, player)) {
 				return;
 			}
+			// out of it, but lava or fire still in or right beside a cell it stands in: a knock, a slip or the lava spreading
+			// a block puts it back in; on to where there is none (mid-fight the fight goes on at once, the ledge guard keeping it
+			// off the edge: walking on would be into the mob as often as not)
+			if (escapeHot && kind.equals("escape") && moveClear(mc, player)) {
+				return;
+			}
 			if (escapeHot) {
 				// stand still on the dry ground: walking on (jump held) can carry it over the far edge, back into it
 				release(mc);
@@ -1764,6 +1859,88 @@ final class Guardian {
 			}
 		}
 		return false;
+	}
+
+	/** Out of the lava or fire, a spot with none in or beside it is walked to for at most this long. */
+	private static final int CLEAR_TICKS = 200;
+
+	/**
+	 * Out of the lava or fire on the ground (an escape, not a fight), with lava or fire still in or right beside a cell the
+	 * body stands in: on, one careful step at a time and never through lava or fire, to the nearest spot with none in or
+	 * beside it. True while it is doing that; false once clear, or when there is no such spot it can get to (then
+	 * {@link #heatLeft} says where the heat is, for the report).
+	 */
+	private boolean moveClear(Minecraft mc, LocalPlayer player) {
+		ClientLevel level = mc.level;
+		BlockPos heat = heatBeside(level, player);
+		heatLeft = null;
+		if (heat == null) {
+			return false;
+		}
+		if (!clearFailed && (clearRoute == null || clearTicks % 10 == 0)) {
+			clearRoute = escapeRoute(level, player, SAFE_SPOT_RADIUS, pos -> standDry(level, pos) && heatAround(level, pos) == null, false, false);
+		}
+		if (clearFailed || clearRoute == null || ++clearTicks > CLEAR_TICKS) {
+			if (!clearFailed) {
+				clearWhy = clearRoute == null ? "no spot clear of lava and fire within " + SAFE_SPOT_RADIUS + " blocks it could walk to without stepping in it"
+					: "it did not get to a spot clear of lava and fire within " + CLEAR_TICKS / 20 + " s";
+				PiAgentClient.LOG.info("pi-agent guardian: {} beside it; {}", heat.toShortString(), clearWhy);
+			}
+			clearFailed = true;
+			heatLeft = heat;
+			return false;
+		}
+		escapeSafeTicks = 0;
+		escapeRoute = clearRoute;
+		escapeTarget = clearRoute.get(clearRoute.size() - 1);
+		BlockPos next = waypoint(player);
+		Vec3 to = Vec3.atBottomCenterOf(next);
+		float yaw = (float)(Mth.atan2(to.z - player.getZ(), to.x - player.getX()) * Mth.RAD_TO_DEG) - 90.0F;
+		player.setYRot(yaw);
+		player.setYHeadRot(yaw);
+		player.setXRot(0);
+		int feet = player.blockPosition().getY();
+		// sneaking: no step goes off the edge into lava that lies flush with the ground (a step down on the way is let through)
+		mc.options.keyShift.setDown(next.getY() >= feet);
+		mc.options.keyUp.setDown(to.subtract(player.position()).horizontalDistance() > 0.1);
+		mc.options.keySprint.setDown(false);
+		mc.options.keyJump.setDown(next.getY() > feet && player.onGround());
+		return true;
+	}
+
+	/** Lava or fire in a cell the body stands in, or right beside one ({@link #heatAround}); null if none. */
+	private static BlockPos heatBeside(ClientLevel level, LocalPlayer player) {
+		AABB box = player.getBoundingBox().deflate(0.001);
+		int y = Mth.floor(box.minY + 0.01);
+		for (BlockPos cell : BlockPos.betweenClosed(BlockPos.containing(box.minX, y, box.minZ), BlockPos.containing(box.maxX, y, box.maxZ))) {
+			BlockPos hot = heatAround(level, cell.immutable());
+			if (hot != null) {
+				return hot;
+			}
+		}
+		return null;
+	}
+
+	/** Lava or fire at a spot's feet, head or floor, or in a cell beside it at any of those levels; null if none. */
+	private static BlockPos heatAround(ClientLevel level, BlockPos pos) {
+		for (int dy = -1; dy <= 1; dy++) {
+			BlockPos at = pos.above(dy);
+			if (hot(level, at)) {
+				return at;
+			}
+			for (Direction direction : Direction.Plane.HORIZONTAL) {
+				BlockPos side = at.relative(direction);
+				if (hot(level, side)) {
+					return side;
+				}
+			}
+		}
+		return null;
+	}
+
+	private static boolean hot(ClientLevel level, BlockPos pos) {
+		BlockState state = level.getBlockState(pos);
+		return state.getFluidState().is(FluidTags.LAVA) || state.is(BlockTags.FIRE);
 	}
 
 	/** How the fire on it ended, for the summary of an escape out of lava or fire; null when it was not burning. */
@@ -1981,6 +2158,12 @@ final class Guardian {
 	 * lava or fire only when there is none a little further.
 	 */
 	static List<BlockPos> escapeRoute(ClientLevel level, LocalPlayer player, int radius, java.util.function.Predicate<BlockPos> goal, boolean awayFromEdge) {
+		return escapeRoute(level, player, radius, goal, awayFromEdge, true);
+	}
+
+	/** The same, with {@code throughHazards} false never stepping into lava or fire (or any other hazard). */
+	static List<BlockPos> escapeRoute(ClientLevel level, LocalPlayer player, int radius, java.util.function.Predicate<BlockPos> goal, boolean awayFromEdge,
+		boolean throughHazards) {
 		BlockPos start = player.blockPosition();
 		Map<BlockPos, BlockPos> from = new HashMap<>();
 		Map<BlockPos, Integer> cost = new HashMap<>();
@@ -2043,8 +2226,12 @@ final class Guardian {
 				if (Math.abs(step.getX() - start.getX()) > radius || Math.abs(step.getZ() - start.getZ()) > radius || Math.abs(step.getY() - start.getY()) > 6) {
 					continue;
 				}
+				boolean hazardous = hazard(level, step) || hazard(level, step.above());
+				if (hazardous && !throughHazards) {
+					continue;
+				}
 				// a drop on dry land costs more than a level step: the way that keeps its height wins
-				int price = spent + 1 + (hazard(level, step) || hazard(level, step.above()) ? HAZARD_STEP_COST : 0) + (step.getY() < at.getY() && !fluid ? 2 : 0);
+				int price = spent + 1 + (hazardous ? HAZARD_STEP_COST : 0) + (step.getY() < at.getY() && !fluid ? 2 : 0);
 				Integer known = cost.get(step);
 				if (known == null || price < known) {
 					cost.put(step.immutable(), price);
@@ -2230,7 +2417,7 @@ final class Guardian {
 		} else if (kind.equals("eat")) {
 			outcome = "ate";
 		} else if (kind.equals("escape") && killed.isEmpty()) {
-			outcome = "safe";
+			outcome = heatLeft != null ? "not_clear" : "safe";
 		} else if (elevated) {
 			outcome = "sheltered";
 		} else if (fled) {
@@ -2239,6 +2426,8 @@ final class Guardian {
 			outcome = "won";
 		} else if (!tookCoverFrom.isEmpty()) {
 			outcome = "took_cover";
+		} else if (!leftAlone.isEmpty()) {
+			outcome = "left_alone";
 		} else {
 			outcome = "clear";
 		}
@@ -2274,6 +2463,17 @@ final class Guardian {
 			JsonObject hazards = new JsonObject();
 			hazardsMidFight.forEach(hazards::addProperty);
 			json.add("hazardsMidFight", hazards);
+		}
+		if (kind.equals("escape")) {
+			json.addProperty("hazard", !escapeHot ? "water" : reason.contains("fire") ? "fire" : "lava");
+		}
+		if (!leftAlone.isEmpty()) {
+			JsonArray left = new JsonArray();
+			leftAlone.forEach(left::add);
+			json.add("leftAlone", left);
+		}
+		if (heatLeft != null) {
+			json.add("heatBeside", block(heatLeft));
 		}
 		json.add("nearby", threatsJson(remaining));
 		if (!hiddenShooters.isEmpty()) {
@@ -2315,7 +2515,7 @@ final class Guardian {
 			case "lost_sight" -> parts.add("not over: lost sight of " + hidden);
 			case "gave_up" -> parts.add("stopped defending after 90 s without an end to the fight");
 			case "ate" -> parts.add("ate because it was hungry");
-			case "safe" -> parts.add(escapeNote != null ? escapeNote : reason.contains("knocked") ? "kept out of the lava it was knocked over" : reason.contains("lava") ? "got out of the lava"
+			case "safe", "not_clear" -> parts.add(escapeNote != null ? escapeNote : reason.contains("knocked") ? "kept out of the lava it was knocked over" : reason.contains("lava") ? "got out of the lava"
 				: reason.contains("fire") ? "got out of the fire" : "got out of the water for air");
 			case "no_way_out" -> parts.add(escapeNote);
 			case "sheltered" -> parts.add("pillared " + PILLAR_HEIGHT + " blocks up out of reach at "
@@ -2328,6 +2528,19 @@ final class Guardian {
 		String fire = outcome.equals("died") ? null : fireNote(player);
 		if (fire != null) {
 			parts.add(fire);
+		}
+		if (heatLeft != null && !outcome.equals("died")) {
+			BlockState hot = player == null ? null : player.level().getBlockState(heatLeft);
+			String what = hot != null && hot.is(BlockTags.FIRE) ? "fire" : "lava";
+			parts.add(what + " still in or beside where it stands, at " + at(heatLeft) + ": " + clearWhy);
+		}
+		for (JsonObject left : leftAlone) {
+			JsonObject pos = left.getAsJsonObject("position");
+			int below = left.get("below").getAsInt();
+			parts.add("left alone " + aMob(left.get("name").getAsString()) + (left.get("why").getAsString().equals("could not get at") ? " it could not get at"
+				: " " + left.get("why").getAsString()) + ", at " + pos.get("x").getAsInt() + " " + pos.get("y").getAsInt() + " " + pos.get("z").getAsInt()
+				+ ", " + Math.round(left.get("distance").getAsDouble()) + " blocks away" + (below >= 2 ? ", " + below + " below it" : below <= -2 ? ", " + -below + " above it" : "")
+				+ " (taken up again if it comes " + GIVEN_UP_NEARER + " blocks nearer or hurts it)");
 		}
 		if (!hazardsMidFight.isEmpty()) {
 			List<String> got = new ArrayList<>();

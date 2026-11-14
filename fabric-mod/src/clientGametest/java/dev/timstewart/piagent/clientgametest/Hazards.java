@@ -373,6 +373,72 @@ final class Hazards {
 	}
 
 	/**
+	 * Digging obsidian beside a lava pool (one deep, flush with the ground), knocked into the pool mid-dig: it gets out
+	 * and on to where there is no lava in or beside the cells its body is in (out at the pool's edge, a slip or a knock
+	 * puts it straight back in), and the dig ends interrupted, saying so. Fire resistance: this is about where it ends
+	 * up, not about the damage.
+	 */
+	static void escapeLavaMovesClear(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.clearAround(10);
+		s.giveOnly(new ItemStack(Items.DIAMOND_PICKAXE));
+		BlockPos c = s.area;
+		BlockPos a = c.offset(2, -1, -2);
+		BlockPos b = c.offset(5, -1, 2);
+		BlockPos obsidian = c.offset(1, 0, -1);
+		s.command("fill %d %d %d %d %d %d minecraft:lava", a.getX(), a.getY(), a.getZ(), b.getX(), b.getY(), b.getZ());
+		s.waitForBlock(c.offset(3, -1, 0), Blocks.LAVA);
+		s.setBlocks(Blocks.OBSIDIAN, obsidian);
+		s.standOn(c.offset(1, -1, 0));
+		int deaths = s.deaths();
+		s.command("effect give %s minecraft:fire_resistance 120 0 true", PiAgentClientGameTests.NPC);
+		try {
+			s.atNormalSpeed(() -> {
+				long after = s.lastEventSeq();
+				var dig = s.api.actLater("{\"type\":\"dig_block\",\"position\":%s,\"pickup\":false,\"timeoutMs\":60000}", PiAgentClientGameTests.Scenarios.posJson(obsidian));
+				s.ctx.waitTicks(20);
+				// a knock east, a block and a half into the pool, as in fight-knocked-into-lava
+				for (int tick = 0; tick < 3; tick++) {
+					boolean first = tick == 0;
+					s.ctx.runOnClient(mc -> mc.player.setDeltaMovement((c.getX() + 3.5 - mc.player.getX()) / 7, first ? 0.42 : mc.player.getDeltaMovement().y, 0));
+					s.ctx.waitTick();
+				}
+				s.server.waitFor(srv -> PiAgentClientGameTests.Scenarios.npc(srv).isInLava(), 100);
+				Api.Response dug = s.api.await(dig);
+				PiAgentClientGameTests.LOG.info("dig: {}", dug.json());
+				Check.that(!dug.ok() && dug.data().has("interruptedBy") && dug.message().contains("in lava"), "the dig was not interrupted by the lava: %s", dug.json());
+				JsonObject ended = s.waitForGuardianEnd(after, 600);
+				Check.equal("outcome", ended.get("outcome").getAsString(), "safe");
+				// where it stood when it said so (the pool does not change): the cells its body was in, and those beside them
+				JsonObject at = ended.getAsJsonObject("position");
+				double x = at.get("x").getAsDouble();
+				double z = at.get("z").getAsDouble();
+				int y = (int)Math.floor(at.get("y").getAsDouble() + 0.01);
+				BlockPos lava = s.server.computeOnServer(srv -> {
+					for (int bx = (int)Math.floor(x - 0.3); bx <= (int)Math.floor(x + 0.3); bx++) {
+						for (int bz = (int)Math.floor(z - 0.3); bz <= (int)Math.floor(z + 0.3); bz++) {
+							for (int dy = -1; dy <= 1; dy++) {
+								for (int[] d : new int[][] {{0, 0}, {1, 0}, {-1, 0}, {0, 1}, {0, -1}}) {
+									BlockPos pos = new BlockPos(bx + d[0], y + dy, bz + d[1]);
+									if (srv.overworld().getFluidState(pos).is(net.minecraft.tags.FluidTags.LAVA)) {
+										return pos;
+									}
+								}
+							}
+						}
+					}
+					return null;
+				});
+				Check.that(lava == null, "said safe with lava at %s in or beside where it stood: %s", lava, ended);
+			});
+			Check.equal("deaths", s.deaths(), deaths);
+		} finally {
+			s.command("effect clear %s", PiAgentClientGameTests.NPC);
+			s.server.runOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).clearFire());
+			s.clearAround(10);
+		}
+	}
+	/**
 	 * Watches the NPC (server side) until the guardian's next {@code guardian_ended} or {@code ticks}: how many times it
 	 * went into lava, and for how many ticks it was in it.
 	 */
