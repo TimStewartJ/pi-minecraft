@@ -158,7 +158,26 @@ const log = HELDOUT
  * bench never touches the main client that npc:local and the live test use.
  */
 function stackPorts(i) {
-  return { server: 25600 + 10 * i, rcon: 25601 + 10 * i, npcApi: 3340 + 2 * i, playerApi: 3341 + 2 * i, control: 3370 + i };
+  // control ports start above every client API port (stacks reach 4 + 8 * 3 + 7 = 35 with lanes): 3370 + i once
+  // collided with them, and Pi could not listen in 14 of 16 runs on lane 3 (held-out heldout-20261114-074936, void)
+  return { server: 25600 + 10 * i, rcon: 25601 + 10 * i, npcApi: 3340 + 2 * i, playerApi: 3341 + 2 * i, control: 3500 + i };
+}
+
+/** Every port of every stack from 0 to `last`, each used once (checked at load: a clash makes Pi exit while starting). */
+export function portClashes(last = 4 + 8 * 3 + 7) {
+  const seen = new Map();
+  const clashes = [];
+  for (let i = 0; i <= last; i++) {
+    for (const [role, port] of Object.entries(stackPorts(i))) {
+      if (seen.has(port)) clashes.push(`${port}: stack ${seen.get(port)} and stack ${i} ${role}`);
+      else seen.set(port, `${i} ${role}`);
+    }
+  }
+  return clashes;
+}
+{
+  const clashes = portClashes();
+  if (clashes.length) throw new Error(`bench ports clash: ${clashes.join("; ")}`);
 }
 
 function stackDir(i) {
