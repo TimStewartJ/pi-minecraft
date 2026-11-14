@@ -86,9 +86,24 @@ final class AreaMineTask implements Task {
 		this.collected = collected;
 	}
 
+	/** Ticks spent in each phase, and breaking, for the log when it ends (where the time of a plan's digging goes). */
+	private final int[] ticksIn = new int[Phase.values().length];
+	private int breakingTicks;
+	private boolean timesLogged;
+
+	private void logTimes(String how) {
+		if (timesLogged) {
+			return;
+		}
+		timesLogged = true;
+		PiAgentClient.LOG.info("pi-agent collect {} after ticks: pick {}, go {}, dig {} (breaking {}), sweep {}; broke {}, skipped {}", how, ticksIn[0], ticksIn[1], ticksIn[2],
+			breakingTicks, ticksIn[3], broken, skipped.size());
+	}
+
 	@Override
 	public ActionResult tick(Minecraft mc, LocalPlayer player) {
 		phaseTicks++;
+		ticksIn[phase.ordinal()]++;
 		int have = collected.getAsInt();
 		if (have >= action.count() && phase != Phase.DIG && phase != Phase.SWEEP) {
 			return finish(have, null);
@@ -615,6 +630,7 @@ final class AreaMineTask implements Task {
 	}
 
 	private void dig(Minecraft mc, LocalPlayer player, BlockPos block) {
+		breakingTicks++;
 		Vec3 center = Vec3.atCenterOf(block);
 		player.lookAt(EntityAnchorArgument.Anchor.EYES, center);
 		Direction face = ActionRunner.facing(player.getEyePosition().subtract(center));
@@ -669,6 +685,7 @@ final class AreaMineTask implements Task {
 	}
 
 	private ActionResult finish(int have, String why) {
+		logTimes("finished");
 		JsonObject data = new JsonObject();
 		data.addProperty("item", item.toString());
 		data.addProperty("collected", have);
@@ -777,6 +794,7 @@ final class AreaMineTask implements Task {
 
 	@Override
 	public void stop(Minecraft mc) {
+		logTimes("stopped");
 		pocket.stop(mc);
 		stopDigging(mc);
 		stopNav();

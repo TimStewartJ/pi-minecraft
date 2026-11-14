@@ -129,7 +129,9 @@ cannot watch every block:
     footing rests on) over a deeper drop, and walking is held at such an edge as sneaking holds a player; standing on such a block it digs it from a spot beside it (`collect_block` and plan work dig a step down to one when
     every way down on foot is a longer drop),
     else `dig_block` fails and `collect_block` skips that block saying `would drop 7 blocks: ... dig it from the side or
-    below`. Going down into a deep hole is the agent's call (a way down, a pillar).
+    below`. Going down into a deep hole is the agent's call (a way down, a pillar); `minecraft_move_to` with `dig: true`
+    and the plan worker get down a drop of more than three (off a roof, into a room through a hole in its ceiling) on
+    carried blocks put down against a wall to step on, never falling more than three.
 - The blocks it put down only for itself are tracked and taken away: after a pillar fight it comes back down and takes
   the pillar away once nothing hostile is near; leftovers (a pillar it had to leave, footholds, scaffolding from a
   stopped build or tree) are cleaned up by a reflex when it has been idle for a while with them within 24 blocks, or
@@ -229,11 +231,13 @@ mod unexpanded (`src/pi/build-plan.ts` checks them; up to 256 parts, bounds up t
   and why) and `ratePerHour`; begin, review and finish carry it, `/status` has `changes.progress`
   (`done`, `total`, `left`, `leftLowestY`).
 - `minecraft_build` with `job: true` works toward the open job's plan, or takes a plan's parts directly (a plan
-  without a job): at most `limit` changed spots a call (default 64). Removals first, the top layer down and the nearest
+  without a job): at most `limit` changed spots a call (default 64). Removals first (a block in a spot planned for
+  another block too), the top layer down and the nearest
   spots of the layer first, a batch at a time through collect_block's digging (it digs its way to buried spots, breaks
   what it can see within reach from where it stands before moving, and does not tunnel through unplanned blocks to an
   open one); spots it cannot get within reach of on foot it climbs to on a pillar, going on from up there to the others
-  about as high; the drops are picked up all together afterwards; then placements bottom up through the build engine. On the way it breaks nothing in protected
+  about as high; the drops are picked up all together afterwards; then placements bottom up through the build engine,
+  which gets down from up high where every way down is a longer drop than three on carried blocks it steps down on. On the way it breaks nothing in protected
   areas or kept spots; it stops when the inventory has no room for what it digs, and says so. Water or lava in a
   planned spot is left and named (where, source or flowing): what to do about it is the agent's call. The answer:
   "removed 64 (layer y61 done; y60: 38 left), placed 0; job cellar: 182 of 500 as planned (318 left, lowest layer

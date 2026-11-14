@@ -441,6 +441,24 @@ final class Inventories {
 		return json;
 	}
 
+	/**
+	 * The kind of tool (pickaxe, axe, shovel, hoe) that breaks {@code state} faster than a bare hand, when nothing carried
+	 * breaks it faster than a hand; null when something carried does, or no tool would.
+	 */
+	static String fasterToolNotCarried(LocalPlayer player, BlockState state) {
+		String kind = state.is(net.minecraft.tags.BlockTags.MINEABLE_WITH_PICKAXE) ? "pickaxe" : state.is(net.minecraft.tags.BlockTags.MINEABLE_WITH_AXE) ? "axe"
+			: state.is(net.minecraft.tags.BlockTags.MINEABLE_WITH_SHOVEL) ? "shovel" : state.is(net.minecraft.tags.BlockTags.MINEABLE_WITH_HOE) ? "hoe" : null;
+		if (kind == null) {
+			return null;
+		}
+		for (int i = 0; i < MAIN_SIZE; i++) {
+			if (toolSpeed(player.getInventory().getItem(i), state) > 1.01f) {
+				return null;
+			}
+		}
+		return kind;
+	}
+
 	/** One sentence for Pi about a {@link #missingTool} answer. */
 	static String describeMissingTool(com.google.gson.JsonObject missing) {
 		String kind = missing.get("needTool").getAsString();

@@ -1,6 +1,7 @@
 package dev.timstewart.piagent.clientgametest;
 
 import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
 import java.util.ArrayList;
 import java.util.List;
 import net.minecraft.core.BlockPos;
@@ -264,6 +265,235 @@ final class Building {
 		s.command("fill %d %d %d %d %d %d minecraft:air", x0 - 2, GROUND, z0 - 2, x1 + 2, GROUND + 8, z1 + 2);
 		s.command("fill %d %d %d %d %d %d minecraft:grass_block", x0 - 2, GROUND - 1, z0 - 2, x1 + 2, GROUND - 1, z1 + 2);
 		s.command("kill @e[type=minecraft:item]");
+	}
+
+	/**
+	 * The house the bench's add-floor scenario builds (offsets from where the bot starts: cobblestone base, oak plank walls
+	 * with log corners from x 6 to 12 and z -3 to 3, a door facing west, windows, a chest, furnace, crafting table, bed and
+	 * torches inside; a spruce plank roof one wider all round, rimmed by stairs and capped with slabs).
+	 */
+	private static void benchHouse(PiAgentClientGameTests.Scenarios s, BlockPos o) {
+		int x0 = 6, x1 = 12, z0 = -3, z1 = 3;
+		java.util.function.BiConsumer<int[], String> fill = (box, block) -> s.command("fill %d %d %d %d %d %d %s", o.getX() + box[0], GROUND + box[1], o.getZ() + box[2],
+			o.getX() + box[3], GROUND + box[4], o.getZ() + box[5], block);
+		java.util.function.BiConsumer<int[], String> set = (at, block) -> s.command("setblock %d %d %d %s", o.getX() + at[0], GROUND + at[1], o.getZ() + at[2], block);
+		fill.accept(new int[] {x0, -1, z0, x1, -1, z1}, "minecraft:cobblestone");
+		fill.accept(new int[] {x0 + 1, -1, z0 + 1, x1 - 1, -1, z1 - 1}, "minecraft:oak_planks");
+		fill.accept(new int[] {x0, 0, z0, x1, 0, z1}, "minecraft:cobblestone outline");
+		fill.accept(new int[] {x0 + 1, 0, z0 + 1, x1 - 1, 0, z1 - 1}, "minecraft:air");
+		fill.accept(new int[] {x0, 1, z0, x1, 3, z1}, "minecraft:oak_planks outline");
+		fill.accept(new int[] {x0 + 1, 1, z0 + 1, x1 - 1, 3, z1 - 1}, "minecraft:air");
+		for (int[] corner : new int[][] {{x0, z0}, {x1, z0}, {x0, z1}, {x1, z1}}) {
+			fill.accept(new int[] {corner[0], 0, corner[1], corner[0], 3, corner[1]}, "minecraft:oak_log");
+		}
+		fill.accept(new int[] {x0 - 1, 4, z0 - 1, x1 + 1, 4, z1 + 1}, "minecraft:spruce_planks");
+		fill.accept(new int[] {x0 - 1, 4, z0 - 1, x0 - 1, 4, z1 + 1}, "minecraft:spruce_stairs[facing=east]");
+		fill.accept(new int[] {x1 + 1, 4, z0 - 1, x1 + 1, 4, z1 + 1}, "minecraft:spruce_stairs[facing=west]");
+		fill.accept(new int[] {x0, 4, z0 - 1, x1, 4, z0 - 1}, "minecraft:spruce_stairs[facing=south]");
+		fill.accept(new int[] {x0, 4, z1 + 1, x1, 4, z1 + 1}, "minecraft:spruce_stairs[facing=north]");
+		fill.accept(new int[] {x0, 5, z0, x1, 5, z1}, "minecraft:spruce_slab[type=bottom]");
+		set.accept(new int[] {x0, 0, 0}, "minecraft:oak_door[facing=west,half=lower,hinge=left]");
+		set.accept(new int[] {x0, 1, 0}, "minecraft:oak_door[facing=west,half=upper,hinge=left]");
+		for (int x : new int[] {8, 10}) {
+			set.accept(new int[] {x, 2, z0}, "minecraft:glass_pane");
+			set.accept(new int[] {x, 2, z1}, "minecraft:glass_pane");
+		}
+		for (int z : new int[] {-1, 1}) {
+			set.accept(new int[] {x1, 2, z}, "minecraft:glass_pane");
+		}
+		set.accept(new int[] {7, 0, -2}, "minecraft:chest[facing=south]");
+		set.accept(new int[] {8, 0, -2}, "minecraft:furnace[facing=south]");
+		set.accept(new int[] {9, 0, -2}, "minecraft:crafting_table");
+		set.accept(new int[] {11, 0, -1}, "minecraft:red_bed[facing=north,part=foot]");
+		set.accept(new int[] {11, 0, -2}, "minecraft:red_bed[facing=north,part=head]");
+		set.accept(new int[] {7, 0, 2}, "minecraft:torch");
+		set.accept(new int[] {11, 0, 2}, "minecraft:torch");
+		s.waitForBlock(o.offset(9, 5, 0), Blocks.SPRUCE_SLAB);
+	}
+
+	/**
+	 * The bench's add-floor work as one job: the plan an agent made for it (take the stair-rimmed, slab-capped roof off a
+	 * house, walls and windows of a second storey on the old roof's planks, a new roof, a ladder inside from the floor up
+	 * through a hole in the planks), worked by build job: true calls of 64 spots until it is done. The roof comes off
+	 * (the slabs where the new walls go too), the ladder goes in from inside, the bot never falls more than three blocks
+	 * and is not hurt, and it takes about as long as the breaking and placing themselves need.
+	 */
+	static void storeyJobOnHouse(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.clearAround(16);
+		BlockPos o = s.area;
+		benchHouse(s, o);
+		s.giveOnly(new ItemStack(Items.OAK_PLANKS, 64), new ItemStack(Items.OAK_PLANKS, 64), new ItemStack(Items.OAK_PLANKS, 64), new ItemStack(Items.COBBLESTONE, 32),
+			new ItemStack(Items.OAK_LOG, 16), new ItemStack(Items.SPRUCE_PLANKS, 64), new ItemStack(Items.SPRUCE_STAIRS, 48), new ItemStack(Items.SPRUCE_SLAB, 48),
+			new ItemStack(Items.GLASS_PANE, 8), new ItemStack(Items.LADDER, 8), new ItemStack(Items.OAK_STAIRS, 8));
+		StringBuilder plan = new StringBuilder("[");
+		java.util.function.BiConsumer<int[], String> box = (b, rest) -> plan.append(box(o.offset(b[0], b[1], b[2]), o.offset(b[3], b[4], b[5]), rest)).append(',');
+		box.accept(new int[] {5, 4, -4, 13, 5, 4}, "\"block\":\"air\"");
+		box.accept(new int[] {6, 4, -3, 12, 4, 3}, "\"block\":\"spruce_planks\"");
+		box.accept(new int[] {6, 5, -3, 12, 7, 3}, "\"block\":\"oak_planks\",\"fill\":\"walls\"");
+		for (int[] corner : new int[][] {{6, -3}, {12, -3}, {6, 3}, {12, 3}}) {
+			box.accept(new int[] {corner[0], 5, corner[1], corner[0], 7, corner[1]}, "\"block\":\"oak_log[axis=y]\"");
+		}
+		box.accept(new int[] {6, 8, -3, 12, 8, 3}, "\"block\":\"spruce_planks\"");
+		box.accept(new int[] {6, 9, -3, 12, 9, 3}, "\"block\":\"spruce_slab[type=bottom]\"");
+		box.accept(new int[] {6, 8, -4, 12, 8, -4}, "\"block\":\"spruce_stairs[facing=south,half=bottom]\"");
+		box.accept(new int[] {6, 8, 4, 12, 8, 4}, "\"block\":\"spruce_stairs[facing=north,half=bottom]\"");
+		box.accept(new int[] {5, 8, -3, 5, 8, 3}, "\"block\":\"spruce_stairs[facing=east,half=bottom]\"");
+		box.accept(new int[] {13, 8, -3, 13, 8, 3}, "\"block\":\"spruce_stairs[facing=west,half=bottom]\"");
+		box.accept(new int[] {9, 0, 2, 9, 4, 2}, "\"block\":\"ladder[facing=north]\"");
+		for (int[] pane : new int[][] {{8, -3}, {10, -3}, {8, 3}, {10, 3}, {6, -1}, {6, 1}, {12, -1}, {12, 1}}) {
+			box.accept(new int[] {pane[0], 6, pane[1], pane[0], 6, pane[1]}, "\"block\":\"glass_pane\"");
+		}
+		box.accept(new int[] {5, 8, -4, 5, 8, -4}, "\"block\":\"spruce_stairs[facing=east,half=bottom]\"");
+		box.accept(new int[] {13, 8, -4, 13, 8, -4}, "\"block\":\"spruce_stairs[facing=west,half=bottom]\"");
+		box.accept(new int[] {5, 8, 4, 5, 8, 4}, "\"block\":\"spruce_stairs[facing=east,half=bottom]\"");
+		box.accept(new int[] {13, 8, 4, 13, 8, 4}, "\"block\":\"spruce_stairs[facing=west,half=bottom]\"");
+		plan.setLength(plan.length() - 1);
+		plan.append(']');
+		Api.Response begin = s.api.act("{\"type\":\"job\",\"mode\":\"begin\",\"name\":\"storey\",\"plan\":%s}", plan);
+		Check.that(begin.ok(), "begin the job: %s", begin.json());
+		long after = s.lastEventSeq();
+		double fallen = 0;
+		long startTick = s.server.computeOnServer(srv -> srv.overworld().getGameTime());
+		long started = System.nanoTime();
+		Api.Response built = null;
+		List<String> calls = new ArrayList<>();
+		for (int call = 0; call < 8; call++) {
+			long callStart = System.nanoTime();
+			java.util.concurrent.CompletableFuture<java.net.http.HttpResponse<String>> pending = s.api.actLater("{\"type\":\"build\",\"job\":true,\"limit\":64,\"timeoutMs\":300000}");
+			while (!pending.isDone()) {
+				fallen = Math.max(fallen, s.server.computeOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).fallDistance));
+				s.ctx.waitTick();
+			}
+			built = s.api.await(pending);
+			BlockPos at = s.server.computeOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).blockPosition());
+			String line = "call %d: %d s, ends at %s: %s".formatted(call + 1, Math.round((System.nanoTime() - callStart) / 1e9), at.subtract(o).toShortString(), built.message());
+			calls.add(line);
+			PiAgentClientGameTests.LOG.info("storey-job-on-house {}", line);
+			if (built.data().has("progress") && built.data().getAsJsonObject("progress").get("left").getAsInt() == 0) {
+				break;
+			}
+		}
+		long ticks = s.server.computeOnServer(srv -> srv.overworld().getGameTime()) - startTick;
+		PiAgentClientGameTests.LOG.info("storey-job-on-house: {} ticks, {} s: {}", ticks, Math.round((System.nanoTime() - started) / 1e9), String.join(" | ", calls));
+		Check.that(fallen <= 3.5, "fell %.1f blocks: %s", fallen, calls);
+		JsonObject hurt = s.findEvent(after, "hurt");
+		Check.that(hurt == null, "hurt: %s; %s", hurt, calls);
+		Check.that(built != null && built.data().getAsJsonObject("progress").get("left").getAsInt() == 0, "the job is not done: %s", calls);
+		List<BlockPos> ladders = between(o.offset(9, 0, 2), o.offset(9, 4, 2));
+		Check.equal("ladders missing", missing(s, ladders, Blocks.LADDER), List.of());
+		Check.that(s.api.act("{\"type\":\"job\",\"mode\":\"finish\"}").ok(), "finish the job");
+		s.clearAround(16);
+	}
+
+	/**
+	 * Down into a closed room from its roof: a stone room seven across (four high inside, no door) with a hole in its
+	 * ceiling beside the north wall, the bot standing on the roof, a plan of three planks on the floor along the south
+	 * wall. Every way down from the roof is a drop of five. Walking there fails (nothing placed); the job's worker gets
+	 * down as a player would, on blocks put down to step on against the wall, places the planks, never falls more than
+	 * three blocks and is not hurt, and takes its steps away again.
+	 */
+	static void stepDownIntoRoom(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.clearAround(12);
+		BlockPos c = s.area.offset(6, 0, 0);
+		s.fill(Blocks.STONE, c.offset(-3, -1, -3), c.offset(3, 4, 3));
+		s.fill(Blocks.AIR, c.offset(-2, 0, -2), c.offset(2, 3, 2));
+		BlockPos hole = c.offset(0, 4, -2);
+		s.setBlocks(Blocks.AIR, hole);
+		s.giveOnly(new ItemStack(Items.OAK_PLANKS, 16), new ItemStack(Items.COBBLESTONE, 16), new ItemStack(Items.BREAD, 4));
+		s.standOn(c.offset(2, 4, 0));
+		List<BlockPos> spots = List.of(c.offset(-1, 0, 2), c.offset(0, 0, 2), c.offset(1, 0, 2));
+		Api.Response walk = s.api.act("{\"type\":\"move_to\",\"position\":%s,\"range\":1,\"timeoutMs\":20000}", PiAgentClientGameTests.Scenarios.posJson(c));
+		Check.that(!walk.ok(), "walked down into the room without placing anything: %s", walk.json());
+		StringBuilder plan = new StringBuilder("[");
+		for (BlockPos spot : spots) {
+			plan.append(box(spot, spot, "\"block\":\"oak_planks\"")).append(',');
+		}
+		plan.setLength(plan.length() - 1);
+		plan.append(']');
+		Api.Response begin = s.api.act("{\"type\":\"job\",\"mode\":\"begin\",\"name\":\"room\",\"plan\":%s}", plan);
+		Check.that(begin.ok(), "begin the job: %s", begin.json());
+		long after = s.lastEventSeq();
+		double fallen = 0;
+		java.util.concurrent.CompletableFuture<java.net.http.HttpResponse<String>> pending = s.api.actLater("{\"type\":\"build\",\"job\":true,\"timeoutMs\":120000}");
+		while (!pending.isDone()) {
+			fallen = Math.max(fallen, s.server.computeOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).fallDistance));
+			s.ctx.waitTick();
+		}
+		Api.Response built = s.api.await(pending);
+		PiAgentClientGameTests.LOG.info("step-down-into-room: {}", built.json());
+		Check.that(fallen <= 3.5, "fell %.1f blocks: %s", fallen, built.json());
+		JsonObject hurt = s.findEvent(after, "hurt");
+		Check.that(hurt == null, "hurt getting down: %s; %s", hurt, built.json());
+		Check.that(built.ok() && built.data().getAsJsonObject("progress").get("left").getAsInt() == 0, "place every plank: %s", built.json());
+		Check.equal("planks missing", missing(s, spots, Blocks.OAK_PLANKS), List.of());
+		s.ctx.waitTicks(40);
+		long cobble = s.server.computeOnServer(srv -> BlockPos.betweenClosedStream(c.offset(-6, 0, -6), c.offset(6, 8, 6)).filter(p -> !spots.contains(p)
+			&& (srv.overworld().getBlockState(p).is(Blocks.COBBLESTONE) || srv.overworld().getBlockState(p).is(Blocks.OAK_PLANKS))).count());
+		Check.equal("steps left standing", cobble, 0L);
+		Check.that(s.api.act("{\"type\":\"job\",\"mode\":\"finish\"}").ok(), "finish the job");
+		// move_to with dig: true down into the room from the roof: on steps, not through the roof or the walls
+		s.command("kill @e[type=minecraft:item]");
+		s.setBlocks(Blocks.AIR, spots.toArray(BlockPos[]::new));
+		s.giveOnly(new ItemStack(Items.OAK_PLANKS, 16), new ItemStack(Items.BREAD, 4));
+		s.standOn(c.offset(2, 4, 0));
+		after = s.lastEventSeq();
+		fallen = 0;
+		pending = s.api.actLater("{\"type\":\"move_to\",\"position\":%s,\"range\":1,\"dig\":true,\"timeoutMs\":60000}", PiAgentClientGameTests.Scenarios.posJson(c.offset(0, 0, 1)));
+		while (!pending.isDone()) {
+			fallen = Math.max(fallen, s.server.computeOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).fallDistance));
+			s.ctx.waitTick();
+		}
+		Api.Response walked = s.api.await(pending);
+		PiAgentClientGameTests.LOG.info("step-down-into-room move_to: {}", walked.json());
+		Check.that(walked.ok(), "move_to with dig down into the room: %s", walked.json());
+		Check.that(fallen <= 3.5, "fell %.1f blocks: %s", fallen, walked.json());
+		Check.that(s.findEvent(after, "hurt") == null, "hurt walking down: %s", walked.json());
+		List<BlockPos> shell = new ArrayList<>(between(c.offset(-3, 4, -3), c.offset(3, 4, 3)));
+		shell.remove(hole);
+		for (BlockPos pos : between(c.offset(-3, 0, -3), c.offset(3, 3, 3))) {
+			if (Math.abs(pos.getX() - c.getX()) == 3 || Math.abs(pos.getZ() - c.getZ()) == 3) {
+				shell.add(pos);
+			}
+		}
+		Check.equal("roof and walls broken on the way", missing(s, shell, Blocks.STONE), List.of());
+		Api.Response cleaned = s.api.act("{\"type\":\"clean_up\",\"radius\":12,\"timeoutMs\":60000}");
+		s.ctx.waitTicks(20);
+		long left = s.server.computeOnServer(srv -> BlockPos.betweenClosedStream(c.offset(-6, 0, -6), c.offset(6, 8, 6)).filter(p -> srv.overworld().getBlockState(p).is(Blocks.OAK_PLANKS)).count());
+		Check.equal("steps left standing after clean_up: " + cleaned.message(), left, 0L);
+		// and off the roof to the ground outside: on a step against the wall under the edge
+		s.command("kill @e[type=minecraft:item]");
+		s.giveOnly(new ItemStack(Items.OAK_PLANKS, 16), new ItemStack(Items.BREAD, 4));
+		s.standOn(c.offset(-2, 4, 0));
+		after = s.lastEventSeq();
+		fallen = 0;
+		pending = s.api.actLater("{\"type\":\"move_to\",\"position\":%s,\"range\":1,\"dig\":true,\"timeoutMs\":60000}", PiAgentClientGameTests.Scenarios.posJson(c.offset(-6, 0, 0)));
+		while (!pending.isDone()) {
+			fallen = Math.max(fallen, s.server.computeOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).fallDistance));
+			s.ctx.waitTick();
+		}
+		Api.Response off = s.api.await(pending);
+		PiAgentClientGameTests.LOG.info("step-down-into-room off the roof: {}", off.json());
+		Check.that(off.ok(), "move_to with dig off the roof: %s", off.json());
+		Check.that(fallen <= 3.5, "fell %.1f blocks off the roof: %s", fallen, off.json());
+		Check.that(s.findEvent(after, "hurt") == null, "hurt getting off the roof: %s", off.json());
+		Check.equal("roof and walls broken getting off", missing(s, shell, Blocks.STONE), List.of());
+		cleaned = s.api.act("{\"type\":\"clean_up\",\"radius\":12,\"timeoutMs\":60000}");
+		s.ctx.waitTicks(20);
+		left = s.server.computeOnServer(srv -> BlockPos.betweenClosedStream(c.offset(-6, 0, -6), c.offset(6, 8, 6)).filter(p -> srv.overworld().getBlockState(p).is(Blocks.OAK_PLANKS)).count());
+		Check.equal("steps left standing outside after clean_up: " + cleaned.message(), left, 0L);
+		s.clearAround(12);
+	}
+
+	private static String box(BlockPos from, BlockPos to, String rest) {
+		return "{\"from\":%s,\"to\":%s,%s}".formatted(PiAgentClientGameTests.Scenarios.posJson(from), PiAgentClientGameTests.Scenarios.posJson(to), rest);
+	}
+
+	private static List<BlockPos> between(BlockPos a, BlockPos b) {
+		List<BlockPos> list = new ArrayList<>();
+		BlockPos.betweenClosed(a, b).forEach(pos -> list.add(pos.immutable()));
+		return list;
 	}
 
 	/** Standing on a bed in a corner of a room, it walks out of the door like anyone would (stepping off the bed first). */
