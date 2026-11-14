@@ -30,6 +30,13 @@ final class Sightings {
 	private Sightings() {
 	}
 
+	/** Forgets every sighting (the harness's {@code forget}). Returns how many there were. */
+	static int forget() {
+		int count = LAST.size();
+		LAST.clear();
+		return count;
+	}
+
 	static void tick(Minecraft mc) {
 		if (mc.level == null || mc.player == null) {
 			return;

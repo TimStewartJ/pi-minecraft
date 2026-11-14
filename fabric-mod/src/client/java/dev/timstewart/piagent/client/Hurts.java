@@ -62,6 +62,15 @@ final class Hurts {
 	private Hurts() {
 	}
 
+	/** Forgets the hits and the last fall (the harness's {@code forget}). Returns how many hits there were. */
+	static int forget() {
+		int count = RECENT.size();
+		RECENT.clear();
+		lastFall = 0;
+		lastFallAt = 0;
+		return count;
+	}
+
 	static void tick(Minecraft mc, EventLog log, Guardian guardian) {
 		LocalPlayer player = mc.player;
 		if (player == null || mc.level == null) {

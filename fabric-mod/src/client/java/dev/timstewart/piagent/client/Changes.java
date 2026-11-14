@@ -346,6 +346,21 @@ final class Changes {
 		jobDirty = true;
 	}
 
+	/**
+	 * Forgets every change and the open job, in every world, and empties the saved ledger and job (the harness's
+	 * {@code forget}). Returns how many changed spots it held.
+	 */
+	static int forget() {
+		int count = entries.size();
+		entries.clear();
+		job = null;
+		lastPlace = "";
+		dirty = true;
+		jobDirty = true;
+		save();
+		return count;
+	}
+
 	private static void saveJob() {
 		jobDirty = false;
 		try {

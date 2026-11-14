@@ -6,8 +6,8 @@ import com.google.gson.JsonObject;
 
 /**
  * An action request in the same JSON shape as the TypeScript {@code MinecraftAction} union ({@code src/protocol/types.ts}),
- * plus three the survival watchdog uses ({@code eat}, {@code attack_entity}, {@code retreat}) and the operator's
- * {@code connect}. Unknown types are rejected with
+ * plus three the survival watchdog uses ({@code eat}, {@code attack_entity}, {@code retreat}), the operator's
+ * {@code connect} and the benchmark harness's {@code forget}. Unknown types are rejected with
  * {@link UnsupportedActionException}.
  */
 public sealed interface AgentAction {
@@ -613,6 +613,23 @@ public sealed interface AgentAction {
 		}
 	}
 
+	/**
+	 * The benchmark harness's reset between runs (no Pi tool sends it): the client forgets what it remembers of the world
+	 * and its past (the last fight, sightings, the respawn bed, the change ledger, its litter...), as a client never run
+	 * before; settings and the world stay as they are. The running action stops.
+	 */
+	record Forget() implements AgentAction {
+		@Override
+		public String type() {
+			return "forget";
+		}
+
+		@Override
+		public long timeoutMs() {
+			return 10_000;
+		}
+	}
+
 	/** Stop the running action and release every key it holds. */
 	record Cancel() implements AgentAction {
 		@Override
@@ -808,6 +825,7 @@ public sealed interface AgentAction {
 			case "retreat" -> new Retreat(Pos.parse(json, "from"), intField(json, "distance", 12, 2, 48), timeout(json, 6_000));
 			case "connect" -> new Connect(serverAddress(json));
 			case "disconnect" -> new Disconnect();
+			case "forget" -> new Forget();
 			case "cancel" -> new Cancel();
 			default -> throw new UnsupportedActionException(type);
 		};

@@ -38,6 +38,14 @@ public final class WorldEdits {
 	private WorldEdits() {
 	}
 
+	/** Forgets edits not yet confirmed and the farmland it stood on (the harness's {@code forget}). */
+	static void forget() {
+		pending.clear();
+		farmland.clear();
+		beforeUse = null;
+		useAt = null;
+	}
+
 	public static boolean mayBreak(BlockPos pos) {
 		return Areas.mayBreak(pos) && Footing.mayBreak(pos);
 	}

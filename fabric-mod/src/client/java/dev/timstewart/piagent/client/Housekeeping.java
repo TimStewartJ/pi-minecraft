@@ -102,6 +102,13 @@ final class Housekeeping {
 		this.events = events;
 	}
 
+	/** Forgets where it threw things and that it said the inventory was full (the harness's {@code forget}); rules stay. */
+	void forget() {
+		thrown.clear();
+		fullReported = false;
+		cooldownUntil = 0;
+	}
+
 	// ---- rules ------------------------------------------------------------------------------------------------------
 
 	private static List<Rule> builtInRules() {

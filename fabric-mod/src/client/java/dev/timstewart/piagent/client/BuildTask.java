@@ -166,6 +166,10 @@ final class BuildTask implements Task {
 		return lastUnfinished;
 	}
 
+	static void forget() {
+		lastUnfinished = null;
+	}
+
 	@Override
 	public ActionResult tick(Minecraft mc, LocalPlayer player) {
 		ticks++;

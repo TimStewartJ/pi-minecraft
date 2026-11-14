@@ -270,6 +270,10 @@ public final class ActionRunner {
 			end(mc, ActionResult.fail(current.action.type(), "superseded by " + action.type()));
 		}
 		stopNavigation();
+		if (action instanceof AgentAction.Forget forget) {
+			result.complete(forget(forget));
+			return;
+		}
 		if (action instanceof AgentAction.Connect connect) {
 			if (mc.level != null) {
 				result.complete(ActionResult.fail(connect.type(), "already in a world; disconnect first"));
@@ -625,6 +629,44 @@ public final class ActionRunner {
 			}
 			default -> result.complete(ActionResult.fail(action.type(), "not an instant action"));
 		}
+	}
+
+	/**
+	 * The harness's reset between benchmark runs: everything this client remembers of the world and its past goes, as
+	 * for a client never run before (the saved change ledger, job and litter list too). Settings (reflexes, habits,
+	 * inventory rules, areas, the connection) and the world stay. Client thread; the guardian is idle (it refuses
+	 * otherwise), and the running action has been stopped.
+	 */
+	private ActionResult forget(AgentAction.Forget action) {
+		resumeFollowing = null;
+		int changes = Changes.forget();
+		Litter litter = PiAgentClient.litter();
+		int litterLeft = litter == null ? 0 : litter.forgetAll();
+		boolean fight = guardian != null && guardian.forget();
+		if (housekeeping != null) {
+			housekeeping.forget();
+		}
+		int sightings = Sightings.forget();
+		boolean bed = SpawnBed.forget();
+		int hurts = Hurts.forget();
+		Deaths.forget();
+		Doors.forget();
+		Footing.forget();
+		WorldEdits.forget();
+		Areas.forget();
+		BuildTask.forget();
+		GameEvents.forget();
+		JsonObject data = new JsonObject();
+		data.addProperty("changes", changes);
+		data.addProperty("litter", litterLeft);
+		data.addProperty("lastFight", fight);
+		data.addProperty("spawnBed", bed);
+		data.addProperty("sightings", sightings);
+		data.addProperty("hurts", hurts);
+		String message = "forgot what this client remembered: " + changes + " changed spots, " + litterLeft + " leftovers, "
+			+ (fight ? "the last fight, " : "") + (bed ? "the respawn bed, " : "") + sightings + " sightings, " + hurts + " hurts (settings kept)";
+		PiAgentClient.LOG.info("pi-agent: {}", message);
+		return ActionResult.ok(action.type(), message, data);
 	}
 
 	/** A preview task answers on its first tick, doing nothing. */

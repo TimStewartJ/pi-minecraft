@@ -203,6 +203,12 @@ final class Areas {
 		return lastRefused == null ? "" : "a block at " + lastRefused.toShortString() + " in " + lastRefusedArea;
 	}
 
+	/** Forgets the last break it refused (the harness's {@code forget}); the areas are the agent's settings and stay. */
+	static void forget() {
+		lastRefused = null;
+		lastRefusedArea = null;
+	}
+
 	/** {@code areas} for the status: counts, the rule, and the area the bot stands in, if any. */
 	static JsonObject status(BlockPos at) {
 		JsonObject json = new JsonObject();

@@ -504,7 +504,13 @@ export type MinecraftAction =
   /** Join a server (host or host:port). Operator-only: no Pi tool sends it. */
   | { type: "connect"; server: string }
   /** Leave the server cleanly. Operator-only: no Pi tool sends it. */
-  | { type: "disconnect" };
+  | { type: "disconnect" }
+  /**
+   * The benchmark harness's reset between runs: the client forgets what it remembers of the world and its past (the
+   * last fight, sightings, the respawn bed, the change ledger and job, its litter list), keeping its settings. Harness-only:
+   * no Pi tool sends it.
+   */
+  | { type: "forget" };
 
 /** An area the agent decided about: protect (leave it as it is) or mine (digging welcome). */
 /** An area of the agent's; `dimension` is where it lies (absent: the overworld). */

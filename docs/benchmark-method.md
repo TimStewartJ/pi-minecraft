@@ -26,6 +26,14 @@ and the harness commit.
   (survival-player primitives: move, dig, collect, build from a plan, craft, smelt, containers, use items, fight, look,
   map, survey, its notebook, areas, goals), and what it perceives through them. It is never given commands, block
   setting, teleporting or item giving; the mod uses only player input.
+- **Runs start with no memories:** a stack's NPC client runs through many runs, but each run starts with a fresh Pi
+  session, a fresh notebook, and the client's own memory cleared (the mod's `forget`, after the area is reset and
+  before the kit and the scenario's setup): the last fight, sightings of players, the respawn bed, the change ledger
+  and job, the litter list and the like. A scenario that gives the NPC a past does so in its setup. The server's own
+  record of where the player last died is part of the world and stays. Bench results from before this (commit "bench:
+  each run starts with the NPC's client memory cleared") could carry client memory from an earlier run on the same
+  stack, mostly the last fight, sightings and the respawn bed (a blaze run on 2026-11-14 began with "I just died
+  fighting several blazes" from the run before).
 
 ## Closed-book and open-book
 
@@ -93,6 +101,9 @@ much of the development score is fitting.
 - Model randomness: rates need several runs; intervals are wide at small counts.
 - Server lag and machine load change timings (game tests showed 3x slowdowns on a loaded machine).
 - Fixed seeds can contain lucky or unlucky terrain; multiple seeds reduce, not remove, that.
+- The NPC's pathfinder (Baritone) keeps its own cache of the terrain it has seen, per server, on disk; `forget` does not
+  clear it, so a long walk through terrain seen in an earlier run on the same stack may be planned better. The model
+  never sees it.
 - The scripted player never answers questions or sleeps; scenarios say so ("use your own judgement") where it matters,
   and scenarios with nights let one sleeper pass them.
 - Cost depends on provider prices on the day; USD figures are as charged then.

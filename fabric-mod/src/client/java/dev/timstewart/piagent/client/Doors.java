@@ -35,6 +35,12 @@ final class Doors {
 	private Doors() {
 	}
 
+	/** Forgets the doors it saw shut and opened (the harness's {@code forget}). */
+	static void forget() {
+		shut.clear();
+		opened.clear();
+	}
+
 	static void tick(Minecraft mc) {
 		clock++;
 		LocalPlayer player = mc.player;
