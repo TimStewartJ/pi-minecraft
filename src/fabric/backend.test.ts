@@ -600,6 +600,25 @@ describe("FabricBackend", () => {
     expect(mod.acts).toHaveLength(1);
   });
 
+  it("does not carry a job on by itself after getting out of lava, and says so", async () => {
+    const mod = await fakeMod();
+    const ended = { kind: "escape", reason: "in lava", hazard: "lava", outcome: "safe", summary: "got out of the lava; health 12/20, food 16/20" };
+    mod.status = { ...mod.status, guardian: { enabled: true, state: "idle", last: ended } };
+    mod.actHandler = (body) => ({
+      status: 200,
+      body: { ok: false, action: body.type, message: "interrupted: the bot had to get to safety: in lava", data: { interruptedBy: "guardian" } },
+    });
+    const backend = backendFor(mod);
+    const dug = await backend.act({ type: "dig_block", position: { x: 1, y: 64, z: 1 } });
+    expect(dug).toMatchObject({
+      ok: false,
+      message:
+        "interrupted: the bot had to get to safety: in lava. Afterwards: got out of the lava; health 12/20, food 16/20. [not carried on: it had to get out of lava while doing it]",
+      data: { interruptedBy: "guardian", guardian: ended },
+    });
+    expect(mod.acts).toHaveLength(1);
+  });
+
   it("carries a collection on with what is left after a fight, and counts it all", async () => {
     const mod = await fakeMod();
     mod.status = { ...mod.status, guardian: { enabled: true, state: "idle", last: { kind: "fight", outcome: "won", summary: "killed 1 spider" } } };

@@ -384,7 +384,10 @@ export class FabricBackend implements MinecraftBackend {
       if (result.ok || signal?.aborted || Date.now() - started > CARRY_ON_LIMIT_MS) return finish(result);
       const report = data && isRecord(data.guardian) ? data.guardian : undefined;
       const fightWentWell = data?.interruptedBy === "guardian" && typeof report?.outcome === "string" && RESUME_AFTER.has(report.outcome);
-      if (fightWentWell && this.habits.carryOnAfterFights && RESUMABLE.has(current.type) && resumes < MAX_RESUMES) {
+      // out of lava or fire: the job was going on where the lava or fire was, so it is not taken up there again by itself
+      const hazard = report?.kind === "escape" ? report.hazard : undefined;
+      const outOfHeat = hazard === "lava" || hazard === "fire" ? hazard : undefined;
+      if (fightWentWell && !outOfHeat && this.habits.carryOnAfterFights && RESUMABLE.has(current.type) && resumes < MAX_RESUMES) {
         resumes++;
         notes.push(`a fight interrupted it (${typeof report?.summary === "string" ? report.summary : "won"}), then it carried on`);
       } else if (
@@ -397,6 +400,8 @@ export class FabricBackend implements MinecraftBackend {
         if (!tool.ok) return finish({ ...result, message: `${result.message ?? "no tool"}; making a new one failed: ${tool.message}` });
         replaced++;
         notes.push(tool.message);
+      } else if (fightWentWell && outOfHeat && this.habits.carryOnAfterFights && RESUMABLE.has(current.type)) {
+        return finish({ ...result, message: `${result.message ?? "interrupted"} [not carried on: it had to get out of ${outOfHeat} while doing it]` });
       } else {
         return finish(result);
       }
