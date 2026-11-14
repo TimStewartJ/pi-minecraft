@@ -184,9 +184,15 @@ public final class ActionRunner {
 				data.addProperty("item", current.collectItem.toString());
 				data.addProperty("collected", collectCount(mc.player, current) - current.collectBaseline);
 			}
+			Vec3 goal = current.task == null && mc.player != null && mc.level != null ? walkGoal(mc, current) : null;
 			if (current.task instanceof PickUpTask pick && mc.player != null) {
 				// what it got so far and what still lies where, so the agent can decide whether to go back for the rest
 				end(mc, pick.stopped(mc.player, "interrupted: the bot " + why, data));
+			} else if (goal != null) {
+				// a walk: where it stopped, how far it came and has left, as a walk that fails says
+				JsonObject progress = WayAhead.progress(mc.level, mc.player, current.start, goal);
+				progress.entrySet().forEach(entry -> data.add(entry.getKey(), entry.getValue()));
+				end(mc, ActionResult.fail(type, "interrupted: the bot " + why + "; " + WayAhead.describe(progress), data));
 			} else {
 				end(mc, ActionResult.fail(type, "interrupted: the bot " + why, data));
 			}
