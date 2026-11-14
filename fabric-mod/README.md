@@ -177,7 +177,7 @@ outside, which is when beds work; left out where time stands still, the Nether a
 `place_block`, `build`, `activate_block`, `use_item`, `smelt`, `interact_entity`, `trade`, `clean_up`), the guardian, and the
 bot's own litter. `collect_block` (`area`: a mine area's name) mines with `AreaMineTask`: one block at a time, the
 handiest allowed one first (distance plus 24 for a buried block, 8 for one open only to a cave), Baritone digging a way
-to it, a block reachable only through a protected area skipped; `data.alsoBrokeOnTheWay` lists what else it broke. `TreeTask` leaves trees in protected areas. Nothing refuses fire, lava, TNT or
+to it (down by a stair, never straight down through the block underfoot, so it can walk back up), a block reachable only through a protected area skipped; `data.alsoBrokeOnTheWay` lists what else it broke. `TreeTask` leaves trees in protected areas. Nothing refuses fire, lava, TNT or
 attacking mobs: that is the agent's judgement (players are never attacked).
 
 `Changes.java` is the change ledger: `BreakGuardMixin` notes every `destroyBlock` and every block placed through

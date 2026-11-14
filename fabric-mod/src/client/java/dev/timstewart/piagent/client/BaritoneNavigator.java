@@ -11,6 +11,7 @@ import baritone.api.pathing.goals.GoalComposite;
 import baritone.api.pathing.goals.GoalGetToBlock;
 import baritone.api.pathing.goals.GoalNear;
 import baritone.api.pathing.goals.GoalRunAway;
+import baritone.api.pathing.goals.GoalXZ;
 import baritone.api.process.IBaritoneProcess;
 import java.util.List;
 import java.util.Set;
@@ -134,8 +135,115 @@ final class BaritoneNavigator implements Navigator {
 
 	@Override
 	public void digToReach(BlockPos block) {
-		startGoal(new GoalGetToBlock(block));
+		BlockPos feet = baritone.getPlayerContext().playerFeet();
+		if (feet.getY() - block.getY() < STAIR_DEPTH) {
+			startGoal(new GoalGetToBlock(block));
+			setBreaking(true);
+			return;
+		}
+		// two or more below: down by a stair it can walk back up, as a player does, never a shaft straight down (Baritone's
+		// cheapest way, which leaves it at the bottom of a hole with no way out on foot); from right beside it, or first
+		// to the column above it
+		boolean beside = Math.max(Math.abs(feet.getX() - block.getX()), Math.abs(feet.getZ() - block.getZ())) <= 1;
+		List<BlockPos> steps = beside ? stairDown(feet, block) : List.of();
+		startGoal(beside ? new GoalBlock(steps.get(0)) : new GoalXZ(block.getX(), block.getZ()));
 		setBreaking(true);
+		stairTo = block;
+		stairAbove = !beside;
+		if (beside) {
+			stairSteps.addAll(steps.subList(1, steps.size()));
+		}
+	}
+
+	/** Levels below the feet from which a block is dug down to by a stair: a hole two deep cannot be walked out of. */
+	private static final int STAIR_DEPTH = 2;
+	/** The ring of columns round a block's column, in order (each beside the last): edges at even places, corners at odd. */
+	private static final int[][] RING = {{1, 0}, {1, 1}, {0, 1}, {-1, 1}, {-1, 0}, {-1, -1}, {0, -1}, {1, -1}};
+	/** Digging down by a stair to this block (null: not); the steps still to stand on; first going to the column above it. */
+	private BlockPos stairTo;
+	private final java.util.ArrayDeque<BlockPos> stairSteps = new java.util.ArrayDeque<>();
+	private boolean stairAbove;
+
+	/**
+	 * The cells to stand on, one lower each (or level, at the end), digging down from {@code feet} (in or beside the
+	 * column of {@code block}) to level with {@code block} and beside it: round the ring of columns about the block's,
+	 * each column dug again only eight steps (levels) further down, so every step keeps its floor and the headroom to
+	 * walk back up. Its column stays standing.
+	 */
+	static List<BlockPos> stairDown(BlockPos feet, BlockPos block) {
+		List<BlockPos> steps = new java.util.ArrayList<>();
+		int x = feet.getX() - block.getX();
+		int z = feet.getZ() - block.getZ();
+		int y = feet.getY();
+		if (x == 0 && z == 0) {
+			// right above it: step off to the side
+			x = 1;
+			steps.add(new BlockPos(block.getX() + x, --y, block.getZ() + z));
+		}
+		int at = 0;
+		for (int i = 0; i < RING.length; i++) {
+			if (RING[i][0] == x && RING[i][1] == z) {
+				at = i;
+			}
+		}
+		while (y > block.getY()) {
+			at = (at + 1) % RING.length;
+			steps.add(new BlockPos(block.getX() + RING[at][0], --y, block.getZ() + RING[at][1]));
+		}
+		if (at % 2 == 1) {
+			// level with it at a corner: one more step on round to beside it
+			at = (at + 1) % RING.length;
+			steps.add(new BlockPos(block.getX() + RING[at][0], y, block.getZ() + RING[at][1]));
+		}
+		return steps;
+	}
+
+	/** Whether it is digging a stair down to a block right now. */
+	@Override
+	public boolean diggingStair() {
+		return stairTo != null;
+	}
+
+	/** The next leg of a stair down (the next step, the column above, or at last the block itself); false when done. */
+	private boolean nextStairLeg() {
+		BlockPos block = stairTo;
+		Goal next;
+		if (stairAbove) {
+			stairAbove = false;
+			BlockPos feet = baritone.getPlayerContext().playerFeet();
+			List<BlockPos> steps = feet.getY() - block.getY() < STAIR_DEPTH ? List.of() : stairDown(feet, block);
+			stairSteps.addAll(steps);
+		}
+		if (!stairSteps.isEmpty()) {
+			next = new GoalBlock(stairSteps.poll());
+		} else {
+			stairTo = null;
+			next = new GoalGetToBlock(block);
+			if (next.isInGoal(baritone.getPlayerContext().playerFeet())) {
+				return false;
+			}
+		}
+		goal = next;
+		resetProgress();
+		ticksSinceStart = 0;
+		lastEvent = null;
+		baritone.getCustomGoalProcess().setGoalAndPath(next);
+		return true;
+	}
+
+	/** A leg of the stair failed: get within reach of the block Baritone's own way after all. */
+	private void stairFailed() {
+		BlockPos block = stairTo;
+		stairTo = null;
+		stairSteps.clear();
+		stairAbove = false;
+		PiAgentClient.LOG.info("pi-agent: no stair down to {}; digging Baritone's way", block.toShortString());
+		goal = new GoalGetToBlock(block);
+		resetProgress();
+		unsticks = 0;
+		ticksSinceStart = 0;
+		lastEvent = null;
+		baritone.getCustomGoalProcess().setGoalAndPath(goal);
 	}
 
 	@Override
@@ -214,6 +322,9 @@ final class BaritoneNavigator implements Navigator {
 
 	private void startGoal(Goal newGoal) {
 		cancel();
+		stairTo = null;
+		stairSteps.clear();
+		stairAbove = false;
 		resetProgress();
 		unsticks = 0;
 		unstickTicks = 0;
@@ -263,6 +374,9 @@ final class BaritoneNavigator implements Navigator {
 		BlockPos feet = baritone.getPlayerContext().playerFeet();
 		boolean active = baritone.getCustomGoalProcess().isActive() || baritone.getPathingBehavior().isPathing();
 		if (goal.isInGoal(feet) && (!active || lastEvent == PathEvent.AT_GOAL)) {
+			if (stairTo != null && nextStairLeg()) {
+				return State.running();
+			}
 			finish();
 			return State.done("arrived");
 		}
@@ -282,6 +396,10 @@ final class BaritoneNavigator implements Navigator {
 			Minecraft mc = Minecraft.getInstance();
 			BlockPos open = mc.player == null || mc.level == null ? null : openSpotNear(mc, mc.player);
 			if (++unsticks > MAX_UNSTICKS || open == null) {
+				if (stairTo != null) {
+					stairFailed();
+					return State.running();
+				}
 				String where = feet.toShortString();
 				finish();
 				return State.failed("stuck at " + where + ": walking made no progress");
@@ -299,6 +417,10 @@ final class BaritoneNavigator implements Navigator {
 			return State.running();
 		}
 		boolean noPath = lastEvent == PathEvent.CALC_FAILED || lastEvent == PathEvent.NEXT_CALC_FAILED || lastEvent == PathEvent.CANCELED;
+		if (stairTo != null) {
+			stairFailed();
+			return State.running();
+		}
 		if (noPath && !digOut && digOutAllowed) {
 			// no way on foot and the agent allowed digging: try once more breaking what is in the way (the guard keeps
 			// protected areas whole) and climbing on carried blocks (listed as footholds, taken away later)
@@ -354,6 +476,9 @@ final class BaritoneNavigator implements Navigator {
 	private void finish() {
 		mode = Mode.IDLE;
 		goal = null;
+		stairTo = null;
+		stairSteps.clear();
+		stairAbove = false;
 		if (digOut) {
 			digOut = false;
 			BaritoneAPI.getSettings().allowPlace.value = false;

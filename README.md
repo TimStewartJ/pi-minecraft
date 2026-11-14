@@ -121,7 +121,7 @@ cannot watch every block:
   through...`, or for an action without `dig`, that a `move_to` with `dig: true` may dig a way there first); `dig: true` on `minecraft_move_to` /
   `minecraft_go_to_player` / `minecraft_pick_up_items` lets it dig through what is in the way (and climb on carried
   blocks, listed as footholds and taken away again, unless they fill back a hole it dug), which is the agent's call
-  after looking. `collect_block` breaks its way to buried blocks but never climbs or bridges; a block it cannot get
+  after looking. `collect_block` breaks its way to buried blocks (down by a stair it can walk back up, never a shaft straight down) but never climbs or bridges; a block it cannot get
   to that way is given up on, with the reason.
   - Falls stay within three blocks (no damage), whatever the task: it does not break the block it stands on (or that its
     footing rests on) over a deeper drop, and walking is held at such an edge as sneaking holds a player; standing on such a block it digs it from a spot beside it (`collect_block` and plan work dig a step down to one when

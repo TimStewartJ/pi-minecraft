@@ -35,6 +35,11 @@ interface Navigator {
 		goToReach(block);
 	}
 
+	/** Whether {@link #digToReach} is digging a stair down to the block right now (it ends beside the block, level with it). */
+	default boolean diggingStair() {
+		return false;
+	}
+
 	/**
 	 * Get to whichever of {@code spots} pathfinding gets to first, digging a way if needed (no placing): a step down
 	 * into the wall beside a ledge whose every way down on foot is a drop of more than three blocks.

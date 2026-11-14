@@ -101,6 +101,36 @@ final class Gathering {
 	}
 
 	/**
+	 * Iron ore buried nine blocks under the stone hill the bot stands on, right below its feet, and another six down a few
+	 * steps away. A player digs down to each by a stair, never a shaft straight down that it cannot walk back up (Dobby
+	 * 11-13: collect_block left it at the bottom of a 1x1 shaft nine deep, and it dug a stair out by hand). collect_block
+	 * takes each ore, and afterwards the bot walks, without digging, back up to where it began.
+	 */
+	static void collectBelowWalkBack(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.clearAround(14);
+		BlockPos c = s.area.offset(2, 0, 0);
+		s.fill(Blocks.STONE, c.offset(-9, 0, -9), c.offset(9, 9, 9));
+		BlockPos below = c.offset(0, 1, 0);
+		BlockPos aside = c.offset(-5, 4, 4);
+		s.setBlocks(Blocks.IRON_ORE, below, aside);
+		s.command("kill @e[type=minecraft:item]");
+		s.giveOnly(new ItemStack(Items.IRON_PICKAXE), new ItemStack(Items.BREAD, 8));
+		BlockPos top = c.offset(0, 9, 0);
+		for (BlockPos ore : List.of(below, aside)) {
+			s.standOn(top);
+			Api.Response got = s.api.act("{\"type\":\"collect_block\",\"block\":\"iron_ore\",\"count\":1,\"radius\":16,\"positions\":[%s],\"timeoutMs\":180000}",
+				PiAgentClientGameTests.Scenarios.posJson(ore));
+			PiAgentClientGameTests.LOG.info("collect-below-walk-back: {}", got.json());
+			Check.that(got.ok() && got.data().get("collected").getAsInt() == 1 && s.serverAir(ore), "collect the buried ore at %s: %s", ore.subtract(c).toShortString(), got.json());
+			Api.Response back = s.api.act("{\"type\":\"move_to\",\"position\":%s,\"range\":1,\"timeoutMs\":60000}", PiAgentClientGameTests.Scenarios.posJson(top.above()));
+			Check.that(back.ok(), "walk back up to where it began (collect: %s): %s", got.message(), back.json());
+		}
+		s.fill(Blocks.AIR, c.offset(-9, 0, -9), c.offset(9, 9, 9));
+		s.command("kill @e[type=minecraft:item]");
+	}
+
+	/**
 	 * Shut in by stone: walking alone says there is no way and breaks nothing; allowed to dig, it digs its way out. Shut
 	 * in by planks the agent protects, it breaks none of them even allowed to dig, and says so.
 	 */

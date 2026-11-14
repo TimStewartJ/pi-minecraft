@@ -22,7 +22,8 @@ import net.minecraft.world.phys.Vec3;
 /**
  * collect_block for blocks that are mined (not trees or crops): one block at a time, the handiest one first (near, and
  * open to the sky or a cave rather than buried: stone in a cliff before stone under the grass), outside protected areas
- * (and inside the mine area, if one is given), digging a way to it, breaking it and picking up what it dropped. A block
+ * (and inside the mine area, if one is given), digging a way to it (down to one two or more below by a stair round its
+ * column, which it can walk back up, never a shaft straight down), breaking it and picking up what it dropped. A block
  * it cannot get to without breaking into a protected area is passed over, and so is one it could only break by taking
  * the ground from under its own feet over a drop (it first tries a spot beside it, digging a way there when there is none
  * on foot: a step down beside a ledge whose every way down is a longer drop). When the way to a block fails, it
@@ -122,13 +123,14 @@ final class AreaMineTask implements Task {
 						go(Phase.DIG);
 						return null;
 					}
-					// in reach but behind something: walk round to a side it can be seen from, else dig through what is in the way
-					if (!sightTried) {
+					// in reach but behind something: walk round to a side it can be seen from, else dig through what is in the
+					// way; but a stair down to it goes on to beside it (what is in the way can be the step underfoot)
+					if (!sightTried && !runner.navigator().diggingStair()) {
 						sightTried = true;
 						runner.navigator().goToReach(target);
 						return null;
 					}
-					if (state.phase() != Navigator.Phase.RUNNING) {
+					if (state.phase() != Navigator.Phase.RUNNING && !runner.navigator().diggingStair()) {
 						if (Areas.protecting(blocking) != null || !Terrain.empty(mc.level.getBlockState(blocking)) && mc.level.getBlockState(blocking).getDestroySpeed(mc.level, blocking) < 0) {
 							skip("out of sight behind " + Inventories.id(mc.level.getBlockState(blocking).getBlock().asItem()).replace("minecraft:", "")
 								+ (Areas.protecting(blocking) != null ? " in a protected area" : " that cannot be broken"));
@@ -147,7 +149,8 @@ final class AreaMineTask implements Task {
 					runner.navigator().digToReach(target);
 					return null;
 				}
-				if (state.phase() == Navigator.Phase.FAILED || phaseTicks > GO_LIMIT_TICKS || walled) {
+				// a stair down takes as long as it is deep; the pathfinding says when it is stuck
+				if (state.phase() == Navigator.Phase.FAILED || (phaseTicks > GO_LIMIT_TICKS && !runner.navigator().diggingStair()) || walled) {
 					walledOff += walled ? 1 : 0;
 					if (walled) {
 						skip("only through a protected area");
