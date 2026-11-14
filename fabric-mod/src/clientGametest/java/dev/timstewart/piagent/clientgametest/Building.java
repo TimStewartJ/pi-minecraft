@@ -201,6 +201,71 @@ final class Building {
 		s.command("kill @e[type=minecraft:item]");
 	}
 
+	/**
+	 * Taking the roof off a house (as for a storey on top): a 7 by 7 house with a plank roof rimmed by stairs and capped
+	 * with slabs, a plan of air over the roof for the stairs and slabs only, broken by hand. Every one goes, the planks
+	 * and walls stay, the climbing blocks are taken away, and it takes no longer than a player working across the roof.
+	 */
+	static void roofOffHouse(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.COBBLESTONE, 32), new ItemStack(Items.OAK_PLANKS, 64));
+		BlockPos c = s.area.offset(9, 0, 0);
+		int x0 = c.getX() - 3, x1 = c.getX() + 3, z0 = c.getZ() - 3, z1 = c.getZ() + 3;
+		s.command("fill %d %d %d %d %d %d minecraft:cobblestone", x0, GROUND - 1, z0, x1, GROUND - 1, z1);
+		s.command("fill %d %d %d %d %d %d minecraft:oak_planks outline", x0, GROUND, z0, x1, GROUND + 3, z1);
+		s.command("fill %d %d %d %d %d %d minecraft:air", x0 + 1, GROUND, z0 + 1, x1 - 1, GROUND + 3, z1 - 1);
+		s.command("fill %d %d %d %d %d %d minecraft:spruce_planks", x0 - 1, GROUND + 4, z0 - 1, x1 + 1, GROUND + 4, z1 + 1);
+		s.command("fill %d %d %d %d %d %d minecraft:spruce_stairs[facing=east]", x0 - 1, GROUND + 4, z0 - 1, x0 - 1, GROUND + 4, z1 + 1);
+		s.command("fill %d %d %d %d %d %d minecraft:spruce_stairs[facing=west]", x1 + 1, GROUND + 4, z0 - 1, x1 + 1, GROUND + 4, z1 + 1);
+		s.command("fill %d %d %d %d %d %d minecraft:spruce_stairs[facing=south]", x0, GROUND + 4, z0 - 1, x1, GROUND + 4, z0 - 1);
+		s.command("fill %d %d %d %d %d %d minecraft:spruce_stairs[facing=north]", x0, GROUND + 4, z1 + 1, x1, GROUND + 4, z1 + 1);
+		s.command("fill %d %d %d %d %d %d minecraft:spruce_slab[type=bottom]", x0, GROUND + 5, z0, x1, GROUND + 5, z1);
+		s.command("setblock %d %d %d minecraft:oak_door[facing=west,half=lower,hinge=left]", x0, GROUND, c.getZ());
+		s.command("setblock %d %d %d minecraft:oak_door[facing=west,half=upper,hinge=left]", x0, GROUND + 1, c.getZ());
+		s.waitForBlock(c.offset(0, 5, 0), Blocks.SPRUCE_SLAB);
+		List<BlockPos> roof = new ArrayList<>();
+		List<BlockPos> planks = new ArrayList<>();
+		for (BlockPos pos : BlockPos.betweenClosed(c.offset(-4, 4, -4), c.offset(4, 5, 4))) {
+			boolean rim = Math.abs(pos.getX() - c.getX()) == 4 || Math.abs(pos.getZ() - c.getZ()) == 4;
+			if (pos.getY() == GROUND + 5 ? !rim : rim) {
+				roof.add(pos.immutable());
+			} else if (pos.getY() == GROUND + 4) {
+				planks.add(pos.immutable());
+			}
+		}
+		String parts = "[{\"from\":{\"x\":%d,\"y\":%d,\"z\":%d},\"to\":{\"x\":%d,\"y\":%d,\"z\":%d},\"block\":\"air\",\"only\":\"spruce_stairs,spruce_slab\"}]"
+			.formatted(x0 - 1, GROUND + 4, z0 - 1, x1 + 1, GROUND + 5, z1 + 1);
+		long startTick = s.server.computeOnServer(srv -> srv.overworld().getGameTime());
+		Api.Response built = s.api.act("{\"type\":\"build\",\"parts\":%s,\"limit\":128,\"timeoutMs\":300000}", parts);
+		long ticks = s.server.computeOnServer(srv -> srv.overworld().getGameTime()) - startTick;
+		PiAgentClientGameTests.LOG.info("roof-off-house: {} roof blocks in {} ticks ({} s of game time): {}", roof.size(), ticks, ticks / 20, built.message());
+		Check.that(built.ok() && built.data().get("removed").getAsInt() == roof.size(), "take the roof off: %s", built.json());
+		Check.equal("roof blocks left", missing(s, roof, Blocks.AIR), List.of());
+		Check.equal("roof planks broken", missing(s, planks, Blocks.SPRUCE_PLANKS), List.of());
+		List<BlockPos> walls = new ArrayList<>();
+		for (BlockPos pos : BlockPos.betweenClosed(x0, GROUND, z0, x1, GROUND + 3, z1)) {
+			boolean wall = pos.getX() == x0 || pos.getX() == x1 || pos.getZ() == z0 || pos.getZ() == z1;
+			if (wall && !(pos.getX() == x0 && pos.getZ() == c.getZ() && pos.getY() <= GROUND + 1)) {
+				walls.add(pos.immutable());
+			}
+		}
+		Check.equal("walls broken on the way", missing(s, walls, Blocks.OAK_PLANKS), List.of());
+		Check.that(!built.message().contains("dug through"), "dug through blocks outside the plan: %s", built.message());
+		// breaking them by hand takes about 68 ticks each: the rest (getting up there, moving about, picking up) stays a small part
+		Check.that(ticks <= roof.size() * 70 * 3 / 2, "took %d ticks for %d blocks (more than 1.5 times breaking them by hand)", ticks, roof.size());
+		Check.that(s.serverCount(Items.SPRUCE_SLAB) + s.serverCount(Items.SPRUCE_STAIRS) >= roof.size() - 3, "picked up %d slabs and %d stairs of %d",
+			s.serverCount(Items.SPRUCE_SLAB), s.serverCount(Items.SPRUCE_STAIRS), roof.size());
+		double y = s.server.computeOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).getY());
+		Check.that(y < GROUND + 0.5, "left up high: y %.1f", y);
+		s.ctx.waitTicks(40);
+		long cobble = s.server.computeOnServer(srv -> BlockPos.betweenClosedStream(c.offset(-9, 0, -9), c.offset(9, 12, 9)).filter(p -> srv.overworld().getBlockState(p).is(Blocks.COBBLESTONE)
+			&& p.getY() >= GROUND).count());
+		Check.equal("climbing blocks left standing", cobble, 0L);
+		s.command("fill %d %d %d %d %d %d minecraft:air", x0 - 2, GROUND, z0 - 2, x1 + 2, GROUND + 8, z1 + 2);
+		s.command("fill %d %d %d %d %d %d minecraft:grass_block", x0 - 2, GROUND - 1, z0 - 2, x1 + 2, GROUND - 1, z1 + 2);
+		s.command("kill @e[type=minecraft:item]");
+	}
+
 	/** Standing on a bed in a corner of a room, it walks out of the door like anyone would (stepping off the bed first). */
 	static void walkOffBed(PiAgentClientGameTests.Scenarios s) {
 		s.goToArea();

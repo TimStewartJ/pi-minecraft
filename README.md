@@ -228,8 +228,10 @@ mod unexpanded (`src/pi/build-plan.ts` checks them; up to 256 parts, bounds up t
   (`done`, `total`, `left`, `leftLowestY`).
 - `minecraft_build` with `job: true` works toward the open job's plan, or takes a plan's parts directly (a plan
   without a job): at most `limit` changed spots a call (default 64). Removals first, the top layer down and the nearest
-  spots of the layer first, a batch at a time through collect_block's digging (it digs its way to buried spots and
-  picks up the drops); then placements bottom up through the build engine. On the way it breaks nothing in protected
+  spots of the layer first, a batch at a time through collect_block's digging (it digs its way to buried spots, breaks
+  what it can see within reach from where it stands before moving, and does not tunnel through unplanned blocks to an
+  open one); spots it cannot get within reach of on foot it climbs to on a pillar, going on from up there to the others
+  about as high; the drops are picked up all together afterwards; then placements bottom up through the build engine. On the way it breaks nothing in protected
   areas or kept spots; it stops when the inventory has no room for what it digs, and says so. Water or lava in a
   planned spot is left and named (where, source or flowing): what to do about it is the agent's call. The answer:
   "removed 64 (layer y61 done; y60: 38 left), placed 0; job cellar: 182 of 500 as planned (318 left, lowest layer

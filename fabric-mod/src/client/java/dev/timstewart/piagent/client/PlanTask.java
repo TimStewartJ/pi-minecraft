@@ -22,14 +22,20 @@ import net.minecraft.world.item.Item;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.Vec3;
 
 /**
  * build toward a plan (the open job's, or parts given): one worker for the whole plan, {@code limit} changed spots per
  * call. Removals first, a layer at a time from the top down, the nearest spots of the layer first, a few at a time
- * through collect_block's digging ({@link AreaMineTask} with chosen positions: it digs its way to buried spots and
- * picks up what they drop, and walks to any other spot within reach of one it cannot get to); a spot it still cannot
- * get within reach of (hanging over a hole it dug) is broken next by {@link BuildTask}, from a pillar beside it taken
- * down afterwards; then placements, bottom up, through {@link BuildTask} (scaffolding, pillars, taking them down).
+ * through collect_block's digging ({@link AreaMineTask} with chosen positions: it digs its way to buried spots, breaks
+ * whatever it can from where it stands before moving on, and walks to a spot that sees any other within reach; an open
+ * spot is not tunnelled to through blocks the plan does not name); a spot it still cannot get within reach of (up on a
+ * roof, hanging over a hole it dug) is broken next by {@link BuildTask}, from a pillar beside it, which goes on from up
+ * there (stepping off onto the roof) to the other removals about as high before it comes down and takes the pillar
+ * away. What the digging dropped is picked up all together once the removals are done, not after each block. Then
+ * placements, bottom up, through {@link BuildTask} (scaffolding, pillars, taking them down).
  * While it works, breaking on the way keeps to the agent's protected areas and the plan's kept spots. Water or
  * lava in a planned spot is left and named; what to do about it is the agent's call.
  */
@@ -94,6 +100,7 @@ final class PlanTask implements Task {
 			}
 			Areas.workingToPlan(plan::kept);
 			doneAtStart = plan.doneByKind(level);
+			level.getEntitiesOfClass(ItemEntity.class, plan.bounds().inflate(36), ItemEntity::isAlive).forEach(item -> lyingBefore.add(item.getId()));
 		}
 		if (child != null) {
 			if (System.nanoTime() > windDownAt) {
@@ -112,20 +119,23 @@ final class PlanTask implements Task {
 		}
 		count(level);
 		if (removed + placed >= action.limit()) {
-			return finish(mc, player, null);
+			return startPickUp(level, player) ? null : finish(mc, player, null);
 		}
 		if (System.nanoTime() > windDownAt) {
 			return finish(mc, player, "the time given ran out");
 		}
 		if (phase == Phase.REMOVE) {
 			if (!toClimb.isEmpty()) {
-				startClimbs(level);
+				startClimbs(level, player);
 				if (child != null) {
 					return null;
 				}
 			}
 			String why = startRemovals(level, player);
 			if (child != null) {
+				return null;
+			}
+			if (startPickUp(level, player)) {
 				return null;
 			}
 			if (why != null) {
@@ -220,25 +230,73 @@ final class PlanTask implements Task {
 		child = new AreaMineTask(runner, collect, blocks, null, item, ids.isEmpty() ? Set.of(item) : ids, () -> {
 			LocalPlayer now = Minecraft.getInstance().player;
 			return now == null ? 0 : dropCount(now) - dropsBaseline;
-		});
+		}).workingToPlan(pos -> plan.target(pos) != null);
 		batch = chosen;
 		layers.add(top);
 		return null;
 	}
 
-	/** Hands the spots the digging could not get within reach of to the build worker, which climbs to them; no child when all are done. */
-	private void startClimbs(ClientLevel level) {
+	/**
+	 * Hands the spots the digging could not get within reach of to the build worker, which climbs to them (and on from up
+	 * there to the rest of the removals about as high, rather than climbing down and up again for each); no child when
+	 * all are done.
+	 */
+	private void startClimbs(ClientLevel level, LocalPlayer player) {
 		List<BlockPos> chosen = toClimb.keySet().stream().filter(pos -> !plan.done(level, pos)).toList();
 		if (chosen.isEmpty()) {
 			toClimb.clear();
 			return;
 		}
-		List<AgentAction.BuildEntry> entries = chosen.stream()
+		int low = chosen.stream().mapToInt(BlockPos::getY).min().getAsInt() - 1;
+		int room = Math.max(chosen.size(), action.limit() - removed - placed);
+		List<BlockPos> spots = new ArrayList<>(chosen);
+		BlockPos feet = player.blockPosition();
+		plan.left(level, true).stream()
+			.filter(pos -> pos.getY() >= low && !toClimb.containsKey(pos) && !givenUp.containsKey(pos) && !plan.stuck.containsKey(pos) && Areas.protecting(pos) == null
+				&& !Plan.onlyFluid(level.getBlockState(pos)) && Terrain.exposure(level, pos) > 0 && level.getBlockState(pos).getDestroySpeed(level, pos) >= 0
+				&& Inventories.missingTool(player, level.getBlockState(pos), Inventories.WORN_USES) == null)
+			.sorted(Comparator.comparingDouble(pos -> pos.distSqr(feet)))
+			.limit(Math.max(0, room - chosen.size()))
+			.forEach(spots::add);
+		for (BlockPos pos : spots) {
+			Item drop = Drops.of(level.getBlockState(pos).getBlock());
+			if (drop != Items.AIR) {
+				allDrops.add(BuiltInRegistries.ITEM.getKey(drop));
+			}
+		}
+		List<AgentAction.BuildEntry> entries = spots.stream()
 			.map(pos -> new AgentAction.BuildEntry(new AgentAction.IntPos(pos.getX(), pos.getY(), pos.getZ()), "minecraft:air")).toList();
 		long msLeft = Math.max(10_000, (deadlineNanos - System.nanoTime()) / 1_000_000L - 3_000);
-		child = new BuildTask(runner, new AgentAction.Build(entries, msLeft, false, false, false));
-		batch = chosen;
+		child = new BuildTask(runner, new AgentAction.Build(entries, msLeft, false, false, false)).climbingToBreak();
+		batch = spots;
 		climbing = true;
+	}
+
+	/** Drops of the digging (it does not stop for each block's) are lying around the work. */
+	private boolean dropsLeft;
+	/** Items lying around before this call began: not its drops, left where they are. */
+	private final Set<Integer> lyingBefore = new java.util.HashSet<>();
+
+	/** Picks up what the digging left lying, all together; false (no child) when there is nothing to pick up. */
+	private boolean startPickUp(ClientLevel level, LocalPlayer player) {
+		if (!dropsLeft || allDrops.isEmpty()) {
+			return false;
+		}
+		dropsLeft = false;
+		AABB around = plan.bounds().inflate(4);
+		Housekeeping housekeeping = PiAgentClient.housekeeping();
+		boolean lying = !level.getEntitiesOfClass(ItemEntity.class, around, item -> item.isAlive() && !lyingBefore.contains(item.getId())
+			&& allDrops.contains(BuiltInRegistries.ITEM.getKey(item.getItem().getItem())) && (housekeeping == null || !housekeeping.recentlyThrown(item))).isEmpty();
+		if (!lying || full(player)) {
+			return false;
+		}
+		Vec3 center = around.getCenter();
+		int radius = (int)Math.min(32, Math.ceil(Math.max(around.getXsize(), Math.max(around.getYsize(), around.getZsize())) / 2));
+		long msLeft = Math.max(10_000, (windDownAt - System.nanoTime()) / 1_000_000L);
+		child = new PickUpTask(runner, new AgentAction.PickUpItems(new AgentAction.IntPos((int)Math.floor(center.x), (int)Math.floor(center.y), (int)Math.floor(center.z)), radius,
+			allDrops.stream().map(Identifier::toString).sorted().toList(), msLeft, false)).leaving(lyingBefore);
+		batch = List.of();
+		return true;
 	}
 
 	private int dropCount(LocalPlayer player) {
@@ -323,6 +381,7 @@ final class PlanTask implements Task {
 		ended.stop(mc);
 		plan.changed();
 		if (ended instanceof AreaMineTask mining) {
+			dropsLeft = true;
 			mining.skipReasons().forEach((pos, reason) -> {
 				if (result != null && mining.outOfReach().contains(pos)) {
 					// not given up yet: the build worker climbs to it next
@@ -339,16 +398,22 @@ final class PlanTask implements Task {
 			}
 		} else if (climbing) {
 			climbing = false;
+			dropsLeft = true;
 			if (result != null) {
 				Map<BlockPos, String> reasons = skippedBlocks(result);
 				for (BlockPos pos : batch) {
-					if (!plan.done(level, pos)) {
-						giveUp(pos, toClimb.getOrDefault(pos, "out of reach") + "; then climbing to it: " + reasons.getOrDefault(pos, result.ok() ? "not dug" : result.message()));
+					if (plan.done(level, pos)) {
+						continue;
+					}
+					if (toClimb.containsKey(pos)) {
+						giveUp(pos, toClimb.get(pos) + "; then climbing to it: " + reasons.getOrDefault(pos, result.ok() ? "not dug" : result.message()));
+					} else if (reasons.containsKey(pos)) {
+						giveUp(pos, reasons.get(pos));
 					}
 				}
 			}
 			toClimb.clear();
-		} else if (result != null) {
+		} else if (result != null && !(ended instanceof PickUpTask)) {
 			Map<BlockPos, String> reasons = skippedBlocks(result);
 			for (BlockPos pos : batch) {
 				if (!plan.done(level, pos)) {
