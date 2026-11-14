@@ -62,6 +62,7 @@
 import { execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { freemem } from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 import { Rcon } from "../live/rcon.mjs";
@@ -220,6 +221,26 @@ async function reuseStacks(count, tickRate, seed, structures) {
 }
 
 /**
+ * Memory a stack takes (server about 1.5 GB, NPC client about 2.7 GB, scripted player 0.3 GB, measured 2026-11-14) and
+ * what the machine keeps free besides; stacks wait for room rather than push the machine into swapping, which slows
+ * every running game and changes what the bench measures.
+ */
+const STACK_MEMORY_GB = 4.5;
+const MEMORY_HEADROOM_GB = 6;
+
+async function waitForMemory(count) {
+  const need = count * STACK_MEMORY_GB + MEMORY_HEADROOM_GB;
+  let told = false;
+  for (;;) {
+    const free = freemem() / 1024 ** 3;
+    if (free >= need) return;
+    if (!told) log(`waiting for memory: ${free.toFixed(1)} GB free, ${need.toFixed(1)} GB wanted for ${count} stack(s)`);
+    told = true;
+    await sleep(30_000);
+  }
+}
+
+/**
  * Starts `count` stacks, their servers on a fresh world: superflat, or natural from `seed` (field suite), with generated
  * structures when `structures` (natural worlds only).
  */
@@ -231,9 +252,12 @@ async function startStacks(count, tickRate, seed, structures = false) {
   if (previous) await stopStacks(previous);
   for (let i = STACK_BASE; i < STACK_BASE + count; i++) {
     for (const [what, port] of Object.entries(stackPorts(i))) {
-      if (await portInUse(port)) throw new Error(`port ${port} (stack ${i} ${what}) is in use; stop whatever uses it first`);
+      // a stopped server can hold its port a little while (2026-11-14: the next seed's start failed on it)
+      const freed = await waitFor(`port ${port}`, 60_000, async () => !(await portInUse(port)), 1_000).catch(() => false);
+      if (!freed) throw new Error(`port ${port} (stack ${i} ${what}) is in use; stop whatever uses it first`);
     }
   }
+  await waitForMemory(count);
 
   await prepareClient(log);
   const state = { seed, structures, stacks: [] };
