@@ -26,7 +26,7 @@ import { Inbox } from "./inbox.js";
 import { NightWatch, players } from "./night.js";
 import { DeathLog, spawnBedNotice } from "./deaths.js";
 import { SleepRuleStore } from "./sleep-rule.js";
-import { StallWatch, stallMsFromEnv } from "./stall-watch.js";
+import { BlankRunaway, StallWatch, stallMsFromEnv } from "./stall-watch.js";
 import { createMinecraftTools, goalFacts } from "./tools.js";
 import { wikiFromEnv } from "./wiki.js";
 
@@ -220,13 +220,20 @@ async function main(): Promise<void> {
   let stall: StallWatch | undefined;
   // what the model has streamed into its current message (for a held-off stall: what was it doing for so long?)
   let streaming: { kinds: Record<string, number>; tail: string } = { kinds: {}, tail: "" };
+  // a tool call streamed as endless blank space never ends by itself: cancel it and say so (set up below)
+  const runaway = new BlankRunaway();
+  let onRunaway: ((blank: number) => void) | undefined;
   session.subscribe((event) => {
     stall?.event(event.type);
-    if (event.type === "message_start") streaming = { kinds: {}, tail: "" };
+    if (event.type === "message_start") {
+      streaming = { kinds: {}, tail: "" };
+      runaway.reset();
+    }
     if (event.type === "message_update") {
       const part = event.assistantMessageEvent as { type: string; delta?: string };
       streaming.kinds[part.type] = (streaming.kinds[part.type] ?? 0) + (typeof part.delta === "string" ? part.delta.length : 1);
       if (typeof part.delta === "string") streaming.tail = (streaming.tail + part.delta).slice(-400);
+      if (part.type === "toolcall_delta" && typeof part.delta === "string" && runaway.feed(part.delta)) onRunaway?.(runaway.blankRun);
     }
     // a turn starting or ending, an action starting or ending: whatever waits can go now (once the session's state has moved on)
     if (event.type === "agent_start" || event.type === "agent_end" || event.type === "tool_execution_start" || event.type === "tool_execution_end") {
@@ -323,6 +330,13 @@ async function main(): Promise<void> {
     },
     onHeldOff: (info) => logger.info("model_quiet_held_off", { ...info, streamed: streaming.kinds, streamedTail: streaming.tail }),
   });
+  onRunaway = (blank) => {
+    logger.info("model_runaway", { blank, streamed: streaming.kinds });
+    void session
+      .abort()
+      .then(() => queue.enqueue(`(Your last request to the model was cancelled: it was writing a tool call that had become ${blank} blank characters in a row. Nothing else changed: carry on from where you were.)`, { notice: true, key: "stall" }))
+      .catch((error: unknown) => logger.error("runaway_abort_failed", { message: error instanceof Error ? error.message : String(error) }));
+  };
   const stallTimer = setInterval(() => stall?.check(), 5_000);
   stallTimer.unref();
   const controlServer = createControlServer(loadControlServerOptionsFromEnv(), {

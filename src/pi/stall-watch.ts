@@ -8,6 +8,41 @@
  */
 export const DEFAULT_STALL_MS = 90_000;
 
+/**
+ * Blank characters in a row in a streamed tool call that make it a runaway: chest-store x8 on 2026-11-14 lost 6 of 8 runs
+ * to a tool call whose arguments went on as spaces, tabs and newlines (16,000 to 130,000 of them) until the time limit;
+ * the longest blank run in the 26,560 real tool calls of the bench sessions is 3.
+ */
+export const BLANK_RUNAWAY_CHARS = 1_000;
+
+/** Counts blank characters in a row across the deltas of one streamed tool call. */
+export class BlankRunaway {
+  private run = 0;
+  private told = false;
+
+  constructor(private readonly limit = BLANK_RUNAWAY_CHARS) {}
+
+  /** A new message starts. */
+  reset(): void {
+    this.run = 0;
+    this.told = false;
+  }
+
+  /** A piece of the tool call's arguments; true once (per message) when the blank run reaches the limit. */
+  feed(delta: string): boolean {
+    for (const char of delta) {
+      this.run = char === " " || char === "\t" || char === "\n" || char === "\r" ? this.run + 1 : 0;
+    }
+    if (this.told || this.run < this.limit) return false;
+    this.told = true;
+    return true;
+  }
+
+  get blankRun(): number {
+    return this.run;
+  }
+}
+
 export function stallMsFromEnv(env: NodeJS.ProcessEnv): number {
   const value = Number(env.PI_MINECRAFT_STALL_MS?.trim() || DEFAULT_STALL_MS);
   return Number.isFinite(value) && value > 0 ? value : DEFAULT_STALL_MS;

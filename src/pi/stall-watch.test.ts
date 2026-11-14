@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_STALL_MS, StallWatch, stallMsFromEnv } from "./stall-watch.js";
+import { BLANK_RUNAWAY_CHARS, BlankRunaway, DEFAULT_STALL_MS, StallWatch, stallMsFromEnv } from "./stall-watch.js";
 
 function setup(session: { isStreaming: boolean; isCompacting?: boolean; isRetrying?: boolean } = { isStreaming: true }) {
   let now = 1_000_000;
@@ -69,5 +69,16 @@ describe("StallWatch", () => {
     now += 95_000;
     expect(watch.check()).toBe(false);
     expect(held.at(-1)).toMatchObject({ quietSec: 95, retrying: true });
+  });
+
+  it("calls a tool call that runs on as blank space a runaway once, and leaves real arguments alone (chest-store x8, 2026-11-14)", () => {
+    const runaway = new BlankRunaway();
+    expect(runaway.feed('{"x":3005,"y":-60,"z":2,"item":"cobblestone","keep":["dirt"]')).toBe(false);
+    let told = 0;
+    for (let i = 0; i < 400; i++) if (runaway.feed("\t \t  \n")) told++;
+    expect(told).toBe(1);
+    expect(runaway.blankRun).toBeGreaterThanOrEqual(BLANK_RUNAWAY_CHARS);
+    runaway.reset();
+    for (let i = 0; i < 400; i++) expect(runaway.feed(' "a": 1, ')).toBe(false);
   });
 });
