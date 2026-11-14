@@ -133,12 +133,16 @@ test {
 
 // Every run starts from defaults (Fabric's client GameTest takes its "default" options after options.txt is loaded),
 // except that it is silent from the first frame (no title music), and the agent config (port and token) is regenerated. The dedicated server the test hosts needs an accepted EULA.
+// The world and the client's memories start new too: a world a full suite left behind made eat fail on every run after
+// (the food bar never read 8 or less), passing at once in a new world (2026-11-14).
 tasks.register('prepareClientGametestRun') {
 	doLast {
 		def runDir = file('build/client-gametest')
 		runDir.mkdirs()
 		new File(runDir, 'options.txt').setText('soundCategory_master:0.0\n', 'US-ASCII')
 		new File(runDir, 'config/pi-agent.json').delete()
+		['pi-agent-changes.json', 'pi-agent-job.json', 'pi-agent-litter.json'].each { new File(runDir, "config/$it").delete() }
+		project.delete(new File(runDir, 'world'))
 		new File(runDir, 'eula.txt').setText('eula=true\n', 'US-ASCII')
 	}
 }
