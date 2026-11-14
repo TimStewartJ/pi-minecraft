@@ -147,6 +147,7 @@ interface ModStatus {
   sleeping?: boolean;
   protection?: NpcStatus["protection"];
   lastDeath?: NpcStatus["lastDeath"];
+  spawnBed?: NpcStatus["spawnBed"];
   litter?: NpcStatus["litter"];
   changes?: NpcStatus["changes"];
 }
@@ -178,6 +179,12 @@ interface ModEvent {
   asleep?: number;
   needed?: number;
   active?: number;
+  position?: Vec3Like;
+  dimension?: string;
+  byYou?: boolean;
+  slept?: boolean;
+  worldSpawn?: Vec3Like;
+  worldSpawnDistance?: number;
 }
 
 class HttpError extends Error {
@@ -276,6 +283,7 @@ export class FabricBackend implements MinecraftBackend {
     if (this.last?.sleeping !== undefined) status.sleeping = this.last.sleeping;
     if (this.last?.protection !== undefined) status.protection = this.last.protection;
     if (this.last?.lastDeath !== undefined) status.lastDeath = this.last.lastDeath;
+    if (this.last?.spawnBed !== undefined) status.spawnBed = this.last.spawnBed;
     if (this.last?.litter !== undefined) status.litter = this.last.litter;
     if (this.last?.changes !== undefined) status.changes = this.last.changes;
     if (this.lastError !== undefined) status.lastError = this.lastError;
@@ -825,6 +833,15 @@ export class FabricBackend implements MinecraftBackend {
       if (typeof event.active === "number") sleep.active = event.active;
       return sleep;
     }
+    if (event.type === "spawn_bed_gone" && isVec3(event.position)) {
+      const gone: MinecraftEvent = { type: "spawn_bed_gone", timestamp, position: event.position };
+      if (typeof event.dimension === "string") gone.dimension = event.dimension;
+      if (event.byYou === true) gone.byYou = true;
+      if (event.slept === false) gone.slept = false;
+      if (isVec3(event.worldSpawn)) gone.worldSpawn = event.worldSpawn;
+      if (typeof event.worldSpawnDistance === "number") gone.worldSpawnDistance = event.worldSpawnDistance;
+      return gone;
+    }
     const kind = event.kind === "eat" || event.kind === "escape" ? event.kind : "fight";
     if (event.type === "guardian_started") {
       return { type: event.type, timestamp, kind, reason: event.reason ?? "", health: event.health, interrupted: event.interrupted };
@@ -1293,6 +1310,10 @@ function toActionResult(type: MinecraftActionType, response: unknown): ActionRes
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isVec3(value: unknown): value is Vec3Like {
+  return isRecord(value) && typeof value.x === "number" && typeof value.y === "number" && typeof value.z === "number";
 }
 
 function messageOf(json: unknown): string | undefined {

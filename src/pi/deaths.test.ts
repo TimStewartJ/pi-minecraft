@@ -2,7 +2,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { DeathLog, leftAround } from "./deaths.js";
+import { DeathLog, leftAround, spawnBedNotice } from "./deaths.js";
 
 const HOUR = 3_600_000;
 const start = Date.parse("2026-11-13T12:00:00Z");
@@ -36,5 +36,16 @@ describe("DeathLog", () => {
   it("reads what was still there from the combat reflex's summary", () => {
     expect(leftAround("died fighting; health 0/20, food 14/20; 5 pillagers still within 24 blocks (got away: shot at with health 9 (your limit 10))")).toBe("5 pillagers still within 24 blocks");
     expect(leftAround("died fighting; health 0/20, food 20/20")).toBeUndefined();
+  });
+});
+
+describe("spawnBedNotice", () => {
+  it("says the bed it last slept in is gone and where it would come back to life instead", () => {
+    expect(
+      spawnBedNotice({ type: "spawn_bed_gone", timestamp: 0, position: { x: 2321, y: 70, z: -2240 }, dimension: "minecraft:overworld", worldSpawn: { x: -408, y: 68, z: 314 }, worldSpawnDistance: 3885.4 }),
+    ).toBe("[respawn] The bed you last slept in (2321 70 -2240) is gone: if you die you come back to life at the world spawn (-408 68 314, 3885 blocks from here) until you sleep in a bed again.");
+    expect(spawnBedNotice({ type: "spawn_bed_gone", timestamp: 0, position: { x: 1, y: 64, z: 2 }, byYou: true, slept: false })).toBe(
+      "[respawn] The bed that set your respawn point (1 64 2) is gone (you broke it): if you die you come back to life at the world spawn until you sleep in a bed again.",
+    );
   });
 });

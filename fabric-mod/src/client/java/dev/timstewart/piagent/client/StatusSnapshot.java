@@ -68,6 +68,10 @@ final class StatusSnapshot {
 			if (death != null) {
 				json.add("lastDeath", death);
 			}
+			JsonObject spawnBed = SpawnBed.status(mc, player);
+			if (spawnBed != null) {
+				json.add("spawnBed", spawnBed);
+			}
 			json.add("areas", Areas.status(player.blockPosition()));
 		}
 		if (mc.gameMode != null) {

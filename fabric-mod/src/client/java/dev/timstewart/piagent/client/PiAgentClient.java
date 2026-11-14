@@ -33,6 +33,7 @@ public final class PiAgentClient implements ClientModInitializer {
 				housekeeping.tick(mc);
 			}
 			Deaths.tick(mc);
+			SpawnBed.check(mc, RUNNER.agentActionRunning());
 			WorldEdits.tick(mc);
 		Doors.tick(mc);
 			Sightings.tick(mc);

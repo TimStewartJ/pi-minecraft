@@ -85,6 +85,11 @@ export interface NpcStatus {
   protection?: { armor: number; shield: boolean } | undefined;
   /** Where the NPC last died: what it carried lies there until the items vanish. */
   lastDeath?: DeathInfo | undefined;
+  /**
+   * The bed it last slept in (its respawn point while the bed stands), with how far it is; gone when that bed was broken
+   * since, and then where it would come back to life instead (the world spawn).
+   */
+  spawnBed?: { position: Vec3Like; dimension: string; slept?: boolean | undefined; distance?: number | undefined; gone?: boolean | undefined; worldSpawn?: Vec3Like | undefined } | undefined;
   /** Blocks the NPC put down only for itself and left standing (taken away by minecraft_clean_up). */
   litter?: { count: number; nearest: LitterEntry[] } | undefined;
   /**
@@ -229,6 +234,25 @@ export interface DimensionEvent {
   respawn?: boolean | undefined;
 }
 
+/**
+ * The bed the NPC last slept in (its respawn point) was broken while it was not breaking it in an action the agent asked
+ * for (an action that breaks it says so in its own result): it would come back to life at the world spawn.
+ */
+export interface SpawnBedGoneEvent {
+  type: "spawn_bed_gone";
+  timestamp: number;
+  /** Where the bed was. */
+  position: Vec3Like;
+  dimension?: string | undefined;
+  /** False when it never slept in it but lay down in it by day, which sets the respawn point too. */
+  slept?: boolean | undefined;
+  /** The NPC's own breaking did it (a reflex or pathfinding), not someone or something else. */
+  byYou?: boolean | undefined;
+  /** The world spawn, where it would come back to life now, and how far that is from the NPC. */
+  worldSpawn?: Vec3Like | undefined;
+  worldSpawnDistance?: number | undefined;
+}
+
 export type MinecraftEvent =
   | {
       type: "connected" | "login" | "spawned" | "respawned" | "disconnected" | "death";
@@ -274,6 +298,7 @@ export type MinecraftEvent =
     }
   | SleepStatusEvent
   | DimensionEvent
+  | SpawnBedGoneEvent
   | {
       /** Health lost to one hit, with what the game says caused it (fall, arrow, drown, in_fire...). */
       type: "hurt";

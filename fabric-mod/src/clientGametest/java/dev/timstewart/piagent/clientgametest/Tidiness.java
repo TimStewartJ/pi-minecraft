@@ -340,4 +340,60 @@ final class Tidiness {
 		s.command("time set 1000");
 		s.setBlocks(Blocks.AIR, head, foot);
 	}
+
+	/**
+	 * The bed it slept in is its respawn point: the status says where; digging it up says in the dig's result that it
+	 * would now come back to life at the world spawn, and a bed it slept in that someone else breaks is told as an event.
+	 */
+	static void spawnBedGone(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly();
+		BlockPos foot = s.area.offset(2, 0, 0);
+		BlockPos head = foot.east();
+		BlockPos foot2 = s.area.offset(-3, 0, 3);
+		BlockPos head2 = foot2.east();
+		try {
+			sleepIn(s, foot, head);
+			JsonObject bed = Check.notNull(s.api.get("/status").json().getAsJsonObject("spawnBed"), "no spawnBed in the status: %s", s.api.get("/status").json());
+			Check.that(at(bed.getAsJsonObject("position"), head) && bed.get("slept").getAsBoolean() && !bed.has("gone"), "spawnBed: %s", bed);
+			long beforeDig = s.lastEventSeq();
+			Api.Response dug = s.api.act("{\"type\":\"dig_block\",\"position\":{\"x\":%d,\"y\":%d,\"z\":%d},\"timeoutMs\":30000}", foot.getX(), foot.getY(), foot.getZ());
+			Check.that(dug.ok() && dug.message().contains("the bed you last slept in (%d %d %d) is gone: if you die you come back to life at the world spawn".formatted(head.getX(), head.getY(), head.getZ())),
+				"digging up the bed it slept in: %s", dug.json());
+			Check.that(s.api.get("/status").json().getAsJsonObject("spawnBed").get("gone").getAsBoolean(), "spawnBed after digging it up: %s", s.api.get("/status").json());
+			Check.that(s.findEvent(beforeDig, "spawn_bed_gone") == null, "told twice: %s", s.findEvent(beforeDig, "spawn_bed_gone"));
+
+			// another bed slept in, broken by something else: an event says so
+			sleepIn(s, foot2, head2);
+			long before = s.lastEventSeq();
+			s.setBlocks(Blocks.AIR, head2, foot2);
+			JsonObject gone = null;
+			for (int i = 0; i < 40 && gone == null; i++) {
+				gone = s.findEvent(before, "spawn_bed_gone");
+				s.ctx.waitTicks(5);
+			}
+			Check.that(gone != null && at(gone.getAsJsonObject("position"), head2) && !gone.has("byYou") && gone.has("worldSpawn"), "spawn_bed_gone event: %s", gone);
+		} finally {
+			s.command("time set 1000");
+			s.setBlocks(Blocks.AIR, head, foot, head2, foot2);
+			s.command("kill @e[type=minecraft:item]");
+		}
+	}
+
+	/** Puts a bed down, lies in it after dark, and gets up again by walking off. */
+	private static void sleepIn(PiAgentClientGameTests.Scenarios s, BlockPos foot, BlockPos head) {
+		s.command("setblock %d %d %d minecraft:red_bed[facing=east,part=foot]", foot.getX(), foot.getY(), foot.getZ());
+		s.command("setblock %d %d %d minecraft:red_bed[facing=east,part=head]", head.getX(), head.getY(), head.getZ());
+		s.waitForBlock(head, Blocks.BED.pick(net.minecraft.world.item.DyeColor.RED));
+		s.command("time set 13000");
+		s.ctx.waitFor(mc -> mc.level.isDarkOutside(), 100);
+		Api.Response slept = s.api.act("{\"type\":\"activate_block\",\"position\":{\"x\":%d,\"y\":%d,\"z\":%d}}", foot.getX(), foot.getY(), foot.getZ());
+		Check.that(slept.ok() && slept.message().contains("asleep"), "sleep in the bed at %s: %s", foot, slept.json());
+		Api.Response walked = s.api.act("{\"type\":\"move_to\",\"position\":{\"x\":%d,\"y\":%d,\"z\":%d},\"timeoutMs\":20000}", s.area.getX(), GROUND, s.area.getZ() - 2);
+		Check.that(walked.ok(), "walk away from the bed: %s", walked.json());
+	}
+
+	private static boolean at(JsonObject position, BlockPos pos) {
+		return position != null && position.get("x").getAsInt() == pos.getX() && position.get("y").getAsInt() == pos.getY() && position.get("z").getAsInt() == pos.getZ();
+	}
 }
