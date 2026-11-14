@@ -28,6 +28,16 @@ final class SpawnBed {
 	/** The bed is gone and the running action broke it: told in that action's result. */
 	private static String pendingNote;
 	private static boolean wasSleeping;
+	/**
+	 * Ticks after arriving in a level before a missing bed counts, and ticks it must stay missing: coming back from another
+	 * dimension, the bed's chunk reads as loaded before its blocks arrive, and the bed was reported gone while it stood 6
+	 * blocks away (a field bench, 3 runs on 2026-11-14).
+	 */
+	private static final int SETTLE_TICKS = 100;
+	private static final int MISSING_TICKS = 40;
+	private static ClientLevel seenLevel;
+	private static int levelTicks;
+	private static int missingTicks;
 
 	private SpawnBed() {
 	}
@@ -42,6 +52,7 @@ final class SpawnBed {
 		gone = false;
 		bodyBrokeAt = Long.MIN_VALUE;
 		pendingNote = null;
+		missingTicks = 0;
 		return had;
 	}
 
@@ -87,14 +98,25 @@ final class SpawnBed {
 			player.getSleepingPos().ifPresent(head -> set(level, head, true));
 		}
 		wasSleeping = sleeping;
+		if (level != seenLevel) {
+			seenLevel = level;
+			levelTicks = 0;
+			missingTicks = 0;
+		}
+		levelTicks++;
 		if (bed == null || gone || !level.hasChunkAt(bed) || !Changes.place(level).equals(place)) {
 			return;
 		}
 		if (level.getBlockState(bed).getBlock() instanceof BedBlock) {
+			missingTicks = 0;
+			return;
+		}
+		// the body broke it: known at once; gone some other way: only once the level has settled and it stays gone
+		boolean byBody = level.getGameTime() - bodyBrokeAt <= BROKE_TICKS;
+		if (!byBody && (levelTicks < SETTLE_TICKS || ++missingTicks < MISSING_TICKS)) {
 			return;
 		}
 		gone = true;
-		boolean byBody = level.getGameTime() - bodyBrokeAt <= BROKE_TICKS;
 		String fact = fact(level, player);
 		PiAgentClient.LOG.info("pi-agent: {}", fact);
 		if (byBody && agentAction) {

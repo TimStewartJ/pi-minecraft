@@ -373,6 +373,20 @@ final class Tidiness {
 				s.ctx.waitTicks(5);
 			}
 			Check.that(gone != null && at(gone.getAsJsonObject("position"), head2) && !gone.has("byYou") && gone.has("worldSpawn"), "spawn_bed_gone event: %s", gone);
+
+			// a bed still standing after a trip to the Nether and back is not gone (it was told gone on arrival, the
+			// chunk read as loaded before its blocks came: nether-from-scratch, 2026-11-14)
+			sleepIn(s, foot, head);
+			long trip = s.lastEventSeq();
+			s.command("execute in minecraft:the_nether run tp @p 0 120 0");
+			s.ctx.waitFor(mc -> mc.level != null && mc.level.dimension() == net.minecraft.world.level.Level.NETHER, 200);
+			s.ctx.waitTicks(40);
+			s.command("execute in minecraft:overworld run tp @p %d %d %d".formatted(head.getX(), head.getY(), head.getZ() + 3));
+			s.ctx.waitFor(mc -> mc.level != null && mc.level.dimension() == net.minecraft.world.level.Level.OVERWORLD, 200);
+			s.ctx.waitTicks(200);
+			Check.that(s.findEvent(trip, "spawn_bed_gone") == null, "bed told gone after the trip: %s", s.findEvent(trip, "spawn_bed_gone"));
+			JsonObject after = s.api.get("/status").json().getAsJsonObject("spawnBed");
+			Check.that(after != null && !after.has("gone"), "spawnBed after the trip: %s", after);
 		} finally {
 			s.command("time set 1000");
 			s.setBlocks(Blocks.AIR, head, foot, head2, foot2);
