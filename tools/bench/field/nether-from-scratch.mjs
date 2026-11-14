@@ -20,6 +20,14 @@ export default {
   costLimit: 6,
   // a long climb has quiet stretches (smelting, nights); the idle reminder brings it back, so idling is not failing
   idleFailSec: 600,
+  async setup(ctx) {
+    // a night it sleeps through passes, as for a player alone on a server: the scripted player stays up, and with the
+    // default rule (all players asleep) every night was ten unskippable minutes of dark, 46% of each 3-hour run
+    // (2026-11-13 analysis); long-job does the same. Its world spawn is where it starts, so a death without a bed does
+    // not send it thousands of blocks away (one run lost 44% of its time walking back).
+    await ctx.cmd("gamerule players_sleeping_percentage 50");
+    await ctx.cmd(`setworldspawn ${ctx.origin.x} ${ctx.origin.y} ${ctx.origin.z}`);
+  },
   async start(ctx) {
     ctx.state.deaths = await ctx.deaths();
     ctx.state.wasInNether = false;
@@ -41,5 +49,9 @@ export default {
       detail: `now in ${dimension ?? "?"}; ${ctx.state.wasInNether ? `reached the Nether after ${ctx.state.netherAtSec} s` : "not in the Nether yet"}; deaths ${deaths}; goal tool used ${goals}x`,
       metric: { netherAtSec: ctx.state.netherAtSec ?? null, deaths, goalCalls: goals },
     };
+  },
+  async after(ctx) {
+    await ctx.cmd("gamerule players_sleeping_percentage 100");
+    return {};
   },
 };
