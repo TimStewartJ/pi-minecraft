@@ -296,6 +296,89 @@ final class Combat {
 		});
 	}
 
+	/**
+	 * A polar bear and a wolf are no monsters: right next to it and calm, they are left alone; once one goes for it (angry
+	 * at it, hurting it), it is a fight like any other, with the same limits for getting away. No armour, an iron sword:
+	 * a bear's hit takes 6 of 20 (two of them and it gets away), a wolf has 8 health. Then a bear with no weapon, a shield
+	 * in hand (as in the field): it gets away by the unarmed limits and lives.
+	 */
+	static void neutralAttackers(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.IRON_SWORD));
+		s.combatNight();
+		try {
+			s.atNormalSpeed(() -> {
+				int deaths = s.deaths();
+				long after = s.lastEventSeq();
+				UUID bear = s.spawn(EntityTypes.POLAR_BEAR, 2.5, 0, null);
+				s.spawn(EntityTypes.WOLF, -2.5, 1, null);
+				s.ctx.waitTicks(60);
+				Check.that(s.findEvent(after, "guardian_started") == null, "a calm polar bear and wolf next to it started the guardian: %s", s.findEvent(after, "guardian_started"));
+				angerAt(s, bear);
+				JsonObject ended = s.waitForGuardianEnd(after, 1200);
+				JsonObject started = s.findEvent(after, "guardian_started");
+				Check.that(started != null && started.get("reason").getAsString().contains("polar_bear"), "not engaged with the polar bear: %s", started);
+				Check.that(Set.of("won", "escaped", "sheltered").contains(ended.get("outcome").getAsString()), "neither won nor got away from the polar bear: %s", ended);
+				Check.equal("deaths", s.deaths(), deaths);
+
+				s.command("kill @e[type=minecraft:polar_bear]");
+				s.command("kill @e[type=minecraft:wolf]");
+				for (int waited = 0; waited < 400 && !s.guardianState().equals("idle"); waited += 5) {
+					s.ctx.waitTicks(5);
+				}
+				s.server.runOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).setHealth(20));
+				s.ctx.waitFor(mc -> mc.player.getHealth() >= 20, 100);
+				long afterWolf = s.lastEventSeq();
+				UUID wolf = s.server.computeOnServer(srv -> {
+					var npc = PiAgentClientGameTests.Scenarios.npc(srv);
+					var mob = EntityTypes.WOLF.create(srv.overworld(), net.minecraft.world.entity.EntitySpawnReason.COMMAND);
+					mob.snapTo(npc.getX() + 4, npc.getY(), npc.getZ(), 0, 0);
+					mob.setPersistenceRequired();
+					srv.overworld().addFreshEntity(mob);
+					return mob.getUUID();
+				});
+				angerAt(s, wolf);
+				JsonObject wolfEnded = s.waitForGuardianEnd(afterWolf, 1200);
+				JsonObject wolfStarted = s.findEvent(afterWolf, "guardian_started");
+				Check.that(wolfStarted != null && wolfStarted.get("reason").getAsString().contains("wolf"), "not engaged with the wolf: %s", wolfStarted);
+				Check.equal("outcome", wolfEnded.get("outcome").getAsString(), "won");
+				Check.that(!s.alive(wolf), "the wolf is still alive: %s", wolfEnded);
+				Check.equal("deaths", s.deaths(), deaths);
+
+				// the field case: no weapon, a shield; fists will not see a bear off, so it gets away by the unarmed limits
+				s.giveOnly(new ItemStack(Items.SHIELD));
+				s.server.runOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).setHealth(20));
+				s.ctx.waitFor(mc -> mc.player.getHealth() >= 20, 100);
+				long afterUnarmed = s.lastEventSeq();
+				UUID secondBear = s.server.computeOnServer(srv -> {
+					var npc = PiAgentClientGameTests.Scenarios.npc(srv);
+					var mob = EntityTypes.POLAR_BEAR.create(srv.overworld(), net.minecraft.world.entity.EntitySpawnReason.COMMAND);
+					mob.snapTo(npc.getX() + 3, npc.getY(), npc.getZ(), 0, 0);
+					mob.setPersistenceRequired();
+					srv.overworld().addFreshEntity(mob);
+					return mob.getUUID();
+				});
+				angerAt(s, secondBear);
+				JsonObject unarmedEnded = s.waitForGuardianEnd(afterUnarmed, 1200);
+				Check.that(Set.of("escaped", "sheltered").contains(unarmedEnded.get("outcome").getAsString()) && unarmedEnded.has("gotAwayBecause"),
+					"did not get away from the polar bear unarmed: %s", unarmedEnded);
+				Check.equal("deaths", s.deaths(), deaths);
+			});
+		} finally {
+			s.command("kill @e[type=minecraft:polar_bear]");
+			s.command("kill @e[type=minecraft:wolf]");
+		}
+	}
+
+	/** Makes a mob go for the NPC, as one the NPC hit would. */
+	private static void angerAt(PiAgentClientGameTests.Scenarios s, UUID id) {
+		s.server.runOnServer(srv -> {
+			if (srv.overworld().getEntity(id) instanceof net.minecraft.world.entity.Mob mob) {
+				mob.setTarget(PiAgentClientGameTests.Scenarios.npc(srv));
+			}
+		});
+	}
+
 	/** A zombie goes for another player (Buddy) 6 blocks away: the NPC steps in and kills it. */
 	static void defendPlayer(PiAgentClientGameTests.Scenarios s) {
 		s.goToArea();

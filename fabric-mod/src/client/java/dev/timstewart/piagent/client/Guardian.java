@@ -52,7 +52,7 @@ import net.minecraft.world.phys.Vec3;
 /**
  * The NPC's combat reflex, run every client tick like a player's own reactions: a model thinks in seconds, a fight is
  * decided in ticks. When a hostile mob comes for the player (chasing it, right next to it, a creeper close by, or
- * whatever just hurt it), the guardian takes over the body until the fight is over: the agent's running action ends
+ * whatever just hurt it, a polar bear or a wolf too), the guardian takes over the body until the fight is over: the agent's running action ends
  * as interrupted, and new movement actions are refused as busy while it lasts.
  * <ul>
  * <li><b>Fight</b> melee and ranged mobs: best weapon in hand, full-strength hits, stepping back while the swing
@@ -68,7 +68,7 @@ import net.minecraft.world.phys.Vec3;
  * <li>Afterwards <b>eat</b> to heal, and report: {@code guardian_started} / {@code guardian_ended} events, and
  * {@code guardian} in the status.</li>
  * </ul>
- * Never attacks players or passive mobs, never uses commands; every move is a key press, a look or a click.
+ * Never attacks players, nor a mob that is no monster unless it hurt the player; never uses commands; every move is a key press, a look or a click.
  */
 final class Guardian {
 	enum Mode { IDLE, FIGHT, CREEPER, PILLAR, FLEE, COVER, LOOT, EAT, ESCAPE, DESCEND }
@@ -175,7 +175,13 @@ final class Guardian {
 	/** Mob drops are picked up within this distance after a won fight, for at most this many ticks. */
 	private static final double LOOT_RADIUS = 10;
 	private static final int LOOT_TICKS = 200;
-	private static final Set<String> RANGED = Set.of("minecraft:witch", "minecraft:blaze", "minecraft:ghast", "minecraft:breeze", "minecraft:shulker");
+	private static final Set<String> RANGED = Set.of("minecraft:witch", "minecraft:blaze", "minecraft:ghast", "minecraft:breeze", "minecraft:shulker",
+		"minecraft:llama", "minecraft:trader_llama");
+	/**
+	 * A mob that is no monster (a polar bear, a wolf, an iron golem, a llama) counts as a threat once it hurts the player,
+	 * and again within this many ticks of that while it is still at it: what it targets is not visible to a player.
+	 */
+	private static final int PROVOKED_TICKS = 600;
 	private static final Set<String> HAZARDS = Set.of("minecraft:fire", "minecraft:soul_fire", "minecraft:magma_block", "minecraft:cactus",
 		"minecraft:sweet_berry_bush", "minecraft:powder_snow", "minecraft:campfire", "minecraft:soul_campfire", "minecraft:wither_rose");
 	private final ActionRunner runner;
@@ -258,6 +264,8 @@ final class Guardian {
 	private int refusedTicks;
 	/** Mobs that hurt the player this engagement. */
 	private final Set<Integer> attackers = new java.util.HashSet<>();
+	/** Mobs that are no monsters and hurt the player, and the clock tick they last did, for {@link #PROVOKED_TICKS} (outlives the engagement). */
+	private final Map<Integer, Integer> provokedAt = new HashMap<>();
 	/**
 	 * Shooters seen at it (engaging: in sight and after it, or hurting it) and the clock tick last seen so, across
 	 * engagements: once out of its sight they still count toward the pack for {@link #SHOOTER_MEMORY_TICKS}, and in the
@@ -363,6 +371,7 @@ final class Guardian {
 		hazardsMidFight.clear();
 		outOfReachUntil.clear();
 		attackers.clear();
+		provokedAt.clear();
 		shooters.clear();
 		leftAloneUntil.clear();
 		itemsBefore.clear();
@@ -574,10 +583,14 @@ final class Guardian {
 		if (attacker != null && mode != Mode.IDLE) {
 			attackers.add(attacker.getId());
 		}
+		if (attacker != null && !(attacker instanceof Enemy)) {
+			provokedAt.put(attacker.getId(), clock);
+		}
+		provokedAt.values().removeIf(at -> clock - at > PROVOKED_TICKS);
 		List<Threat> threats = new ArrayList<>();
 		// a shooter that hurt it counts from further away: some shoot from 60 blocks
 		double radius = attackers.isEmpty() && attacker == null ? SCAN_RADIUS : ATTACKER_RADIUS;
-		for (Mob mob : level.getEntitiesOfClass(Mob.class, player.getBoundingBox().inflate(radius), m -> m.isAlive() && m instanceof Enemy)) {
+		for (Mob mob : level.getEntitiesOfClass(Mob.class, player.getBoundingBox().inflate(radius), m -> m.isAlive() && (m instanceof Enemy || provokedAt.containsKey(m.getId())))) {
 			double distance = mob.distanceTo(player);
 			if (distance > SCAN_RADIUS && (distance > ATTACKER_RADIUS || mob != attacker && !attackers.contains(mob.getId()))) {
 				continue;
@@ -591,7 +604,7 @@ final class Guardian {
 			// a melee mob's attack reaches sideways only: from below it cannot hit a player standing on a pillar
 			boolean unreachable = !ranged && !creeper && mob.getBoundingBox().maxY <= player.getBoundingBox().minY + 0.05;
 			String defending = null;
-			if (!hurtUs && !ranged) {
+			if (!hurtUs && !ranged && mob instanceof Enemy) {
 				for (Player friend : friends) {
 					if (mob.distanceTo(friend) <= DEFEND_RADIUS && mob.distanceTo(friend) < distance && (creeper || mob.isAggressive())) {
 						defending = friend.getGameProfile().name();
@@ -612,8 +625,15 @@ final class Guardian {
 		return entity instanceof Mob ? entity : null;
 	}
 
-	/** Neutral mobs count only once provoked: an angry enderman, an aggressive piglin or spider. */
-	private static boolean hostileNow(Mob mob) {
+	/**
+	 * Neutral mobs count only once provoked: an angry enderman, an aggressive piglin or spider; a mob that is no monster
+	 * only once it hurt the player (within {@link #PROVOKED_TICKS}) and while it is still at it: aggressive, or a shooter
+	 * that hurt it this engagement.
+	 */
+	private boolean hostileNow(Mob mob) {
+		if (!(mob instanceof Enemy)) {
+			return provokedAt.containsKey(mob.getId()) && (mob.isAggressive() || isRanged(mob) && attackers.contains(mob.getId()));
+		}
 		if (mob instanceof Enderman enderman) {
 			return enderman.isCreepy();
 		}
@@ -906,7 +926,7 @@ final class Guardian {
 	}
 
 	private void afterFight(Minecraft mc, LocalPlayer player) {
-		if (pillarDone && !descended && onOwnPillar(mc, player) && !Litter.hostileNear(mc.level, player)) {
+		if (pillarDone && !descended && onOwnPillar(mc, player) && !Litter.hostileNear(mc.level, player) && !provokedNear(mc.level, player)) {
 			// the coast is clear: come down and take the pillar away, as a player would
 			stopNav();
 			release(mc);
@@ -930,6 +950,16 @@ final class Guardian {
 			return;
 		}
 		finish(mc, player, null);
+	}
+
+	/** A mob that is no monster within 16 blocks that hurt the player lately and is still at it ({@link Litter#hostileNear} sees only monsters). */
+	private boolean provokedNear(ClientLevel level, LocalPlayer player) {
+		for (int id : provokedAt.keySet()) {
+			if (level.getEntity(id) instanceof Mob mob && mob.isAlive() && hostileNow(mob) && mob.distanceTo(player) <= 16) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	// ---- fighting ---------------------------------------------------------------------------------------------------

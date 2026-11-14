@@ -121,7 +121,12 @@ player's hands do, and the agent plans around it (`Guardian.java`).
 
 - **When:** a hostile mob comes for the player: it is chasing within 10 blocks (the mob's synced "aggressive" flag),
   right next to it, a creeper within 7, an archer aiming with a clear line of sight, or whatever just hurt it. Neutral
-  mobs count only once provoked. A melee mob below the player's feet cannot reach it and is ignored.
+  mobs count only once provoked. A mob that is no monster (polar bear, wolf, iron golem, bee, goat, llama, panda,
+  dolphin...) is left alone however close until it hurts the player (what a mob targets is not visible to a player):
+  then it is fought, or got away from, like any other, and for 30 s after a hit it counts again while it is still at it
+  (synced "aggressive", or a spitting llama that hit it this fight), so one that comes back is taken up before it
+  hits; the pillar is not taken down with one about. Players are never attacked. A melee mob below the player's feet
+  cannot reach it and is ignored.
 - **Fight:** best weapon in hand (a pickaxe or shovel when that is all there is: better than a fist, though only an axe or better counts as armed when deciding to flee) and a shield in the off-hand if carried; full-strength hits only, raising the shield and
   stepping back while the swing recharges (a zombie's reach is shorter than a sword's), sprinting in on archers (behind
   the shield while one draws from afar). Melee mobs it cannot get closer to are left alone for a while.
