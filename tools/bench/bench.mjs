@@ -791,7 +791,8 @@ async function runOnce(job, area, sessionDir, stack, model, prefix) {
       result.reason = `void: the computer was paused ${Math.round(pausedSec)} s (was: ${result.reason})`;
     }
   } catch (error) {
-    result.reason = `error: ${error.message}`;
+    // the agent never got the request (its runner did not start: a port clash on 2026-11-14 did this to 14 runs)
+    result.reason = pi.ready ? `error: ${error.message}` : `void: the agent never started (${error.message})`;
   } finally {
     killTree(pi.runner.pid);
     await Promise.allSettled([agentAct({ type: "cancel" }, stack.npc.configFile), agentAct({ type: "cancel" }, stack.player.configFile)]);
@@ -907,7 +908,12 @@ function totalOf(pis, pick) {
 
 // ---- summary ---------------------------------------------------------------------------------------------------
 
-function summarize(results, sessionDir, model, scenarios) {
+/** Runs that measured nothing about the agent, left out of the scores as the leaderboard leaves them out: setup failed, or void. */
+const leftOut = (result) => /^(setup failed|void:)/.test(String(result.reason ?? ""));
+
+function summarize(allResults, sessionDir, model, scenarios) {
+  const results = allResults.filter((result) => !leftOut(result));
+  const omitted = allResults.length - results.length;
   const byScenario = new Map();
   for (const result of results) {
     if (!byScenario.has(result.scenario)) byScenario.set(result.scenario, []);
@@ -936,6 +942,9 @@ function summarize(results, sessionDir, model, scenarios) {
     `World: ${FIELD ? `natural, seed${seeds.length > 1 ? "s" : ""} ${seeds.join(", ") || "-"}${results.some((result) => result.structures) ? " (structures generated where a scenario asks)" : ""}` : "superflat"}`,
     "",
     `Suite: ${suite.passed}/${suite.runs} passed, ${formatRate(suite)} (95% Wilson interval); cost ${usd(suite.totalCost)}; deaths ${suite.deaths}`,
+    ...(omitted
+      ? [`Left out: ${omitted} run${omitted === 1 ? "" : "s"} that measured nothing (setup failed, or void: the computer paused or the agent never started): ${allResults.filter(leftOut).map((result) => `${HELDOUT ? "" : `${result.scenario} `}#${result.run}: ${String(result.reason).split(/[:(]/)[0].trim()}`).join("; ")}`]
+      : []),
     `By tier: ${rates(suite.byTier)}`,
     `By category: ${rates(suite.byCategory)}`,
     "",

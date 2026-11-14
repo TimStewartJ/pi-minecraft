@@ -69,7 +69,9 @@ scenario expects waiting).
 - Every run leaves a record (`timeline.jsonl`, frames of what the agent saw and the map, its tool calls, messages and
   spend) and a replay page, so a reader can see how a result came about.
 - **Void runs:** a run during which the computer paused (a gap of over 60 s in the bench's own clock, e.g. the machine
-  slept) measured nothing and is left out of every score; the leaderboard counts how many.
+  slept), or whose agent never started (its runner exited or did not answer within 90 s, so it never got the request),
+  measured nothing and is left out of every score, in the bench's summary and on the leaderboard, which count how many.
+  Runs whose setup failed are left out the same way. A run in which the agent started and then broke is a failure.
 
 ## Changing a scenario
 

@@ -177,7 +177,7 @@ export function normalizeRuns(lines, { info = new Map(), benchDir, exists = exis
         ? `tick rate ${tickRate}`
         : /^setup failed/.test(String(line.reason ?? ""))
           ? "setup failed"
-          : /^void:/.test(String(line.reason ?? ""))
+          : /^void:/.test(String(line.reason ?? "")) || /^error: .*waiting for Pi to start/.test(String(line.reason ?? ""))
             ? "void"
             : // a held-out scenario no longer in the set (retired: seen while developing) no longer counts as held-out
             group === "heldout" && heldoutKnown && !scenarioInfo
@@ -398,7 +398,7 @@ function notes(runs, unreadable) {
   const retired = excluded.get("retired") ?? [];
   if (retired.length) items.push(`${retired.length} held-out run${retired.length === 1 ? "" : "s"} of scenarios since retired (seen while developing) are left out.`);
   const voided = excluded.get("void") ?? [];
-  if (voided.length) items.push(`${voided.length} run${voided.length === 1 ? "" : "s"} during which the computer was paused (asleep) are void and left out.`);
+  if (voided.length) items.push(`${voided.length} run${voided.length === 1 ? "" : "s"} during which the computer was paused (asleep), or whose agent never started, are void and left out.`);
   const inferred = runs.filter((run) => run.modelFrom === "session" || run.modelFrom === "result.json").length;
   if (inferred) items.push(`${inferred} run${inferred === 1 ? "" : "s"} did not record the model in history.jsonl; it was taken from the run's result.json or the other runs of its session.`);
   const unknown = runs.filter((run) => run.model === "unknown").length;

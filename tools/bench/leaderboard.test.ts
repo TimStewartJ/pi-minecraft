@@ -67,7 +67,12 @@ describe("leaderboard runs", () => {
     const line = { session: "20261113-141822", suite: "field", scenario: "dock", run: 1, pass: false, reason: "void: the computer was paused 7328 s (was: timed out)", model: "m", tickRate: 20 };
     const [run] = normalizeRuns([line], { info, benchDir: fixtures });
     expect(run.excluded).toBe("void");
-    expect(renderLeaderboard([run], { now: new Date("2026-11-14T00:00:00Z"), unreadable: 0 })).toContain("1 run during which the computer was paused (asleep) are void and left out.");
+    expect(renderLeaderboard([run], { now: new Date("2026-11-14T00:00:00Z"), unreadable: 0 })).toContain("1 run during which the computer was paused (asleep), or whose agent never started, are void and left out.");
+    // runs recorded before the bench called them void: Pi exited while starting (a port clash, 2026-11-14)
+    for (const reason of ["void: the agent never started (timed out)", "error: timed out after 90000 ms waiting for Pi to start (Pi exited while starting; see pi.log)"]) {
+      expect(normalizeRuns([{ ...line, reason }], { info, benchDir: fixtures })[0].excluded).toBe("void");
+    }
+    expect(normalizeRuns([{ ...line, reason: "error: the NPC client went away" }], { info, benchDir: fixtures })[0].excluded).toBe(null);
   });
 
   it("scores open-book runs (wiki) as their own agent, never pooled with closed-book runs", () => {
