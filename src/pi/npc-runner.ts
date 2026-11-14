@@ -313,6 +313,7 @@ async function main(): Promise<void> {
         .then(() => queue.enqueue("(Your last request to the model got no answer and was cancelled. Nothing else changed: carry on from where you were.)", { notice: true, key: "stall" }))
         .catch((error: unknown) => logger.error("stall_abort_failed", { message: error instanceof Error ? error.message : String(error) }));
     },
+    onHeldOff: (info) => logger.info("model_quiet_held_off", info),
   });
   const stallTimer = setInterval(() => stall?.check(), 5_000);
   stallTimer.unref();

@@ -48,4 +48,26 @@ describe("StallWatch", () => {
     expect(stallMsFromEnv({ PI_MINECRAFT_STALL_MS: "soon" })).toBe(DEFAULT_STALL_MS);
     expect(stallMsFromEnv({ PI_MINECRAFT_STALL_MS: "0" })).toBe(DEFAULT_STALL_MS);
   });
+
+  it("says once why it held off when no tool has ended for 90 s yet events keep coming or a retry waits", () => {
+    let now = 1_000_000;
+    const held: unknown[] = [];
+    const session = { isStreaming: true, isRetrying: false };
+    const watch = new StallWatch({ session, stallMs: 90_000, onStall: () => held.push("stall"), onHeldOff: (info) => held.push(info), now: () => now });
+    watch.event("tool_execution_end");
+    for (let i = 0; i < 20; i++) {
+      now += 5_000;
+      watch.event("message_update");
+      expect(watch.check()).toBe(false);
+    }
+    expect(held).toEqual([{ quietSec: 90, sinceEventSec: 0, lastEvent: "message_update", streaming: true, compacting: false, retrying: false, toolsRunning: 0 }]);
+    session.isRetrying = true;
+    now += 60_000;
+    expect(watch.check()).toBe(false);
+    expect(held).toHaveLength(1);
+    watch.event("tool_execution_end");
+    now += 95_000;
+    expect(watch.check()).toBe(false);
+    expect(held.at(-1)).toMatchObject({ quietSec: 95, retrying: true });
+  });
 });
