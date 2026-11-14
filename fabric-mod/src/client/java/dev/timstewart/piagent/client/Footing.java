@@ -212,6 +212,10 @@ public final class Footing {
 
 	private static BlockPos lastRefused;
 
+	static void forget() {
+		lastRefused = null;
+	}
+
 	/**
 	 * Whether the game should hold the player at the edge it is walking toward, as sneaking does: on the ground, and
 	 * where this tick's movement (or the next) would carry it, walls stopping it, there is more than three blocks of drop

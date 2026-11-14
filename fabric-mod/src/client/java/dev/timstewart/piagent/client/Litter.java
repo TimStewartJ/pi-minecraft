@@ -94,6 +94,16 @@ final class Litter {
 		}
 	}
 
+	/** Forgets every leftover, in every world, and empties the saved list (the harness's {@code forget}). Returns how many. */
+	int forgetAll() {
+		int count = entries.size();
+		entries.clear();
+		idleTicks = 0;
+		retryAt = 0;
+		save();
+		return count;
+	}
+
 	private void load() {
 		if (file == null || !java.nio.file.Files.isRegularFile(file)) {
 			return;

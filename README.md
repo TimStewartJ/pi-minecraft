@@ -573,7 +573,8 @@ to start while another pi-agent client is answering on port 3335. Gradle needs J
 
 `npm run bench` plays end-to-end scenarios with the real model, the way a player would: a local superflat 26.3
 server, the NPC (Alex) and a scripted player (Steve, a second headless client that speaks real player chat and walks
-through its own mod API). Every run gets a fresh area of the world and a fresh Pi session. The player makes a request
+through its own mod API). Every run gets a fresh area of the world, a fresh Pi session and an NPC client that has
+forgotten the earlier runs (the mod's `forget`: last fight, sightings, respawn bed, change ledger, litter). The player makes a request
 in chat, and the scenario's check (asked of the server: inventories, blocks, distances) is polled until it passes, Pi
 ends its turn without finishing, or time runs out.
 

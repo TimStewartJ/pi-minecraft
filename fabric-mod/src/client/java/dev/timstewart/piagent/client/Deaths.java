@@ -23,6 +23,15 @@ final class Deaths {
 	private Deaths() {
 	}
 
+	/**
+	 * Forgets when and where it saw itself die (the harness's {@code forget}). The server's own record of the last death
+	 * (sent with every respawn) is the world's, not the client's, and stays.
+	 */
+	static void forget() {
+		diedAtGameTime = -1;
+		fallback = null;
+	}
+
 	static void tick(Minecraft mc) {
 		LocalPlayer player = mc.player;
 		if (player == null || mc.level == null) {

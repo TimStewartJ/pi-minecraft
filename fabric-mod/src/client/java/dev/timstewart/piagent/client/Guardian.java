@@ -320,6 +320,38 @@ final class Guardian {
 		return json;
 	}
 
+	/**
+	 * Forgets the past (the harness's {@code forget}, only while idle): how the last engagement ended, the shooters seen,
+	 * the mobs left alone or out of reach, and a hand-back's hold on air. Returns whether there was a last engagement.
+	 */
+	boolean forget() {
+		boolean had = lastEnded != null;
+		lastEnded = null;
+		kind = null;
+		reason = null;
+		gotAwayBecause = null;
+		target = null;
+		hit.clear();
+		killed.clear();
+		ignoredUntil.clear();
+		shots.clear();
+		tookCoverFrom.clear();
+		hazardsMidFight.clear();
+		outOfReachUntil.clear();
+		attackers.clear();
+		shooters.clear();
+		leftAloneUntil.clear();
+		itemsBefore.clear();
+		handBackUntil = 0;
+		coverFailed = false;
+		airHoldUntil = 0;
+		airHoldNoWay = false;
+		escapeNote = null;
+		escapeWhere = null;
+		ate = null;
+		return had;
+	}
+
 	void tick(Minecraft mc) {
 		clock++;
 		LocalPlayer player = mc.player;

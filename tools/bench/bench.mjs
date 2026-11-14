@@ -2,9 +2,10 @@
 // End-to-end benchmark: real scenarios with the real model. A local vanilla 26.3 server (superflat), the NPC (Alex by default,
 // headless client + pi-agent mod) and a scripted player (Steve, a second headless client driven through its own mod
 // API, so requests are real player chat from a real player body). For every run of every scenario: a fresh area of
-// the world, a fresh Pi session (npc-runner), the scenario's setup, the player's request, then the scenario's check
-// polled until it passes, Pi gives up or time runs out. Results are pass rates over runs, not a single pass/fail: the
-// model does not act the same way twice.
+// the world, the NPC's client cleared of what it remembered from earlier runs (the mod's forget: last fight, sightings,
+// respawn bed, change ledger, litter), a fresh Pi session (npc-runner), the scenario's setup, the player's request, then
+// the scenario's check polled until it passes, Pi gives up or time runs out. Results are pass rates over runs, not a
+// single pass/fail: the model does not act the same way twice.
 //
 //   npm run bench                                  every scenario once
 //   npm run bench -- --scenario=dock --runs=5      the acceptance smoke test, 5 times
@@ -68,6 +69,7 @@ import readline from "node:readline";
 import { Rcon } from "../live/rcon.mjs";
 import { FIELD_SEED, isNatural, kitCommands, loadScenarios, planJobs, renderGoal, worldKey } from "./format.mjs";
 import { createRecorder, parseFramesOption } from "./record.mjs";
+import { forgetClientMemory } from "./forget.mjs";
 import { buildLeaderboard, HELDOUT_HISTORY } from "./leaderboard.mjs";
 import { buildIndex, buildReplay } from "./replay.mjs";
 import { formatRate, scoreScenario, scoreSuite } from "./scores.mjs";
@@ -554,8 +556,9 @@ async function solidGround(ctx, x, z) {
 }
 
 /**
- * One run of a job ({ scenario, run, seed, dir, costLimit }) on a stack whose world is the job's: a fresh area, the
- * kit, the scenario's setup, a fresh Pi, the goal, then the check until the run ends.
+ * One run of a job ({ scenario, run, seed, dir, costLimit }) on a stack whose world is the job's: a fresh area, the NPC's
+ * client cleared of memories of earlier runs, the kit, the scenario's setup, a fresh Pi, the goal, then the check until
+ * the run ends.
  */
 async function runOnce(job, area, sessionDir, stack, model, prefix) {
   const { scenario, run, seed, costLimit } = job;
@@ -679,6 +682,10 @@ async function runOnce(job, area, sessionDir, stack, model, prefix) {
   try {
     if (FIELD) await resetFieldArea(ctx, scenario, area, stack.index);
     else await resetArea(ctx, scenario);
+    // the client keeps no memories of earlier runs on this stack (its last fight, sightings, bed, ledger, litter); the
+    // scenario's own setup comes after, so what it has the NPC do (fill-own-holes digs its holes) is remembered
+    const forgot = await forgetClientMemory(ctx.npc.act, { sleep });
+    ctx.log(forgot.message ?? "the NPC's client forgot the earlier runs");
     for (const command of kitCommands(scenario.kit, NPC)) {
       const out = await ctx.cmd(command);
       // a kit with a wrong item name would otherwise only show as a puzzling run

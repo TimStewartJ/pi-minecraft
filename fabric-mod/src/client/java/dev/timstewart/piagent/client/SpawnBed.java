@@ -32,6 +32,19 @@ final class SpawnBed {
 	private SpawnBed() {
 	}
 
+	/** Forgets the bed (the harness's {@code forget}). Returns whether there was one. */
+	static boolean forget() {
+		boolean had = bed != null;
+		place = null;
+		dimension = null;
+		bed = null;
+		slept = false;
+		gone = false;
+		bodyBrokeAt = Long.MIN_VALUE;
+		pendingNote = null;
+		return had;
+	}
+
 	/** The game put the player in the bed (its head) or said the respawn point was set by lying down in it. */
 	static void set(ClientLevel level, BlockPos head, boolean sleptIn) {
 		String here = Changes.place(level);

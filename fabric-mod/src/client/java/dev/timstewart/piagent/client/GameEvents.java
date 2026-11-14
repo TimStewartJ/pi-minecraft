@@ -64,6 +64,15 @@ final class GameEvents {
 	private static volatile long lastOverlayAt;
 	private static volatile SleepNotice lastSleep;
 
+	/** Forgets the last action bar message, word on sleeping and respawn point set (the harness's {@code forget}). */
+	static void forget() {
+		lastSpawnSetAt = 0;
+		lastOverlay = null;
+		lastOverlayKey = null;
+		lastOverlayAt = 0;
+		lastSleep = null;
+	}
+
 	/**
 	 * What the server said about sleeping, which it says to everyone in the world whenever someone gets into or out of a
 	 * bed: enough players are asleep for the night to pass, or how many are asleep and how many are needed. How many are

@@ -88,6 +88,8 @@ describe("createMinecraftTools", () => {
       const action = toolActionType(tool.name);
       if (action === null) continue;
       expect(actionTypes).toContain(action);
+      // operator and harness actions: the model never sends them (forget wipes the client's memory between bench runs)
+      expect(["connect", "disconnect", "forget"]).not.toContain(action);
     }
   });
 

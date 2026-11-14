@@ -212,6 +212,7 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 			new Scenario("flooded-tunnel-digs-up", Hazards::floodedTunnelDigsUp),
 			new Scenario("flooded-tunnel-no-way-out", Hazards::floodedTunnelNoWayOut),
 			new Scenario("clean-up-over-flooded-shaft", Tidiness::cleanUpOverFloodedShaft),
+			new Scenario("forget", Tidiness::forget),
 			new Scenario("disconnect", Scenarios::disconnect));
 	}
 

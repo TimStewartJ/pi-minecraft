@@ -169,6 +169,7 @@ class AgentActionTest {
 		assertEquals("minecraft:flint", ((AgentAction.CollectBlock)AgentAction.parse(json("{\"type\":\"collect_block\",\"block\":\"gravel\",\"until\":\"Flint\"}"))).until());
 		assertEquals("#minecraft:saplings", ((AgentAction.CollectBlock)AgentAction.parse(json("{\"type\":\"collect_block\",\"block\":\"#leaves\",\"until\":\"#saplings\"}"))).until());
 		assertInstanceOf(AgentAction.Disconnect.class, AgentAction.parse(json("{\"type\":\"disconnect\"}")));
+		assertInstanceOf(AgentAction.Forget.class, AgentAction.parse(json("{\"type\":\"forget\"}")));
 	}
 
 	@Test

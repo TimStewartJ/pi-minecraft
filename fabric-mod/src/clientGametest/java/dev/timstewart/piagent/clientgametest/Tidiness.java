@@ -380,6 +380,85 @@ final class Tidiness {
 		}
 	}
 
+	/**
+	 * The harness's forget between benchmark runs: after a fight, a dig in a job, a night in a bed, a hurt and a player
+	 * seen, the client remembers none of it (no last fight, no changes or job, no respawn bed, no sighting; the saved
+	 * ledger, job and litter list are empty), while its settings stay, and it acts and keeps its ledger as before.
+	 */
+	static void forget(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.WOODEN_SWORD), new ItemStack(Items.IRON_SHOVEL));
+		BlockPos hole = s.area.offset(3, -1, -3);
+		BlockPos foot = s.area.offset(-3, 0, 3);
+		BlockPos head = foot.east();
+		BlockPos later = s.area.offset(-3, -1, -3);
+		try {
+			Check.that(s.api.act("{\"type\":\"reflex_policy\",\"fleeAtHealth\":5}").ok(), "a reflex setting");
+			Check.that(s.api.act("{\"type\":\"job\",\"mode\":\"begin\",\"name\":\"before\"}").ok(), "begin a job");
+			Api.Response dug = s.api.act("{\"type\":\"dig_block\",\"position\":{\"x\":%d,\"y\":%d,\"z\":%d}}", hole.getX(), hole.getY(), hole.getZ());
+			Check.that(dug.ok(), "dig: %s", dug.json());
+
+			s.combatNight();
+			long after = s.lastEventSeq();
+			java.util.UUID zombie = s.spawn(EntityTypes.ZOMBIE, 7, 1, null);
+			JsonObject ended = s.waitForGuardianEnd(after, 1200);
+			Check.that(!s.alive(zombie) && ended.get("outcome").getAsString().equals("won"), "the fight: %s", ended);
+
+			sleepIn(s, foot, head);
+			float health = s.npcHealth();
+			s.command("damage %s 2 minecraft:cactus", PiAgentClientGameTests.NPC);
+			s.ctx.waitFor(mc -> mc.player.getHealth() < health, 100);
+
+			s.server.runOnServer(srv -> FakePlayers.spawn(srv, "Buddy", s.area.getX() + 6.5, GROUND, s.area.getZ() + 0.5));
+			s.ctx.waitFor(mc -> mc.level.players().stream().anyMatch(p -> p.getGameProfile().name().equals("Buddy")), 200);
+			s.ctx.waitTicks(5);
+			s.server.runOnServer(srv -> FakePlayers.remove(srv, "Buddy"));
+			s.ctx.waitFor(mc -> mc.level.players().stream().noneMatch(p -> p.getGameProfile().name().equals("Buddy")), 200);
+
+			JsonObject before = s.api.get("/status").json();
+			Check.that(before.getAsJsonObject("guardian").has("last"), "a last fight before: %s", before.get("guardian"));
+			Check.that(before.has("spawnBed") && before.has("changes"), "a bed and changes before: %s", before);
+
+			Api.Response forgot = s.api.act("{\"type\":\"forget\"}");
+			Check.that(forgot.ok(), "forget: %s", forgot.json());
+			JsonObject data = forgot.data();
+			Check.that(data.get("changes").getAsInt() >= 1 && data.get("lastFight").getAsBoolean() && data.get("spawnBed").getAsBoolean()
+				&& data.get("sightings").getAsInt() >= 1 && data.get("hurts").getAsInt() >= 1, "what it forgot: %s", forgot.json());
+
+			JsonObject status = s.api.get("/status").json();
+			JsonObject guardian = status.getAsJsonObject("guardian");
+			Check.that(!guardian.has("last"), "no last fight after forget: %s", guardian);
+			Check.that(guardian.getAsJsonObject("limits").get("fleeAtHealth").getAsInt() == 5, "the reflex setting stays: %s", guardian);
+			Check.that(!status.has("changes") && !status.has("spawnBed") && !status.has("litter"), "nothing remembered in the status: %s", status);
+			Api.Response changes = s.api.act("{\"type\":\"changes\"}");
+			Check.that(changes.ok() && changes.data().get("spots").getAsInt() == 0, "no changes listed: %s", changes.json());
+			Api.Response review = s.api.act("{\"type\":\"job\",\"mode\":\"review\"}");
+			Check.that(review.ok() && review.data().get("job").getAsString().equals("none"), "no job: %s", review.json());
+			Api.Response unseen = s.api.act("{\"type\":\"go_to_player\",\"username\":\"Buddy\"}");
+			Check.that(!unseen.ok() && unseen.message().contains("has not been seen"), "no sighting: %s", unseen.json());
+			java.nio.file.Path config = net.fabricmc.loader.api.FabricLoader.getInstance().getConfigDir();
+			for (String[] saved : new String[][] {{"pi-agent-changes.json", "[]"}, {"pi-agent-litter.json", "[]"}, {"pi-agent-job.json", "{}"}}) {
+				String text = java.nio.file.Files.readString(config.resolve(saved[0])).trim();
+				Check.equal(saved[0], text, saved[1]);
+			}
+
+			// it acts as before, and what it changes from now on is in the ledger
+			Api.Response dugAgain = s.api.act("{\"type\":\"dig_block\",\"position\":{\"x\":%d,\"y\":%d,\"z\":%d}}", later.getX(), later.getY(), later.getZ());
+			Check.that(dugAgain.ok(), "dig after forget: %s", dugAgain.json());
+			s.ctx.waitTicks(10);
+			Api.Response now = s.api.act("{\"type\":\"changes\"}");
+			Check.that(now.ok() && now.data().get("spots").getAsInt() == 1, "the new dig in the ledger: %s", now.json());
+		} catch (java.io.IOException e) {
+			throw new AssertionError("could not read the saved files", e);
+		} finally {
+			s.server.runOnServer(srv -> FakePlayers.remove(srv, "Buddy"));
+			s.command("time set 1000");
+			s.setBlocks(Blocks.AIR, head, foot);
+			s.setBlocks(Blocks.GRASS_BLOCK, hole, later);
+			s.command("kill @e[type=minecraft:item]");
+		}
+	}
+
 	/** Puts a bed down, lies in it after dark, and gets up again by walking off. */
 	private static void sleepIn(PiAgentClientGameTests.Scenarios s, BlockPos foot, BlockPos head) {
 		s.command("setblock %d %d %d minecraft:red_bed[facing=east,part=foot]", foot.getX(), foot.getY(), foot.getZ());
