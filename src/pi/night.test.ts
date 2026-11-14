@@ -91,6 +91,23 @@ describe("NightWatch", () => {
     expect(queued[0]?.split("\n").at(-1)).toBe("Your goal nether_trip: 1 of 3 steps done; next: 2. Build and light a portal; spent $0.80.");
   });
 
+  it("tells the morning when the sky gets light without a bed, once (not again right after getting up)", async () => {
+    const { watch, queued, keys, status, advance } = setup({ status: { time: { day: 23_100, dark: false } } });
+    await watch.handle({ type: "dawn", timestamp: 0, day: 23_100 });
+    expect(queued).toEqual(["[morning] It is light again (time 23100 of 24000)."]);
+    expect(keys).toEqual(["night:morning"]);
+    advance(30_000);
+    await watch.handle({ type: "dawn", timestamp: 0, day: 23_200 });
+    expect(queued).toHaveLength(1);
+    // the next day: out of bed first, then the dawn event: one morning
+    advance(20 * 60_000);
+    await watch.handle({ type: "woke", timestamp: 0, day: 0, dark: false });
+    await watch.handle({ type: "dawn", timestamp: 0, day: 20 });
+    expect(queued).toHaveLength(2);
+    expect(queued[1]).toMatch(/^\[morning\] You got out of bed/);
+    status.sleeping = true;
+  });
+
   it("says nothing of night and beds outside the overworld, and speaks again once back", async () => {
     // a dark sky as some body might report it in the Nether: there is no night there, and a bed blows up
     const { watch, queued, acts, status } = setup({ status: { dimension: "minecraft:the_nether" } });

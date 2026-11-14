@@ -21,6 +21,8 @@ export interface SurvivalWatchdogOptions {
   abortTimeoutMs?: number | undefined;
   /** Where its deaths are kept (across restarts); each death is recorded and the death notice says how many were near. */
   deaths?: DeathLog | undefined;
+  /** Hands a report to the agent's inbox (a notice); without it, reports go to the session directly. */
+  enqueue?: ((text: string, kind: string) => void) | undefined;
 }
 
 /**
@@ -188,6 +190,13 @@ export class SurvivalWatchdog {
   }
 
   private async prompt(text: string, logEvent: string): Promise<void> {
+    // through the inbox when there is one: a turn it starts at the same moment (Pi refusing a second prompt) cannot drop
+    // it (2026-11-13 nether-from-scratch-2: the death report was lost to a chat line that started a turn first)
+    if (this.options.enqueue) {
+      this.options.enqueue(text, logEvent);
+      this.logger.info(logEvent, { text });
+      return;
+    }
     try {
       const options = this.session.isStreaming ? { expandPromptTemplates: false, streamingBehavior: "steer" as const } : { expandPromptTemplates: false };
       await this.session.prompt(text, options);

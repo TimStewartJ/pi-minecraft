@@ -127,6 +127,17 @@ describe("SurvivalWatchdog", () => {
     await vi.waitFor(() => expect(session.prompt).toHaveBeenCalledTimes(1));
     expect(session.prompt.mock.calls[0]?.[0]).toContain("You wore armor worth 15 of 20 points and held a shield.");
   });
+
+  it("hands the death report to the inbox when it has one, so a turn starting at the same moment cannot drop it", async () => {
+    const sent: Array<[string, string]> = [];
+    const { watchdog, session } = setup(false, { enqueue: (text, kind) => sent.push([text, kind]) });
+    watchdog.handleEvent({ type: "death", timestamp: 0 });
+    watchdog.handleEvent({ type: "respawned", timestamp: 0 });
+    await vi.waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]?.[0]).toMatch(/^\[survival\] You died/);
+    expect(sent[0]?.[1]).toBe("survival_death_reported");
+    expect(session.prompt).not.toHaveBeenCalled();
+  });
 });
 
 describe("isDeathMessage", () => {

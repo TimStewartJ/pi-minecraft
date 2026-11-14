@@ -33,6 +33,8 @@ export interface NightWatchDependencies {
 
 /** A thunderstorm can flicker between dark and light: one nightfall notice in this long. */
 const DUSK_QUIET_MS = 120_000;
+/** A morning told (out of bed, or the sky getting light) is not told again within this long. */
+const MORNING_QUIET_MS = 120_000;
 const BED_RADIUS = 48;
 /** Time of day from which it is night (sunset); before that, dark outside means a thunderstorm. */
 const NIGHT_FROM = 12_000;
@@ -48,6 +50,7 @@ const NIGHT_FROM = 12_000;
  */
 export class NightWatch {
   private lastDusk = Number.NEGATIVE_INFINITY;
+  private lastMorning = Number.NEGATIVE_INFINITY;
   /** Players asleep as the server last said, this night (to know how many it took when it says only "enough"). */
   private asleepTonight = 0;
   /** The last "a of k asleep" the agent was told of, this night (each is told once). */
@@ -78,12 +81,22 @@ export class NightWatch {
       await this.tell(await this.duskNotice(event.day), "dusk");
       return;
     }
+    if (event.type === "dawn") {
+      // light again without having slept (in a bed the morning comes with getting up): nothing else tells it
+      // (nether-from-scratch: 1,101 s idle after dawns in one run)
+      if (status.sleeping || this.now() - this.lastMorning < MORNING_QUIET_MS) return;
+      this.lastMorning = this.now();
+      const at = event.day === undefined ? "" : ` (time ${event.day} of 24000)`;
+      await this.tell(`[morning] It is light again${at}.${this.before()}`, "morning");
+      return;
+    }
     if (event.type !== "woke") return;
     const day = event.day ?? status.time?.day;
     const at = day === undefined ? "" : ` (time ${day} of 24000)`;
     // a skipped night sets the time to sunrise; the sky reads dark a moment longer (the live server, 2026-11-12: woke at time 0, dark)
     if (!event.dark || (day !== undefined && isSunrise(day))) {
       // the morning, whatever the agent is doing: it hears it after its current action
+      this.lastMorning = this.now();
       await this.tell(`[morning] You got out of bed: it is light again${at}.${this.before()}`, "morning");
       return;
     }

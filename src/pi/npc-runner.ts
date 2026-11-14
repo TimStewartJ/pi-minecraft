@@ -332,6 +332,7 @@ async function main(): Promise<void> {
       queue.clear();
     },
     deaths,
+    enqueue: (text, kind) => queue.enqueue(text, kind === "survival_death_reported" ? { notice: true } : { notice: true, key: "survival" }),
   });
   // what the server's sleeping messages taught about it: beside the notebook, kept across restarts
   const sleepFile = process.env.PI_MINECRAFT_SLEEP_FILE?.trim() || (memory ? memory.file.replace(/\.json$/i, "") + ".sleep.json" : undefined);
