@@ -1032,6 +1032,7 @@ function toModAction(action: MinecraftAction): Record<string, JsonValue> {
         action.area,
       );
       if (action.positions?.length) body.positions = action.positions.slice(0, 64).map((position) => blockOf(position));
+      if (action.until?.trim()) body.until = action.until.trim();
       return body;
     }
     case "reflex_policy": {

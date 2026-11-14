@@ -36,7 +36,8 @@ export function describeCall(toolName: string, rawArgs: JsonValue | undefined): 
     case "dig_block":
       return out("dig", where);
     case "collect_block":
-      return out("collect", `${count ? `${count} ` : ""}${name(args.block)}${args.area ? ` in ${name(args.area)}` : ""}`, undefined);
+      return out("collect", args.until ? `${name(args.block)} until ${count ? `${count} ` : ""}${name(args.until)}${args.area ? ` in ${name(args.area)}` : ""}`
+        : `${count ? `${count} ` : ""}${name(args.block)}${args.area ? ` in ${name(args.area)}` : ""}`, undefined);
     case "place_block":
       return out("place", `${item || "block"} at ${where}`);
     case "activate_block": {

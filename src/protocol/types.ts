@@ -335,6 +335,8 @@ export type MinecraftAction =
       area?: string | undefined;
       /** Exactly these blocks, in this order (the agent's own choice). */
       positions?: Vec3Like[] | undefined;
+      /** Count this item (or #tag) instead of the blocks' usual drops: break them until count of it are gained. */
+      until?: string | undefined;
     }
   /** The body's reflex limits and habits (reset: back to the defaults first). */
   | {

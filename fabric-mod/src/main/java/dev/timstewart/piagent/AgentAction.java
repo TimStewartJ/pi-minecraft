@@ -123,11 +123,16 @@ public sealed interface AgentAction {
 
 	/**
 	 * Mine {@code count} blocks of one type (pathfinding to them and picking up the drops), never inside the agent's
-	 * protected areas; with {@code area}, only inside that mine area.
+	 * protected areas; with {@code area}, only inside that mine area. With {@code until} (an item id or {@code #tag}),
+	 * {@code count} is how many of that item to gain, for a drop only some of the blocks give.
 	 */
-	record CollectBlock(String block, int count, int radius, long timeoutMs, String area, java.util.List<IntPos> positions) implements AgentAction {
+	record CollectBlock(String block, int count, int radius, long timeoutMs, String area, java.util.List<IntPos> positions, String until) implements AgentAction {
 		CollectBlock(String block, int count, int radius, long timeoutMs, String area) {
-			this(block, count, radius, timeoutMs, area, java.util.List.of());
+			this(block, count, radius, timeoutMs, area, java.util.List.of(), null);
+		}
+
+		public CollectBlock(String block, int count, int radius, long timeoutMs, String area, java.util.List<IntPos> positions) {
+			this(block, count, radius, timeoutMs, area, positions, null);
 		}
 
 		@Override
@@ -666,7 +671,7 @@ public sealed interface AgentAction {
 				}
 				int count = intField(json, "count", positions.isEmpty() ? 1 : positions.size(), 1, 64);
 				yield new CollectBlock(blockName(json), count, intField(json, "radius", 32, 1, 128), timeout(json, 120_000),
-					has(json, "area") ? stringField(json, "area").strip() : null, java.util.List.copyOf(positions));
+					has(json, "area") ? stringField(json, "area").strip() : null, java.util.List.copyOf(positions), has(json, "until") ? itemOrTag(json, "until") : null);
 			}
 			case "survey_area" -> new SurveyArea(intField(json, "radius", 24, 4, 48), intField(json, "height", 12, 4, 32));
 			case "lookup" -> new Lookup(lookupName(json));
@@ -1021,7 +1026,11 @@ public sealed interface AgentAction {
 
 	/** An id to look up ({@code iron_ingot}, {@code Iron Ingot}, {@code minecraft:torch}) or a tag ({@code #planks}). */
 	private static String lookupName(JsonObject json) {
-		String raw = stringField(json, "name").strip();
+		return itemOrTag(json, "name");
+	}
+
+	private static String itemOrTag(JsonObject json, String field) {
+		String raw = stringField(json, field).strip();
 		boolean tag = raw.startsWith("#");
 		String id = normalizeItemName(tag ? raw.substring(1) : raw);
 		return tag ? "#" + id : id;

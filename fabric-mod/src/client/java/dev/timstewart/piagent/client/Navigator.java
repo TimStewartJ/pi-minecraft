@@ -43,6 +43,13 @@ interface Navigator {
 	}
 
 	/**
+	 * Whether the running action has a dig option the agent can turn on, so a walk that finds no way says how to
+	 * retry: with dig on that action, or (for one without, like dig_block) with a move_to that digs.
+	 */
+	default void digOption(boolean offered) {
+	}
+
+	/**
 	 * Whether the next walk may jump a one- or two-block gap at the same height, as a player hops from a scaffold onto a
 	 * roof (default off; it goes back off when that walk ends).
 	 */
