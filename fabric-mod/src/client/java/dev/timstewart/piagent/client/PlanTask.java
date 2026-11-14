@@ -431,6 +431,7 @@ final class PlanTask implements Task {
 			if (givenUp.size() > 3) {
 				message.append(" and ").append(givenUp.size() - 3).append(" more");
 			}
+			message.append(" (the next call tries them again)");
 		}
 		if (progress.has("fluid")) {
 			JsonObject fluid = progress.getAsJsonObject("fluid");

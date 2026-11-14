@@ -156,7 +156,7 @@ final class AreaMineTask implements Task {
 						skip("only through a protected area");
 					} else if (!standWithinReach(mc, player)) {
 						skipOutOfReach(state.phase() == Navigator.Phase.FAILED ? "no way there, walking or breaking through" + nearSpots()
-							+ " (it does not climb or bridge)" : "took too long getting there" + nearSpots());
+							+ " (on foot and breaking through only)" : "took too long getting there" + nearSpots());
 					}
 				} else if (state.phase() == Navigator.Phase.DONE) {
 					// next to it but not quite in reach: step closer, but not off a ledge (digging a way may find another)

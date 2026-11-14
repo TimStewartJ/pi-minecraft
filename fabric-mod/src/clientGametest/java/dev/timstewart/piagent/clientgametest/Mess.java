@@ -539,7 +539,7 @@ final class Mess {
 		BlockPos top = column.above(6);
 		s.setBlocks(Blocks.STONE, top);
 		Api.Response got = s.api.act("{\"type\":\"collect_block\",\"block\":\"stone\",\"positions\":[%s],\"timeoutMs\":60000}", pos(top));
-		Check.that(!got.ok() && got.message().contains("gave up on " + top.toShortString()) && got.message().contains("does not climb"), "say why it gave up: %s", got.json());
+		Check.that(!got.ok() && got.message().contains("gave up on " + top.toShortString()) && got.message().contains("on foot and breaking through only"), "say why it gave up: %s", got.json());
 		Check.that(got.data().getAsJsonObject("skippedBecause").has(top.toShortString()), "skippedBecause: %s", got.json());
 		Check.equal("the stone up there", serverBlock(s, top), Blocks.STONE);
 		s.command("fill %d %d %d %d %d %d minecraft:air", column.getX(), column.getY(), column.getZ(), column.getX(), column.getY() + 6, column.getZ());

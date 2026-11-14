@@ -186,7 +186,7 @@ public final class Footing {
 	/** What a refused break tells the agent, with why it could not break it from somewhere else. */
 	static String standingOn(ClientLevel level, BlockPos pos, int drop, String elsewhere) {
 		return "would drop " + drop + " blocks: it stands on " + BuiltInRegistries.BLOCK.getKey(level.getBlockState(pos).getBlock()).getPath() + " at "
-			+ pos.toShortString() + " and " + elsewhere + "; dig it from the side or below";
+			+ pos.toShortString() + " and " + elsewhere + "; it can be reached from the side or from below";
 	}
 
 	/**
