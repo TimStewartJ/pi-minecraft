@@ -34,8 +34,11 @@ import net.minecraft.world.phys.Vec3;
  * spot is not tunnelled to through blocks the plan does not name); a spot it still cannot get within reach of (up on a
  * roof, hanging over a hole it dug) is broken next by {@link BuildTask}, from a pillar beside it, which goes on from up
  * there (stepping off onto the roof) to the other removals about as high before it comes down and takes the pillar
- * away. What the digging dropped is picked up all together once the removals are done, not after each block. Then
- * placements, bottom up, through {@link BuildTask} (scaffolding, pillars, taking them down).
+ * away. A spot planned for a block that holds another block is a removal too: that block goes first. What the digging
+ * dropped is picked up all together once the removals are done, not after each block (when all of it lies far below
+ * where it stands, once the placements are done). Then placements, bottom up, through {@link BuildTask} (scaffolding,
+ * pillars, taking them down, stepping down off a height on carried blocks). A build worker at work when the time runs
+ * low is left to wind down itself (down off its pillar), not cut short until the very end.
  * While it works, breaking on the way keeps to the agent's protected areas and the plan's kept spots. Water or
  * lava in a planned spot is left and named; what to do about it is the agent's call.
  */
@@ -45,6 +48,8 @@ final class PlanTask implements Task {
 	/** Stop starting new work this long before the timeout, so the answer says how far it got. */
 	private static final long WIND_DOWN_NANOS = 12_000_000_000L;
 	private static final int FULL_CHECK_TICKS = 20;
+	/** A build worker still going this close to the timeout is cut short. */
+	private static final long CUT_SHORT_NANOS = 1_000_000_000L;
 
 	private enum Phase { REMOVE, PLACE }
 
@@ -60,6 +65,7 @@ final class PlanTask implements Task {
 	private Task child;
 	private List<BlockPos> batch = List.of();
 	private int[] doneAtStart;
+	private int inTheWayAtStart;
 	private int removed;
 	private int placed;
 	/** Spots given up on in this call, and why (kept with the plan too, and tried again in a later call). */
@@ -77,6 +83,8 @@ final class PlanTask implements Task {
 	/** The child is the build worker climbing to those. */
 	private boolean climbing;
 	private int ticks;
+	/** When the current child started (ticks of this call), for the log. */
+	private int childStart;
 
 	PlanTask(ActionRunner runner, AgentAction.PlanBuild action) {
 		this.runner = runner;
@@ -100,10 +108,12 @@ final class PlanTask implements Task {
 			}
 			Areas.workingToPlan(plan::kept);
 			doneAtStart = plan.doneByKind(level);
+			inTheWayAtStart = plan.inTheWay(level);
 			level.getEntitiesOfClass(ItemEntity.class, plan.bounds().inflate(36), ItemEntity::isAlive).forEach(item -> lyingBefore.add(item.getId()));
 		}
 		if (child != null) {
-			if (System.nanoTime() > windDownAt) {
+			// the build worker is given the time left and winds down itself (it comes down its pillar first): only cut it short at the end
+			if (System.nanoTime() > (child instanceof BuildTask ? deadlineNanos - CUT_SHORT_NANOS : windDownAt)) {
 				endChild(mc, level, null);
 				return finish(mc, player, "the time given ran out");
 			}
@@ -144,7 +154,11 @@ final class PlanTask implements Task {
 			phase = Phase.PLACE;
 		}
 		String why = startPlacements(level, player);
-		return child != null ? null : finish(mc, player, why);
+		if (child != null) {
+			return null;
+		}
+		// drops left for later (lying far below where it worked) are picked up once it is done
+		return startPickUp(level, player) ? null : finish(mc, player, why);
 	}
 
 	private ActionResult setUp(ClientLevel level) {
@@ -232,6 +246,8 @@ final class PlanTask implements Task {
 			return now == null ? 0 : dropCount(now) - dropsBaseline;
 		}).workingToPlan(pos -> plan.target(pos) != null);
 		batch = chosen;
+		batch.forEach(pos -> breaking.put(pos, level.getBlockState(pos)));
+		childStart = ticks;
 		layers.add(top);
 		return null;
 	}
@@ -242,7 +258,7 @@ final class PlanTask implements Task {
 	 * all are done.
 	 */
 	private void startClimbs(ClientLevel level, LocalPlayer player) {
-		List<BlockPos> chosen = toClimb.keySet().stream().filter(pos -> !plan.done(level, pos)).toList();
+		List<BlockPos> chosen = toClimb.keySet().stream().filter(pos -> !plan.cleared(level, pos)).toList();
 		if (chosen.isEmpty()) {
 			toClimb.clear();
 			return;
@@ -269,11 +285,16 @@ final class PlanTask implements Task {
 		long msLeft = Math.max(10_000, (deadlineNanos - System.nanoTime()) / 1_000_000L - 3_000);
 		child = new BuildTask(runner, new AgentAction.Build(entries, msLeft, false, false, false)).climbingToBreak();
 		batch = spots;
+		batch.forEach(pos -> breaking.put(pos, level.getBlockState(pos)));
+		childStart = ticks;
 		climbing = true;
 	}
 
 	/** Drops of the digging (it does not stop for each block's) are lying around the work. */
 	private boolean dropsLeft;
+	/** What the spots being broken held, and what the broken ones held (for how long breaking them took). */
+	private final Map<BlockPos, BlockState> breaking = new java.util.HashMap<>();
+	private final List<BlockState> broken = new ArrayList<>();
 	/** Items lying around before this call began: not its drops, left where they are. */
 	private final Set<Integer> lyingBefore = new java.util.HashSet<>();
 
@@ -282,12 +303,16 @@ final class PlanTask implements Task {
 		if (!dropsLeft || allDrops.isEmpty()) {
 			return false;
 		}
-		dropsLeft = false;
 		AABB around = plan.bounds().inflate(4);
 		Housekeeping housekeeping = PiAgentClient.housekeeping();
-		boolean lying = !level.getEntitiesOfClass(ItemEntity.class, around, item -> item.isAlive() && !lyingBefore.contains(item.getId())
-			&& allDrops.contains(BuiltInRegistries.ITEM.getKey(item.getItem().getItem())) && (housekeeping == null || !housekeeping.recentlyThrown(item))).isEmpty();
-		if (!lying || full(player)) {
+		List<ItemEntity> lying = level.getEntitiesOfClass(ItemEntity.class, around, item -> item.isAlive() && !lyingBefore.contains(item.getId())
+			&& allDrops.contains(BuiltInRegistries.ITEM.getKey(item.getItem().getItem())) && (housekeeping == null || !housekeeping.recentlyThrown(item)));
+		if (!lying.isEmpty() && lying.stream().allMatch(item -> item.getY() < player.getY() - Footing.SAFE_DROP - 0.5)) {
+			// all far below where it stands (fallen off a roof it works on): left for when it is down there
+			return false;
+		}
+		dropsLeft = false;
+		if (lying.isEmpty() || full(player)) {
 			return false;
 		}
 		Vec3 center = around.getCenter();
@@ -296,6 +321,7 @@ final class PlanTask implements Task {
 		child = new PickUpTask(runner, new AgentAction.PickUpItems(new AgentAction.IntPos((int)Math.floor(center.x), (int)Math.floor(center.y), (int)Math.floor(center.z)), radius,
 			allDrops.stream().map(Identifier::toString).sorted().toList(), msLeft, false)).leaving(lyingBefore);
 		batch = List.of();
+		childStart = ticks;
 		return true;
 	}
 
@@ -369,6 +395,7 @@ final class PlanTask implements Task {
 		long msLeft = Math.max(10_000, (deadlineNanos - System.nanoTime()) / 1_000_000L - 3_000);
 		child = new BuildTask(runner, new AgentAction.Build(entries, msLeft, false, false, false));
 		batch = chosen;
+		childStart = ticks;
 		return null;
 	}
 
@@ -380,6 +407,17 @@ final class PlanTask implements Task {
 		child = null;
 		ended.stop(mc);
 		plan.changed();
+		count(level);
+		String outcome = result == null ? "cut short" : result.message();
+		PiAgentClient.LOG.info("pi-agent plan: {} with {} spots ended after {} ticks (removed {}, placed {} in this call; at {}): {}", ended.getClass().getSimpleName(), batch.size(),
+			ticks - childStart, removed, placed, mc.player == null ? null : mc.player.blockPosition().toShortString(), outcome.length() > 300 ? outcome.substring(0, 300) + "..." : outcome);
+		for (BlockPos pos : batch) {
+			BlockState before = breaking.get(pos);
+			if (before != null && plan.cleared(level, pos)) {
+				broken.add(before);
+			}
+		}
+		breaking.clear();
 		if (ended instanceof AreaMineTask mining) {
 			dropsLeft = true;
 			mining.skipReasons().forEach((pos, reason) -> {
@@ -393,7 +431,7 @@ final class PlanTask implements Task {
 			LocalPlayer player = mc.player;
 			boolean pickedUpEnough = player != null && dropCount(player) - dropsBaseline >= batch.size();
 			// it ends early when what it picked up on the way already makes the count: dig on with the next batch
-			if (result != null && !pickedUpEnough && batch.stream().noneMatch(pos -> plan.done(level, pos)) && mining.skipReasons().isEmpty()) {
+			if (result != null && !pickedUpEnough && batch.stream().noneMatch(pos -> plan.cleared(level, pos)) && mining.skipReasons().isEmpty()) {
 				batch.forEach(pos -> giveUp(pos, "no way found to dig to it"));
 			}
 		} else if (climbing) {
@@ -402,7 +440,7 @@ final class PlanTask implements Task {
 			if (result != null) {
 				Map<BlockPos, String> reasons = skippedBlocks(result);
 				for (BlockPos pos : batch) {
-					if (plan.done(level, pos)) {
+					if (plan.cleared(level, pos)) {
 						continue;
 					}
 					if (toClimb.containsKey(pos)) {
@@ -422,6 +460,40 @@ final class PlanTask implements Task {
 			}
 		}
 		batch = List.of();
+	}
+
+	/** Hand-breaking worth a mention: the seconds it took in all. */
+	private static final double BY_HAND_MENTION_SECONDS = 20;
+
+	/**
+	 * The blocks this call broke by hand that a kind of tool, none of it carried, breaks faster: how many, about how long
+	 * each took, which blocks and which tool; null when that was little.
+	 */
+	private JsonObject byHand(LocalPlayer player) {
+		int count = 0;
+		double seconds = 0;
+		Set<String> blocks = new java.util.TreeSet<>();
+		Set<String> tools = new java.util.TreeSet<>();
+		for (BlockState state : broken) {
+			String tool = Inventories.fasterToolNotCarried(player, state);
+			if (tool == null) {
+				continue;
+			}
+			count++;
+			// by hand a block takes 1.5 s per point of hardness, 5 s when it needs the tool to drop anything
+			seconds += state.getBlock().defaultDestroyTime() * (state.requiresCorrectToolForDrops() ? 5 : 1.5);
+			blocks.add(BuiltInRegistries.BLOCK.getKey(state.getBlock()).getPath());
+			tools.add(tool);
+		}
+		if (count == 0 || seconds < BY_HAND_MENTION_SECONDS) {
+			return null;
+		}
+		JsonObject json = new JsonObject();
+		json.addProperty("count", count);
+		json.addProperty("secondsEach", (int)Math.max(1, Math.round(seconds / count)));
+		json.addProperty("blocks", String.join(", ", blocks.stream().limit(4).toList()) + (blocks.size() > 4 ? " and more" : ""));
+		json.addProperty("fasterWith", String.join(" or ", tools.stream().map(tool -> (tool.startsWith("a") ? "an " : "a ") + tool).toList()));
+		return json;
 	}
 
 	/** The spots a build skipped, and why. */
@@ -446,7 +518,8 @@ final class PlanTask implements Task {
 
 	private void count(ClientLevel level) {
 		int[] now = plan.doneByKind(level);
-		removed = Math.max(0, now[0] - doneAtStart[0]);
+		// spots for a block that held another: that one broken counts as removed
+		removed = Math.max(0, now[0] - doneAtStart[0]) + Math.max(0, inTheWayAtStart - plan.inTheWay(level));
 		placed = Math.max(0, now[1] - doneAtStart[1]);
 	}
 
@@ -506,6 +579,12 @@ final class PlanTask implements Task {
 					JsonObject at = element.getAsJsonObject();
 					return at.get("x").getAsInt() + " " + at.get("y").getAsInt() + " " + at.get("z").getAsInt() + (at.get("source").getAsBoolean() ? " a source" : " flowing");
 				}).toList())).append(")");
+		}
+		JsonObject byHand = byHand(player);
+		if (byHand != null) {
+			data.add("brokenByHand", byHand);
+			message.append("; broke ").append(byHand.get("count").getAsInt()).append(" by hand, about ").append(byHand.get("secondsEach").getAsInt())
+				.append(" s each (").append(byHand.get("blocks").getAsString()).append("; ").append(byHand.get("fasterWith").getAsString()).append(" breaks them faster)");
 		}
 		long dugThrough = Changes.here(level).stream()
 			.filter(entry -> entry.at >= startedAt && entry.cause.equals(action.type()) && entry.kind() == Changes.Kind.DUG && plan.target(entry.pos) == null).count();

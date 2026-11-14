@@ -224,12 +224,53 @@ final class Plan {
 		return code <= KEEP || done(level.getBlockState(pos), code);
 	}
 
+	/**
+	 * Whether a spot has nothing left to break: a removal done, or a spot for a block that holds that block or nothing in
+	 * the way of placing it.
+	 */
+	boolean cleared(ClientLevel level, BlockPos pos) {
+		short code = code(pos);
+		if (code <= KEEP) {
+			return true;
+		}
+		BlockState state = level.getBlockState(pos);
+		return done(state, code) || (blocks[code - 2] != Blocks.AIR && !inTheWay(state));
+	}
+
+	/** Something that has to be broken before a block can be placed there (not air, a plant or snow, or a fluid). */
+	private static boolean inTheWay(BlockState state) {
+		return !state.canBeReplaced();
+	}
+
+	/** Spots for a block holding another block, which has to go first. */
+	int inTheWay(ClientLevel level) {
+		int count = 0;
+		if (!place.equals(Changes.place(level))) {
+			return count;
+		}
+		BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+		for (int i = 0; i < codes.length; i++) {
+			short code = codes[i];
+			if (code > KEEP && blocks[code - 2] != Blocks.AIR) {
+				at(i, pos);
+				BlockState state = level.isLoaded(pos) ? level.getBlockState(pos) : null;
+				if (state != null && !done(state, code) && inTheWay(state)) {
+					count++;
+				}
+			}
+		}
+		return count;
+	}
+
 	boolean removal(BlockPos pos) {
 		short code = code(pos);
 		return code > KEEP && blocks[code - 2] == Blocks.AIR;
 	}
 
-	/** Spots of the plan, loaded and not yet as planned: removals or placements. */
+	/**
+	 * Spots of the plan, loaded and not yet as planned: removals (with the spots for a block that hold another block,
+	 * which has to be broken first), or placements.
+	 */
 	List<BlockPos> left(ClientLevel level, boolean removals) {
 		List<BlockPos> list = new ArrayList<>();
 		if (!place.equals(Changes.place(level))) {
@@ -238,11 +279,19 @@ final class Plan {
 		BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
 		for (int i = 0; i < codes.length; i++) {
 			short code = codes[i];
-			if (code <= KEEP || (blocks[code - 2] == Blocks.AIR) != removals) {
+			if (code <= KEEP) {
+				continue;
+			}
+			boolean removal = blocks[code - 2] == Blocks.AIR;
+			if (removal && !removals) {
 				continue;
 			}
 			at(i, pos);
-			if (level.isLoaded(pos) && !done(level.getBlockState(pos), code)) {
+			if (!level.isLoaded(pos)) {
+				continue;
+			}
+			BlockState state = level.getBlockState(pos);
+			if (!done(state, code) && (!removals || removal || inTheWay(state))) {
 				list.add(pos.immutable());
 			}
 		}

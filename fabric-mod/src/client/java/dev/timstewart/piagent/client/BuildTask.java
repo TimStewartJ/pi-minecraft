@@ -44,7 +44,9 @@ import net.minecraft.world.phys.Vec3;
  * blocks it would walk back over to the pillar last), and picks up what lies up there before it comes down.</li>
  * <li>Blocks are placed bottom up, nearest first, each once it has something to be placed against. A block with
  * nothing under or beside it gets a temporary column of scaffold blocks (dirt or cobblestone carried) from the ground.
- * A block too high to reach from the ground is placed from a pillar the player builds under itself.</li>
+ * A block too high to reach from the ground is placed from a pillar the player builds under itself; one far below where
+ * it stands that it cannot walk down to (up on a roof, a wall top) it steps down to on carried blocks ({@link StepDown}),
+ * which stay as scaffolding.</li>
  * <li>Natural terrain or plants in the way of a block are dug out; anything else in the way is reported.</li>
  * <li>Afterwards scaffolding and pillars are taken down again and the drops around the build are picked up.</li>
  * </ul>
@@ -85,7 +87,7 @@ final class BuildTask implements Task {
 		}
 	}
 
-	private enum Step { NEXT, PLACE, DIG, STEP_AWAY, RISE, GO_CLIMB, CLIMB, DESCEND, EXIT, SWEEP }
+	private enum Step { NEXT, PLACE, DIG, STEP_AWAY, RISE, GO_CLIMB, CLIMB, DESCEND, EXIT, SWEEP, STEP_DOWN }
 
 	private static final int EXIT_LIMIT_TICKS = 400;
 	private static final int MAX_EXITS = 2;
@@ -152,6 +154,7 @@ final class BuildTask implements Task {
 		this.runner = runner;
 		this.action = action;
 		this.mayClear = mayClear;
+		this.stepDown = new StepDown(runner);
 		long timeout = Math.max(1, action.timeoutMs()) * 1_000_000L;
 		this.windDownAt = System.nanoTime() + Math.max(timeout / 2, timeout - WIND_DOWN_NANOS);
 	}
@@ -170,10 +173,32 @@ final class BuildTask implements Task {
 		lastUnfinished = null;
 	}
 
+	/** Ticks spent in each step, and breaking, for the log when it ends (where the time of a build goes). */
+	private final int[] ticksIn = new int[Step.values().length];
+	private int breakingTicks;
+	private int climbs;
+	private boolean timesLogged;
+
+	private void logTimes(String how) {
+		if (timesLogged) {
+			return;
+		}
+		timesLogged = true;
+		StringBuilder line = new StringBuilder();
+		for (Step each : Step.values()) {
+			if (ticksIn[each.ordinal()] > 0) {
+				line.append(each.name().toLowerCase(java.util.Locale.ROOT)).append(' ').append(ticksIn[each.ordinal()]).append(", ");
+			}
+		}
+		PiAgentClient.LOG.info("pi-agent build {} after ticks: {}breaking {}; climbs {}, placed {}, cleared {}, skipped {}", how, line, breakingTicks, climbs, placed, cleared,
+			skippedList.size());
+	}
+
 	@Override
 	public ActionResult tick(Minecraft mc, LocalPlayer player) {
 		ticks++;
 		stepTicks++;
+		ticksIn[step.ordinal()]++;
 		if (!prepared) {
 			if (runner.navigator() != null && !action.preview()) {
 				runner.navigator().allowDigOut(false);
@@ -195,6 +220,7 @@ final class BuildTask implements Task {
 			case DESCEND -> tickDescend(mc, player);
 			case EXIT -> tickExit(mc, player);
 			case SWEEP -> tickSweep(mc, player);
+			case STEP_DOWN -> tickStepDown(mc, player);
 		};
 	}
 
@@ -537,7 +563,7 @@ final class BuildTask implements Task {
 			}
 		}
 		if (target.clear() || (!state.canBeReplaced() && !state.is(target.block()))) {
-			if (!target.clear() && !clearable(state) && !mayClear.contains(target.pos())) {
+			if (!target.clear() && !clearable(state) && !mayClear.contains(target.pos()) && !scaffold.contains(target.pos())) {
 				skip(target, "occupied by " + BuiltInRegistries.BLOCK.getKey(state.getBlock()));
 				pending.remove(target);
 				return null;
@@ -550,6 +576,11 @@ final class BuildTask implements Task {
 			if (target.clear() && climbToBreak && pillar.isEmpty() && !Reach.inReach(player, target.pos()) && climbToClear(mc, player) == null) {
 				// found out of reach on foot already: straight up beside it
 				return null;
+			}
+			if (scaffold.remove(target.pos())) {
+				// its own scaffolding in a spot of the build: taken away for what goes there
+				stepDown.placed().remove(target.pos());
+				stepBlocks.remove(target.pos());
 			}
 			startDig(target.pos());
 			return null;
@@ -622,11 +653,11 @@ final class BuildTask implements Task {
 		}
 		if ((why.contains("could not reach") || why.contains("out of vertical reach")) && pillar.size() < MAX_PILLAR && scaffoldItem(player) != null
 			&& current.pos().getY() > player.getY() + 1) {
-			if (free(mc.level, player.blockPosition().above(2))) {
+			if (roomToClimb(mc.level, player.blockPosition(), current.pos())) {
 				// too high to reach from the ground: pillar up underneath the player
 				return startClimb(player);
 			}
-			// no room above (under eaves): pillar up from a column that is open
+			// no room above (under eaves, under a roof of its own build): pillar up from a column that is open
 			BlockPos from = climbSpot(mc.level, player, current.pos());
 			if (from != null && current.pos().getY() > from.getY() + 1) {
 				climbSpot = from;
@@ -781,6 +812,14 @@ final class BuildTask implements Task {
 			}
 			return go(step == Step.DIG && exiting ? Step.EXIT : Step.NEXT);
 		}
+		if (footingNav) {
+			// walking off the block it stood on, to break it from beside it
+			if (runner.navigator().poll().phase() == Navigator.Phase.RUNNING) {
+				return null;
+			}
+			runner.navigator().cancel();
+			footingNav = false;
+		}
 		if (!digStarted || !Reach.inReach(player, digging)) {
 			switch (digReach.tick(mc, player)) {
 				case RUNNING -> {
@@ -804,9 +843,47 @@ final class BuildTask implements Task {
 				}
 			}
 		}
+		if (!digStarted && Footing.dropIfBroken(mc.level, player, digging) > Footing.SAFE_DROP) {
+			return offTheBlock(mc, player);
+		}
 		dig(mc, player, digging, !digStarted);
+		breakingTicks++;
 		digStarted = true;
 		return null;
+	}
+
+	/** Walking to a spot beside the block being broken, off it (it stood on it over a drop). */
+	private boolean footingNav;
+	/** The block it last walked off to break (once per block). */
+	private BlockPos footingTried;
+
+	/**
+	 * Standing on the block to break over a drop deeper than is safe (the rim of a roof): once per block, to a spot from
+	 * which breaking it leaves firm ground underfoot, as a player steps aside; with none it gets to, the block is passed
+	 * over, saying why (the game would refuse the break anyway).
+	 */
+	private ActionResult offTheBlock(Minecraft mc, LocalPlayer player) {
+		Navigator nav = runner.navigator();
+		if (nav != null && !digging.equals(footingTried)) {
+			footingTried = digging;
+			BlockPos feet = player.blockPosition();
+			List<BlockPos> spots = Footing.standingSpots(mc.level, player, digging, Reach.reach(player)).stream().filter(spot -> !spot.equals(feet)).toList();
+			if (!spots.isEmpty()) {
+				ActionRunner.releaseMovement(mc);
+				nav.goToAny(spots);
+				footingNav = true;
+				return null;
+			}
+		}
+		int drop = Footing.dropIfBroken(mc.level, player, digging);
+		stopDigging(mc);
+		if (current != null && current.pos().equals(digging)) {
+			skip(current, Footing.standingOn(mc.level, digging, drop));
+			pending.remove(current);
+		} else {
+			scaffold.remove(digging);
+		}
+		return go(step == Step.DIG && exiting ? Step.EXIT : Step.NEXT);
 	}
 
 	private static void dig(Minecraft mc, LocalPlayer player, BlockPos pos, boolean start) {
@@ -871,18 +948,17 @@ final class BuildTask implements Task {
 			if (nav != null) {
 				nav.cancel();
 			}
-			BlockPos pillarFrom = scaffoldItem(player) == null ? null : climbSpot(mc.level, player, current.pos(), current.clear());
-			PiAgentClient.LOG.info("pi-agent build: could not get to {} to place {}; {}", climbSpot.toShortString(), current.pos().toShortString(),
-				pillarFrom == null ? "placing the ordinary way" : "pillaring up from " + pillarFrom.toShortString());
-			if (pillarFrom != null && current.pos().getY() > pillarFrom.getY() + 1) {
-				climbSpot = pillarFrom;
-				climbAfter = true;
-				climbNav = false;
-				climbStall = 0;
-				stepTicks = 0;
-				return null;
+			boolean onOwnStep = stepBlocks.contains(player.blockPosition().below());
+			if (pillar.isEmpty() && stepDowns < MAX_STEP_DOWNS && (onOwnStep ? climbSpot.getY() < player.getBlockY()
+				: player.getBlockY() - current.pos().getY() > Footing.SAFE_DROP && StepDown.wanted(player, climbSpot, scaffoldItem(player)))) {
+				// every way down from up here is a longer drop than is safe (or it is on its way down on its own steps): down on
+				// carried blocks, then walk again
+				unreachableFrom.remove(climbSpot);
+				stepDowns++;
+				stepDown.begin(climbSpot);
+				return go(Step.STEP_DOWN);
 			}
-			return work();
+			return walkFailed(mc, player);
 		}
 		if (nav != null && !climbNav) {
 			climbNav = true;
@@ -895,6 +971,60 @@ final class BuildTask implements Task {
 		}
 		return null;
 	}
+
+	/** The walk to the spot chosen for the current block failed: climb from elsewhere, or place the ordinary way. */
+	private ActionResult walkFailed(Minecraft mc, LocalPlayer player) {
+		BlockPos pillarFrom = scaffoldItem(player) == null ? null : climbSpot(mc.level, player, current.pos(), current.clear());
+		if (pillarFrom != null && player.getBlockY() - pillarFrom.getY() > Footing.SAFE_DROP) {
+			// on the ground far below: no more walkable than the spot that just failed
+			pillarFrom = null;
+		}
+		PiAgentClient.LOG.info("pi-agent build: could not get to {} to place {}; {}", climbSpot.toShortString(), current.pos().toShortString(),
+			pillarFrom == null ? "placing the ordinary way" : "pillaring up from " + pillarFrom.toShortString());
+		if (pillarFrom != null && current.pos().getY() > pillarFrom.getY() + 1) {
+			climbSpot = pillarFrom;
+			climbAfter = true;
+			climbNav = false;
+			climbStall = 0;
+			stepTicks = 0;
+			return null;
+		}
+		return work();
+	}
+
+	private static final int MAX_STEP_DOWNS = 8;
+	private final StepDown stepDown;
+	private int stepDowns;
+
+	/** Down a drop deeper than is safe on carried blocks (kept as scaffolding, taken down at the end), then the walk again. */
+	private ActionResult tickStepDown(Minecraft mc, LocalPlayer player) {
+		StepDown.Result result = stepDown.tick(mc, player, scaffoldItem(player));
+		for (BlockPos pos : stepDown.placed()) {
+			if (!stepBlocks.contains(pos)) {
+				scaffold.add(pos);
+			}
+		}
+		scaffold.removeIf(pos -> stepBlocks.contains(pos) && !stepDown.placed().contains(pos));
+		stepBlocks.clear();
+		stepBlocks.addAll(stepDown.placed());
+		return switch (result) {
+			case RUNNING -> null;
+			case STEPPED -> {
+				climbNav = false;
+				yield go(Step.GO_CLIMB);
+			}
+			case FAILED -> {
+				PiAgentClient.LOG.info("pi-agent build: no step down toward {}: {}", climbSpot.toShortString(), stepDown.failure());
+				stepDown.stop(mc);
+				stepDowns = MAX_STEP_DOWNS;
+				unreachableFrom.put(climbSpot, mcPlayerY());
+				yield walkFailed(mc, player);
+			}
+		};
+	}
+
+	/** Blocks of the steps down that stand now (scaffolding). */
+	private final Set<BlockPos> stepBlocks = new HashSet<>();
 
 	/** Walking could not get to it from about this height (from up on a roof it may be a step away). */
 	private boolean unreachable(BlockPos stand, LocalPlayer player) {
@@ -1101,7 +1231,9 @@ final class BuildTask implements Task {
 						break;
 					}
 					if (clear && !unreachable(stand, player) && !targetSpots.contains(stand.below())) {
-						double score = Math.abs(dx) + Math.abs(dz) + 4 * Math.abs(stand.getY() - player.getBlockY()) + Math.sqrt(stand.distSqr(player.blockPosition())) / 4;
+						// a spot higher up than a step is no nearer: getting up there is climbing too (onto a roof the build put on)
+						double score = Math.abs(dx) + Math.abs(dz) + 4 * Math.abs(stand.getY() - player.getBlockY()) + Math.sqrt(stand.distSqr(player.blockPosition())) / 4
+							+ (stand.getY() > player.getBlockY() + 1 ? 50 : 0);
 						if (score < bestScore) {
 							best = stand;
 							bestScore = score;
@@ -1152,6 +1284,7 @@ final class BuildTask implements Task {
 	}
 
 	private ActionResult startClimb(LocalPlayer player) {
+		climbs++;
 		climbStall = 0;
 		climbBase = player.blockPosition();
 		return go(Step.CLIMB);
@@ -1420,7 +1553,7 @@ final class BuildTask implements Task {
 		}
 		ItemEntity nearest = null;
 		for (ItemEntity item : mc.level.getEntitiesOfClass(ItemEntity.class, area.inflate(4), ItemEntity::isAlive)) {
-			if (nearest == null || item.distanceToSqr(player) < nearest.distanceToSqr(player)) {
+			if (!noWayTo.contains(item.getId()) && (nearest == null || item.distanceToSqr(player) < nearest.distanceToSqr(player))) {
 				nearest = item;
 			}
 		}
@@ -1433,13 +1566,25 @@ final class BuildTask implements Task {
 			return null;
 		}
 		Navigator nav = runner.navigator();
-		if (nav != null && (stepTicks == 1 || nav.poll().phase() != Navigator.Phase.RUNNING)) {
+		if (nav != null && sweepingFor == nearest.getId() && nav.poll().phase() == Navigator.Phase.FAILED) {
+			// no walkable way to it (down off a roof, past a drop): the rest first, it stays lying
+			noWayTo.add(nearest.getId());
+			sweepingFor = -1;
+			return null;
+		}
+		if (nav != null && (sweepingFor != nearest.getId() || nav.poll().phase() != Navigator.Phase.RUNNING)) {
+			sweepingFor = nearest.getId();
 			nav.goTo(nearest.blockPosition(), 1);
 		}
 		return null;
 	}
 
+	/** The item the sweep is walking to, and the items it found no way to. */
+	private int sweepingFor = -1;
+	private final Set<Integer> noWayTo = new HashSet<>();
+
 	private ActionResult finish(Minecraft mc, LocalPlayer player) {
+		logTimes("finished");
 		ActionRunner.releaseMovement(mc);
 		if (runner.navigator() != null) {
 			runner.navigator().cancel();
@@ -1488,6 +1633,7 @@ final class BuildTask implements Task {
 	private ActionResult go(Step next) {
 		if (next != step) {
 			descendNav = false;
+			footingNav = false;
 		}
 		step = next;
 		stepTicks = 0;
@@ -1496,6 +1642,19 @@ final class BuildTask implements Task {
 
 	private static boolean free(ClientLevel level, BlockPos pos) {
 		return level.getBlockState(pos).getCollisionShape(level, pos).isEmpty();
+	}
+
+	/**
+	 * Open above the feet up to the height of {@code target}: a pillar here gets within reach and sight of it, not stopped by a
+	 * ceiling (eaves, a roof the build put on above it).
+	 */
+	private static boolean roomToClimb(ClientLevel level, BlockPos feet, BlockPos target) {
+		for (int y = feet.getY() + 2; y <= Math.max(feet.getY() + 2, target.getY()); y++) {
+			if (!free(level, new BlockPos(feet.getX(), y, feet.getZ()))) {
+				return false;
+			}
+		}
+		return true;
 	}
 
 	/** Something solid beside, below or above to place against. */
@@ -1543,6 +1702,7 @@ final class BuildTask implements Task {
 
 	@Override
 	public void stop(Minecraft mc) {
+		logTimes("stopped");
 		if (prepared && !finished && !action.preview() && !pending.isEmpty() && area != null) {
 			JsonObject json = Terrain.boxJson(area);
 			json.addProperty("at", System.currentTimeMillis());
@@ -1552,6 +1712,9 @@ final class BuildTask implements Task {
 		}
 		if (placeTask != null) {
 			placeTask.stop(mc);
+		}
+		if (step == Step.STEP_DOWN) {
+			stepDown.stop(mc);
 		}
 		Litter litter = PiAgentClient.litter();
 		if (litter != null && mc.level != null) {

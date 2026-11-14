@@ -92,6 +92,11 @@ public final class ActionRunner {
 		/** dig_block: it was standing on the block over a drop and went to a spot beside it (once); walking there now. */
 		boolean footingTried;
 		boolean footingNav;
+		/** move_to with dig: getting down a drop deeper than is safe on carried blocks, before digging a way. */
+		StepDown stepDown;
+		boolean steppingDown;
+		boolean stepFirst;
+		int stepDowns;
 		/** Started by the bot itself (tidying up), not asked for by the agent: nobody reads its result. */
 		boolean reflex;
 
@@ -835,18 +840,80 @@ public final class ActionRunner {
 			}
 			return;
 		}
+		if (run.steppingDown) {
+			tickStepDown(mc, player, run, target);
+			return;
+		}
 		if (!run.navStarted) {
 			run.navStarted = true;
+			if (move.dig() && run.stepDowns == 0 && StepDown.wanted(player, target, stepItem(player))) {
+				// far below, blocks to step on carried: walking, then stepping down, and only then digging a way (through
+				// the roof or the walls it stands on)
+				run.stepFirst = true;
+				nav.allowDigOut(false);
+			}
 			nav.goTo(target, move.range());
 			return;
 		}
 		Navigator.State state = nav.poll();
 		if (state.phase() == Navigator.Phase.DONE) {
 			end(mc, ActionResult.ok(move.type(), "arrived", arrival(player, run)));
+		} else if (state.phase() == Navigator.Phase.FAILED && run.stepFirst && stepDownWanted(player, run, target)) {
+			if (run.stepDown == null) {
+				run.stepDown = new StepDown(this);
+			}
+			run.stepDowns++;
+			run.steppingDown = true;
+			run.stepDown.begin(target);
+		} else if (state.phase() == Navigator.Phase.FAILED && run.stepFirst) {
+			// down as far as stepping gets it: the rest digging a way
+			run.stepFirst = false;
+			nav.allowDigOut(true);
+			run.navStarted = false;
 		} else if (state.phase() == Navigator.Phase.FAILED) {
 			end(mc, walkFailed(mc, player, run, move.type(), Vec3.atBottomCenterOf(target), state.message()));
 		} else if (walledOff(run)) {
 			end(mc, walkFailed(mc, player, run, move.type(), Vec3.atBottomCenterOf(target), "the only way it found goes through a protected area (" + Areas.lastRefusal() + ")"));
+		}
+	}
+
+	private static final int MAX_STEP_DOWNS = 8;
+
+	/** A block good to step down on (as for pillars and footholds: quick to break and get back), or null. */
+	private static Item stepItem(LocalPlayer player) {
+		int index = Inventories.scaffoldBlock(player, 1, true);
+		return index < 0 ? null : player.getInventory().getItem(index).getItem();
+	}
+
+	/** Another step down toward the goal is worth trying: far below and blocks carried, or on its own step and still above. */
+	private static boolean stepDownWanted(LocalPlayer player, Running run, BlockPos target) {
+		if (run.stepDowns >= MAX_STEP_DOWNS) {
+			return false;
+		}
+		boolean onOwnStep = run.stepDown != null && run.stepDown.placed().contains(player.blockPosition().below());
+		return onOwnStep ? target.getY() < player.getBlockY() : StepDown.wanted(player, target, stepItem(player));
+	}
+
+	/** One tick of a step down for move_to: the blocks it leaves standing are its leftovers; after each step, walking again. */
+	private void tickStepDown(Minecraft mc, LocalPlayer player, Running run, BlockPos target) {
+		StepDown.Result result = run.stepDown.tick(mc, player, stepItem(player));
+		if (result == StepDown.Result.RUNNING) {
+			return;
+		}
+		run.steppingDown = false;
+		run.navStarted = false;
+		Litter litter = PiAgentClient.litter();
+		if (litter != null) {
+			for (BlockPos pos : run.stepDown.placed()) {
+				if (!mc.level.getBlockState(pos).canBeReplaced()) {
+					litter.add(mc.level, pos, mc.level.getBlockState(pos).getBlock(), "step down");
+				}
+			}
+		}
+		if (result == StepDown.Result.FAILED) {
+			PiAgentClient.LOG.info("pi-agent: no step down toward {}: {}", target.toShortString(), run.stepDown.failure());
+			run.stepDown.stop(mc);
+			run.stepDowns = MAX_STEP_DOWNS;
 		}
 	}
 
@@ -1266,6 +1333,9 @@ public final class ActionRunner {
 		releaseMovement(mc);
 		if (run != null) {
 			stopDigging(mc, run);
+			if (run.stepDown != null) {
+				run.stepDown.stop(mc);
+			}
 			if ((run.navStarted || run.pickupNav) && navigator != null) {
 				navigator.cancel();
 			}
