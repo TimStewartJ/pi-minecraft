@@ -39,8 +39,6 @@ import net.minecraft.world.entity.monster.Enemy;
 import net.minecraft.world.entity.monster.piglin.Piglin;
 import net.minecraft.world.entity.monster.spider.Spider;
 import net.minecraft.world.entity.monster.zombie.ZombifiedPiglin;
-import net.minecraft.world.item.BowItem;
-import net.minecraft.world.item.CrossbowItem;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.GameType;
@@ -234,8 +232,8 @@ final class Guardian {
 	private boolean airHoldNoWay;
 	private BlockPos lidDigging;
 	private boolean shieldUp;
-	/** A bow (or crossbow) being drawn by the guardian. */
-	private boolean drawing;
+	/** The guardian's own bow (or crossbow) work: a draw in progress. */
+	private final Archery archery = new Archery();
 	/** This engagement: arrows shot at each kind of mob, what it took cover from, how often it had to get out of lava or fire mid-fight. */
 	private final Map<String, Integer> shots = new LinkedHashMap<>();
 	private final Set<String> tookCoverFrom = new java.util.LinkedHashSet<>();
@@ -249,6 +247,16 @@ final class Guardian {
 	private int refusedTicks;
 	/** Mobs that hurt the player this engagement. */
 	private final Set<Integer> attackers = new java.util.HashSet<>();
+	/**
+	 * Shooters seen at it (engaging: in sight and after it, or hurting it) and the clock tick last seen so, across
+	 * engagements: once out of its sight they still count toward the pack for {@link #SHOOTER_MEMORY_TICKS}, and in the
+	 * report for {@link #SHOOTER_REPORT_TICKS}, while alive and near.
+	 */
+	private final Map<Integer, Shooter> shooters = new HashMap<>();
+	private record Shooter(Mob mob, int seenAt) {
+	}
+	private static final int SHOOTER_MEMORY_TICKS = 200;
+	private static final int SHOOTER_REPORT_TICKS = 1200;
 	/** Shooters it took cover from: left alone while idle, unless they hurt it again, until this clock tick (outlives the engagement). */
 	private final Map<Integer, Integer> leftAloneUntil = new HashMap<>();
 	/** Whether the escape is from lava or fire (stand still once out) rather than water. */
@@ -579,8 +587,8 @@ final class Guardian {
 	}
 
 	/** In the air with nothing to stand on within two blocks under it: a flier, not a mob jumping. */
-	private static boolean hovering(ClientLevel level, Mob mob) {
-		if (mob.onGround() || mob.isInWater() || mob.isInLava() || mob.onClimbable() || mob.isPassenger()) {
+	static boolean hovering(ClientLevel level, Entity mob) {
+		if (mob.onGround() || mob.isInWater() || mob.isInLava() || mob.isPassenger() || mob instanceof net.minecraft.world.entity.LivingEntity living && living.onClimbable()) {
 			return false;
 		}
 		net.minecraft.world.phys.AABB box = mob.getBoundingBox();
@@ -630,6 +638,26 @@ final class Guardian {
 			}
 			if (engages) {
 				result.add(threat);
+				if (threat.ranged()) {
+					shooters.put(threat.mob().getId(), new Shooter(threat.mob(), clock));
+				}
+			}
+		}
+		return result;
+	}
+
+	/**
+	 * Shooters that were at it within {@code ticks}, still alive and within {@link #ATTACKER_RADIUS}, that are not among
+	 * {@code engaging} (out of its sight now, or between shots).
+	 */
+	private List<Mob> recentShooters(List<Threat> engaging, LocalPlayer player, int ticks) {
+		shooters.values().removeIf(shooter -> !shooter.mob().isAlive() || shooter.mob().isRemoved() || clock - shooter.seenAt() > SHOOTER_REPORT_TICKS);
+		Set<Integer> now = new java.util.HashSet<>();
+		engaging.forEach(threat -> now.add(threat.mob().getId()));
+		List<Mob> result = new ArrayList<>();
+		for (Shooter shooter : shooters.values()) {
+			if (!now.contains(shooter.mob().getId()) && clock - shooter.seenAt() <= ticks && shooter.mob().distanceTo(player) <= ATTACKER_RADIUS) {
+				result.add(shooter.mob());
 			}
 		}
 		return result;
@@ -723,6 +751,10 @@ final class Guardian {
 				pack++;
 			}
 		}
+		// shooters that were at it a moment ago are still there out of its sight, and shoot again wherever they see it
+		int hidden = recentShooters(engaging, player, SHOOTER_MEMORY_TICKS).size();
+		pack += hidden;
+		shotAt |= hidden > 0;
 		boolean armed = Inventories.armed(player);
 		float health = player.getHealth();
 		// a pack counts archers and trident throwers too: five drowned are a pack whatever they hold
@@ -732,7 +764,7 @@ final class Guardian {
 		boolean twoHitsFromDeath = Policy.fleeWhenTwoHitsFromDeath && hardestHit >= 3 && health <= 2 * hardestHit;
 		String why = health <= Policy.fleeAtHealth ? "health " + Math.round(health) + " at or below your limit " + Policy.fleeAtHealth
 			: shotAt && health <= Policy.fleeWhenShotAtHealth ? "shot at with health " + Math.round(health) + " (your limit " + Policy.fleeWhenShotAtHealth + ")"
-			: pack >= Policy.fleeFromPackOf ? pack + " hostile mobs at once (your limit " + Policy.fleeFromPackOf + ")"
+			: pack >= Policy.fleeFromPackOf ? pack + " hostile mobs at once" + (hidden > 0 ? " (" + hidden + " of them shooting from out of sight)" : "") + " (your limit " + Policy.fleeFromPackOf + ")"
 			: twoHitsFromDeath ? "two more hits like the hardest so far (" + Math.round(hardestHit) + ") would kill (fleeWhenTwoHitsFromDeath)"
 			: !armed && melee >= Policy.unarmedFleeFrom ? "unarmed against " + melee + " (your limit " + Policy.unarmedFleeFrom + ")"
 			: !armed && health <= Policy.unarmedFleeAtHealth ? "unarmed with health " + Math.round(health) + " (your limit " + Policy.unarmedFleeAtHealth + ")"
@@ -1031,68 +1063,20 @@ final class Guardian {
 
 	// ---- shooting ---------------------------------------------------------------------------------------------------
 
-	/** Arrow speed out of a fully drawn bow and a crossbow, blocks per tick; the game's drag and gravity per tick. */
-	private static final double BOW_SPEED = 3.0;
-	private static final double CROSSBOW_SPEED = 3.15;
-	private static final double ARROW_DRAG = 0.99;
-	private static final double ARROW_GRAVITY = 0.05;
-	/** A bow is fully drawn after 20 ticks; a couple more for the server to agree. */
-	private static final int FULL_DRAW_TICKS = 22;
-
 	/** Inventory index of a bow or crossbow it has arrows for (a loaded crossbow counts), -1 if none. */
 	private static int rangedWeapon(LocalPlayer player) {
-		for (int i = 0; i < Inventories.MAIN_SIZE; i++) {
-			ItemStack stack = player.getInventory().getItem(i);
-			if ((stack.is(Items.BOW) || stack.is(Items.CROSSBOW)) && (CrossbowItem.isCharged(stack) || !player.getProjectile(stack).isEmpty())) {
-				return i;
-			}
-		}
-		return -1;
+		return Archery.weapon(player);
 	}
 
 	/**
 	 * Shoots at a mob it cannot reach with a hit: stands still, holds the bow (or crossbow), draws to full power and lets
-	 * go when the arrow's arc, worked out the way the game moves arrows, meets the mob where it will be.
+	 * go when the arrow's arc meets the mob where it will be ({@link Archery}).
 	 */
 	private void tickShoot(Minecraft mc, LocalPlayer player, Mob mob) {
-		int slot = rangedWeapon(player);
-		ItemStack held = player.getMainHandItem();
-		if (!(held.is(Items.BOW) || held.is(Items.CROSSBOW)) || (!CrossbowItem.isCharged(held) && player.getProjectile(held).isEmpty())) {
-			stopDrawing(mc, player);
-			Inventories.holdInMainHand(mc, player, slot);
-			return;
-		}
 		lowerShield(mc, player);
 		release(mc);
-		boolean crossbow = held.is(Items.CROSSBOW);
-		Vec3 from = player.getEyePosition().subtract(0, 0.1, 0);
-		float[] aim = aimAt(from, mob, crossbow ? CROSSBOW_SPEED : BOW_SPEED);
-		player.setYRot(aim[0]);
-		player.setYHeadRot(aim[0]);
-		player.setXRot(aim[1]);
-		boolean clear = player.hasLineOfSight(mob);
-		if (crossbow && CrossbowItem.isCharged(held)) {
-			if (clear) {
-				mc.gameMode.useItem(player, InteractionHand.MAIN_HAND);
-				shot(mob);
-			}
-			return;
-		}
-		if (!player.isUsingItem()) {
-			mc.gameMode.useItem(player, InteractionHand.MAIN_HAND);
-			drawing = player.isUsingItem();
-			mc.options.keyUse.setDown(drawing);
-			return;
-		}
-		int needed = crossbow ? CrossbowItem.getChargeDuration(held, player) + 2 : FULL_DRAW_TICKS;
-		if (player.getTicksUsingItem() >= needed && (crossbow || clear)) {
-			// a bow shoots on letting go; a crossbow loads, and shoots on the next use
-			mc.options.keyUse.setDown(false);
-			mc.gameMode.releaseUsingItem(player);
-			drawing = false;
-			if (!crossbow) {
-				shot(mob);
-			}
+		if (archery.tick(mc, player, mob)) {
+			shot(mob);
 		}
 	}
 
@@ -1104,88 +1088,9 @@ final class Guardian {
 
 	/** Lets go of a half-drawn bow (the arrow flies short) when the guardian turns to something else. */
 	private void stopDrawing(Minecraft mc, LocalPlayer player) {
-		if (!drawing) {
-			return;
+		if (archery.stop(mc, player) && target != null && target.isAlive()) {
+			shot(target);
 		}
-		drawing = false;
-		mc.options.keyUse.setDown(false);
-		if (player.isUsingItem() && mc.gameMode != null) {
-			boolean flies = player.getUseItem().is(Items.BOW) && BowItem.getPowerForTime(player.getTicksUsingItem()) >= 0.1f;
-			mc.gameMode.releaseUsingItem(player);
-			if (flies && target != null && target.isAlive()) {
-				shot(target);
-			}
-		}
-	}
-
-	/**
-	 * Yaw and pitch that put an arrow launched from {@code from} at {@code speed} into the middle of the mob, leading it
-	 * by its movement over the flight time: the flattest arc that gets there.
-	 */
-	static float[] aimAt(Vec3 from, Entity mob, double speed) {
-		Vec3 target = mob.getBoundingBox().getCenter();
-		Vec3 velocity = mob.position().subtract(mob.xo, mob.yo, mob.zo);
-		double[] solution = null;
-		for (int pass = 0; pass < 3; pass++) {
-			double dx = target.x - from.x;
-			double dz = target.z - from.z;
-			solution = launch(Math.sqrt(dx * dx + dz * dz), target.y - from.y, speed);
-			target = mob.getBoundingBox().getCenter().add(velocity.scale(solution[1]));
-		}
-		double dx = target.x - from.x;
-		double dz = target.z - from.z;
-		float yaw = (float)(Mth.atan2(dz, dx) * Mth.RAD_TO_DEG) - 90.0F;
-		return new float[] {yaw, (float)-solution[0]};
-	}
-
-	/** Elevation (degrees) and flight time (ticks) of the flattest arc reaching {@code flat} blocks out at {@code rise} up. */
-	static double[] launch(double flat, double rise, double speed) {
-		double previous = Double.NaN;
-		for (int degrees = -85; degrees <= 85; degrees++) {
-			double[] at = heightAt(degrees, flat, speed);
-			if (!Double.isNaN(previous) && !Double.isNaN(at[0]) && at[0] >= rise) {
-				double low = degrees - 1;
-				double high = degrees;
-				for (int i = 0; i < 20; i++) {
-					double mid = (low + high) / 2;
-					double[] h = heightAt(mid, flat, speed);
-					if (!Double.isNaN(h[0]) && h[0] >= rise) {
-						high = mid;
-					} else {
-						low = mid;
-					}
-				}
-				return new double[] {high, heightAt(high, flat, speed)[1]};
-			}
-			previous = at[0];
-		}
-		// out of range: the furthest-reaching arc
-		return new double[] {35, flat / speed};
-	}
-
-	/** Where an arrow at this elevation is when it has gone {@code flat} blocks out: height and ticks; NaN if it falls first. */
-	private static double[] heightAt(double degrees, double flat, double speed) {
-		double r = Math.toRadians(degrees);
-		double vx = Math.cos(r) * speed;
-		double vy = Math.sin(r) * speed;
-		double x = 0;
-		double y = 0;
-		for (int tick = 0; tick < 200; tick++) {
-			double nx = x + vx;
-			double ny = y + vy;
-			if (nx >= flat) {
-				double f = vx <= 0 ? 0 : (flat - x) / vx;
-				return new double[] {y + vy * f, tick + f};
-			}
-			x = nx;
-			y = ny;
-			vx *= ARROW_DRAG;
-			vy = vy * ARROW_DRAG - ARROW_GRAVITY;
-			if (y < -64) {
-				break;
-			}
-		}
-		return new double[] {Double.NaN, Double.NaN};
 	}
 
 	// ---- escaping ---------------------------------------------------------------------------------------------------
@@ -2305,6 +2210,20 @@ final class Guardian {
 		} else {
 			outcome = "clear";
 		}
+		// shooters that were at it and are still about, out of its sight: the fight is not over, whatever went before
+		List<Threat> hiddenShooters = new ArrayList<>();
+		if (player != null) {
+			for (Threat threat : remaining) {
+				Shooter seen = shooters.get(threat.mob().getId());
+				boolean wasShooting = attackers.contains(threat.mob().getId()) || seen != null && clock - seen.seenAt() <= SHOOTER_REPORT_TICKS;
+				if (threat.ranged() && wasShooting && !player.hasLineOfSight(threat.mob())) {
+					hiddenShooters.add(threat);
+				}
+			}
+		}
+		if (outcome.equals("clear") && !hiddenShooters.isEmpty()) {
+			outcome = "lost_sight";
+		}
 		json.addProperty("outcome", outcome);
 		JsonObject kills = new JsonObject();
 		killed.forEach(kills::addProperty);
@@ -2325,6 +2244,9 @@ final class Guardian {
 			json.add("hazardsMidFight", hazards);
 		}
 		json.add("nearby", threatsJson(remaining));
+		if (!hiddenShooters.isEmpty()) {
+			json.add("shootersOutOfSight", threatsJson(hiddenShooters));
+		}
 		if (escapeWhere != null) {
 			escapeWhere.entrySet().forEach(entry -> json.add(entry.getKey(), entry.getValue()));
 		}
@@ -2342,7 +2264,7 @@ final class Guardian {
 		if (gotAwayBecause != null) {
 			json.addProperty("gotAwayBecause", gotAwayBecause);
 		}
-		json.addProperty("summary", summary(outcome, player, remaining, elevated) + (gotAwayBecause == null ? "" : " (got away: " + gotAwayBecause + ")"));
+		json.addProperty("summary", summary(outcome, player, remaining, hiddenShooters, elevated) + (gotAwayBecause == null ? "" : " (got away: " + gotAwayBecause + ")"));
 		lastEnded = json;
 		events.add("guardian_ended", json);
 		PiAgentClient.LOG.info("pi-agent guardian: {}", json.get("summary").getAsString());
@@ -2352,10 +2274,13 @@ final class Guardian {
 		runner.guardianFinished(mc, outcome.equals("won") || outcome.equals("clear") || outcome.equals("ate") || outcome.equals("safe"));
 	}
 
-	private String summary(String outcome, LocalPlayer player, List<Threat> remaining, boolean elevated) {
+	private String summary(String outcome, LocalPlayer player, List<Threat> remaining, List<Threat> hiddenShooters, boolean elevated) {
 		List<String> parts = new ArrayList<>();
+		String hidden = hiddenShooters.isEmpty() || outcome.equals("died") ? null
+			: counted(hiddenShooters) + " shooting at it, " + distances(hiddenShooters) + " blocks away (shooters can hit it again wherever they see it)";
 		switch (outcome) {
 			case "died" -> parts.add("died fighting");
+			case "lost_sight" -> parts.add("not over: lost sight of " + hidden);
 			case "gave_up" -> parts.add("stopped defending after 90 s without an end to the fight");
 			case "ate" -> parts.add("ate because it was hungry");
 			case "safe" -> parts.add(escapeNote != null ? escapeNote : reason.contains("knocked") ? "kept out of the lava it was knocked over" : reason.contains("lava") ? "got out of the lava"
@@ -2397,6 +2322,9 @@ final class Guardian {
 		} else if (outcome.equals("clear")) {
 			parts.add("the threat went away");
 		}
+		if (hidden != null && !outcome.equals("lost_sight")) {
+			parts.add("still about, out of its sight: " + hidden);
+		}
 		if (lootFound) {
 			parts.add("picked up the drops");
 		}
@@ -2411,14 +2339,39 @@ final class Guardian {
 		}
 		if (!remaining.isEmpty() && !outcome.equals("ate")) {
 			Map<String, Integer> counts = new LinkedHashMap<>();
+			double furthest = 0;
 			for (Threat threat : remaining) {
 				counts.merge(name(threat.mob()).replace("minecraft:", ""), 1, Integer::sum);
+				furthest = Math.max(furthest, threat.distance());
 			}
 			List<String> near = new ArrayList<>();
 			counts.forEach((name, count) -> near.add(count + " " + name + (count > 1 ? "s" : "")));
-			parts.add(String.join(", ", near) + (elevated ? " below" : " still within " + (int)SCAN_RADIUS + " blocks"));
+			// mobs that hurt it are tracked further out than the usual scan
+			parts.add(String.join(", ", near) + (elevated ? " below" : " still within " + (int)(furthest > SCAN_RADIUS ? ATTACKER_RADIUS : SCAN_RADIUS) + " blocks"));
 		}
 		return String.join("; ", parts);
+	}
+
+	/** "3 skeletons", "1 skeleton and 2 strays" for a list of threats. */
+	private static String counted(List<Threat> threats) {
+		Map<String, Integer> counts = new LinkedHashMap<>();
+		for (Threat threat : threats) {
+			counts.merge(name(threat.mob()).replace("minecraft:", "").replace('_', ' '), 1, Integer::sum);
+		}
+		List<String> each = new ArrayList<>();
+		counts.forEach((name, count) -> each.add(count + " " + name + (count > 1 ? "s" : "")));
+		return String.join(" and ", each);
+	}
+
+	/** "12" or "12-20": how far away the nearest and furthest of them are, in whole blocks. */
+	private static String distances(List<Threat> threats) {
+		long min = Long.MAX_VALUE;
+		long max = 0;
+		for (Threat threat : threats) {
+			min = Math.min(min, Math.round(threat.distance()));
+			max = Math.max(max, Math.round(threat.distance()));
+		}
+		return min == max ? String.valueOf(min) : min + "-" + max;
 	}
 
 	private JsonArray threatsJson(List<Threat> threats) {

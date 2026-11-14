@@ -1014,7 +1014,7 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
       name: "minecraft_attack_entity",
       label: "Minecraft Attack Entity",
       description:
-        "Attack a visible mob by entity id (from minecraft_observe) with full-strength hits, holding the best weapon carried, until it dies. Walks to it first. Players cannot be attacked.",
+        "Attack a visible mob by entity id (from minecraft_observe) with full-strength hits, holding the best weapon carried, until it dies. Walks to it first; one a hit cannot get at (flying, or no way to within reach) is shot with a bow or crossbow and arrows if carried, else the attack fails saying so. Players cannot be attacked.",
       promptSnippet: "minecraft_attack_entity: fight or hunt a mob by its entity id from minecraft_observe.",
       parameters: Type.Object({
         entityId: Type.Number({ description: "Entity id from minecraft_observe." }),

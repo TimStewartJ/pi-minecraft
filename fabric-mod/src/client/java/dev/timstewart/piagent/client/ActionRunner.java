@@ -720,6 +720,15 @@ public final class ActionRunner {
 				end(mc, pick.stopped(player, "timed out after " + run.action.timeoutMs() + " ms", null));
 				return;
 			}
+			if (run.task instanceof AttackTask attack) {
+				end(mc, attack.stopped(player, "timed out after " + run.action.timeoutMs() + " ms"));
+				return;
+			}
+			Vec3 goal = run.task == null ? walkGoal(mc, run) : null;
+			if (goal != null) {
+				end(mc, walkFailed(mc, player, run, run.action.type(), goal, "timed out after " + run.action.timeoutMs() + " ms"));
+				return;
+			}
 			end(mc, ActionResult.fail(run.action.type(), "timed out after " + run.action.timeoutMs() + " ms"));
 			return;
 		}
@@ -787,10 +796,32 @@ public final class ActionRunner {
 		if (state.phase() == Navigator.Phase.DONE) {
 			end(mc, ActionResult.ok(move.type(), "arrived", arrival(player, run)));
 		} else if (state.phase() == Navigator.Phase.FAILED) {
-			end(mc, ActionResult.fail(move.type(), state.message()));
+			end(mc, walkFailed(mc, player, run, move.type(), Vec3.atBottomCenterOf(target), state.message()));
 		} else if (walledOff(run)) {
-			end(mc, ActionResult.fail(move.type(), "the only way it found goes through a protected area (" + Areas.lastRefusal() + "); stopped"));
+			end(mc, walkFailed(mc, player, run, move.type(), Vec3.atBottomCenterOf(target), "the only way it found goes through a protected area (" + Areas.lastRefusal() + ")"));
 		}
+	}
+
+	/** A walk that did not get there: where it stopped, how far it came and has left, what is in the way, then why. */
+	private static ActionResult walkFailed(Minecraft mc, LocalPlayer player, Running run, String type, Vec3 goal, String why) {
+		JsonObject progress = WayAhead.progress(mc.level, player, run.start, goal);
+		return ActionResult.fail(type, WayAhead.describe(progress) + "; " + why, progress);
+	}
+
+	/** Where a walk was headed, for a result that says how far is left: the goal, or the player gone to. */
+	private static Vec3 walkGoal(Minecraft mc, Running run) {
+		if (run.action instanceof AgentAction.MoveTo move) {
+			return Vec3.atBottomCenterOf(toBlockPos(move.position()));
+		}
+		if (run.action instanceof AgentAction.GoToPlayer go) {
+			AbstractClientPlayer other = mc.level == null ? null : Observer.findPlayer(mc.level, go.username());
+			if (other != null) {
+				return other.position();
+			}
+			Sightings.Sighting seen = Sightings.last(mc, go.username());
+			return seen == null ? null : seen.position();
+		}
+		return null;
 	}
 
 	/** Pathfinding keeps trying to dig through a protected area: no way there the agent allowed. */
@@ -823,7 +854,7 @@ public final class ActionRunner {
 			if (nav == null) {
 				there |= walkToward(mc, player, seen.position(), 2);
 			} else if (!there && nav.poll().phase() == Navigator.Phase.FAILED) {
-				end(mc, ActionResult.fail(go.type(), go.username() + " is not visible; could not get to where they were last seen (" + seen.describe() + ")"));
+				end(mc, walkFailed(mc, player, run, go.type(), seen.position(), go.username() + " is not visible; could not get to where they were last seen (" + seen.describe() + ")"));
 				return;
 			}
 			if (there) {
@@ -856,9 +887,9 @@ public final class ActionRunner {
 		}
 		Navigator.State state = nav.poll();
 		if (state.phase() == Navigator.Phase.FAILED) {
-			end(mc, ActionResult.fail(go.type(), state.message()));
+			end(mc, walkFailed(mc, player, run, go.type(), target.position(), state.message()));
 		} else if (walledOff(run)) {
-			end(mc, ActionResult.fail(go.type(), "the only way it found goes through a protected area (" + Areas.lastRefusal() + "); stopped"));
+			end(mc, walkFailed(mc, player, run, go.type(), target.position(), "the only way it found goes through a protected area (" + Areas.lastRefusal() + ")"));
 		}
 	}
 

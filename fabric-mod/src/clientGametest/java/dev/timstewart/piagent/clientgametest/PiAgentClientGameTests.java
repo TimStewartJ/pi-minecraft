@@ -75,6 +75,7 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 			new Scenario("chat-out", Scenarios::chatOut),
 			new Scenario("chat-mid-action", Gathering::chatMidAction),
 			new Scenario("path-around-wall", Scenarios::pathAroundWall),
+			new Scenario("walk-failure-says-where", Scenarios::walkFailureSaysWhere),
 			new Scenario("walk-out-of-leaves", Gathering::walkOutOfLeaves),
 			new Scenario("dig-out-when-allowed", Gathering::digOutWhenAllowed),
 			new Scenario("dig-behind-wall", Scenarios::digBehindWall),
@@ -118,6 +119,9 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 		new Scenario("unreachable-archer-cover", Combat::unreachableArcherTakesCover),
 		new Scenario("unreachable-archer-bow", Combat::unreachableArcherShot),
 		new Scenario("ghast-shot-down", Combat::ghastShotDown),
+		new Scenario("shooter-out-of-sight", Combat::shooterOutOfSight),
+		new Scenario("attack-shoots-out-of-reach", Combat::attackShootsOutOfReach),
+		new Scenario("attack-out-of-reach-no-bow", Combat::attackOutOfReachNoBow),
 			new Scenario("fight-interrupts-actions", Combat::fightInterruptsActions),
 			new Scenario("wear-armor", Hazards::wearArmor),
 			new Scenario("escape-lava", Hazards::escapeLava),
@@ -454,6 +458,34 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 			double horizontal = Math.hypot(at.x - (target.getX() + 0.5), at.z - (target.getZ() + 0.5));
 			Check.that(horizontal <= 1.8, "ended %.2f blocks from the target", horizontal);
 			s.checkWallIntact(wall);
+		}
+
+		/**
+		 * A walk to a spot inside a sealed stone box 10 blocks east: there is no walkable way in, and the failure says where
+		 * the body stopped, how far it came and how far is left, and what is in the way.
+		 */
+		static void walkFailureSaysWhere(Scenarios s) {
+			s.goToArea();
+			s.clearAround(16);
+			s.fill(Blocks.STONE, s.area.offset(10, 0, -2), s.area.offset(14, 4, 2));
+			s.fill(Blocks.AIR, s.area.offset(11, 0, -1), s.area.offset(13, 3, 1));
+			try {
+				BlockPos target = s.area.offset(12, 0, 0);
+				Api.Response moved = s.api.act("{\"type\":\"move_to\",\"position\":%s,\"range\":1,\"timeoutMs\":40000}", posJson(target));
+				LOG.info("walk into the sealed box: {}", moved.json());
+				Check.that(!moved.ok(), "walked into a sealed box: %s", moved.json());
+				Check.that(moved.message().startsWith("stopped at ") && moved.message().contains("from where it started and ") && moved.message().contains("no walkable path"),
+					"the failure does not say where it stopped and why: %s", moved.json());
+				JsonObject data = Check.notNull(moved.data(), "no data: %s", moved.json());
+				Check.that(data.has("position") && data.has("distanceMoved") && data.has("distanceLeft"), "no position or distances: %s", moved.json());
+				Vec3 at = s.ctx.computeOnClient(mc -> mc.player.position());
+				double left = at.distanceTo(Vec3.atBottomCenterOf(target));
+				Check.that(Math.abs(data.get("distanceLeft").getAsDouble() - left) < 0.5, "distanceLeft %s, really %.1f: %s", data.get("distanceLeft"), left, moved.json());
+				Check.that(Math.abs(data.get("distanceMoved").getAsDouble() - at.distanceTo(Vec3.atBottomCenterOf(s.area))) < 0.5, "distanceMoved: %s", moved.json());
+				Check.that(data.has("inTheWay") && data.get("inTheWay").getAsString().startsWith("stone in the way at "), "does not say the stone is in the way: %s", moved.json());
+			} finally {
+				s.fill(Blocks.AIR, s.area.offset(10, 0, -2), s.area.offset(14, 4, 2));
+			}
 		}
 
 		static void digBehindWall(Scenarios s) {

@@ -139,7 +139,7 @@ export type GuardianStatus = {
 export type GuardianReport = {
   kind: "fight" | "eat" | "escape";
   reason?: string | undefined;
-  /** won, clear (the threat left), escaped, sheltered (pillared up), took_cover (from a shooter it could not reach), ate, safe (out of lava, fire or water, or its breath back with no dry ground in reach), no_way_out (short of air with nothing to swim to or dig quickly; the summary says where the nearest air is), died, gave_up or stopped. */
+  /** won, clear (the threat left), lost_sight (shooters that were at it are still near, out of its sight: not over), escaped, sheltered (pillared up), took_cover (from a shooter it could not reach), ate, safe (out of lava, fire or water, or its breath back with no dry ground in reach), no_way_out (short of air with nothing to swim to or dig quickly; the summary says where the nearest air is), died, gave_up or stopped. */
   outcome: string;
   summary: string;
   killed?: Record<string, number> | undefined;
