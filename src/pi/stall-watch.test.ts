@@ -9,15 +9,15 @@ function setup(session: { isStreaming: boolean; isCompacting?: boolean; isRetryi
 }
 
 describe("StallWatch", () => {
-  it("cancels a model request silent for a minute well inside a 180 s request (chest-store 2026-11-14: no answer after find_container until the time limit)", () => {
+  it("cancels a model request silent for 90 s, well inside a 180 s request (chest-store 2026-11-14: no answer after find_container until the time limit)", () => {
     const { watch, stalls, advance } = setup();
     watch.event("tool_execution_start");
     watch.event("tool_execution_end");
-    advance(59_000);
+    advance(89_000);
     expect(watch.check()).toBe(false);
     advance(1_000);
     expect(watch.check()).toBe(true);
-    expect(stalls).toEqual([60]);
+    expect(stalls).toEqual([90]);
     // once per silence
     advance(5_000);
     expect(watch.check()).toBe(false);

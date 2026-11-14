@@ -1,11 +1,12 @@
 /**
  * A model request that never answers would leave the NPC standing there: notice the silence and carry on.
  *
- * 60 s: of 20,816 model calls in the bench sessions (gpt-6-luna off to max, gpt-6.1-terra medium) the 99.9th
- * percentile took 18 s and the longest that answered with work 53 s; requests that hung (chest-store 2026-11-14,
- * fill-own-holes 2026-10-28) stayed silent until cancelled, minutes later.
+ * 90 s: of 20,816 model calls in the bench sessions (gpt-6-luna off to max, gpt-6.1-terra medium) the 99.9th
+ * percentile took 18 s and the longest that answered with work 53 s (90 s leaves room for a slower model or a loaded
+ * provider); requests that hung (chest-store 2026-11-14, fill-own-holes 2026-10-28) stayed silent until cancelled,
+ * minutes later.
  */
-export const DEFAULT_STALL_MS = 60_000;
+export const DEFAULT_STALL_MS = 90_000;
 
 export function stallMsFromEnv(env: NodeJS.ProcessEnv): number {
   const value = Number(env.PI_MINECRAFT_STALL_MS?.trim() || DEFAULT_STALL_MS);
