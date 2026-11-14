@@ -39,7 +39,9 @@ import net.minecraft.world.phys.Vec3;
  * hand it over at once instead of one block per call.
  * <ul>
  * <li>Spots marked {@code air} are cleared first, top down (natural terrain, plants and the like; never containers). One
- * out of reach from anywhere it can walk to (hanging over a hole) is broken from a pillar put up beside it.</li>
+ * out of reach from anywhere it can walk to (hanging over a hole, up on a roof) is broken from a pillar put up beside it;
+ * up there it goes on to the others it can see within reach, stepping off onto what is walkable at that height (the
+ * blocks it would walk back over to the pillar last), and picks up what lies up there before it comes down.</li>
  * <li>Blocks are placed bottom up, nearest first, each once it has something to be placed against. A block with
  * nothing under or beside it gets a temporary column of scaffold blocks (dirt or cobblestone carried) from the ground.
  * A block too high to reach from the ground is placed from a pillar the player builds under itself.</li>
@@ -416,7 +418,7 @@ final class BuildTask implements Task {
 		});
 		if (pending.isEmpty()) {
 			if (!pillar.isEmpty()) {
-				return go(Step.DESCEND);
+				return comeDown(mc, player);
 			}
 			if (!scaffold.isEmpty()) {
 				BlockPos top = scaffold.stream().max(Comparator.comparingInt(BlockPos::getY)).orElseThrow();
@@ -440,20 +442,30 @@ final class BuildTask implements Task {
 		List<Target> candidates = new ArrayList<>(pending);
 		candidates.sort(order);
 		if (!pillar.isEmpty()) {
-			Target reachable = candidates.stream().filter(target -> Reach.inReach(player, target.pos()) && (target.clear() || supported(level, target.pos())))
+			boolean onPillar = onPillar(player);
+			Target reachable = candidates.stream().filter(target -> Reach.inReach(player, target.pos()) && (target.clear()
+					? breakableFromHere(level, player, target.pos()) && (onPillar || !wayBack(target.pos())) : supported(level, target.pos())))
 				.findFirst().orElse(null);
 			if (reachable == null) {
 				// the next block is just above: climb on rather than coming down and going up again
 				Target above = candidates.stream().filter(target -> !target.clear() && supported(level, target.pos()) && target.pos().getY() > player.getY()
 					&& Math.hypot(target.pos().getX() + 0.5 - player.getX(), target.pos().getZ() + 0.5 - player.getZ()) <= 2.5).findFirst().orElse(null);
-				if (above != null && pillar.size() < MAX_PILLAR && scaffoldItem(player) != null) {
+				if (above == null && onPillar) {
+					// blocks to break up as high as the feet or higher, near: on up to their height, to step off onto what is around them
+					above = candidates.stream().filter(target -> target.clear() && target.pos().getY() >= player.getBlockY() && !climbedOnFor.contains(target.pos())
+						&& Math.hypot(target.pos().getX() + 0.5 - player.getX(), target.pos().getZ() + 0.5 - player.getZ()) <= 6).findFirst().orElse(null);
+					if (above != null) {
+						climbedOnFor.add(above.pos());
+					}
+				}
+				if (above != null && pillar.size() < MAX_PILLAR && scaffoldItem(player) != null && (!above.clear() || free(level, player.blockPosition().above(2)))) {
 					current = above;
 					return startClimb(player);
 				}
 				// up here already: step off onto what is walkable at this height (a roof, the build's own top) and go on
 				// from there, as a player does, rather than coming down and climbing again for each block
 				for (Target target : candidates.subList(0, Math.min(24, candidates.size()))) {
-					if (target.clear() || !supported(level, target.pos())) {
+					if (!target.clear() && !supported(level, target.pos()) || target.clear() && wayBack(target.pos())) {
 						continue;
 					}
 					BlockPos spot = levelSpot(level, player, target.pos());
@@ -466,7 +478,7 @@ final class BuildTask implements Task {
 						return go(Step.GO_CLIMB);
 					}
 				}
-				return go(Step.DESCEND);
+				return comeDown(mc, player);
 			}
 			return begin(mc, player, reachable);
 		}
@@ -529,6 +541,10 @@ final class BuildTask implements Task {
 			if (target.clear() && !clearable(state) && mc.level.getBlockEntity(target.pos()) != null) {
 				skip(target, "will not break " + BuiltInRegistries.BLOCK.getKey(state.getBlock()) + " (it holds things)");
 				pending.remove(target);
+				return null;
+			}
+			if (target.clear() && climbToBreak && pillar.isEmpty() && !Reach.inReach(player, target.pos()) && climbToClear(mc, player) == null) {
+				// found out of reach on foot already: straight up beside it
 				return null;
 			}
 			startDig(target.pos());
@@ -900,14 +916,17 @@ final class BuildTask implements Task {
 		BlockPos feet = player.blockPosition();
 		BlockPos best = null;
 		double reach = Reach.reach(player) - 0.3;
+		Target target = planned.get(pos);
+		boolean breaking = target != null && target.clear();
 		for (int dx = -5; dx <= 5; dx++) {
 			for (int dz = -5; dz <= 5; dz++) {
 				BlockPos stand = feet.offset(dx, 0, dz);
 				if ((dx == 0 && dz == 0) || !free(level, stand) || !free(level, stand.above()) || free(level, stand.below()) || pillar.contains(stand.below())
-					|| unreachable(stand, player) || stand.equals(pos) || stand.above().equals(pos) || targetSpots.contains(stand) || targetSpots.contains(stand.above())) {
+					|| unreachable(stand, player) || stand.equals(pos) || stand.above().equals(pos) || placingAt(stand) || placingAt(stand.above()) || clearingAt(stand.below())) {
 					continue;
 				}
-				if (new Vec3(stand.getX() + 0.5, stand.getY() + player.getEyeHeight(), stand.getZ() + 0.5).distanceTo(Vec3.atCenterOf(pos)) > reach) {
+				Vec3 eye = new Vec3(stand.getX() + 0.5, stand.getY() + player.getEyeHeight(), stand.getZ() + 0.5);
+				if (eye.distanceTo(Vec3.atCenterOf(pos)) > reach || (breaking && Reach.blockingSight(level, player, eye, pos) != null)) {
 					continue;
 				}
 				if (best == null || stand.distSqr(feet) < best.distSqr(feet)) {
@@ -920,6 +939,54 @@ final class BuildTask implements Task {
 
 	/** Spots to stand on that walking could not get to in this build, with the height (feet y) it was tried from. */
 	private final java.util.Map<BlockPos, Integer> unreachableFrom = new java.util.HashMap<>();
+
+	/** A spot of the build that gets a block (or the second half of one): not one to stand in. A spot cleared already is. */
+	private boolean placingAt(BlockPos pos) {
+		Target target = planned.get(pos);
+		return targetSpots.contains(pos) && (target == null || !target.clear());
+	}
+
+	/** A block still to be cleared: not one to stand on. */
+	private boolean clearingAt(BlockPos pos) {
+		return pending.stream().anyMatch(target -> target.clear() && target.pos().equals(pos));
+	}
+
+	/** In sight from where it stands, and breaking it leaves firm footing (not the block it stands on over a drop). */
+	private static boolean breakableFromHere(ClientLevel level, LocalPlayer player, BlockPos pos) {
+		return Reach.blockingSight(level, player, pos) == null && Footing.dropIfBroken(level, player, pos) <= Footing.SAFE_DROP;
+	}
+
+	/** Its spots to clear were found out of reach on foot already: it climbs to them rather than trying to walk first. */
+	private boolean climbToBreak;
+
+	/** Spots to clear it climbed on up its pillar for (once each). */
+	private final Set<BlockPos> climbedOnFor = new HashSet<>();
+
+	/** Standing on top of its pillar (not stepped off it). */
+	private boolean onPillar(LocalPlayer player) {
+		if (pillar.isEmpty()) {
+			return false;
+		}
+		BlockPos top = pillar.get(pillar.size() - 1);
+		return player.blockPosition().equals(top.above()) || player.blockPosition().equals(top);
+	}
+
+	/**
+	 * Right beside the top of its pillar, about its height: what it walks over to get back onto the pillar from a roof
+	 * it stepped off onto. Broken last, from the pillar, so it does not cut off its own way down.
+	 */
+	private boolean wayBack(BlockPos pos) {
+		if (pillar.isEmpty()) {
+			return false;
+		}
+		BlockPos top = pillar.get(pillar.size() - 1);
+		return Math.abs(pos.getX() - top.getX()) <= 1 && Math.abs(pos.getZ() - top.getZ()) <= 1 && Math.abs(pos.getY() - top.getY()) <= 1 && !pillar.contains(pos);
+	}
+
+	BuildTask climbingToBreak() {
+		climbToBreak = true;
+		return this;
+	}
 
 	/** The ground spot nearest the player, clear of the build, from which a block is in reach; null if none within 4 blocks. */
 	private BlockPos standSpot(ClientLevel level, LocalPlayer player, BlockPos pos) {
@@ -1089,11 +1156,18 @@ final class BuildTask implements Task {
 	/** Jump and place a scaffold block underfoot until the current target is in reach. */
 	private ActionResult tickClimb(Minecraft mc, LocalPlayer player) {
 		ClientLevel level = mc.level;
-		if (Reach.inReach(player, current.pos()) && player.onGround()) {
+		// a block to break: once it is in sight too (up to above it), so it can step off from up there
+		if (Reach.inReach(player, current.pos()) && player.onGround()
+			&& (!current.clear() || breakableFromHere(level, player, current.pos()) || player.getBlockY() > current.pos().getY())) {
 			mc.options.keyJump.setDown(false);
 			return work();
 		}
 		BlockPos feet = player.blockPosition();
+		if (current.clear() && player.onGround() && !pillar.isEmpty() && feet.getY() > current.pos().getY() + 1) {
+			// above it and still not in reach: no higher; what is around is looked at again from here
+			mc.options.keyJump.setDown(false);
+			return go(Step.NEXT);
+		}
 		if (player.onGround() && feet.getY() >= current.pos().getY() && !pillar.isEmpty()) {
 			// as high as the block and still not in reach: step off onto what is walkable up here
 			BlockPos spot = levelSpot(level, player, current.pos());
@@ -1191,6 +1265,10 @@ final class BuildTask implements Task {
 			}
 		}
 		descendNav = false;
+		if (!digStarted && pending.stream().anyMatch(target -> target.clear() && Reach.inReach(player, target.pos()) && breakableFromHere(level, player, target.pos()))) {
+			// back on the pillar: what is still to break from here (the way back over to it) first
+			return go(Step.NEXT);
+		}
 		dig(mc, player, top, !digStarted || !top.equals(digging));
 		digging = top;
 		digStarted = true;
@@ -1289,8 +1367,50 @@ final class BuildTask implements Task {
 
 	// ---- afterwards -------------------------------------------------------------------------------------------------
 
+	/** Picking up what lies at this height before climbing down (on a roof it is working from). */
+	private boolean sweepingUp;
+
+	/** Up on a pillar or off it on a roof: the drops lying up here are picked up first, as a player does, then down. */
+	private ActionResult comeDown(Minecraft mc, LocalPlayer player) {
+		if (nearestUpHere(mc, player) != null) {
+			sweepingUp = true;
+			return go(Step.SWEEP);
+		}
+		return go(Step.DESCEND);
+	}
+
+	/** The nearest item lying at about the height of the feet, on or around the build. */
+	private ItemEntity nearestUpHere(Minecraft mc, LocalPlayer player) {
+		ItemEntity nearest = null;
+		for (ItemEntity item : mc.level.getEntitiesOfClass(ItemEntity.class, area.inflate(2), ItemEntity::isAlive)) {
+			if (Math.abs(item.getY() - player.getY()) < 1.2 && (nearest == null || item.distanceToSqr(player) < nearest.distanceToSqr(player))) {
+				nearest = item;
+			}
+		}
+		return nearest;
+	}
+
 	/** Pick up drops lying in and around the build (from digging and scaffolding). */
 	private ActionResult tickSweep(Minecraft mc, LocalPlayer player) {
+		if (sweepingUp) {
+			ItemEntity item = stepTicks > 2 * SWEEP_LIMIT_TICKS ? null : nearestUpHere(mc, player);
+			if (item == null) {
+				sweepingUp = false;
+				ActionRunner.releaseMovement(mc);
+				if (runner.navigator() != null) {
+					runner.navigator().cancel();
+				}
+				return go(Step.DESCEND);
+			}
+			Navigator nav = runner.navigator();
+			if (Guardian.safeToward(mc.level, player, item.position().subtract(player.position()))) {
+				ActionRunner.walkToward(mc, player, item.position(), 0.2);
+			} else if (nav != null && nav.poll().phase() != Navigator.Phase.RUNNING) {
+				nav.allowGapJumps(true);
+				nav.goTo(item.blockPosition(), 1);
+			}
+			return null;
+		}
 		if (stepTicks > SWEEP_LIMIT_TICKS) {
 			return finish(mc, player);
 		}

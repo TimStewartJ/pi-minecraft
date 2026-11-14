@@ -30,8 +30,9 @@ import net.minecraft.world.phys.Vec3;
  * first walks to any other spot within reach of it to break it from (the floor below, a rim across); on its feet only,
  * so a jump or fall passing through reach does not start a break it would be carried out of reach of, and moved out of
  * reach while breaking it gets within reach again. It does not climb or bridge. Whatever a broken block drops (flint as
- * well as gravel) is picked up, breaking a way to it when it fell where no walkable path goes. The result says what else
- * it broke on the way.
+ * well as gravel) is picked up, breaking a way to it when it fell where no walkable path goes (working to a plan, the
+ * plan's worker picks the drops up afterwards instead: {@link #workingToPlan}). The result says what else it broke on
+ * the way.
  */
 final class AreaMineTask implements Task {
 	private enum Phase { PICK, GO, DIG, SWEEP }
@@ -100,10 +101,12 @@ final class AreaMineTask implements Task {
 				footingSpots = List.of();
 				footingNav = false;
 				spotsTried = 0;
+				sightWalk = null;
 				reapproaches = 0;
 				obstacle = null;
 				if (target == null) {
-					return finish(have, have > 0 ? "no more within reach and allowed" : "none");
+					int done = planned != null ? broken : have;
+					return finish(done, done > 0 ? "no more within reach and allowed" : "none");
 				}
 				go(Phase.GO);
 				refusalsAtStart = Areas.refusals();
@@ -111,7 +114,7 @@ final class AreaMineTask implements Task {
 			}
 			case GO -> {
 				if (!matches(mc, target)) {
-					go(Phase.SWEEP);
+					broke();
 					return null;
 				}
 				Navigator.State state = runner.navigator().poll();
@@ -123,23 +126,39 @@ final class AreaMineTask implements Task {
 						go(Phase.DIG);
 						return null;
 					}
-					// in reach but behind something: walk round to a side it can be seen from, else dig through what is in the
-					// way; but a stair down to it goes on to beside it (what is in the way can be the step underfoot)
-					if (!sightTried && !runner.navigator().diggingStair()) {
-						sightTried = true;
-						runner.navigator().goToReach(target);
-						return null;
-					}
-					if (state.phase() != Navigator.Phase.RUNNING && !runner.navigator().diggingStair()) {
-						if (Areas.protecting(blocking) != null || !Terrain.empty(mc.level.getBlockState(blocking)) && mc.level.getBlockState(blocking).getDestroySpeed(mc.level, blocking) < 0) {
-							skip("out of sight behind " + Inventories.id(mc.level.getBlockState(blocking).getBlock().asItem()).replace("minecraft:", "")
-								+ (Areas.protecting(blocking) != null ? " in a protected area" : " that cannot be broken"));
+					if (planned != null && !planned.test(blocking) && Terrain.exposure(mc.level, target) > 0) {
+						// working to a plan, an open block is not tunnelled to through what the plan leaves: from a spot that
+						// sees it, else it is left for climbing to
+						if (!sightTried) {
+							sightTried = true;
+							if (!walkToSight(mc, player)) {
+								skipOutOfReach("out of sight behind " + name(mc, blocking) + " from anywhere it can walk to");
+							}
 							return null;
 						}
-						stopNav();
-						obstacle = blocking;
-						go(Phase.DIG);
-						return null;
+						if (state.phase() != Navigator.Phase.RUNNING) {
+							walkFailed(player);
+							skipOutOfReach("out of sight behind " + name(mc, blocking) + " from anywhere it can walk to");
+							return null;
+						}
+					} else {
+						// in reach but behind something: walk round to a side it can be seen from, else dig through what is in the way;
+						// but a stair down to it goes on to beside it (what is in the way can be the step underfoot)
+						if (!sightTried && !runner.navigator().diggingStair()) {
+							sightTried = true;
+							runner.navigator().goToReach(target);
+							return null;
+						}
+						if (state.phase() != Navigator.Phase.RUNNING && !runner.navigator().diggingStair()) {
+							if (Areas.protecting(blocking) != null || !Terrain.empty(mc.level.getBlockState(blocking)) && mc.level.getBlockState(blocking).getDestroySpeed(mc.level, blocking) < 0) {
+								skip("out of sight behind " + name(mc, blocking) + (Areas.protecting(blocking) != null ? " in a protected area" : " that cannot be broken"));
+								return null;
+							}
+							stopNav();
+							obstacle = blocking;
+							go(Phase.DIG);
+							return null;
+						}
 					}
 				}
 				boolean walled = Areas.refusals() - refusalsAtStart > REFUSALS_BEFORE_SKIP;
@@ -150,8 +169,9 @@ final class AreaMineTask implements Task {
 					return null;
 				}
 				// a stair down takes as long as it is deep; the pathfinding says when it is stuck
-				if (state.phase() == Navigator.Phase.FAILED || (phaseTicks > GO_LIMIT_TICKS && !runner.navigator().diggingStair()) || walled) {
+				if (state.phase() == Navigator.Phase.FAILED || (phaseTicks > (sightWalk != null ? GO_LIMIT_TICKS / 2 : GO_LIMIT_TICKS) && !runner.navigator().diggingStair()) || walled) {
 					walledOff += walled ? 1 : 0;
+					walkFailed(player);
 					if (walled) {
 						skip("only through a protected area");
 					} else if (!standWithinReach(mc, player)) {
@@ -212,7 +232,7 @@ final class AreaMineTask implements Task {
 				}
 				if (!matches(mc, target)) {
 					stopDigging(mc);
-					go(Phase.SWEEP);
+					broke();
 					return null;
 				}
 				if (phaseTicks > DIG_LIMIT_TICKS) {
@@ -335,12 +355,96 @@ final class AreaMineTask implements Task {
 	/** Starts the way to the target: walking near a block lying open (a cliff face has no floor beside it to stand on), digging down to a buried one. */
 	private void approach(Minecraft mc) {
 		walking = Terrain.exposure(mc.level, target) > 0;
+		if (walking && planned != null) {
+			// working to a plan: to a spot that sees it within reach (none it can walk to: it is left for climbing to)
+			walking = false;
+			LocalPlayer player = mc.player;
+			if (Reach.inReach(player, target) && Reach.blockingSight(mc.level, player, target) == null) {
+				return;
+			}
+			sightTried = true;
+			if (!walkToSight(mc, player)) {
+				skipOutOfReach("nowhere it can walk to sees it within reach");
+			}
+			return;
+		}
 		if (walking) {
 			runner.navigator().goTo(target, WALK_RANGE);
 		} else {
 			runner.navigator().digToReach(target);
 		}
 		navStarted = true;
+	}
+
+	/** Working to a plan, the spots the plan's blocks are, to tell what is in the way of seeing one from what is not. */
+	private java.util.function.Predicate<BlockPos> planned;
+	/** Working to a plan: blocks broken (their drops are picked up afterwards, all together). */
+	private int broken;
+	/** Spots a walk to (to see a block within reach) failed: not tried again. */
+	private final Set<BlockPos> unreachableStands = new HashSet<>();
+	/** Feet height a walk up to higher spots failed from: from there, higher spots count as out of reach on foot. */
+	private Integer noWayUpFrom;
+	/** The spots being walked to, to see the target. */
+	private List<BlockPos> sightWalk;
+
+	/**
+	 * Working through a plan's spots ({@code planned} tells which spots the plan has): what can be broken from where it
+	 * stands goes first, the drops are left for the plan's worker to pick up together afterwards rather than after each
+	 * block, and an open block is not tunnelled to through blocks the plan does not name: it is broken from a spot it can
+	 * walk to that sees it, or else left for climbing to.
+	 */
+	AreaMineTask workingToPlan(java.util.function.Predicate<BlockPos> planned) {
+		this.planned = planned;
+		return this;
+	}
+
+	/** The target is gone: on to its drops, or (working to a plan) straight on to the next spot. */
+	private void broke() {
+		if (planned == null) {
+			go(Phase.SWEEP);
+			return;
+		}
+		broken++;
+		stopNav();
+		go(Phase.PICK);
+	}
+
+	/** Walks to the spots within reach that see the target, apart from where it stands; false when there are none. */
+	private boolean walkToSight(Minecraft mc, LocalPlayer player) {
+		BlockPos feet = player.blockPosition();
+		int feetY = player.getBlockY();
+		double eyeHeight = player.getEyeHeight();
+		List<BlockPos> spots = Footing.standingSpots(mc.level, player, target, Reach.reach(player)).stream()
+			.filter(spot -> !spot.equals(feet) && !unreachableStands.contains(spot) && !(noWayUpFrom != null && noWayUpFrom == feetY && spot.getY() > feetY + 1))
+			.filter(spot -> Reach.blockingSight(mc.level, player, Vec3.atBottomCenterOf(spot).add(0, eyeHeight, 0), target) == null)
+			.toList();
+		spotsTried = spots.isEmpty() ? -1 : spots.size();
+		if (spots.isEmpty()) {
+			return false;
+		}
+		stopNav();
+		ActionRunner.releaseMovement(mc);
+		sightWalk = spots;
+		phaseTicks = 0;
+		runner.navigator().goToAny(spots);
+		navStarted = true;
+		return true;
+	}
+
+	/** A walk to spots that see the target got nowhere: they are not tried again, and higher ones not from this height. */
+	private void walkFailed(LocalPlayer player) {
+		if (sightWalk == null) {
+			return;
+		}
+		unreachableStands.addAll(sightWalk);
+		if (sightWalk.stream().allMatch(spot -> spot.getY() > player.getBlockY() + 1)) {
+			noWayUpFrom = player.getBlockY();
+		}
+		sightWalk = null;
+	}
+
+	private static String name(Minecraft mc, BlockPos pos) {
+		return Inventories.id(mc.level.getBlockState(pos).getBlock().asItem()).replace("minecraft:", "");
 	}
 
 	/** On its feet (or swimming, or on a ladder): where it stands is where it will break from. */
@@ -455,6 +559,21 @@ final class AreaMineTask implements Task {
 
 	private BlockPos next(Minecraft mc, LocalPlayer player) {
 		if (!action.positions().isEmpty()) {
+			if (planned != null) {
+				// a plan's spots: whatever it can break from where it stands first (nearest to the eyes), then the nearest
+				List<BlockPos> left = action.positions().stream().map(at -> new BlockPos(at.x(), at.y(), at.z())).filter(pos -> allowed(pos) && matches(mc, pos)).toList();
+				Vec3 eye = player.getEyePosition();
+				if (settled(player)) {
+					BlockPos here = left.stream().filter(pos -> Reach.inReach(player, pos) && Reach.blockingSight(mc.level, player, pos) == null
+							&& Footing.dropIfBroken(mc.level, player, pos) <= Footing.SAFE_DROP)
+						.min(java.util.Comparator.comparingDouble(pos -> Vec3.atCenterOf(pos).distanceToSqr(eye))).orElse(null);
+					if (here != null) {
+						return here;
+					}
+				}
+				BlockPos feet = player.blockPosition();
+				return left.stream().min(java.util.Comparator.comparingDouble(pos -> pos.distSqr(feet))).orElse(null);
+			}
 			// the agent's own choice, in its order
 			for (AgentAction.IntPos at : action.positions()) {
 				BlockPos pos = new BlockPos(at.x(), at.y(), at.z());

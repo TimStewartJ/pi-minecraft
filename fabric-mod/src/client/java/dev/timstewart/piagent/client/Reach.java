@@ -53,7 +53,11 @@ final class Reach {
 	 * a face). A player can only break, place on or use the block under the crosshair, so the body keeps to that too.
 	 */
 	static BlockPos blockingSight(net.minecraft.client.multiplayer.ClientLevel level, LocalPlayer player, BlockPos pos) {
-		Vec3 eye = player.getEyePosition();
+		return blockingSight(level, player, player.getEyePosition(), pos);
+	}
+
+	/** As {@link #blockingSight(net.minecraft.client.multiplayer.ClientLevel, LocalPlayer, BlockPos)}, from eyes at {@code eye} (a spot it might stand on). */
+	static BlockPos blockingSight(net.minecraft.client.multiplayer.ClientLevel level, LocalPlayer player, Vec3 eye, BlockPos pos) {
 		Vec3 center = Vec3.atCenterOf(pos);
 		BlockPos first = null;
 		java.util.List<Vec3> points = new java.util.ArrayList<>();

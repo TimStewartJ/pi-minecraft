@@ -229,7 +229,7 @@ and `want`), `fluid` (`count`, up to 3 `at` with `fluid` and `source`), `stuck` 
 begin, review and finish carry it as `data.progress`. `build` with `parts` or `job: true` runs `PlanTask` (`limit`,
 default 64, 1-512; `preview` answers at once with what it would remove and place and what it lacks): removals first,
 in batches of up to 16 spots of the top layer left, nearest first, each batch an `AreaMineTask` in positions mode (it
-digs its way to buried spots, picks up drops); a spot it skips is kept in the plan's `stuck` with the reason and is tried
+digs its way to buried spots, breaks what it sees within reach before walking, never tunnels through unplanned blocks to an open spot, and leaves the drops to one `PickUpTask` after the removals, which leaves items that lay there before); spots it cannot get within reach of on foot go to a `BuildTask` that climbs a pillar to them and from up there breaks the other removals about as high (stepping off onto walkable spots, the blocks beside the pillar last, picking up what lies up there before coming down); a spot it skips is kept in the plan's `stuck` with the reason and is tried
 again in a later call only after the others. A spot in a protected area or one that cannot be broken is given up; a
 missing tool stops it with that reason; no room in the inventory for what the batch drops stops it. Then placements
 bottom up, nearest first, as many as the carried blocks cover, through a `BuildTask`. Meanwhile `Areas.workingToPlan`

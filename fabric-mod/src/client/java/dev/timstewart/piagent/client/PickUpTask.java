@@ -299,7 +299,16 @@ final class PickUpTask implements Task {
 		}
 		Housekeeping housekeeping = runner.housekeeping();
 		return level.getEntitiesOfClass(ItemEntity.class, new AABB(center).inflate(action.radius()),
-			item -> item.isAlive() && wanted.test(item.getItem()) && (housekeeping == null || !housekeeping.recentlyThrown(item)));
+			item -> item.isAlive() && !leave.contains(item.getId()) && wanted.test(item.getItem()) && (housekeeping == null || !housekeeping.recentlyThrown(item)));
+	}
+
+	/** Items not to go after (lying there before the work whose drops are being picked up). */
+	private Set<Integer> leave = Set.of();
+
+	/** Leaves these items (by entity id) lying: picking up after some work, only what the work dropped. */
+	PickUpTask leaving(Set<Integer> ids) {
+		leave = ids;
+		return this;
 	}
 
 	private static Map<Item, Integer> counts(LocalPlayer player) {
