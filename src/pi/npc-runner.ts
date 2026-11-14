@@ -218,8 +218,16 @@ async function main(): Promise<void> {
   let inbox: Inbox | undefined;
   // a model request that never answers would leave the NPC standing there for good: notice it and carry on (set up below)
   let stall: StallWatch | undefined;
+  // what the model has streamed into its current message (for a held-off stall: what was it doing for so long?)
+  let streaming: { kinds: Record<string, number>; tail: string } = { kinds: {}, tail: "" };
   session.subscribe((event) => {
     stall?.event(event.type);
+    if (event.type === "message_start") streaming = { kinds: {}, tail: "" };
+    if (event.type === "message_update") {
+      const part = event.assistantMessageEvent as { type: string; delta?: string };
+      streaming.kinds[part.type] = (streaming.kinds[part.type] ?? 0) + (typeof part.delta === "string" ? part.delta.length : 1);
+      if (typeof part.delta === "string") streaming.tail = (streaming.tail + part.delta).slice(-400);
+    }
     // a turn starting or ending, an action starting or ending: whatever waits can go now (once the session's state has moved on)
     if (event.type === "agent_start" || event.type === "agent_end" || event.type === "tool_execution_start" || event.type === "tool_execution_end") {
       setImmediate(() => inbox?.flush());
@@ -313,7 +321,7 @@ async function main(): Promise<void> {
         .then(() => queue.enqueue("(Your last request to the model got no answer and was cancelled. Nothing else changed: carry on from where you were.)", { notice: true, key: "stall" }))
         .catch((error: unknown) => logger.error("stall_abort_failed", { message: error instanceof Error ? error.message : String(error) }));
     },
-    onHeldOff: (info) => logger.info("model_quiet_held_off", info),
+    onHeldOff: (info) => logger.info("model_quiet_held_off", { ...info, streamed: streaming.kinds, streamedTail: streaming.tail }),
   });
   const stallTimer = setInterval(() => stall?.check(), 5_000);
   stallTimer.unref();
