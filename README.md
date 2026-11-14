@@ -124,7 +124,8 @@ cannot watch every block:
   after looking. `collect_block` breaks its way to buried blocks but never climbs or bridges; a block it cannot get
   to that way is given up on, with the reason.
   - Falls stay within three blocks (no damage), whatever the task: it does not break the block it stands on (or that its
-    footing rests on) over a deeper drop, and walking is held at such an edge as sneaking holds a player; standing on such a block it digs it from a spot beside it,
+    footing rests on) over a deeper drop, and walking is held at such an edge as sneaking holds a player; standing on such a block it digs it from a spot beside it (`collect_block` and plan work dig a step down to one when
+    every way down on foot is a longer drop),
     else `dig_block` fails and `collect_block` skips that block saying `would drop 7 blocks: ... dig it from the side or
     below`. Going down into a deep hole is the agent's call (a way down, a pillar).
 - The blocks it put down only for itself are tracked and taken away: after a pillar fight it comes back down and takes

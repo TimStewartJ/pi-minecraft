@@ -36,6 +36,14 @@ interface Navigator {
 	}
 
 	/**
+	 * Get to whichever of {@code spots} pathfinding gets to first, digging a way if needed (no placing): a step down
+	 * into the wall beside a ledge whose every way down on foot is a drop of more than three blocks.
+	 */
+	default void digToAny(java.util.List<BlockPos> spots) {
+		goToAny(spots);
+	}
+
+	/**
 	 * Whether a goal with no walkable path may be retried digging through what is in the way and climbing on carried
 	 * blocks (default false: the agent decides, per action). Building keeps it off: it places its own scaffolding.
 	 */

@@ -36,7 +36,9 @@ jumps up what they bump into (`walkToward`, the guardian's chase and flight) are
 over such a drop (`Footing.safeToJump`: in the air nothing holds it; a plan's digging, walking into a wall on a quarry's
 rim to pick up a drop, jumped and fell 7 blocks into a hollow); the break guard also refuses any break that would drop the
 player more than three blocks (the block it stands on, or one its sand or gravel rests on); `dig_block` and
-`collect_block` standing on such a block first walk to a spot beside it to break it from (`Navigator.goToAny`), else
+`collect_block` standing on such a block first walk to a spot beside it to break it from (`Navigator.goToAny`; `collect_block`,
+and so a plan's worker, digs a way there when there is none on foot, such as a step down into the wall beside a ledge
+whose every way down is a longer drop: `Navigator.digToAny`), else
 `dig_block` fails and `collect_block` skips the block, saying `would drop 7 blocks: it stands on ... dig it from the side
 or below`; when the last straight step into reach would go over such an edge, `dig_block`, `collect_block` and `Reach`
 say so rather than wait.
