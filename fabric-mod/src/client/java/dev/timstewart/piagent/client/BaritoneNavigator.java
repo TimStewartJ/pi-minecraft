@@ -115,6 +115,14 @@ final class BaritoneNavigator implements Navigator {
 	}
 
 	@Override
+	public void digOption(boolean offered) {
+		digOffered = offered;
+	}
+
+	/** The running action has a dig option (move_to, go_to_player, pick_up_items). */
+	private boolean digOffered = true;
+
+	@Override
 	public void goToReach(BlockPos block) {
 		startGoal(new GoalGetToBlock(block));
 	}
@@ -302,7 +310,8 @@ final class BaritoneNavigator implements Navigator {
 		boolean failed = lastEvent == PathEvent.CALC_FAILED || lastEvent == PathEvent.NEXT_CALC_FAILED || lastEvent == PathEvent.CANCELED;
 		String why = !failed ? "pathfinding stopped before arriving" + (lastEvent == null ? "" : " (" + lastEvent.name().toLowerCase() + ")")
 			: digOut ? "no path found, even digging through (protected areas are never dug through)"
-			: "no walkable path (walking only pushes through leaves; dig: true lets it break a way and climb on carried blocks)";
+			: digOffered ? "no walkable path; with dig: true it may dig through and climb on carried blocks"
+			: "no walkable path; a move_to with dig: true may dig a way there first";
 		finish();
 		return State.failed(why);
 	}

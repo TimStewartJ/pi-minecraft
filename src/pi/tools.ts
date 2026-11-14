@@ -528,10 +528,10 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
       name: "minecraft_collect_block",
       label: "Minecraft Collect Block",
       description:
-        "Gather blocks by registry name, tag (#logs, #ores, #iron_ores) or comma list until count of their drops are carried: walking to each, breaking its way through other blocks to buried ones (never climbing or bridging, never inside your protected areas, only inside the mine area given with area), breaking it and picking up the drops. positions gives exactly which blocks, in your order; without them it takes the nearest, those open to the air before buried ones. The result lists what else it broke on the way and what it gave up on and why. Crops (wheat, carrots, potatoes, beetroots, nether_wart) are taken only when ripe; logs a whole tree at a time (climbing tall ones on carried blocks or the logs), so the result can be more than count. What happens after (replanting, a new tool when one wears out, carrying on after a fight) follows your habits (minecraft_reflexes).",
+        "Gather blocks by registry name, tag (#logs, #ores, #iron_ores) or comma list until count of their drops are carried: walking to each, breaking its way through other blocks to buried ones (never climbing or bridging, never inside your protected areas, only inside the mine area given with area), breaking it and picking up everything it dropped (digging a way to a drop that fell where no walkable path goes). positions gives exactly which blocks, in your order; without them it takes the nearest, those open to the air before buried ones. With until (an item or #tag) it counts that item instead and breaks the blocks until count of it are gained: for a drop only some blocks give, such as flint from gravel, seeds from grass, saplings from leaves or string from cobwebs; it puts no blocks back. The result lists what else it broke on the way and what it gave up on and why. Crops (wheat, carrots, potatoes, beetroots, nether_wart) are taken only when ripe; logs a whole tree at a time (climbing tall ones on carried blocks or the logs), so the result can be more than count. What happens after (replanting, a new tool when one wears out, carrying on after a fight) follows your habits (minecraft_reflexes).",
       parameters: Type.Object({
         block: Type.String({ description: "Block name, #tag or comma list, for example oak_log, #logs or #iron_ores." }),
-        count: Type.Optional(Type.Number({ description: "Number of blocks to dig. Default 1." })),
+        count: Type.Optional(Type.Number({ description: "Number of blocks to dig (with until: how many of that item to gain). Default 1." })),
         radius: Type.Optional(Type.Number({ description: "Search radius. Default 32." })),
         area: Type.Optional(Type.String({ description: "Name of one of your mine areas to mine in (and nowhere else)." })),
         positions: Type.Optional(
@@ -539,6 +539,7 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
             description: "Exactly these blocks, in this order (up to 64); count defaults to how many.",
           }),
         ),
+        until: Type.Optional(Type.String({ description: "Item name or #tag to count instead of the blocks' usual drops." })),
         timeoutMs: Type.Optional(Type.Number({ description: "Timeout for the whole collection in milliseconds. Default 120000, and at least 6000 per block requested (up to 300000)." })),
       }),
       executionMode: "sequential",
@@ -552,6 +553,7 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
             timeoutMs: params.timeoutMs,
             area: given(params.area),
             positions: params.positions?.length ? params.positions : undefined,
+            until: given(params.until),
           },
           signal,
         );

@@ -54,7 +54,8 @@ docs/           # durable design docs
   materials checked first, blocks in their named state such as `oak_stairs[facing=north]`, doors and beds,
   scaffolding and pillars placed and taken down again, never shut in; or a plan of any size, worked a limited number
   of spots a call: see "Plans" below). `minecraft_collect_block` on a crop harvests the
-  ripe plants and replants them
+  ripe plants and replants them; with `until` it breaks the blocks until enough of an item they only sometimes drop is
+  carried (flint from gravel, seeds from grass), and it picks up whatever the blocks it breaks drop
 - Items and mobs: `minecraft_use_item` (throw, drink, draw a bow), `minecraft_interact_entity` (shear, breed, milk,
   name, leash, ride), `minecraft_trade` (list a villager's offers or trade), `minecraft_fish`
 - Containers: `minecraft_find_container`, `minecraft_container_contents`, `minecraft_deposit_item`,
@@ -116,7 +117,8 @@ cannot watch every block:
   stopped. `collect_block` picks its blocks outside protected areas and, with `area` (or `onlyMineInMineAreas`), only
   inside mine areas; trees in a protected area are not felled. A walk or a mining target that can only be reached
   through a protected area is given up with that reason.
-- Walking breaks nothing but leaves. With no walkable path it says so; `dig: true` on `minecraft_move_to` /
+- Walking breaks nothing but leaves. With no walkable path it says so (`no walkable path; with dig: true it may dig
+  through...`, or for an action without `dig`, that a `move_to` with `dig: true` may dig a way there first); `dig: true` on `minecraft_move_to` /
   `minecraft_go_to_player` / `minecraft_pick_up_items` lets it dig through what is in the way (and climb on carried
   blocks, listed as footholds and taken away again, unless they fill back a hole it dug), which is the agent's call
   after looking. `collect_block` breaks its way to buried blocks but never climbs or bridges; a block it cannot get

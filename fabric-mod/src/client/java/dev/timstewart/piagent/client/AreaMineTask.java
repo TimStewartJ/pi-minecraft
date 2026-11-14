@@ -12,7 +12,6 @@ import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.commands.arguments.EntityAnchorArgument;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
-import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.item.ItemEntity;
@@ -25,14 +24,16 @@ import net.minecraft.world.phys.Vec3;
  * open to the sky or a cave rather than buried: stone in a cliff before stone under the grass), outside protected areas
  * (and inside the mine area, if one is given), digging a way to it, breaking it and picking up what it dropped. A block
  * it cannot get to without breaking into a protected area is passed over, and so is one it could only break by taking
- * the ground from under its own feet over a drop (it first tries a spot beside it). The result says what else it broke on the way.
+ * the ground from under its own feet over a drop (it first tries a spot beside it). Whatever a broken block drops (flint
+ * as well as gravel) is picked up, breaking a way to it when it fell where no walkable path goes. The result says what else it broke on the way.
  */
 final class AreaMineTask implements Task {
 	private enum Phase { PICK, GO, DIG, SWEEP }
 
 	private static final int GO_LIMIT_TICKS = 600;
 	private static final int DIG_LIMIT_TICKS = 300;
-	private static final int SWEEP_TICKS = 60;
+	/** The most spent picking up one block's drops (walking, or digging a way to them). */
+	private static final int SWEEP_TICKS = 200;
 	private static final int DROP_APPEAR_TICKS = 8;
 	/** Refused breaks while heading for one block before it counts as walled off by a protected area. */
 	private static final int REFUSALS_BEFORE_SKIP = 20;
@@ -79,7 +80,7 @@ final class AreaMineTask implements Task {
 	public ActionResult tick(Minecraft mc, LocalPlayer player) {
 		phaseTicks++;
 		int have = collected.getAsInt();
-		if (have >= action.count() && phase != Phase.DIG) {
+		if (have >= action.count() && phase != Phase.DIG && phase != Phase.SWEEP) {
 			return finish(have, null);
 		}
 		switch (phase) {
@@ -205,8 +206,12 @@ final class AreaMineTask implements Task {
 				ItemEntity drop = nearestDrop(mc, player);
 				// a drop shows up a few ticks after the block breaks: wait for it before moving on
 				if ((drop == null && phaseTicks > DROP_APPEAR_TICKS) || phaseTicks > SWEEP_TICKS) {
-					if (collected.getAsInt() <= beforeSweep) {
+					if (drop != null) {
 						lostDrops++;
+						lostAt = drop.blockPosition();
+						abandoned.add(drop.getId());
+					} else if (!sawDrop && collected.getAsInt() <= beforeSweep && action.until() == null) {
+						nothingDropped++;
 					}
 					stopNav();
 					ActionRunner.releaseMovement(mc);
@@ -216,18 +221,77 @@ final class AreaMineTask implements Task {
 				if (drop == null) {
 					return null;
 				}
+				sawDrop = true;
+				if (!drop.onGround() && !drop.isInWater() && drop.getDeltaMovement().y < -0.01 && drop.getY() < player.getY() - 1) {
+					// falling past its feet: where it lands decides how to get to it (or that it fell too far to follow)
+					stopNav();
+					ActionRunner.releaseMovement(mc);
+					return null;
+				}
+				if (chasing != drop.getId()) {
+					chasing = drop.getId();
+					chaseDig = false;
+					straightFailed = false;
+					straightTicks = 0;
+					stepTicks = 0;
+					stopNav();
+				}
 				if ((pocket.busy() || Pocket.openingFor(mc.level, drop) != null) && pocket.tick(mc, player, drop)) {
 					phaseTicks = Math.max(0, phaseTicks - 1);
 					return null;
 				}
 				Vec3 to = drop.position();
-				if (Math.abs(to.y - player.getY()) < 1.2 && !Pocket.dropInto(mc.level, player, drop) && Guardian.safeToward(mc.level, player, to.subtract(player.position()))) {
+				// lying in a hole it stands at the edge of: step to the middle of the hole's cell, or the edge holds it up
+				BlockPos cell = drop.blockPosition();
+				boolean below = to.y < player.getY() - 0.5 && Pocket.canStand(mc.level, cell);
+				Vec3 aim = below ? Vec3.atBottomCenterOf(cell) : to;
+				if (!straightFailed && Math.abs(to.y - player.getY()) < 1.2 && !Pocket.dropInto(mc.level, player, drop) && Guardian.safeToward(mc.level, player, aim.subtract(player.position()))) {
 					stopNav();
-					ActionRunner.walkToward(mc, player, to, 0.2);
-				} else if (!navStarted || runner.navigator().poll().phase() != Navigator.Phase.RUNNING) {
-					runner.navigator().goTo(drop.blockPosition(), Pocket.range(mc.level, player, drop));
-					navStarted = true;
+					// a straight walk that gets nowhere (a block in the way) hands over to pathfinding
+					straightFailed = ++straightTicks > STRAIGHT_TICKS;
+					ActionRunner.walkToward(mc, player, aim, below ? 0.1 : 0.2);
+					return null;
 				}
+				if (navStarted) {
+					Navigator.State state = runner.navigator().poll();
+					if (state.phase() == Navigator.Phase.RUNNING) {
+						return null;
+					}
+					navStarted = false;
+					if (state.phase() == Navigator.Phase.FAILED) {
+						if (!drop.onGround() && !drop.isInWater()) {
+							// still moving: try again once it has come to rest
+							return null;
+						}
+						// no walkable way to its own drop (down a hole, up on a ledge): break a way, as it does to get to a
+						// buried block; but not down to one that fell further than a safe drop (off a cliff, into a shaft)
+						boolean near = Math.abs(to.y - player.getY()) <= Footing.SAFE_DROP;
+						if (chaseDig || !near) {
+							// no way to it: leave it lying, and say where
+							lostDrops++;
+							lostAt = drop.blockPosition();
+							abandoned.add(drop.getId());
+							return null;
+						}
+						chaseDig = true;
+						runner.navigator().digToReach(drop.blockPosition());
+						navStarted = true;
+						return null;
+					}
+					// next to it: step onto it
+					stepTicks = STEP_TICKS;
+				}
+				if (stepTicks > 0) {
+					stepTicks--;
+					ActionRunner.walkToward(mc, player, to, 0.2);
+					return null;
+				}
+				if (chaseDig) {
+					runner.navigator().digToReach(drop.blockPosition());
+				} else {
+					runner.navigator().goTo(drop.blockPosition(), Pocket.range(mc.level, player, drop));
+				}
+				navStarted = true;
 			}
 		}
 		return null;
@@ -236,6 +300,16 @@ final class AreaMineTask implements Task {
 	private void go(Phase next) {
 		if (next == Phase.SWEEP) {
 			beforeSweep = collected.getAsInt();
+			sawDrop = false;
+			chasing = -1;
+		}
+		if (next == Phase.GO && target != null && !target.equals(snapshotFor)) {
+			snapshotFor = target;
+			// what already lies around is not a drop of this block (or of the way it breaks to it)
+			Minecraft mc = Minecraft.getInstance();
+			if (mc.level != null) {
+				mc.level.getEntitiesOfClass(ItemEntity.class, sweepBox(target), ItemEntity::isAlive).forEach(item -> known.add(item.getId()));
+			}
 		}
 		phase = next;
 		phaseTicks = 0;
@@ -244,6 +318,23 @@ final class AreaMineTask implements Task {
 	/** Collected count when the latest block broke, and how many broke without their drop being picked up. */
 	private int beforeSweep;
 	private int lostDrops;
+	/** Where the last drop it could not pick up lies. */
+	private BlockPos lostAt;
+	/** Broken blocks that dropped nothing at all. */
+	private int nothingDropped;
+	private boolean sawDrop;
+	/** Items lying near a block before it broke, and drops it gave up on: not picked up. */
+	private final Set<Integer> known = new HashSet<>();
+	private final Set<Integer> abandoned = new HashSet<>();
+	private BlockPos snapshotFor;
+	/** The drop being fetched, whether pathfinding may break a way to it, and how long a straight walk to it has taken. */
+	private int chasing = -1;
+	private boolean chaseDig;
+	private boolean straightFailed;
+	private int straightTicks;
+	private int stepTicks;
+	private static final int STRAIGHT_TICKS = 40;
+	private static final int STEP_TICKS = 20;
 
 	private BlockPos obstacle;
 	private Pocket pocket;
@@ -335,18 +426,27 @@ final class AreaMineTask implements Task {
 		digStarted = false;
 	}
 
+	/** The nearest item that appeared near the block after it broke: whatever it dropped (flint as well as gravel). */
 	private ItemEntity nearestDrop(Minecraft mc, LocalPlayer player) {
 		if (target == null) {
 			return null;
 		}
+		Housekeeping housekeeping = runner.housekeeping();
 		ItemEntity best = null;
-		// drops fall: from a log high in a tree, down a cliff
-		for (ItemEntity item : mc.level.getEntitiesOfClass(ItemEntity.class, new AABB(target).inflate(5).expandTowards(0, -24, 0), ItemEntity::isAlive)) {
-			if (drops.contains(BuiltInRegistries.ITEM.getKey(item.getItem().getItem())) && (best == null || item.distanceToSqr(player) < best.distanceToSqr(player))) {
+		for (ItemEntity item : mc.level.getEntitiesOfClass(ItemEntity.class, sweepBox(target), ItemEntity::isAlive)) {
+			if (known.contains(item.getId()) || abandoned.contains(item.getId()) || (housekeeping != null && housekeeping.recentlyThrown(item))) {
+				continue;
+			}
+			if (best == null || item.distanceToSqr(player) < best.distanceToSqr(player)) {
 				best = item;
 			}
 		}
 		return best;
+	}
+
+	/** Where a block's drops end up: they fall (from a log high in a tree, down a cliff). */
+	private static AABB sweepBox(BlockPos block) {
+		return new AABB(block).inflate(5).expandTowards(0, -24, 0);
 	}
 
 	private void stopNav() {
@@ -380,7 +480,11 @@ final class AreaMineTask implements Task {
 		String walled = walledOff > 0 ? "; " + walledOff + " could only be reached through a protected area (" + Areas.lastRefusal() + ")" : "";
 		if (lostDrops > 0) {
 			data.addProperty("brokeWithoutPickingUp", lostDrops);
-			walled += "; " + lostDrops + " broke but what they dropped was not picked up (out of reach, fallen somewhere, or nothing dropped: the wrong tool)";
+			walled += "; " + lostDrops + " dropped something it could not get to (the last at " + lostAt.toShortString() + ")";
+		}
+		if (nothingDropped > 0) {
+			data.addProperty("droppedNothing", nothingDropped);
+			walled += "; " + nothingDropped + " broke without dropping anything (the wrong tool, or a block that drops nothing)";
 		}
 		if (!skipReasons.isEmpty() && walledOff < skipReasons.size()) {
 			walled += "; gave up on " + skipReasons.entrySet().stream().limit(3).map(entry -> entry.getKey().toShortString() + " (" + entry.getValue() + ")")

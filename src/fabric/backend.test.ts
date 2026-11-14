@@ -145,6 +145,7 @@ describe("FabricBackend", () => {
     await backend.act({ type: "go_to_player", username: "Alex", range: 3 });
     await backend.act({ type: "follow_player", username: "Alex" });
     await backend.act({ type: "collect_block", block: "oak_log", count: 3 });
+    await backend.act({ type: "collect_block", block: "gravel", count: 2, until: "flint" });
     expect(mod.acts).toEqual([
       { type: "dig_block", position: { x: 3, y: 64, z: 4 }, timeoutMs: 5_000 },
       { type: "move_to", position: { x: 5, y: 64, z: 5 }, timeoutMs: 60_000, range: 0.5 },
@@ -152,6 +153,7 @@ describe("FabricBackend", () => {
       { type: "go_to_player", username: "Alex", timeoutMs: 60_000, range: 3 },
       { type: "follow_player", username: "Alex" },
       { type: "collect_block", block: "oak_log", timeoutMs: 120_000, count: 3 },
+      { type: "collect_block", block: "gravel", timeoutMs: 120_000, count: 2, until: "flint" },
     ]);
   });
 

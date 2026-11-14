@@ -240,6 +240,72 @@ final class Gathering {
 			Check.that(carried == 0, "picked up %d leaf litter (%d of %d litter blocks left): %s", carried, left, litter.size(), collected.json());
 		});
 	}
+	/**
+	 * A tall spruce on a rise one block above the ground the NPC stands on, near enough that its lowest logs are in reach
+	 * from there, and nothing carried (no axe, nothing to climb on but the logs it cuts): it gets onto the trunk's spot, climbs and takes
+	 * the whole tree, leaving no log hanging, and comes back down with every log.
+	 */
+	static void fellTreeOnRise(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.clearAround(14);
+		s.giveOnly();
+		withoutRandomTicks(s, () -> {
+			BlockPos base = s.area.offset(2, 1, 2);
+			s.fill(Blocks.DIRT, base.offset(-1, -1, -1), base.offset(1, -1, 1));
+			int height = 10;
+			tree(s, base, Blocks.SPRUCE_LOG, Blocks.SPRUCE_LEAVES, height);
+			Api.Response collected = s.api.act("{\"type\":\"collect_block\",\"block\":\"minecraft:spruce_log\",\"count\":2,\"radius\":16,\"timeoutMs\":180000}");
+			Check.that(collected.ok() && !collected.data().has("leftOutOfReach"), "fell the spruce on the rise: %s", collected.json());
+			Check.equal("spruce logs left standing", logsLeft(s, base, height + 1, Blocks.SPRUCE_LOG), 0);
+			Check.equal("spruce logs carried", s.serverCount(Items.SPRUCE_LOG), height);
+			Check.equal("spruce logs left lying", itemsNear(s, base, 12, Items.SPRUCE_LOG), 0);
+		});
+	}
+
+	/**
+	 * collect_block with until: gravel broken until a flint is carried (gravel drops flint only now and then), and
+	 * whatever each broken block dropped, gravel or flint, picked up.
+	 */
+	static void collectUntil(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.clearAround(14);
+		s.giveOnly(new ItemStack(Items.STONE_SHOVEL));
+		// 64 gravel: the chance that none of them gives flint is about 1 in 800
+		BlockPos from = s.area.offset(2, -1, -4);
+		BlockPos to = s.area.offset(9, -1, 3);
+		s.fill(Blocks.GRAVEL, from, to);
+		Api.Response got = s.api.act("{\"type\":\"collect_block\",\"block\":\"gravel\",\"until\":\"flint\",\"count\":1,\"radius\":16,\"timeoutMs\":240000}");
+		Check.that(got.ok() && got.data().get("item").getAsString().equals("minecraft:flint") && got.data().get("collected").getAsInt() >= 1,
+			"gravel until a flint: %s", got.json());
+		int flint = s.serverCount(Items.FLINT);
+		int gravel = s.serverCount(Items.GRAVEL);
+		long broken = s.server.computeOnServer(srv -> BlockPos.betweenClosedStream(from, to).filter(pos -> !srv.overworld().getBlockState(pos).is(Blocks.GRAVEL)).count());
+		Check.that(flint >= 1, "no flint carried: %s", got.json());
+		Check.equal("gravel and flint carried, one for each gravel broken", (long)(flint + gravel), broken);
+		Check.equal("gravel left lying", itemsNear(s, s.area.offset(5, 0, 0), 14, Items.GRAVEL), 0);
+		Check.equal("flint left lying", itemsNear(s, s.area.offset(5, 0, 0), 14, Items.FLINT), 0);
+		Api.Response unknown = s.api.act("{\"type\":\"collect_block\",\"block\":\"gravel\",\"until\":\"not_an_item\"}");
+		Check.that(!unknown.ok() && unknown.message().contains("until"), "until an unknown item: %s", unknown.json());
+	}
+
+	/**
+	 * Coal ore on the edge of a stone ledge two blocks high, broken from the ground: its coal lands on top of the ledge,
+	 * where no walkable path goes, and collect_block breaks a way up to it rather than leaving it lying.
+	 */
+	static void collectFetchesDrops(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.clearAround(14);
+		s.giveOnly(new ItemStack(Items.STONE_PICKAXE));
+		s.fill(Blocks.STONE, s.area.offset(3, 0, -1), s.area.offset(5, 1, 1));
+		BlockPos ore = s.area.offset(3, 2, 0);
+		s.setBlocks(Blocks.COAL_ORE, ore);
+		Api.Response got = s.api.act("{\"type\":\"collect_block\",\"block\":\"coal_ore\",\"positions\":[%s],\"timeoutMs\":60000}",
+			PiAgentClientGameTests.Scenarios.posJson(ore));
+		Check.that(got.ok() && got.data().get("collected").getAsInt() == 1 && !got.data().has("brokeWithoutPickingUp"), "collect the coal on the ledge: %s", got.json());
+		Check.equal("coal carried", s.serverCount(Items.COAL), 1);
+		Check.equal("coal left lying", itemsNear(s, ore, 8, Items.COAL), 0);
+	}
+
 	/** A tree of fixed shape: a trunk and a canopy of natural (decaying, not player-placed) leaves. */
 	static void tree(PiAgentClientGameTests.Scenarios s, BlockPos base, Block log, Block leaves, int height) {
 		int top = base.getY() + height - 1;

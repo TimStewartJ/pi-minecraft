@@ -291,6 +291,7 @@ public final class ActionRunner {
 				case AgentAction.PickUpItems pick -> pick.dig();
 				default -> false;
 			});
+			navigator().digOption(action instanceof AgentAction.MoveTo || action instanceof AgentAction.GoToPlayer || action instanceof AgentAction.PickUpItems);
 		}
 		switch (action) {
 			case AgentAction.FollowPlayer follow -> {
@@ -371,6 +372,18 @@ public final class ActionRunner {
 					return;
 				}
 				boolean chosen = !collect.positions().isEmpty();
+				// until: the item wanted, counted instead of the blocks' usual drops (flint from gravel, string from cobweb)
+				Set<Identifier> untilItems = Set.of();
+				if (collect.until() != null) {
+					List<String> unknownItems = new java.util.ArrayList<>();
+					java.util.function.Predicate<net.minecraft.world.item.ItemStack> wanted = Housekeeping.matcher(collect.until(), unknownItems);
+					untilItems = BuiltInRegistries.ITEM.stream().filter(item -> item != Items.AIR && wanted.test(new net.minecraft.world.item.ItemStack(item)))
+						.map(BuiltInRegistries.ITEM::getKey).collect(java.util.stream.Collectors.toSet());
+					if (!unknownItems.isEmpty() || untilItems.isEmpty()) {
+						result.complete(ActionResult.fail(collect.type(), "unknown item or item tag " + collect.until() + " for until"));
+						return;
+					}
+				}
 				if (chosen) {
 					// the agent chose the blocks: they must be what it named
 					for (AgentAction.IntPos at : collect.positions()) {
@@ -383,7 +396,7 @@ public final class ActionRunner {
 					}
 					block = Optional.of(level.getBlockState(toBlockPos(collect.positions().get(0))).getBlock());
 				}
-				if (!chosen && CropTask.isCrop(block.get())) {
+				if (!chosen && untilItems.isEmpty() && CropTask.isCrop(block.get())) {
 					// ripe plants only, replanted: the field stays a field
 					Running run = new Running(action, result, player.position());
 					CropTask crops = new CropTask(this, collect, block.get());
@@ -393,7 +406,7 @@ public final class ActionRunner {
 					current = run;
 					return;
 				}
-				if (!chosen && TreeTask.isLog(block.get()) && TreeTask.treeNearby(level, player, block.get(), collect.radius())) {
+				if (!chosen && untilItems.isEmpty() && TreeTask.isLog(block.get()) && TreeTask.treeNearby(level, player, block.get(), collect.radius())) {
 					// whole trees, the way a player fells them
 					Running run = new Running(action, result, player.position());
 					run.task = new TreeTask(this, collect, block.get(), player);
@@ -406,7 +419,7 @@ public final class ActionRunner {
 					result.complete(ActionResult.fail(collect.type(), "collecting needs Baritone, which is not installed"));
 					return;
 				}
-				if (block.get().asItem() == Items.AIR) {
+				if (untilItems.isEmpty() && block.get().asItem() == Items.AIR) {
 					result.complete(ActionResult.fail(collect.type(), collect.block() + " has no item form to collect"));
 					return;
 				}
@@ -434,16 +447,22 @@ public final class ActionRunner {
 				Running run = new Running(action, result, player.position());
 				run.collectBlock = block.get();
 				// a tag or list mines every kind it names; a single block just that one
+				boolean anyDrop = !untilItems.isEmpty();
 				run.collectBlocks = matcher.get().single() != null ? List.of(block.get()) : BuiltInRegistries.BLOCK.stream()
-					.filter(candidate -> matcher.get().test(candidate.defaultBlockState()) && Drops.of(candidate) != Items.AIR).toList();
+					.filter(candidate -> matcher.get().test(candidate.defaultBlockState()) && (anyDrop || Drops.of(candidate) != Items.AIR)).toList();
 				JsonObject missing = Inventories.missingTool(player, block.get().defaultBlockState(), Inventories.WORN_USES);
 				if (missing != null) {
 					result.complete(ActionResult.fail(collect.type(), Inventories.describeMissingTool(missing) + ": nothing would drop", missing));
 					return;
 				}
-				// what mining it yields: coal for coal ore, cobblestone for stone
-				run.collectItem = BuiltInRegistries.ITEM.getKey(Drops.of(block.get()));
-				run.collectItems = run.collectBlocks.stream().map(candidate -> BuiltInRegistries.ITEM.getKey(Drops.of(candidate))).collect(java.util.stream.Collectors.toSet());
+				// what mining it yields: coal for coal ore, cobblestone for stone; or the item asked for with until
+				if (anyDrop) {
+					run.collectItems = untilItems;
+					run.collectItem = untilItems.size() == 1 ? untilItems.iterator().next() : untilItems.stream().sorted(java.util.Comparator.comparing(Identifier::toString)).findFirst().orElseThrow();
+				} else {
+					run.collectItem = BuiltInRegistries.ITEM.getKey(Drops.of(block.get()));
+					run.collectItems = run.collectBlocks.stream().map(candidate -> BuiltInRegistries.ITEM.getKey(Drops.of(candidate))).collect(java.util.stream.Collectors.toSet());
+				}
 				run.collectBaseline = collectCount(player, run);
 				// Baritone picks a better hotbar tool itself; this only stops it starting with a sword in hand
 				Inventories.sparePoorTool(player, block.get().defaultBlockState());
