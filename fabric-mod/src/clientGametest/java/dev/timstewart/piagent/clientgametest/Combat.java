@@ -221,8 +221,16 @@ final class Combat {
 			long after = s.lastEventSeq();
 			s.spawn(EntityTypes.ZOMBIE, 9, 0, null);
 			Api.Response walked = s.api.await(walk);
+			PiAgentClientGameTests.LOG.info("fight-interrupts-actions walk: {}", walked.json());
 			Check.that(!walked.ok() && walked.data().has("interruptedBy") && walked.data().get("interruptedBy").getAsString().equals("guardian"),
 				"the walk was not interrupted by the guardian: %s", walked.json());
+			// where the walk stopped, how far it came and how far is left, as a walk that fails says
+			Check.that(walked.data().has("position") && walked.data().has("distanceMoved") && walked.data().has("distanceLeft")
+				&& walked.message().contains("stopped at") && walked.message().contains("from the goal"), "the interrupted walk does not say where it stopped: %s", walked.json());
+			JsonObject stoppedAt = walked.data().getAsJsonObject("position");
+			double left = Math.hypot(far.getX() + 0.5 - stoppedAt.get("x").getAsDouble(), far.getZ() + 0.5 - stoppedAt.get("z").getAsDouble());
+			Check.that(Math.abs(walked.data().get("distanceLeft").getAsDouble() - left) < 2 && walked.data().get("distanceLeft").getAsDouble() < 40.5,
+				"distanceLeft does not match where it stopped: %s", walked.json());
 
 			Api.Response said = s.api.act("{\"type\":\"chat\",\"message\":\"hold on, zombie\"}");
 			Check.that(said.ok(), "chat during a fight: %s", said.json());

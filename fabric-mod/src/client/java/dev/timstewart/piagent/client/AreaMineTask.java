@@ -14,6 +14,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.phys.AABB;
@@ -262,9 +263,7 @@ final class AreaMineTask implements Task {
 				// a drop shows up a few ticks after the block breaks: wait for it before moving on
 				if ((drop == null && phaseTicks > DROP_APPEAR_TICKS) || phaseTicks > SWEEP_TICKS) {
 					if (drop != null) {
-						lostDrops++;
-						lostAt = drop.blockPosition();
-						abandoned.add(drop.getId());
+						abandoned.put(drop.getId(), drop.blockPosition());
 					} else if (!sawDrop && collected.getAsInt() <= beforeSweep && action.until() == null) {
 						nothingDropped++;
 					}
@@ -323,9 +322,7 @@ final class AreaMineTask implements Task {
 						boolean near = Math.abs(to.y - player.getY()) <= Footing.SAFE_DROP;
 						if (chaseDig || !near) {
 							// no way to it: leave it lying, and say where
-							lostDrops++;
-							lostAt = drop.blockPosition();
-							abandoned.add(drop.getId());
+							abandoned.put(drop.getId(), drop.blockPosition());
 							return null;
 						}
 						chaseDig = true;
@@ -504,17 +501,15 @@ final class AreaMineTask implements Task {
 		phaseTicks = 0;
 	}
 
-	/** Collected count when the latest block broke, and how many broke without their drop being picked up. */
+	/** Collected count when the latest block broke. */
 	private int beforeSweep;
-	private int lostDrops;
-	/** Where the last drop it could not pick up lies. */
-	private BlockPos lostAt;
 	/** Broken blocks that dropped nothing at all. */
 	private int nothingDropped;
 	private boolean sawDrop;
-	/** Items lying near a block before it broke, and drops it gave up on: not picked up. */
+	/** Items lying near a block before it broke: not picked up. */
 	private final Set<Integer> known = new HashSet<>();
-	private final Set<Integer> abandoned = new HashSet<>();
+	/** Drops it gave up on (entity ids, in order), and where each lay then: not picked up. */
+	private final java.util.Map<Integer, BlockPos> abandoned = new java.util.LinkedHashMap<>();
 	private BlockPos snapshotFor;
 	/** The drop being fetched, whether pathfinding may break a way to it, and how long a straight walk to it has taken. */
 	private int chasing = -1;
@@ -524,6 +519,8 @@ final class AreaMineTask implements Task {
 	private int stepTicks;
 	private static final int STRAIGHT_TICKS = 40;
 	private static final int STEP_TICKS = 20;
+	/** Within this many blocks the client is sent items lying around, however small the server's view distance (2 chunks at least). */
+	private static final double SEEN_WITHIN = 32;
 
 	private BlockPos obstacle;
 	private Pocket pocket;
@@ -649,7 +646,7 @@ final class AreaMineTask implements Task {
 		Housekeeping housekeeping = runner.housekeeping();
 		ItemEntity best = null;
 		for (ItemEntity item : mc.level.getEntitiesOfClass(ItemEntity.class, sweepBox(target), ItemEntity::isAlive)) {
-			if (known.contains(item.getId()) || abandoned.contains(item.getId()) || (housekeeping != null && housekeeping.recentlyThrown(item))) {
+			if (known.contains(item.getId()) || abandoned.containsKey(item.getId()) || (housekeeping != null && housekeeping.recentlyThrown(item))) {
 				continue;
 			}
 			if (best == null || item.distanceToSqr(player) < best.distanceToSqr(player)) {
@@ -693,9 +690,10 @@ final class AreaMineTask implements Task {
 			: Areas.all().stream().anyMatch(area -> area.kind() == Areas.Kind.PROTECT) ? " outside protected areas" : "";
 		String what = " " + String.join("/", drops.stream().map(id -> id.getPath()).sorted().toList());
 		String walled = walledOff > 0 ? "; " + walledOff + " could only be reached through a protected area (" + Areas.lastRefusal() + ")" : "";
-		if (lostDrops > 0) {
-			data.addProperty("brokeWithoutPickingUp", lostDrops);
-			walled += "; " + lostDrops + " dropped something it could not get to (the last at " + lostAt.toShortString() + ")";
+		List<BlockPos> lying = leftLying(Minecraft.getInstance());
+		if (!lying.isEmpty()) {
+			data.addProperty("brokeWithoutPickingUp", lying.size());
+			walled += "; " + lying.size() + " dropped something it could not get to (the last at " + lying.get(lying.size() - 1).toShortString() + ")";
 		}
 		if (nothingDropped > 0) {
 			data.addProperty("droppedNothing", nothingDropped);
@@ -731,10 +729,32 @@ final class AreaMineTask implements Task {
 			}
 		}
 		json.addProperty("skippedUnreachable", skipped.size());
-		if (lostDrops > 0) {
-			json.addProperty("brokeWithoutPickingUp", lostDrops);
+		int lying = leftLying(mc).size();
+		if (lying > 0) {
+			json.addProperty("brokeWithoutPickingUp", lying);
 		}
 		return json;
+	}
+
+	/**
+	 * Where the drops it gave up on lie now, the latest last: only those still lying. One it picked up afterwards (on its
+	 * way to the next block, or digging down to it) is gone from the world; one too far away for the client to see
+	 * counts as lying where it was left.
+	 */
+	private List<BlockPos> leftLying(Minecraft mc) {
+		List<BlockPos> lying = new java.util.ArrayList<>();
+		if (mc.level == null || mc.player == null) {
+			return lying;
+		}
+		abandoned.forEach((id, at) -> {
+			Entity entity = mc.level.getEntity(id);
+			if (entity instanceof ItemEntity item && item.isAlive()) {
+				lying.add(item.blockPosition());
+			} else if (entity == null && mc.player.position().distanceTo(Vec3.atCenterOf(at)) > SEEN_WITHIN) {
+				lying.add(at);
+			}
+		});
+		return lying;
 	}
 
 	/** Blocks other than the ones collected that this collection broke (the way in), by kind. */

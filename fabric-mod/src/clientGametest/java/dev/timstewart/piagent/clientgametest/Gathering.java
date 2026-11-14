@@ -176,7 +176,52 @@ final class Gathering {
 		PiAgentClientGameTests.LOG.info("collect-ore-worn-pickaxe: {}", got.json());
 		Check.that(got.ok() && got.data().get("collected").getAsInt() == 9, "collect the ore through rock with the hotbar pickaxe worn: %s", got.json());
 		Check.equal("pickaxes still carried", s.serverCount(Items.IRON_PICKAXE), 3);
+		// a drop it says it could not get to still lies there (one picked up later, walking on, is not lost)
+		int lying = itemsNear(s, ore.get(0), 6, Items.RAW_IRON);
+		int lost = got.data().has("brokeWithoutPickingUp") ? got.data().get("brokeWithoutPickingUp").getAsInt() : 0;
+		Check.that(lost <= lying && !(lost == 0 && got.message().contains("could not get to")), "says %d drops were left, with %d raw iron lying near the ore: %s", lost, lying, got.json());
 		s.fill(Blocks.AIR, c.offset(-14, 0, -8), c.offset(16, 12, 8));
+		s.command("kill @e[type=minecraft:item]");
+	}
+
+	/**
+	 * Iron ore in the top of a stone block with a shaft under it seven deep: its drop falls down the shaft, out of walking
+	 * reach, and is left lying there (the result says so). Then the same again with more iron ore at the bottom of the
+	 * shaft, after it in the list: digging down to that one, the bot picks up the drop it had left on the way, so the
+	 * result does not count it as one it could not get to (it said so in a test run that collected all 9 of 9).
+	 */
+	static void collectLostDropPickedUp(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.clearAround(14);
+		BlockPos c = s.area;
+		s.fill(Blocks.STONE, c.offset(-6, 0, -6), c.offset(6, 8, 6));
+		BlockPos left = c.offset(-3, 8, 0);
+		s.fill(Blocks.AIR, c.offset(-3, 1, 0), c.offset(-3, 7, 0));
+		s.setBlocks(Blocks.IRON_ORE, left);
+		s.giveOnly(new ItemStack(Items.IRON_PICKAXE), new ItemStack(Items.BREAD, 8));
+		s.standOn(c.offset(0, 8, 0));
+		Api.Response once = s.api.act("{\"type\":\"collect_block\",\"block\":\"iron_ore\",\"count\":1,\"radius\":16,\"positions\":[%s],\"timeoutMs\":60000}",
+			PiAgentClientGameTests.Scenarios.posJson(left));
+		PiAgentClientGameTests.LOG.info("collect-lost-drop-picked-up left: {}", once.json());
+		int lying = itemsNear(s, left, 8, Items.RAW_IRON);
+		// (now and then it catches the drop as it pops up, before it falls: then nothing is left and none is said to be)
+		int lost = once.data().has("brokeWithoutPickingUp") ? once.data().get("brokeWithoutPickingUp").getAsInt() : 0;
+		Check.that(lost == lying && once.message().contains("could not get to") == (lying > 0) && lost + once.data().get("collected").getAsInt() == 1,
+			"the drop down the shaft is not said to be left (%d lying): %s", lying, once.json());
+
+		s.command("kill @e[type=minecraft:item]");
+		BlockPos top = c.offset(3, 8, 0);
+		BlockPos bottom = c.offset(3, 1, 0);
+		s.fill(Blocks.AIR, c.offset(3, 2, 0), c.offset(3, 7, 0));
+		s.setBlocks(Blocks.IRON_ORE, top, bottom);
+		s.standOn(c.offset(0, 8, 0));
+		Api.Response got = s.api.act("{\"type\":\"collect_block\",\"block\":\"iron_ore\",\"count\":2,\"radius\":16,\"positions\":[%s,%s],\"timeoutMs\":120000}",
+			PiAgentClientGameTests.Scenarios.posJson(top), PiAgentClientGameTests.Scenarios.posJson(bottom));
+		PiAgentClientGameTests.LOG.info("collect-lost-drop-picked-up: {}", got.json());
+		lying = itemsNear(s, bottom, 8, Items.RAW_IRON);
+		Check.that(got.ok() && got.data().get("collected").getAsInt() == 2 && lying == 0, "collect both ores (%d raw iron lying): %s", lying, got.json());
+		Check.that(!got.data().has("brokeWithoutPickingUp") && !got.message().contains("could not get to"), "a drop it picked up is said to be left: %s", got.json());
+		s.fill(Blocks.AIR, c.offset(-6, 0, -6), c.offset(6, 8, 6));
 		s.command("kill @e[type=minecraft:item]");
 	}
 
