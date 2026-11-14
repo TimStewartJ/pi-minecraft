@@ -49,6 +49,7 @@ public final class WorldEdits {
 			return;
 		}
 		BlockState state = mc.level.getBlockState(pos);
+		SpawnBed.beforeDestroy(mc.level, pos);
 		if (!state.isAir()) {
 			pending.add(new Pending(pos.immutable(), state, Blocks.AIR, clock, Changes.cause(), false));
 		}

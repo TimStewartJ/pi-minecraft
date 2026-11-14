@@ -48,6 +48,7 @@ is its implementation and tests use fakes.
 - NPC lifecycle: connected, spawned, died, respawned, disconnected.
 - Status: health and food changes.
 - Combat reflex: `guardian_started`, `guardian_ended` (outcome and a one-line summary).
+- Respawn point: `spawn_bed_gone` (the bed it last slept in was broken, not by an action whose result already said so).
 
 ## Long-running NPC behavior
 

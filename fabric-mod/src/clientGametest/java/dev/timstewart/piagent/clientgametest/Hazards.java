@@ -52,14 +52,92 @@ final class Hazards {
 			double x = s.area.getX() + 4.5;
 			double z = s.area.getZ() + 0.5;
 			s.server.runOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).teleportTo(srv.overworld(), x, GROUND - 1, z, Set.of(), 0, 0, true));
-			JsonObject ended = s.waitForGuardianEnd(after, 400);
+			JsonObject ended = s.waitForGuardianEnd(after, 700);
 			Check.equal("outcome", ended.get("outcome").getAsString(), "safe");
 			Check.that(s.server.computeOnServer(srv -> !PiAgentClientGameTests.Scenarios.npc(srv).isInLava()), "still in the lava: %s", ended);
+			// no water near: it stays clear of the lava until the fire on it is out, and only then says it is safe
+			Check.that(s.server.computeOnServer(srv -> !PiAgentClientGameTests.Scenarios.npc(srv).isOnFire()), "said safe while still burning: %s", ended);
+			Check.that(ended.get("summary").getAsString().contains("until the fire on it went out"), "summary: %s", ended);
 		});
 		s.command("effect clear %s", PiAgentClientGameTests.NPC);
 		s.server.runOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).clearFire());
 		Check.equal("deaths", s.deaths(), deaths);
 		s.setBlocks(Blocks.GRASS_BLOCK, pool.toArray(BlockPos[]::new));
+	}
+
+	/**
+	 * Dropped in the west end of a lava pool with a pool of water a few blocks west of it: out of the lava, and on into
+	 * the water to put out the fire on it, and only then safe.
+	 */
+	static void escapeLavaToWater(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly();
+		List<BlockPos> pool = new ArrayList<>();
+		for (int dx = 2; dx <= 6; dx++) {
+			for (int dz = -2; dz <= 2; dz++) {
+				pool.add(s.area.offset(dx, -1, dz));
+			}
+		}
+		BlockPos[] water = {s.area.offset(-2, -1, -1), s.area.offset(-2, -1, 0), s.area.offset(-2, -1, 1)};
+		s.setBlocks(Blocks.LAVA, pool.toArray(BlockPos[]::new));
+		s.setBlocks(Blocks.WATER, water);
+		int deaths = s.deaths();
+		s.command("effect give %s minecraft:resistance 60 1 true", PiAgentClientGameTests.NPC);
+		s.atNormalSpeed(() -> {
+			long after = s.lastEventSeq();
+			double x = s.area.getX() + 2.5;
+			double z = s.area.getZ() + 0.5;
+			s.server.runOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).teleportTo(srv.overworld(), x, GROUND - 1, z, Set.of(), 90, 0, true));
+			JsonObject ended = s.waitForGuardianEnd(after, 400);
+			Check.equal("outcome", ended.get("outcome").getAsString(), "safe");
+			Check.that(s.server.computeOnServer(srv -> !PiAgentClientGameTests.Scenarios.npc(srv).isInLava()), "still in the lava: %s", ended);
+			Check.that(s.server.computeOnServer(srv -> !PiAgentClientGameTests.Scenarios.npc(srv).isOnFire()), "said safe while still burning: %s", ended);
+			Check.that(ended.get("summary").getAsString().contains("put out the fire on it in the water"), "summary: %s", ended);
+		});
+		s.command("effect clear %s", PiAgentClientGameTests.NPC);
+		s.server.runOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).clearFire());
+		Check.equal("deaths", s.deaths(), deaths);
+		s.setBlocks(Blocks.GRASS_BLOCK, pool.toArray(BlockPos[]::new));
+		s.setBlocks(Blocks.GRASS_BLOCK, water);
+	}
+
+	/**
+	 * A lava bucket emptied onto the grass right beside it: it first steps to where the lava's spread (3 blocks across
+	 * level ground) cannot reach it, pours, says where the lava went, and is never in the lava or on fire while it
+	 * spreads.
+	 */
+	static void pourLavaStandsClear(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.clearAround(8);
+		s.giveOnly(new ItemStack(Items.LAVA_BUCKET));
+		BlockPos ground = s.area.offset(1, -1, 0);
+		BlockPos cell = ground.above();
+		int deaths = s.deaths();
+		long after = s.lastEventSeq();
+		try {
+			Api.Response poured = s.api.act("{\"type\":\"activate_block\",\"position\":%s,\"item\":\"lava_bucket\",\"face\":\"up\",\"timeoutMs\":30000}",
+				PiAgentClientGameTests.Scenarios.posJson(ground));
+			Check.that(poured.ok(), "pour the lava: %s", poured.json());
+			Check.that(s.server.computeOnServer(srv -> srv.overworld().getFluidState(cell).isSource()), "no lava source at %s", cell);
+			// lava creeps a block every 30 game ticks: watch it spread as far as it goes
+			boolean touched = false;
+			for (int i = 0; i < 80 && !touched; i++) {
+				touched = s.server.computeOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).isInLava() || PiAgentClientGameTests.Scenarios.npc(srv).isOnFire());
+				s.ctx.waitTicks(2);
+			}
+			Check.that(!touched, "the lava reached it: %s; poured: %s", s.api.get("/status").json(), poured.json());
+			Check.that(s.findEvent(after, "guardian_started") == null, "it had to escape: %s", s.findEvent(after, "guardian_started"));
+			Check.equal("deaths", s.deaths(), deaths);
+			JsonObject info = Check.notNull(poured.data().getAsJsonObject("poured"), "no poured in %s", poured.json());
+			JsonObject source = info.get("source").isJsonObject() ? info.getAsJsonObject("source") : null;
+			Check.that(source != null && source.get("x").getAsInt() == cell.getX() && source.get("y").getAsInt() == cell.getY() && source.get("z").getAsInt() == cell.getZ(),
+				"the lava source is not reported at %s: %s", cell, poured.json());
+			Check.that(!info.get("reachesYou").getAsBoolean() && !poured.message().contains("can reach where you stand"), "its spread reaches the body: %s", poured.json());
+			PiAgentClientGameTests.LOG.info("poured: {}", poured.json());
+		} finally {
+			s.clearAround(8);
+			s.server.runOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).clearFire());
+		}
 	}
 
 	/** Put down in the middle of a burning patch of netherrack (a fire that never goes out): it steps out, alive. */

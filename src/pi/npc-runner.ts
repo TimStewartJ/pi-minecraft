@@ -24,7 +24,7 @@ import { RequestLog, restartNotice } from "./requests.js";
 import { type GoalFacts, GoalStore, limitNotice, StepWatch } from "./goals.js";
 import { Inbox } from "./inbox.js";
 import { NightWatch, players } from "./night.js";
-import { DeathLog } from "./deaths.js";
+import { DeathLog, spawnBedNotice } from "./deaths.js";
 import { SleepRuleStore } from "./sleep-rule.js";
 import { createMinecraftTools, goalFacts } from "./tools.js";
 import { wikiFromEnv } from "./wiki.js";
@@ -388,6 +388,12 @@ async function main(): Promise<void> {
     if (event.type === "dimension") {
       void applyAreas();
       dimensions.handle(event);
+    }
+    // its respawn point gone without an action of its own saying so: a short fact, read after what it is doing
+    if (event.type === "spawn_bed_gone") {
+      const notice = spawnBedNotice(event);
+      logger.info("spawn_bed_notice", { text: notice });
+      queue.enqueue(notice, { notice: true, key: "spawn-bed" });
     }
     // a restarted client starts with the built-in rules: give it the NPC's own again
     if (event.type === "spawned") {

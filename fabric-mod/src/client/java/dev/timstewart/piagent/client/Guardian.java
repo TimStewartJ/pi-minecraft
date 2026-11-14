@@ -254,6 +254,12 @@ final class Guardian {
 	/** Whether the escape is from lava or fire (stand still once out) rather than water. */
 	private boolean escapeHot;
 	private List<BlockPos> escapeRoute;
+	/** Out of the lava or fire but still alight: the way to water to put it out (or further from the heat), recomputed as it goes. */
+	private List<BlockPos> fireRoute;
+	/** The water it headed for to put the fire out, if any; the engagement tick it began standing still while the fire burned out. */
+	private BlockPos fireWater;
+	private int burnWaitFrom = -1;
+	private int fireNextCheck;
 	private final java.util.Set<Integer> itemsBefore = new java.util.HashSet<>();
 	private boolean looted;
 	private boolean lootFound;
@@ -363,6 +369,10 @@ final class Guardian {
 			escapeTarget = null;
 			escapeRoute = null;
 			airRoute = null;
+			fireRoute = null;
+			fireWater = null;
+			burnWaitFrom = -1;
+			fireNextCheck = 0;
 			return;
 		}
 		List<Threat> threats = scan(mc.level, player);
@@ -675,6 +685,10 @@ final class Guardian {
 		coverFailed = false;
 		escapeNote = null;
 		escapeWhere = null;
+		fireRoute = null;
+		fireWater = null;
+		burnWaitFrom = -1;
+		fireNextCheck = 0;
 		Inventories.closeContainer(player);
 		String interrupted = runner.interruptForGuardian(mc, kind.equals("eat") ? "stopped to eat: " + reason : kind.equals("escape") ? "had to get to safety: " + reason : "had to defend itself: " + reason);
 		JsonObject event = new JsonObject();
@@ -1622,6 +1636,10 @@ final class Guardian {
 		boolean safe = !lava && !overLava && (!wet || (!player.isUnderWater() && player.getAirSupply() >= player.getMaxAirSupply()));
 		// out of lava or fire only counts standing on the ground: in the air (a jump out, a hop) it can come down in it again
 		if (safe && (player.onGround() || !wet && !escapeHot)) {
+			// out of it but still alight: a player runs for water, or at least away from the heat, until the fire is out
+			if (escapeHot && !wet && burning(player) && putOutFire(mc, player)) {
+				return;
+			}
 			if (escapeHot) {
 				// stand still on the dry ground: walking on (jump held) can carry it over the far edge, back into it
 				release(mc);
@@ -1742,6 +1760,89 @@ final class Guardian {
 			mc.options.keyUp.setDown(!there);
 			mc.options.keySprint.setDown(!lava && !there);
 		}
+	}
+
+	/** How far (blocks, any way it can walk) it goes for water to put out a fire on it. */
+	private static final int WATER_RADIUS = 5;
+	private static final int WATER_STEPS = 8;
+	/** With no water near, it stands at least this far (blocks across) from lava or fire while the fire on it burns out. */
+	private static final int FIRE_CLEARANCE = 2;
+
+	/** Alight and hurt by it (fire resistance makes burning harmless, so then it does not count). */
+	private static boolean burning(LocalPlayer player) {
+		return player.isOnFire() && !player.hasEffect(net.minecraft.world.effect.MobEffects.FIRE_RESISTANCE);
+	}
+
+	/**
+	 * Out of the lava or fire on dry ground, still burning: into water within a few blocks if there is any (that puts it
+	 * out at once), else (an escape, not a fight) a few blocks clear of the lava or fire and still there until the fire
+	 * goes out. True while it is doing that; false mid-fight with no water near (the fight goes on while it burns out).
+	 */
+	private boolean putOutFire(Minecraft mc, LocalPlayer player) {
+		ClientLevel level = mc.level;
+		if (ticks >= fireNextCheck) {
+			fireNextCheck = ticks + 10;
+			fireRoute = escapeRoute(level, player, WATER_RADIUS, pos -> level.getFluidState(pos).is(FluidTags.WATER) && !hazard(level, pos.above()), false);
+			if (fireRoute != null && fireRoute.size() > WATER_STEPS) {
+				fireRoute = null;
+			}
+			fireWater = fireRoute != null ? fireRoute.get(fireRoute.size() - 1) : null;
+			if (fireRoute == null && kind.equals("escape") && hotWithin(level, player.blockPosition(), FIRE_CLEARANCE)) {
+				fireRoute = escapeRoute(level, player, SAFE_SPOT_RADIUS, pos -> standDry(level, pos) && !hotWithin(level, pos, FIRE_CLEARANCE), false);
+			}
+		}
+		if (fireRoute == null || fireRoute.size() < 2) {
+			if (!kind.equals("escape")) {
+				return false;
+			}
+			// nothing to put it out with and clear of the heat: stand still until it burns out
+			release(mc);
+			escapeSafeTicks = 0;
+			if (burnWaitFrom < 0) {
+				burnWaitFrom = ticks;
+			}
+			return true;
+		}
+		escapeSafeTicks = 0;
+		escapeRoute = fireRoute;
+		escapeTarget = fireRoute.get(fireRoute.size() - 1);
+		BlockPos next = waypoint(player);
+		Vec3 to = Vec3.atBottomCenterOf(next);
+		float yaw = (float)(Mth.atan2(to.z - player.getZ(), to.x - player.getX()) * Mth.RAD_TO_DEG) - 90.0F;
+		player.setYRot(yaw);
+		player.setYHeadRot(yaw);
+		player.setXRot(0);
+		mc.options.keyUp.setDown(true);
+		mc.options.keySprint.setDown(false);
+		mc.options.keyJump.setDown(next.getY() > player.blockPosition().getY() && player.onGround());
+		return true;
+	}
+
+	/** Lava or fire within {@code radius} blocks across of a spot, from a level below to a level above it. */
+	private static boolean hotWithin(ClientLevel level, BlockPos pos, int radius) {
+		for (BlockPos at : BlockPos.betweenClosed(pos.offset(-radius, -1, -radius), pos.offset(radius, 1, radius))) {
+			BlockState state = level.getBlockState(at);
+			if (state.getFluidState().is(FluidTags.LAVA) || state.is(BlockTags.FIRE)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/** How the fire on it ended, for the summary of an escape out of lava or fire; null when it was not burning. */
+	private String fireNote(LocalPlayer player) {
+		if (player == null || !escapeHot) {
+			return null;
+		}
+		if (fireWater != null && !burning(player)) {
+			return "put out the fire on it in the water at " + at(fireWater);
+		}
+		if (burnWaitFrom >= 0) {
+			String waited = "no water within " + WATER_RADIUS + " blocks: stood clear of the heat at " + at(player.blockPosition()) + " for "
+				+ Math.max(1, Math.round((ticks - burnWaitFrom) / 20.0)) + " s";
+			return burning(player) ? waited + ", still burning" : waited + " until the fire on it went out";
+		}
+		return burning(player) ? "still burning" : null;
 	}
 
 	/** Ends an air escape that cannot do better where it is: hands the body back (mid-fight: back to the fight), holding off the next one. */
@@ -1935,6 +2036,14 @@ final class Guardian {
 	 * it is to the spot (just where it is, when that is such a spot); null if no such spot is within {@code radius}.
 	 */
 	static List<BlockPos> escapeRoute(ClientLevel level, LocalPlayer player, int radius) {
+		return escapeRoute(level, player, radius, pos -> standDry(level, pos), true);
+	}
+
+	/**
+	 * The way, by the same steps, to the nearest cell that is a {@code goal}; with {@code awayFromEdge}, one right beside
+	 * lava or fire only when there is none a little further.
+	 */
+	static List<BlockPos> escapeRoute(ClientLevel level, LocalPlayer player, int radius, java.util.function.Predicate<BlockPos> goal, boolean awayFromEdge) {
 		BlockPos start = player.blockPosition();
 		Map<BlockPos, BlockPos> from = new HashMap<>();
 		Map<BlockPos, Integer> cost = new HashMap<>();
@@ -1954,13 +2063,13 @@ final class Guardian {
 			if (edge != null && spent > edgeCost + 3) {
 				break;
 			}
-			if (standDry(level, at)) {
+			if (goal.test(at)) {
 				List<BlockPos> route = new ArrayList<>();
 				for (BlockPos step = at; !step.equals(start); step = from.get(step)) {
 					route.add(0, step);
 				}
 				route.add(0, start);
-				if (!nextToHazard(level, at)) {
+				if (!awayFromEdge || !nextToHazard(level, at)) {
 					return route;
 				}
 				// right at the edge of the lava a knock puts it back in: a spot a step or two further is better, if there is one
@@ -2227,6 +2336,7 @@ final class Guardian {
 			json.addProperty("healthBefore", startHealth);
 			json.addProperty("food", player.getFoodData().getFoodLevel());
 			json.add("position", ActionRunner.vec(player.position()));
+			json.addProperty("onFire", burning(player));
 		}
 		json.addProperty("seconds", Math.round((System.nanoTime() - startedNanos) / 1e8) / 10.0);
 		if (gotAwayBecause != null) {
@@ -2257,6 +2367,10 @@ final class Guardian {
 			case "stopped" -> parts.add("stopped");
 			default -> {
 			}
+		}
+		String fire = outcome.equals("died") ? null : fireNote(player);
+		if (fire != null) {
+			parts.add(fire);
 		}
 		if (!hazardsMidFight.isEmpty()) {
 			List<String> got = new ArrayList<>();

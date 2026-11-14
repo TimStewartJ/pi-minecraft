@@ -44,9 +44,19 @@ final class GameEvents {
 					log.add("sleep_status", sleep.json());
 				}
 			} else {
+				if (message.getContents() instanceof TranslatableContents contents && contents.getKey().equals("block.minecraft.set_spawn")) {
+					lastSpawnSetAt = System.currentTimeMillis();
+				}
 				log.add("chat", chat("system", null, message.getString()));
 			}
 		});
+	}
+
+	private static volatile long lastSpawnSetAt;
+
+	/** Whether the game said the respawn point was set (lying down in a bed sets it, by day too) since {@code sinceMillis}. */
+	static boolean spawnSetSince(long sinceMillis) {
+		return lastSpawnSetAt >= sinceMillis;
 	}
 
 	private static volatile String lastOverlay;

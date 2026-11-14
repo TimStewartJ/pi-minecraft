@@ -754,7 +754,7 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
       name: "minecraft_activate_block",
       label: "Minecraft Activate Block",
       description:
-        "Right-click/use a loaded block at coordinates, such as a button, lever, door, bed, or crafting table; with item, hold that item while doing it: a bucket on water or lava (fill) or on a block (empty it there), flint_and_steel on a block (lights a fire on it), bone_meal on a crop or sapling, a hoe on dirt or grass (farmland), seeds/wheat_seeds/carrot/potato on farmland (plant). With to, it does the same to every block of the box from x/y/z to to (up to 64; a field: till it, then plant it), skipping blocks where nothing happens.",
+        "Right-click/use a loaded block at coordinates, such as a button, lever, door, bed, or crafting table; with item, hold that item while doing it: a bucket on water or lava (fill) or on a block (empty it there: it stands where the liquid's spread cannot reach it when there is such a spot in reach, and says where the liquid went), flint_and_steel on a block (lights a fire on it), bone_meal on a crop or sapling, a hoe on dirt or grass (farmland), seeds/wheat_seeds/carrot/potato on farmland (plant). With to, it does the same to every block of the box from x/y/z to to (up to 64; a field: till it, then plant it), skipping blocks where nothing happens.",
       promptSnippet: "minecraft_activate_block: right-click a block, optionally holding an item (bucket, hoe, seeds, bone meal, flint and steel).",
       parameters: Type.Object({
         x: Type.Number(),
@@ -763,7 +763,7 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
         item: Type.Optional(Type.String({ description: "Item to hold while right-clicking, for example bucket, water_bucket, wooden_hoe, wheat_seeds, bone_meal." })),
         face: Type.Optional(
           Type.Union([Type.Literal("up"), Type.Literal("down"), Type.Literal("north"), Type.Literal("south"), Type.Literal("east"), Type.Literal("west")], {
-            description: "Side of the block to click. Default: the side facing the NPC (up for farmland and crops).",
+            description: "Side of the block to click. Default: the side facing the NPC (up for farmland and crops, and for emptying a bucket on a block with nothing above it).",
           }),
         ),
         to: Type.Optional(Type.Object({ x: Type.Number(), y: Type.Number(), z: Type.Number() }, { description: "Other corner of a box of blocks to do the same to." })),

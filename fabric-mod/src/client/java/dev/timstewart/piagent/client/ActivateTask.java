@@ -23,8 +23,13 @@ final class ActivateTask implements Task {
 	private static final int SETTLE_TICKS = 4;
 
 	private final AgentAction.ActivateBlock action;
+	private final ActionRunner runner;
 	private final BlockPos target;
 	private final Reach reach;
+	/** Emptying a bucket of water or lava (null otherwise): where to stand so its spread does not reach the body. */
+	private Pour pour;
+	private Item pourBucket;
+	private boolean pourChecked;
 	private InteractionResult result;
 	private String before;
 	private Item item;
@@ -37,6 +42,7 @@ final class ActivateTask implements Task {
 	/** The click was on a bed (it may be gone afterwards: beds explode outside the Overworld). */
 	private boolean clickedBed;
 	private String bedName = "bed";
+	private BlockPos bedHead;
 	/** How long to wait for the server to put the player in a bed (or say why not). */
 	private static final int BED_TICKS = 40;
 	/** Once asleep, how long to wait for the server's word on how many must sleep (it never comes in single player). */
@@ -44,6 +50,7 @@ final class ActivateTask implements Task {
 	private int asleepTicks;
 
 	ActivateTask(ActionRunner runner, AgentAction.ActivateBlock action) {
+		this.runner = runner;
 		this.action = action;
 		this.target = new BlockPos(action.position().x(), action.position().y(), action.position().z());
 		// the game lets a player into a bed only from within about 3 blocks of it, closer than arm's reach
@@ -70,6 +77,15 @@ final class ActivateTask implements Task {
 					return ActionResult.fail(action.type(), "no " + Inventories.id(item) + " in the inventory");
 				}
 			}
+			if (!pourChecked) {
+				// a bucket of water or lava: where it will spread decides where to stand
+				pourChecked = true;
+				pour = Pour.of(mc.level, player, target, action.face() == null ? null : Direction.byName(action.face()));
+				pourBucket = player.getMainHandItem().getItem();
+			}
+			if (pour != null && !pour.placeBody(mc, player, runner)) {
+				return null;
+			}
 			switch (reach.tick(mc, player)) {
 				case RUNNING -> {
 					return null;
@@ -86,11 +102,17 @@ final class ActivateTask implements Task {
 					before = mc.level.getBlockState(target).toString();
 					usedItem = player.getMainHandItem().isEmpty() ? null : Inventories.id(player.getMainHandItem().getItem());
 					heldBefore = item == null ? 0 : Inventories.count(player, item);
-					Direction face = action.face() == null ? BlockUse.visibleFace(mc.level, player, target) : Direction.byName(action.face());
+					Direction face = pour != null ? pour.face : action.face() == null ? BlockUse.visibleFace(mc.level, player, target) : Direction.byName(action.face());
+					if (pour != null) {
+						pour.beforeClick(mc.level);
+					}
 					clickedAt = System.currentTimeMillis();
 					if (mc.level.getBlockState(target).getBlock() instanceof net.minecraft.world.level.block.BedBlock) {
 						clickedBed = true;
-						bedName = BuiltInRegistries.BLOCK.getKey(mc.level.getBlockState(target).getBlock()).getPath().replace('_', ' ');
+						net.minecraft.world.level.block.state.BlockState bed = mc.level.getBlockState(target);
+						bedName = BuiltInRegistries.BLOCK.getKey(bed.getBlock()).getPath().replace('_', ' ');
+						bedHead = bed.getValue(net.minecraft.world.level.block.BedBlock.PART) == net.minecraft.world.level.block.state.properties.BedPart.HEAD ? target
+							: target.relative(bed.getValue(net.minecraft.world.level.block.BedBlock.FACING));
 					}
 					result = BlockUse.use(mc, player, target, face);
 					if (result instanceof InteractionResult.Pass && usedItem != null) {
@@ -116,6 +138,7 @@ final class ActivateTask implements Task {
 				JsonObject data = new JsonObject();
 				data.addProperty("sleeping", true);
 				data.addProperty("time", Math.floorMod(mc.level.getDefaultClockTime(), 24_000L));
+				SpawnBed.set(mc.level, player.getSleepingPos().orElse(bedHead), true);
 				String said;
 				if (sleep != null) {
 					data.add("sleep", sleep.json());
@@ -132,6 +155,12 @@ final class ActivateTask implements Task {
 			String refused = GameEvents.bedRefusalSince(clickedAt);
 			if (refused == null && settleTicks < BED_TICKS) {
 				return null;
+			}
+			if (GameEvents.spawnSetSince(clickedAt)) {
+				// lying down sets the respawn point even when the game will not let it sleep (by day)
+				SpawnBed.set(mc.level, bedHead, false);
+				return ActionResult.fail(action.type(), "did not lie down in the " + bedName + ": " + (refused == null ? "the game gave no reason" : refused)
+					+ "; the game set your respawn point at this bed");
 			}
 			return ActionResult.fail(action.type(), "did not lie down in the " + bedName + ": " + (refused == null ? "the game gave no reason" : refused));
 		}
@@ -162,11 +191,18 @@ final class ActivateTask implements Task {
 			player.closeContainer();
 			message += " (it opened a container screen, which was closed again; use the container tools to move items)";
 		}
+		if (pour != null && !player.getMainHandItem().is(pourBucket)) {
+			// the bucket was emptied: where the liquid went, and whether its spread can reach the body
+			message += "; " + pour.report(mc.level, player, data);
+		}
 		return ActionResult.ok(action.type(), message, data);
 	}
 
 	@Override
 	public void stop(Minecraft mc) {
 		reach.stop(mc);
+		if (pour != null) {
+			pour.stop(mc, runner);
+		}
 	}
 }

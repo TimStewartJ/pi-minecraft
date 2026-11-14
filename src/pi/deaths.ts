@@ -1,6 +1,6 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import type { Vec3Like } from "../protocol/types.js";
+import type { SpawnBedGoneEvent, Vec3Like } from "../protocol/types.js";
 import { dimensionId, spokenName } from "./dimensions.js";
 
 /** One death: when, where, how, what was still there, and where it came back to life. */
@@ -111,6 +111,15 @@ export class DeathLog {
 /** What the combat reflex said was still around when it died, from its summary (5 pillagers still within 24 blocks). */
 export function leftAround(summary: string | undefined): string | undefined {
   return summary?.match(/\d+ [^;()]+? still within \d+ blocks/)?.[0];
+}
+
+/** The fact that the bed it last slept in is gone, and where it would come back to life instead. */
+export function spawnBedNotice(event: SpawnBedGoneEvent): string {
+  const where = `${round(event.position)}${event.dimension && dimensionId(event.dimension) !== "minecraft:overworld" ? ` in ${spokenName(event.dimension)}` : ""}`;
+  const spawn = event.worldSpawn
+    ? ` at the world spawn (${round(event.worldSpawn)}${event.worldSpawnDistance !== undefined ? `, ${Math.round(event.worldSpawnDistance)} blocks from here` : ""})`
+    : " at the world spawn";
+  return `[respawn] ${event.slept === false ? "The bed that set your respawn point" : "The bed you last slept in"} (${where}) is gone${event.byYou ? " (you broke it)" : ""}: if you die you come back to life${spawn} until you sleep in a bed again.`;
 }
 
 function sameDimension(a: string | undefined, b: string | undefined): boolean {

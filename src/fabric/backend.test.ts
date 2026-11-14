@@ -470,6 +470,20 @@ describe("FabricBackend", () => {
     ]);
   });
 
+  it("passes on the respawn bed being gone, and the bed in the status", async () => {
+    const mod = await fakeMod();
+    const backend = backendFor(mod);
+    await backend.connect();
+    mod.status = { ...mod.status, spawnBed: { position: { x: 1, y: 64, z: 2 }, dimension: "minecraft:overworld", gone: true, worldSpawn: { x: 0, y: 64, z: 0 } } };
+    await backend.observe();
+    expect(backend.status().spawnBed).toEqual({ position: { x: 1, y: 64, z: 2 }, dimension: "minecraft:overworld", gone: true, worldSpawn: { x: 0, y: 64, z: 0 } });
+    mod.addEvent({ type: "spawn_bed_gone", position: { x: 1, y: 64, z: 2 }, dimension: "minecraft:overworld", slept: false, worldSpawn: { x: 0, y: 64, z: 0 }, worldSpawnDistance: 2.2 });
+    mod.addEvent({ type: "spawn_bed_gone" });
+    expect(await nextEvents(backend, 1, (event) => event.type === "spawn_bed_gone")).toMatchObject([
+      { type: "spawn_bed_gone", position: { x: 1, y: 64, z: 2 }, dimension: "minecraft:overworld", slept: false, worldSpawn: { x: 0, y: 64, z: 0 }, worldSpawnDistance: 2.2 },
+    ]);
+  });
+
   it("streams chat and player events that arrive after connecting, and decides which chat reaches Pi", async () => {
     const mod = await fakeMod();
     mod.addEvent({ type: "chat", kind: "public", username: "Alex", message: "from before the agent connected" });

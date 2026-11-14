@@ -203,6 +203,9 @@ export class ActivityFeed {
       case "dawn":
         this.add({ type: "event", kind: "time", tone: "info", text: "Morning" });
         return;
+      case "spawn_bed_gone":
+        this.add({ type: "event", kind: "death", tone: "warn", text: "The bed it last slept in is gone: it would respawn at the world spawn" });
+        return;
       case "slept":
         this.add({ type: "event", kind: "time", tone: "info", text: "Asleep in bed" });
         return;

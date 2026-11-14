@@ -92,6 +92,8 @@ public final class ActionRunner {
 		/** dig_block: it was standing on the block over a drop and went to a spot beside it (once); walking there now. */
 		boolean footingTried;
 		boolean footingNav;
+		/** Started by the bot itself (tidying up), not asked for by the agent: nobody reads its result. */
+		boolean reflex;
 
 		Running(AgentAction action, CompletableFuture<ActionResult> result, Vec3 start) {
 			this.action = action;
@@ -120,6 +122,14 @@ public final class ActionRunner {
 		CompletableFuture<ActionResult> result = new CompletableFuture<>();
 		result.thenAccept(done -> PiAgentClient.LOG.info("pi-agent reflex {}: {}", action.type(), done.message()));
 		start(mc, action, result);
+		if (current != null && current.result == result) {
+			current.reflex = true;
+		}
+	}
+
+	/** Whether an action the agent asked for (not a reflex of the bot's own) is running. Client thread only. */
+	boolean agentActionRunning() {
+		return current != null && !current.reflex;
 	}
 
 	/** The type of the running action, or null. Client thread only. */
@@ -1162,6 +1172,8 @@ public final class ActionRunner {
 
 	private void end(Minecraft mc, ActionResult result) {
 		Running run = current;
+		// a respawn bed this action broke is news for its result: looked for before it is no longer the running action
+		SpawnBed.check(mc, run != null && !run.reflex);
 		current = null;
 		releaseMovement(mc);
 		if (run != null) {
@@ -1176,8 +1188,19 @@ public final class ActionRunner {
 					PiAgentClient.LOG.warn("pi-agent: cleaning up {} failed", run.action.type(), e);
 				}
 			}
-			run.result.complete(withHurts(mc, run, result));
+			run.result.complete(withSpawnBed(withHurts(mc, run, result)));
 		}
+	}
+
+	/** The respawn bed this action broke, added to its result. */
+	private static ActionResult withSpawnBed(ActionResult result) {
+		String note = SpawnBed.takeNote();
+		if (note == null) {
+			return result;
+		}
+		JsonObject data = result.data() == null ? new JsonObject() : result.data();
+		data.addProperty("spawnBedGone", true);
+		return new ActionResult(result.ok(), result.action(), (result.message() == null ? "" : result.message()) + "; " + note, data);
 	}
 
 	/** What hurt the player during the action (outside fights), added to its result. */

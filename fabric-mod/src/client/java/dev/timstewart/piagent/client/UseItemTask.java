@@ -25,8 +25,12 @@ final class UseItemTask implements Task {
 	private enum Phase { PREPARE, APPROACH, USE, HOLD, SETTLE }
 
 	private final AgentAction.UseItem action;
+	private final ActionRunner runner;
 	private final Reach reach;
 	private final BlockPos block;
+	/** Emptying a bucket of water or lava onto the block (null otherwise): where to stand so its spread does not reach the body. */
+	private Pour pour;
+	private Item pourBucket;
 	private Phase phase = Phase.PREPARE;
 	private int phaseTicks;
 	private InventorySnapshot before;
@@ -34,6 +38,7 @@ final class UseItemTask implements Task {
 	private String used;
 
 	UseItemTask(ActionRunner runner, AgentAction.UseItem action) {
+		this.runner = runner;
 		this.action = action;
 		this.block = action.block() == null ? null : new BlockPos(action.block().x(), action.block().y(), action.block().z());
 		this.reach = block == null ? null : new Reach(runner, block);
@@ -57,9 +62,16 @@ final class UseItemTask implements Task {
 					return ActionResult.fail(action.type(), "nothing in hand to use; name the item");
 				}
 				used = Inventories.id(player.getMainHandItem().getItem());
+				if (block != null && action.lookAt() == null) {
+					pour = Pour.of(mc.level, player, block, null);
+					pourBucket = player.getMainHandItem().getItem();
+				}
 				next(reach == null ? Phase.USE : Phase.APPROACH);
 			}
 			case APPROACH -> {
+				if (pour != null && !pour.placeBody(mc, player, runner)) {
+					return null;
+				}
 				switch (reach.tick(mc, player)) {
 					case RUNNING -> {
 						return null;
@@ -79,6 +91,9 @@ final class UseItemTask implements Task {
 					player.lookAt(EntityAnchorArgument.Anchor.EYES, target);
 				}
 				before = InventorySnapshot.of(player);
+				if (pour != null) {
+					pour.beforeClick(mc.level);
+				}
 				result = mc.gameMode.useItem(player, InteractionHand.MAIN_HAND);
 				if (action.holdTicks() > 0 && player.isUsingItem()) {
 					mc.options.keyUse.setDown(true);
@@ -112,6 +127,9 @@ final class UseItemTask implements Task {
 				if (result instanceof InteractionResult.Fail || result instanceof InteractionResult.Pass) {
 					return ActionResult.fail(action.type(), "using " + used + " did nothing here (" + BlockUse.describe(result) + ")", data);
 				}
+				if (pour != null && !player.getMainHandItem().is(pourBucket)) {
+					message += "; " + pour.report(mc.level, player, data);
+				}
 				return ActionResult.ok(action.type(), message, data);
 			}
 		}
@@ -123,7 +141,7 @@ final class UseItemTask implements Task {
 			return new Vec3(action.lookAt().x(), action.lookAt().y(), action.lookAt().z());
 		}
 		if (block != null) {
-			return BlockUse.faceCenter(block, BlockUse.visibleFace(mc.level, mc.player, block));
+			return BlockUse.faceCenter(block, pour != null ? pour.face : BlockUse.visibleFace(mc.level, mc.player, block));
 		}
 		if (action.entityId() != null) {
 			Entity entity = mc.level.getEntity(action.entityId());
@@ -145,6 +163,9 @@ final class UseItemTask implements Task {
 		}
 		if (reach != null) {
 			reach.stop(mc);
+		}
+		if (pour != null) {
+			pour.stop(mc, runner);
 		}
 	}
 }

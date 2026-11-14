@@ -189,6 +189,9 @@ when the block needs it; planks, sticks and a crafting table as needed, the tabl
 on; a job a fight interrupts carries on by itself when the fight went well (up to 6 fights); while mining in the dark
 underground the body puts down carried torches; after dying, `minecraft_status` has `lastDeath` (where, and how long
 the items last) and Pi is told to fetch them with `minecraft_pick_up_items` (and what armor it wore).
+`minecraft_status` also has `spawnBed`, the bed it last slept in (its respawn point); when that bed is broken the agent
+hears it would come back to life at the world spawn: in the result of its own action that broke it, otherwise as a short
+`[respawn]` notice (the mod's `spawn_bed_gone` event).
 What hurt it is told by name (the mod's `hurt` event: a fall and how far, an arrow and who shot it, fire, drowning, a
 cactus): an action's result lists the hits outside fights during it (`[hurt during this: fell 7 blocks (-5); health
 12/20]`), and one that brings health to the agent's own limit stops the action and says why (`stopWhenHurtAtHealth`, 8
