@@ -1048,7 +1048,7 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
       name: "minecraft_pick_up_items",
       label: "Minecraft Pick Up Items",
       description:
-        "Walk to a spot (or stay where you are) and pick up the items lying on the ground within radius blocks of it: everything, or only the named items (names, #tags, @tools/@armor/@food/@blocks). For example your things where you died (minecraft_status lastDeath has the spot), or something a player dropped for you. Items you just threw away are left lying. Walking only unless dig: true (as for minecraft_move_to), for things lying where no walkable path goes, such as a ledge or hole you dug.",
+        "Walk to a spot (or stay where you are) and pick up the items lying on the ground within radius blocks of it: everything, or only the named items (names, #tags, @tools/@armor/@food/@blocks). For example your things where you died (minecraft_status lastDeath has the spot), or something a player dropped for you. Items you just threw away are left lying. Walking only unless dig: true (as for minecraft_move_to): walking steps down into holes and jumps up single steps; dig: true also breaks a way where no walkable path goes (a ledge, a deep hole, leaves an item is caught on). The result counts what was picked up and, for what is left, how many, where and why (on leaves, in lava, too far down, not got to yet when a fight or the time limit stopped it).",
       promptSnippet: "minecraft_pick_up_items: go to a spot and pick up the items lying there.",
       parameters: Type.Object({
         x: Type.Optional(Type.Number({ description: "Where to go; leave out x, y and z to pick up around where you stand." })),

@@ -249,7 +249,12 @@ Also: `pick_up_items` (`position`, `radius` default 8, `items`, `dig`) walks the
 housekeeping reflex just threw away are left; with nothing got and things still lying there it fails, saying why).
 Picking up, like `collect_block`'s sweep and `dig_block`'s pickup, does what a player does for an item out of reach:
 it drops into a one-wide hole the item lies in (pathfinding to that exact cell), and for an item sealed in a pocket or
-in a hole capped at head height with nowhere to stand near it, it opens the one block in the way (`Pocket`); `/status` has `lastDeath` (`position`, `dimension`, `distance`,
+in a hole capped at head height with nowhere to stand near it, it opens the one block in the way (`Pocket`). `pick_up_items`
+also steps off the rim into a one-deep hole the item lies in (the rim holds a player up over its edge), steps down into the
+trench beside an item lying under an overhang, and, with `dig`, breaks the leaves an item is caught on overhead. Whatever
+it leaves lying is in the result as `left` (stacks), `leftItems` and `leftWhy` (per reason: `why` such as "on leaves",
+"in lava", "N blocks down a shaft", "on a ledge N blocks up", what would get them or what failed as `hint`, the items and
+where); a fight or the time limit that ends it reports the same, with `pickedUp` so far. `/status` has `lastDeath` (`position`, `dimension`, `distance`,
 `secondsAgo`, `itemsLastAtLeastSeconds`), `spawnBed` (the bed it last slept in or lay down in, which set its respawn point: `position`, `dimension`, `slept`, `distance`; `gone` and `worldSpawn` once
 that bed is broken: the action that broke it says so in its result, otherwise the `spawn_bed_gone` event does) and `light` (`block`, `sky`, `now`) at the feet. `collect_block` and `dig_block`
 stop with `data.needTool` (`pickaxe`/`axe`/`shovel`/`hoe`), `minTier`, `block` and `worn`/`usesLeft` when nothing carried

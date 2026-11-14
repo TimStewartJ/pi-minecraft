@@ -14,7 +14,8 @@ import net.minecraft.world.phys.Vec3;
 /**
  * An item lying where no player can get to it: sealed in a one-block pocket, or at the bottom of a hole capped at head
  * height, with nowhere to stand beside it. A player opens the one block in the way and steps in; this does the same
- * (one dig, in sight and outside protected areas), then the pickup carries on. Client thread.
+ * (one dig, in sight and outside protected areas), then the pickup carries on. The same breaking knocks an item down
+ * from the leaves it is caught on ({@link #leavesUnder}). Client thread.
  */
 final class Pocket {
 	private final ActionRunner runner;
@@ -93,15 +94,61 @@ final class Pocket {
 		return state.getCollisionShape(level, pos).isEmpty() && !state.getFluidState().is(net.minecraft.tags.FluidTags.LAVA);
 	}
 
+	/** The block of leaves {@code item} rests on, or null. */
+	static BlockPos restingOnLeaves(ClientLevel level, ItemEntity item) {
+		BlockPos under = BlockPos.containing(item.getX(), item.getY() - 0.05, item.getZ());
+		return item.onGround() && level.getBlockState(under).is(net.minecraft.tags.BlockTags.LEAVES) ? under : null;
+	}
+
+	/**
+	 * The leaves {@code item} rests on when it lies higher than a player on the ground picks up (caught in a tree's
+	 * crown, say), and they may be broken: a player knocks it down by breaking them from below. Else null.
+	 */
+	static BlockPos leavesUnder(ClientLevel level, LocalPlayer player, ItemEntity item) {
+		BlockPos leaves = restingOnLeaves(level, item);
+		if (leaves == null || item.getY() - player.getY() < 1.2 || Areas.protecting(leaves) != null) {
+			return null;
+		}
+		return leaves;
+	}
+
+	/**
+	 * Where a player stands to pick up {@code item} lying lower than it: the item's own cell if there is room to stand
+	 * in it, else the nearest cell beside it, at its level, with room (under a boulder or an overhang). Null when there
+	 * is no such cell.
+	 */
+	static BlockPos standingSpotBelow(ClientLevel level, LocalPlayer player, ItemEntity item) {
+		BlockPos cell = item.blockPosition();
+		if (canStand(level, cell)) {
+			return cell;
+		}
+		BlockPos best = null;
+		for (int dx = -1; dx <= 1; dx++) {
+			for (int dz = -1; dz <= 1; dz++) {
+				BlockPos spot = cell.offset(dx, 0, dz);
+				if ((dx != 0 || dz != 0) && canStand(level, spot) && (dx == 0 || dz == 0 || free(level, cell.offset(dx, 0, 0)) || free(level, cell.offset(0, 0, dz)))
+					&& (best == null || player.distanceToSqr(Vec3.atBottomCenterOf(spot)) < player.distanceToSqr(Vec3.atBottomCenterOf(best)))) {
+					best = spot.immutable();
+				}
+			}
+		}
+		return best;
+	}
+
 	/** Whether it is busy opening a pocket for {@code item} this tick (call while chasing an item that is not being picked up). */
 	boolean tick(Minecraft mc, LocalPlayer player, ItemEntity item) {
+		return tick(mc, player, item, () -> openingFor(mc.level, item));
+	}
+
+	/** Whether it is busy breaking the block {@code find} names for {@code item} this tick (null: none to break). */
+	boolean tick(Minecraft mc, LocalPlayer player, ItemEntity item, java.util.function.Supplier<BlockPos> find) {
 		if (item == null || gaveUp.contains(item.getId())) {
 			return false;
 		}
 		if (opening == null || this.item != item.getId()) {
 			stop(mc);
 			this.item = item.getId();
-			opening = openingFor(mc.level, item);
+			opening = find.get();
 			ticks = 0;
 			if (opening == null) {
 				return false;
@@ -162,6 +209,11 @@ final class Pocket {
 
 	boolean busy() {
 		return opening != null;
+	}
+
+	/** Whether it tried to break a way to {@code item} and could not. */
+	boolean gaveUpOn(ItemEntity item) {
+		return gaveUp.contains(item.getId());
 	}
 
 	void stop(Minecraft mc) {

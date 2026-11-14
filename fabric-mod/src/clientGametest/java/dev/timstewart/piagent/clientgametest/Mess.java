@@ -400,6 +400,103 @@ final class Mess {
 		Check.equal("coal carried", s.serverCount(Items.COAL), 1);
 	}
 
+	private static void summonItem(PiAgentClientGameTests.Scenarios s, String item, int count, double x, double y, double z) {
+		s.command("summon minecraft:item %.2f %.2f %.2f {Item:{id:\"minecraft:%s\",count:%d},Motion:[0.0,0.0,0.0]}", x, y, z, item, count);
+	}
+
+	/** Blocks other than air between two corners, server side. */
+	private static long solid(PiAgentClientGameTests.Scenarios s, BlockPos a, BlockPos b) {
+		return s.server.computeOnServer(srv -> BlockPos.betweenClosedStream(a, b).filter(p -> !srv.overworld().getBlockState(p).isAir()).count());
+	}
+
+	/**
+	 * Coal at the edge of a one-deep hole, the bot on the rim right over it (its feet on the block beside, the coal out of
+	 * pickup range below): it steps down into the hole. Then coal under a boulder at the end of a one-deep trench (a
+	 * shallow pocket too low to stand in): it steps down into the trench and takes it from beside. Walking only, nothing
+	 * broken or put down.
+	 */
+	static void dropInHole(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		freshGround(s);
+		s.giveOnly(new ItemStack(Items.STONE_PICKAXE), new ItemStack(Items.DIRT, 8));
+		BlockPos hole = s.area.offset(3, -1, 0);
+		BlockPos[] trench = {s.area.offset(3, -1, 4), s.area.offset(4, -1, 4)};
+		BlockPos pocket = s.area.offset(5, -1, 4);
+		s.setBlocks(Blocks.AIR, hole, trench[0], trench[1], pocket);
+		s.setBlocks(Blocks.STONE, pocket.above());
+		BlockPos a = s.area.offset(-6, -3, -6);
+		BlockPos b = s.area.offset(10, 6, 10);
+		long before = solid(s, a, b);
+		summonItem(s, "coal", 1, hole.getX() + 0.85, hole.getY(), hole.getZ() + 0.5);
+		s.ctx.waitTicks(10);
+		s.server.runOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).teleportTo(srv.overworld(), hole.getX() + 0.85, GROUND, hole.getZ() + 0.5, Set.of(), 90, 0, true));
+		s.ctx.waitFor(mc -> mc.player.onGround() && Math.abs(mc.player.getX() - (hole.getX() + 0.85)) < 0.01 && mc.player.getY() >= GROUND, 100);
+		s.ctx.waitTicks(10);
+		Check.equal("coal carried before (out of range on the rim)", s.serverCount(Items.COAL), 0);
+		Api.Response inHole = s.api.act("{\"type\":\"pick_up_items\",\"position\":%s,\"radius\":3,\"items\":[\"coal\"],\"timeoutMs\":30000}", pos(hole));
+		Check.that(inHole.ok() && inHole.data().get("left").getAsInt() == 0, "pick up the coal in the hole: %s", inHole.json());
+		Check.equal("coal carried", s.serverCount(Items.COAL), 1);
+
+		summonItem(s, "charcoal", 1, pocket.getX() + 0.5, pocket.getY(), pocket.getZ() + 0.5);
+		s.server.runOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).teleportTo(srv.overworld(), s.area.getX() + 7.5, GROUND, s.area.getZ() + 4.5, Set.of(), 90, 0, true));
+		s.ctx.waitFor(mc -> mc.player.onGround() && mc.player.getX() > s.area.getX() + 7, 100);
+		s.ctx.waitTicks(10);
+		Api.Response underBoulder = s.api.act("{\"type\":\"pick_up_items\",\"position\":%s,\"radius\":3,\"items\":[\"charcoal\"],\"timeoutMs\":30000}", pos(pocket));
+		Check.that(underBoulder.ok() && underBoulder.data().get("left").getAsInt() == 0, "pick up the charcoal under the boulder: %s", underBoulder.json());
+		Check.equal("charcoal carried", s.serverCount(Items.CHARCOAL), 1);
+		Check.equal("blocks (nothing broken or put down)", solid(s, a, b), before);
+	}
+
+	/** Coal in the middle of a one-high platform, three wide: walking only, it jumps up and gets it; nothing broken or put down. */
+	static void dropOnLowLedge(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		freshGround(s);
+		s.giveOnly(new ItemStack(Items.STONE_PICKAXE), new ItemStack(Items.DIRT, 8));
+		s.fill(Blocks.STONE, s.area.offset(3, 0, -1), s.area.offset(5, 0, 1));
+		BlockPos a = s.area.offset(-6, -3, -6);
+		BlockPos b = s.area.offset(10, 6, 10);
+		long before = solid(s, a, b);
+		BlockPos top = s.area.offset(4, 1, 0);
+		summonItem(s, "coal", 1, top.getX() + 0.5, top.getY(), top.getZ() + 0.5);
+		s.server.runOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).teleportTo(srv.overworld(), s.area.getX() + 2.6, GROUND, s.area.getZ() + 0.5, Set.of(), 270, 0, true));
+		s.ctx.waitFor(mc -> mc.player.onGround() && mc.player.getX() > s.area.getX() + 2.5, 100);
+		s.ctx.waitTicks(10);
+		Api.Response picked = s.api.act("{\"type\":\"pick_up_items\",\"position\":%s,\"radius\":2,\"items\":[\"coal\"],\"timeoutMs\":30000}", pos(top));
+		Check.that(picked.ok() && picked.data().get("left").getAsInt() == 0, "pick up the coal a step up: %s", picked.json());
+		Check.equal("coal carried", s.serverCount(Items.COAL), 1);
+		Check.equal("blocks (nothing broken or put down)", solid(s, a, b), before);
+	}
+
+	/**
+	 * Iron resting on a canopy of leaves two blocks over the ground, out of reach from below. Walking only: it says
+	 * they lie on leaves (and that dig: true breaks a way), and leaves every leaf. With dig: it stands under them and
+	 * breaks the leaf they rest on (one block), and picks them up when they land; no climbing.
+	 */
+	static void dropOnLeaves(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		freshGround(s);
+		s.giveOnly();
+		BlockPos from = s.area.offset(3, 2, -1);
+		BlockPos to = s.area.offset(5, 2, 1);
+		s.command("fill %d %d %d %d %d %d minecraft:oak_leaves[persistent=true]", from.getX(), from.getY(), from.getZ(), to.getX(), to.getY(), to.getZ());
+		s.waitForBlock(from, Blocks.OAK_LEAVES);
+		s.waitForBlock(to, Blocks.OAK_LEAVES);
+		BlockPos top = s.area.offset(4, 3, 0);
+		summonItem(s, "iron_ingot", 3, top.getX() + 0.5, top.getY(), top.getZ() + 0.5);
+		s.ctx.waitTicks(20);
+		Api.Response walking = s.api.act("{\"type\":\"pick_up_items\",\"position\":%s,\"radius\":3,\"items\":[\"iron_ingot\"],\"timeoutMs\":30000}", pos(top));
+		PiAgentClientGameTests.LOG.info("on leaves, walking only: {}", walking.json());
+		Check.that(!walking.ok() && walking.message().contains("on leaves") && walking.message().contains("dig: true"), "walking only, on leaves (and dig named): %s", walking.json());
+		Check.equal("leaves after walking only", solid(s, from, to), 9L);
+		Check.equal("iron carried after walking only", s.serverCount(Items.IRON_INGOT), 0);
+		Api.Response digging = s.api.act("{\"type\":\"pick_up_items\",\"position\":%s,\"radius\":3,\"items\":[\"iron_ingot\"],\"dig\":true,\"timeoutMs\":30000}", pos(top));
+		PiAgentClientGameTests.LOG.info("on leaves, dig: {}", digging.json());
+		Check.that(digging.ok() && digging.data().get("left").getAsInt() == 0, "with dig, broke the leaf under them: %s", digging.json());
+		Check.equal("iron carried", s.serverCount(Items.IRON_INGOT), 3);
+		Check.equal("leaves left (only the one under the iron broken)", solid(s, from, to), 8L);
+		Check.equal("blocks put down", solid(s, s.area.offset(-6, 0, -6), s.area.offset(10, 1, 10)), 0L);
+	}
+
 	/**
 	 * Down a one-wide shaft it dug itself (three deep, too deep to jump out of), it climbs out on carried dirt: the dirt fills its own hole back in, so it is
 	 * not listed as something to take away again (taking it away would open the shaft once more).

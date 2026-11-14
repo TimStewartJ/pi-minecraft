@@ -371,12 +371,16 @@ export class FabricBackend implements MinecraftBackend {
     let resumes = 0;
     let replaced = 0;
     let gathered = 0;
+    const pickedUp = new Map<string, number>();
     for (;;) {
       const result = await this.sendAction(toModAction(current), current.type, actionTimeout(current), signal);
       const data = isRecord(result.data) ? result.data : undefined;
       const collected = current.type === "collect_block" && typeof data?.collected === "number" ? data.collected : 0;
       gathered += collected;
-      const finish = (final: ActionResult): ActionResult => (notes.length === 0 ? final : withNotes(final, notes, action, gathered));
+      if (current.type === "pick_up_items" && isRecord(data?.pickedUp)) {
+        for (const [item, count] of Object.entries(data.pickedUp)) if (typeof count === "number") pickedUp.set(item, (pickedUp.get(item) ?? 0) + count);
+      }
+      const finish = (final: ActionResult): ActionResult => (notes.length === 0 ? final : withNotes(final, notes, action, gathered, pickedUp));
       if (result.ok || signal?.aborted || Date.now() - started > CARRY_ON_LIMIT_MS) return finish(result);
       const report = data && isRecord(data.guardian) ? data.guardian : undefined;
       const fightWentWell = data?.interruptedBy === "guardian" && typeof report?.outcome === "string" && RESUME_AFTER.has(report.outcome);
@@ -1247,12 +1251,17 @@ function remainder(action: MinecraftAction, collected: number): MinecraftAction 
 }
 
 /** A job's final result with what happened along the way (fights it carried on after, tools it replaced). */
-function withNotes(result: ActionResult, notes: string[], original: MinecraftAction, gathered: number): ActionResult {
+function withNotes(result: ActionResult, notes: string[], original: MinecraftAction, gathered: number, pickedUp: ReadonlyMap<string, number>): ActionResult {
   let message = result.message ?? (result.ok ? "done" : "failed");
   const data: Record<string, JsonValue> = isRecord(result.data) ? { ...(result.data as Record<string, JsonValue>) } : {};
   if (original.type === "collect_block") {
     message += `; ${gathered} of ${original.count ?? 1} in all`;
     data.collected = gathered;
+  }
+  if (original.type === "pick_up_items" && pickedUp.size > 0) {
+    // each try reports only its own pickups: the whole job's are what the agent counts on
+    message += `; picked up ${[...pickedUp].map(([item, count]) => `${count} ${item.replace("minecraft:", "")}`).join(", ")} in all`;
+    data.pickedUpInAll = Object.fromEntries(pickedUp);
   }
   data.carriedOn = [...notes];
   return { ...result, action: original.type, message: `${message} [${notes.join("; ")}]`, data };

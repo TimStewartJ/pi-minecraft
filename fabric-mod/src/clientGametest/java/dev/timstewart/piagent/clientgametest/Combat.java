@@ -239,6 +239,39 @@ final class Combat {
 		});
 	}
 
+	/**
+	 * Picking up things spread over the ground at night, a zombie interrupts it: the result says what it picked up so far
+	 * and how many still lie where; after the fight the same pick-up gets the rest.
+	 */
+	static void pickUpInterrupted(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.clearAround(24);
+		s.giveOnly(new ItemStack(Items.STONE_SWORD));
+		s.combatNight();
+		s.command("summon minecraft:item %d.5 %d %d.5 {Item:{id:\"minecraft:coal\",count:2},Motion:[0.0,0.0,0.0]}", s.area.getX() + 2, GROUND, s.area.getZ());
+		for (int i = 0; i < 3; i++) {
+			s.command("summon minecraft:item %d.5 %d %d.5 {Item:{id:\"minecraft:iron_ingot\",count:1},Motion:[0.0,0.0,0.0]}", s.area.getX() + 18 + i * 2, GROUND, s.area.getZ() + 4);
+		}
+		s.ctx.waitTicks(10);
+		s.atNormalSpeed(() -> {
+			CompletableFuture<HttpResponse<String>> pick = s.api.actLater("{\"type\":\"pick_up_items\",\"position\":{\"x\":%d,\"y\":%d,\"z\":%d},\"radius\":24,\"timeoutMs\":60000}",
+				s.area.getX(), GROUND, s.area.getZ());
+			s.ctx.waitFor(mc -> mc.player.getInventory().countItem(Items.COAL) == 2, 200);
+			long after = s.lastEventSeq();
+			s.spawn(EntityTypes.ZOMBIE, 9, 2, null);
+			Api.Response interrupted = s.api.await(pick);
+			PiAgentClientGameTests.LOG.info("pick-up interrupted: {}", interrupted.json());
+			Check.that(!interrupted.ok() && interrupted.data().has("interruptedBy"), "the pick-up was not interrupted: %s", interrupted.json());
+			Check.that(interrupted.data().getAsJsonObject("pickedUp").get("minecraft:coal").getAsInt() == 2, "what it got so far is not in the result: %s", interrupted.json());
+			Check.that(interrupted.data().get("left").getAsInt() == 3 && interrupted.message().contains("3 left"), "how many still lie there is not in the result: %s", interrupted.json());
+			s.waitForGuardianEnd(after, 600);
+		});
+		Api.Response rest = s.api.act("{\"type\":\"pick_up_items\",\"position\":{\"x\":%d,\"y\":%d,\"z\":%d},\"radius\":24,\"items\":[\"iron_ingot\"],\"timeoutMs\":60000}",
+			s.area.getX(), GROUND, s.area.getZ());
+		Check.that(rest.ok() && rest.data().get("left").getAsInt() == 0, "the rest after the fight: %s", rest.json());
+		Check.equal("iron carried", s.serverCount(Items.IRON_INGOT), 3);
+	}
+
 	/** Air where the superflat's top layer should be, within {@code radius} of the area. */
 	private static int craters(PiAgentClientGameTests.Scenarios s, int radius) {
 		BlockPos center = s.area.below();

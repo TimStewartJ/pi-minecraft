@@ -614,6 +614,28 @@ describe("FabricBackend", () => {
     expect(result.message).toContain("collected 2 minecraft:cobblestone; 5 of 5 in all [a fight interrupted it (killed 1 spider), then it carried on]");
   });
 
+  it("carries a pick-up on after a fight and counts what every try picked up", async () => {
+    const mod = await fakeMod();
+    mod.status = { ...mod.status, guardian: { enabled: true, state: "idle", last: { kind: "fight", outcome: "won", summary: "killed 1 zombie" } } };
+    mod.actHandler = () =>
+      mod.acts.length === 1
+        ? {
+            status: 200,
+            body: {
+              ok: false,
+              action: "pick_up_items",
+              message: "interrupted: the bot had to defend itself: zombie; picked up 2 coal so far around 0, 64, 0; 3 left: 3 iron_ingot not got to yet at 18 64 4",
+              data: { interruptedBy: "guardian", pickedUp: { "minecraft:coal": 2 }, left: 3 },
+            },
+          }
+        : { status: 200, body: { ok: true, action: "pick_up_items", message: "picked up 3 iron_ingot around 0, 64, 0", data: { pickedUp: { "minecraft:iron_ingot": 3 }, left: 0 } } };
+    const backend = backendFor(mod);
+    const result = await backend.act({ type: "pick_up_items", position: { x: 0, y: 64, z: 0 }, radius: 24 });
+    expect(mod.acts).toHaveLength(2);
+    expect(result).toMatchObject({ ok: true, data: { left: 0, pickedUpInAll: { "minecraft:coal": 2, "minecraft:iron_ingot": 3 } } });
+    expect(result.message).toContain("picked up 3 iron_ingot around 0, 64, 0; picked up 2 coal, 3 iron_ingot in all [a fight interrupted it (killed 1 zombie), then it carried on]");
+  });
+
   it("crafts a new tool when one wears out mid-job, putting a crafting table down and taking it back", async () => {
     const mod = await fakeMod();
     mod.observation = {

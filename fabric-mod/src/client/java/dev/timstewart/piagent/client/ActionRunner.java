@@ -184,7 +184,12 @@ public final class ActionRunner {
 				data.addProperty("item", current.collectItem.toString());
 				data.addProperty("collected", collectCount(mc.player, current) - current.collectBaseline);
 			}
-			end(mc, ActionResult.fail(type, "interrupted: the bot " + why, data));
+			if (current.task instanceof PickUpTask pick && mc.player != null) {
+				// what it got so far and what still lies where, so the agent can decide whether to go back for the rest
+				end(mc, pick.stopped(mc.player, "interrupted: the bot " + why, data));
+			} else {
+				end(mc, ActionResult.fail(type, "interrupted: the bot " + why, data));
+			}
 		}
 		if (following != null) {
 			resumeFollowing = following;
@@ -709,6 +714,10 @@ public final class ActionRunner {
 				}
 				end(mc, ActionResult.fail(collect.type(), "timed out after " + collect.timeoutMs() + " ms with " + collected + " of "
 					+ collect.count() + " " + run.collectItem + " collected" + where, data));
+				return;
+			}
+			if (run.task instanceof PickUpTask pick) {
+				end(mc, pick.stopped(player, "timed out after " + run.action.timeoutMs() + " ms", null));
 				return;
 			}
 			end(mc, ActionResult.fail(run.action.type(), "timed out after " + run.action.timeoutMs() + " ms"));
