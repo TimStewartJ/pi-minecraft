@@ -256,6 +256,42 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
     return textResult(`Stopped at a safe point because a message for you is waiting (you read it next).${progress} ${carryOn}.`, { stopped: "message waiting", progress: changes?.progress ?? null });
   }
 
+  /**
+   * Waits until it is light outside, polling the body's status: ends early (and says why) on a waiting message, the
+   * combat reflex taking over, getting hurt, or the limit. One action instead of many short waits through a night
+   * (nether-from-scratch: 20-25 thirty-second waits per run, a model step each).
+   */
+  async function waitUntilLight(maxMs: number, signal: AbortSignal | undefined) {
+    const started = Date.now();
+    const limit = Math.max(1_000, Math.min(maxMs, 1_800_000));
+    let message = false;
+    const unsubscribe = options.onMessageWaiting?.(() => (message = true)) ?? (() => {});
+    const healthAtStart = backend.status().health;
+    const ended = (why: string) => {
+      const status = backend.status();
+      const time = status.time ? ` (time ${status.time.day} of 24000, ${status.time.dark ? "dark" : "light"})` : "";
+      return textResult(`Waited ${Math.round((Date.now() - started) / 1000)} s: ${why}${time}.`, { waitedMs: Date.now() - started, ended: why, time: status.time ?? null });
+    };
+    try {
+      for (;;) {
+        const status = backend.status();
+        if (status.time && !status.time.dark) return ended("it is light");
+        if (!status.time) return ended("the time of day is not known here");
+        if (message) return ended("a message for you is waiting");
+        if (status.guardian && status.guardian.state !== "idle") return ended("your combat reflex took over");
+        if (healthAtStart !== undefined && status.health !== undefined && status.health < healthAtStart) return ended(`you were hurt (health ${Math.round(status.health)}/20)`);
+        if (Date.now() - started >= limit) return ended("the longest wait asked for passed");
+        if (signal?.aborted) return ended("cancelled");
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, 1_000);
+          signal?.addEventListener("abort", () => (clearTimeout(timer), resolve()), { once: true });
+        });
+      }
+    } finally {
+      unsubscribe();
+    }
+  }
+
   const tools: ToolDefinition[] = [
     defineTool({
       name: "minecraft_status",
@@ -301,12 +337,16 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
     defineTool({
       name: "minecraft_wait",
       label: "Minecraft Wait",
-      description: "Wait for a number of milliseconds or Minecraft ticks (20 ticks a second of real time). A cancel, such as a player interrupting, ends it early.",
+      description:
+        "Wait for a number of milliseconds or Minecraft ticks (20 ticks a second of real time), or with until: \"light\" until it is light outside (at most maxMs, default 15 minutes). A cancel, such as a player interrupting, ends it early; a wait until light also ends when a message for you is waiting, when your combat reflex takes over or when you are hurt, and says which.",
       parameters: Type.Object({
         ms: Type.Optional(Type.Number({ description: "Milliseconds to wait." })),
         ticks: Type.Optional(Type.Number({ description: "Minecraft ticks to wait. 20 ticks is about one second." })),
+        until: Type.Optional(Type.Literal("light", { description: "Wait until it is light outside (the overworld's day, or a storm passing)." })),
+        maxMs: Type.Optional(Type.Number({ description: "With until: the longest to wait. Default 900000 (15 minutes)." })),
       }),
       async execute(_toolCallId, params, signal) {
+        if (params.until === "light") return await waitUntilLight(params.maxMs ?? 900_000, signal);
         const result = await backend.act({ type: "wait", ms: params.ms, ticks: params.ticks }, signal);
         return actionResult(result, "Wait completed");
       },

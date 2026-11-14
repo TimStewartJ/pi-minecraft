@@ -118,6 +118,33 @@ describe("createMinecraftTools", () => {
     await expect(craft?.execute("call", { item: "stick" }, undefined, undefined, undefined as never)).rejects.toThrow(/missing ingredients/);
   });
 
+  it("waits until it is light, ending early on a waiting message and saying why", async () => {
+    vi.useFakeTimers();
+    try {
+      let time = { day: 20_000, dark: true };
+      let notify: (() => void) | undefined;
+      const tools = createMinecraftTools(fakeBackend({ status: () => ({ connected: true, spawned: true, host: "", port: 0, health: 20, time, guardian: { state: "idle" } }) as never }), {
+        onMessageWaiting: (listener) => ((notify = listener), () => (notify = undefined)),
+      });
+      const wait = tools.find((tool) => tool.name === "minecraft_wait")!;
+      const first = wait.execute("call", { until: "light" }, undefined, undefined, undefined as never);
+      await vi.advanceTimersByTimeAsync(5_000);
+      time = { day: 23_500, dark: false };
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(((await first) as { content: Array<{ text: string }> }).content[0]!.text).toMatch(/^Waited \d+ s: it is light \(time 23500 of 24000, light\)\.$/);
+
+      time = { day: 14_000, dark: true };
+      const second = wait.execute("call", { until: "light" }, undefined, undefined, undefined as never);
+      await vi.advanceTimersByTimeAsync(3_000);
+      notify?.();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(((await second) as { content: Array<{ text: string }> }).content[0]!.text).toContain("a message for you is waiting");
+      expect(notify).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("stops long plan work at a safe point once a message is waiting and the work has run a while, and says how to go on", async () => {
     vi.useFakeTimers();
     try {
