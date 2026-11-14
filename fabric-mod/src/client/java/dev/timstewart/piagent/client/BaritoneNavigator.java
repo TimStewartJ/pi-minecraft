@@ -139,6 +139,12 @@ final class BaritoneNavigator implements Navigator {
 	}
 
 	@Override
+	public void digToAny(List<BlockPos> spots) {
+		goToAny(spots);
+		setBreaking(true);
+	}
+
+	@Override
 	public void runAway(BlockPos from, int distance) {
 		startGoal(new GoalRunAway(distance, from));
 	}

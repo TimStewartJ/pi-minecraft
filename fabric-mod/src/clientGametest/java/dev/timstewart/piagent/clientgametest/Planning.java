@@ -309,6 +309,50 @@ final class Planning {
 		s.command("kill @e[type=minecraft:item]");
 	}
 
+	/**
+	 * A narrow ledge in a pit eight deep: two blocks of the job's stone one above the other against the west wall, the
+	 * top of the ledge three below the rim and the pit floor four below the lower block. Going for the top block the bot
+	 * drops the safe three from the rim onto the ledge, breaks the block under its feet and lands on the lower one, from
+	 * which every way down is a drop of four or more (before: it gave up on it, "would drop 4 blocks"). A player gets
+	 * down without the fall (digs a step down beside it, or puts a carried block down as a step) and breaks the rest from
+	 * below. Both spots get dug, the bot never falls more than three blocks and is not hurt, and no foothold is left in
+	 * the pit.
+	 */
+	static void ledgeDown(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.clearAround(12);
+		BlockPos c = s.area.offset(-3, 0, -3);
+		s.fill(Blocks.STONE, c.offset(-4, 0, -4), c.offset(10, 8, 10));
+		s.fill(Blocks.AIR, c.offset(0, 1, 0), c.offset(6, 8, 6));
+		BlockPos upper = c.offset(0, 5, 3);
+		BlockPos lower = c.offset(0, 4, 3);
+		List<BlockPos> spots = List.of(upper, lower);
+		s.setBlocks(Blocks.STONE, spots.toArray(BlockPos[]::new));
+		s.command("kill @e[type=minecraft:item]");
+		s.giveOnly(new ItemStack(Items.IRON_PICKAXE), new ItemStack(Items.COBBLESTONE, 16), new ItemStack(Items.BREAD, 8));
+		s.standOn(c.offset(-3, 8, 3));
+		String plan = "[" + box(c.offset(0, 1, 0), c.offset(6, 8, 6), "\"block\":\"air\",\"only\":\"stone\"") + "]";
+		Api.Response begin = s.api.act("{\"type\":\"job\",\"mode\":\"begin\",\"name\":\"ledge\",\"plan\":%s}", plan);
+		Check.that(begin.ok() && begin.data().getAsJsonObject("progress").get("total").getAsInt() == spots.size(), "begin the ledge job: %s", begin.json());
+		long after = s.lastEventSeq();
+		double[] fallen = {0};
+		CompletableFuture<HttpResponse<String>> pending = s.api.actLater("{\"type\":\"build\",\"job\":true,\"timeoutMs\":180000}");
+		while (!pending.isDone()) {
+			fallen[0] = Math.max(fallen[0], s.server.computeOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).fallDistance));
+			s.ctx.waitTick();
+		}
+		Api.Response built = s.api.await(pending);
+		PiAgentClientGameTests.LOG.info("plan-ledge-down: {}", built.json());
+		Check.that(fallen[0] <= 3.5, "fell %.1f blocks: %s", fallen[0], built.json());
+		JsonObject hurt = s.findEvent(after, "hurt");
+		Check.that(hurt == null, "hurt getting off the ledge: %s; %s", hurt, built.json());
+		Check.that(built.ok() && built.data().getAsJsonObject("progress").get("left").getAsInt() == 0, "dig every spot: %s", built.json());
+		Check.equal("spots not dug", notOf(s, spots, Blocks.AIR), List.of());
+		Check.equal("footholds left in the pit", notOf(s, between(c.offset(0, 1, 0), c.offset(6, 8, 6)), Blocks.AIR), List.of());
+		Check.that(s.api.act("{\"type\":\"job\",\"mode\":\"finish\"}").ok(), "finish the job");
+		s.command("kill @e[type=minecraft:item]");
+	}
+
 	/** Holes in the grass: a floor plan of stone with only air fills the holes and leaves the grass. */
 	static void floorOnlyAir(PiAgentClientGameTests.Scenarios s) {
 		s.goToArea();

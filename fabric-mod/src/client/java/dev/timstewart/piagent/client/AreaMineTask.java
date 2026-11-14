@@ -24,7 +24,8 @@ import net.minecraft.world.phys.Vec3;
  * open to the sky or a cave rather than buried: stone in a cliff before stone under the grass), outside protected areas
  * (and inside the mine area, if one is given), digging a way to it, breaking it and picking up what it dropped. A block
  * it cannot get to without breaking into a protected area is passed over, and so is one it could only break by taking
- * the ground from under its own feet over a drop (it first tries a spot beside it). When the way to a block fails, it
+ * the ground from under its own feet over a drop (it first tries a spot beside it, digging a way there when there is none
+ * on foot: a step down beside a ledge whose every way down is a longer drop). When the way to a block fails, it
  * first walks to any other spot within reach of it to break it from (the floor below, a rim across); on its feet only,
  * so a jump or fall passing through reach does not start a break it would be carried out of reach of, and moved out of
  * reach while breaking it gets within reach again. It does not climb or bridge. Whatever a broken block drops (flint as
@@ -62,8 +63,10 @@ final class AreaMineTask implements Task {
 	private boolean navStarted;
 	/** Walking up to an open block (no digging); when there is no way on foot, it digs its way instead. */
 	private boolean walking;
-	/** Standing on the block over a drop, it walks (once per block) to a spot beside it to break it from. */
+	/** Standing on the block over a drop, it walks (once per block) to a spot beside it to break it from, digging a way when there is none on foot. */
 	private boolean footingTried;
+	private boolean footingDug;
+	private List<BlockPos> footingSpots = List.of();
 	private boolean footingNav;
 	private int walledOff;
 	private final long startedAt = System.currentTimeMillis();
@@ -92,6 +95,8 @@ final class AreaMineTask implements Task {
 				target = next(mc, player);
 				sightTried = false;
 				footingTried = false;
+				footingDug = false;
+				footingSpots = List.of();
 				footingNav = false;
 				spotsTried = 0;
 				reapproaches = 0;
@@ -171,12 +176,22 @@ final class AreaMineTask implements Task {
 			case DIG -> {
 				if (footingNav) {
 					// walking to a spot beside the block it stood on
-					if (runner.navigator().poll().phase() == Navigator.Phase.RUNNING) {
+					Navigator.State way = runner.navigator().poll();
+					if (way.phase() == Navigator.Phase.RUNNING) {
 						return null;
 					}
 					footingNav = false;
 					navStarted = false;
 					phaseTicks = 0;
+					if (way.phase() == Navigator.Phase.FAILED && !footingDug && !footingSpots.isEmpty()) {
+						// no way there on foot (on a ledge whose every way down is a drop of more than three): dig a step
+						// down beside it, as a player does, rather than give the block up
+						footingDug = true;
+						footingNav = true;
+						navStarted = true;
+						runner.navigator().digToAny(footingSpots);
+						return null;
+					}
 				}
 				if (obstacle != null) {
 					// digging through what was in the way of seeing the target
@@ -455,7 +470,8 @@ final class AreaMineTask implements Task {
 
 	/**
 	 * Whether {@code block} can be broken from where it stands without dropping it more than three blocks. When not, it
-	 * walks (once per block) to a spot beside the block to break it from; with none it can get to, the target is given up, saying why.
+	 * walks (once per block) to a spot beside the block to break it from, digging a way there when there is none on foot
+	 * (a step down beside a ledge); with none it can get to, the target is given up, saying why.
 	 */
 	private boolean footing(Minecraft mc, LocalPlayer player, BlockPos block) {
 		int drop = Footing.dropIfBroken(mc.level, player, block);
@@ -466,13 +482,16 @@ final class AreaMineTask implements Task {
 		List<BlockPos> spots = footingTried ? List.of() : Footing.standingSpots(mc.level, player, block, Reach.reach(player));
 		if (!spots.isEmpty()) {
 			footingTried = true;
+			footingSpots = spots;
 			footingNav = true;
 			navStarted = true;
 			ActionRunner.releaseMovement(mc);
 			runner.navigator().goToAny(spots);
 			return false;
 		}
-		skip(Footing.standingOn(mc.level, block, drop));
+		skip(footingSpots.isEmpty() ? Footing.standingOn(mc.level, block, drop)
+			: Footing.standingOn(mc.level, block, drop, "it found no way" + (footingDug ? ", walking or digging," : "") + " to any of " + footingSpots.size()
+				+ " spots within reach of it"));
 		return false;
 	}
 
