@@ -339,6 +339,66 @@ final class Inventories {
 		return stack.isDamageableItem() && stack.getMaxDamage() - stack.getDamageValue() <= wornUses;
 	}
 
+	/** Digging tools by item name ending, each with a block its speed is judged on. */
+	private static final List<java.util.Map.Entry<String, BlockState>> DIGGING_TOOLS = List.of(
+		java.util.Map.entry("_pickaxe", net.minecraft.world.level.block.Blocks.STONE.defaultBlockState()),
+		java.util.Map.entry("_shovel", net.minecraft.world.level.block.Blocks.DIRT.defaultBlockState()),
+		java.util.Map.entry("_axe", net.minecraft.world.level.block.Blocks.OAK_LOG.defaultBlockState()));
+
+	/**
+	 * Before pathfinding breaks its way somewhere, as a player readies a pickaxe: for each kind of digging tool carried
+	 * with more than {@code wornUses} uses left only in the main inventory (none such on the hotbar), the fastest goes on
+	 * the hotbar, in place of a worn one of its kind, else into an empty slot, else in place of something without
+	 * durability (an item before a block). Baritone digs with the hotbar's tools alone and passes over worn ones (its item
+	 * saver): without one it reckons stone dug by hand, and finds no way through rock.
+	 */
+	static void toolsOnHotbar(Minecraft mc, LocalPlayer player, int wornUses) {
+		Inventory inventory = player.getInventory();
+		for (java.util.Map.Entry<String, BlockState> tool : DIGGING_TOOLS) {
+			Predicate<ItemStack> kind = stack -> !stack.isEmpty() && BuiltInRegistries.ITEM.getKey(stack.getItem()).getPath().endsWith(tool.getKey());
+			int best = -1;
+			boolean onHotbar = false;
+			for (int i = 0; i < MAIN_SIZE && !onHotbar; i++) {
+				ItemStack stack = inventory.getItem(i);
+				if (!kind.test(stack) || worn(stack, wornUses)) {
+					continue;
+				}
+				onHotbar = Inventory.isHotbarSlot(i);
+				if (best < 0 || stack.getDestroySpeed(tool.getValue()) > inventory.getItem(best).getDestroySpeed(tool.getValue())) {
+					best = i;
+				}
+			}
+			int slot = onHotbar || best < 0 ? -1 : hotbarSlotFor(inventory, kind);
+			if (slot >= 0) {
+				closeContainer(player);
+				click(mc, player, menuSlot(player.containerMenu, player, best), slot, ContainerInput.SWAP);
+			}
+		}
+	}
+
+	/** The hotbar slot a tool of a kind goes into (see {@link #toolsOnHotbar}); -1 when every slot holds a tool, weapon or armor. */
+	private static int hotbarSlotFor(Inventory inventory, Predicate<ItemStack> kind) {
+		int empty = -1;
+		int item = -1;
+		int block = -1;
+		for (int slot = 8; slot >= 0; slot--) {
+			ItemStack stack = inventory.getItem(slot);
+			if (kind.test(stack)) {
+				return slot;
+			}
+			if (stack.isEmpty()) {
+				empty = slot;
+			} else if (!stack.isDamageableItem()) {
+				if (stack.getItem() instanceof net.minecraft.world.item.BlockItem) {
+					block = slot;
+				} else {
+					item = slot;
+				}
+			}
+		}
+		return empty >= 0 ? empty : item >= 0 ? item : block;
+	}
+
 	/** Whether something carried (with more than {@code wornUses} uses left) gets {@code state}'s drops, or it needs no tool. */
 	static boolean canHarvest(LocalPlayer player, BlockState state, int wornUses) {
 		if (!state.requiresCorrectToolForDrops()) {

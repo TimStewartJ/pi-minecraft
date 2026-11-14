@@ -21,6 +21,11 @@ in `mods` (recommended dependency); without it `move_to` and `go_to_player` walk
 checked) to `build/deps/`. The mod sets Baritone
 up for an NPC: no chat commands, no path rendering, never places blocks, parkour off, no inventory shuffling, and it
 breaks blocks only while `collect_block` runs (`move_to`, `go_to_player` and `follow_player` walk around obstacles).
+Baritone digs only with tools on the hotbar and passes over one with 10 uses or fewer left (its item saver), so before
+it breaks its way anywhere a pickaxe, shovel or axe carried further in that is not worn out is swapped onto the hotbar
+(`Inventories.toolsOnHotbar`, in place of a worn one of its kind, else an empty slot): without it Baritone reckons stone
+dug by hand and finds no way through rock (game test `collect-ore-worn-pickaxe`: "no way there" or a time-out for ore
+nine blocks into rock, as Dobby got 11-14 while carrying three iron pickaxes, one of which wore out soon after).
 Which blocks may go is never decided by kind: the agent's protected areas (`Areas.java`) are enforced on every break by a
 guard on the game mode (`BreakGuardMixin`), whoever drives it. With no walkable way, `move_to`/`go_to_player` fail
 unless the agent passed `dig: true` (also on `pick_up_items`; `collect_block` breaks its way to buried blocks but never

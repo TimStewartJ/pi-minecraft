@@ -25,7 +25,8 @@ import net.minecraft.world.level.block.Block;
  * Pathfinding through Baritone's API. Baritone is set up for an agent on someone else's world: no chat control (only
  * this API drives it), no rendering, no inventory shuffling, no parkour, and by default no breaking (except pushing
  * through leaves) or placing blocks while walking. Mining, and walking the agent allows to dig, turn breaking on for
- * their own duration only. Which blocks may go is not decided here: the agent's protected areas ({@link Areas}) are
+ * their own duration only, first putting a digging tool that is not worn out on the hotbar when one is carried only
+ * further in (Baritone digs with the hotbar's tools alone). Which blocks may go is not decided here: the agent's protected areas ({@link Areas}) are
  * enforced on every break by the game-mode guard.
  */
 final class BaritoneNavigator implements Navigator {
@@ -427,7 +428,7 @@ final class BaritoneNavigator implements Navigator {
 			PiAgentClient.LOG.info("pi-agent: no walkable path to {}; digging a way", goal);
 			digOut = true;
 			Settings settings = BaritoneAPI.getSettings();
-			settings.allowBreak.value = true;
+			setBreaking(true);
 			settings.allowPlace.value = true;
 			ticksSinceStart = 0;
 			lastEvent = null;
@@ -492,5 +493,10 @@ final class BaritoneNavigator implements Navigator {
 
 	private static void setBreaking(boolean allowed) {
 		BaritoneAPI.getSettings().allowBreak.value = allowed;
+		Minecraft mc = Minecraft.getInstance();
+		if (allowed && mc.player != null && mc.gameMode != null) {
+			// Baritone digs with the hotbar's tools alone, passing over worn ones
+			Inventories.toolsOnHotbar(mc, mc.player, BaritoneAPI.getSettings().itemSaverThreshold.value);
+		}
 	}
 }

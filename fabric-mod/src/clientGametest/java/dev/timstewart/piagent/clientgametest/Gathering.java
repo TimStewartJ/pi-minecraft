@@ -131,6 +131,56 @@ final class Gathering {
 	}
 
 	/**
+	 * Iron ore nine blocks into rock from the end of a tunnel (a stair behind leads up into the open), the pickaxe on the
+	 * hotbar nearly worn out and two fresh ones further in the pockets (the shape of Dobby 11-14 #1596: "no way there" for
+	 * every ore, and #1654: timed out with none). Baritone digs with hotbar tools only and passes over worn ones, so it
+	 * reckoned the stone dug by hand and found no way; a fresh pickaxe goes on the hotbar first, and every ore is collected.
+	 */
+	static void collectOreWornPickaxe(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.clearAround(26);
+		BlockPos c = s.area;
+		s.fill(Blocks.STONE, c.offset(-14, 0, -8), c.offset(16, 12, 8));
+		BlockPos feet = c.offset(0, 3, 0);
+		s.fill(Blocks.AIR, feet, feet.offset(4, 1, 0));
+		for (int k = 1; k <= 9; k++) {
+			s.fill(Blocks.AIR, feet.offset(4 + k, k, 0), feet.offset(4 + k, k + 2, 0));
+		}
+		List<BlockPos> ore = new java.util.ArrayList<>(List.of(feet.offset(-9, 0, -4)));
+		for (int dy = -1; dy >= -2; dy--) {
+			for (int dx = -9; dx >= -10; dx--) {
+				for (int dz = -4; dz >= -5; dz--) {
+					ore.add(feet.offset(dx, dy, dz));
+				}
+			}
+		}
+		s.setBlocks(Blocks.IRON_ORE, ore.toArray(BlockPos[]::new));
+		s.command("kill @e[type=minecraft:item]");
+		s.standOn(feet.below());
+		s.server.runOnServer(srv -> {
+			var inventory = PiAgentClientGameTests.Scenarios.npc(srv).getInventory();
+			inventory.clearContent();
+			inventory.setItem(0, new ItemStack(Items.BREAD, 8));
+			inventory.setItem(4, new ItemStack(Items.DIRT, 64));
+			inventory.setItem(5, new ItemStack(Items.IRON_SWORD));
+			inventory.setItem(6, new ItemStack(Items.COBBLESTONE, 34));
+			ItemStack worn = new ItemStack(Items.IRON_PICKAXE);
+			worn.setDamageValue(worn.getMaxDamage() - 8);
+			inventory.setItem(8, worn);
+			inventory.setItem(10, new ItemStack(Items.IRON_PICKAXE));
+			inventory.setItem(11, new ItemStack(Items.IRON_PICKAXE));
+		});
+		s.ctx.waitFor(mc -> mc.player.getInventory().getItem(11).is(Items.IRON_PICKAXE) && mc.player.getInventory().getItem(8).isDamaged(), 100);
+		Api.Response got = s.api.act("{\"type\":\"collect_block\",\"block\":\"iron_ore\",\"count\":9,\"radius\":32,\"positions\":[%s],\"timeoutMs\":120000}",
+			String.join(",", ore.stream().map(PiAgentClientGameTests.Scenarios::posJson).toList()));
+		PiAgentClientGameTests.LOG.info("collect-ore-worn-pickaxe: {}", got.json());
+		Check.that(got.ok() && got.data().get("collected").getAsInt() == 9, "collect the ore through rock with the hotbar pickaxe worn: %s", got.json());
+		Check.equal("pickaxes still carried", s.serverCount(Items.IRON_PICKAXE), 3);
+		s.fill(Blocks.AIR, c.offset(-14, 0, -8), c.offset(16, 12, 8));
+		s.command("kill @e[type=minecraft:item]");
+	}
+
+	/**
 	 * Shut in by stone: walking alone says there is no way and breaks nothing; allowed to dig, it digs its way out. Shut
 	 * in by planks the agent protects, it breaks none of them even allowed to dig, and says so.
 	 */
