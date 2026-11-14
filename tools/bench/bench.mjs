@@ -118,8 +118,14 @@ if (HELDOUT && !flag("list") && !flag("stop") && !["flat", "field"].includes(WOR
 const FIELD = WORLD === "field";
 /** Field runs search for their biome this far apart, so each run gets untouched terrain. */
 const FIELD_SPACING = 2_500;
-/** The field suite's stacks are numbered from here: their own ports and client folders. */
-const STACK_BASE = FIELD ? 4 : 0;
+/**
+ * A lane is an independent set of stacks with its own state file (--lane=N, default 0), so two benches of the same suite
+ * run side by side without one stopping the other's stacks (2026-11-13: a 3-hour field run blocked every other field
+ * run, since a new bench stops the stacks it finds in the state file).
+ */
+const LANE = Math.max(0, Math.min(3, Number(option("lane") ?? 0) || 0));
+/** The suite's stacks are numbered from here: their own ports and client folders (flat 0+, field 4+, lanes 8 apart). */
+const STACK_BASE = (FIELD ? 4 : 0) + 8 * LANE;
 /** The run record's frames: a first-person view and a map now and then (--frames=off|<seconds between views>). */
 const FRAMES = parseFramesOption(option("frames"));
 /** Open-book runs: the NPC may read the Minecraft wiki; a snapshot (a frozen cache folder) makes it read only that. */
@@ -129,7 +135,7 @@ const WIKI = flag("wiki") || WIKI_SNAPSHOT !== undefined;
 let wikiSnapshot = null;
 
 const benchDir = path.join(headless, "bench");
-const stateFile = path.join(benchDir, FIELD ? "state-field.json" : "state.json");
+const stateFile = path.join(benchDir, `${FIELD ? "state-field" : "state"}${LANE ? `-lane${LANE}` : ""}.json`);
 /**
  * Held-out output (run folders, history lines and the full log, which name the scenarios and say what they ask) goes to
  * bench-heldout/results/, which the agent developing the NPC never reads; the console gets anonymous progress and totals
