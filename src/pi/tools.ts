@@ -276,7 +276,7 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
       for (;;) {
         const status = backend.status();
         if (status.time && !status.time.dark) return ended("it is light");
-        if (!status.time) return ended("the time of day is not known here");
+        if (!status.time) return ended(status.dimension ? `there is no day or night here (${status.dimension}), so it does not get light` : "the time of day is not known (not in a world)");
         if (message) return ended("a message for you is waiting");
         if (status.guardian && status.guardian.state !== "idle") return ended("your combat reflex took over");
         if (healthAtStart !== undefined && status.health !== undefined && status.health < healthAtStart) return ended(`you were hurt (health ${Math.round(status.health)}/20)`);
@@ -342,10 +342,16 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
       parameters: Type.Object({
         ms: Type.Optional(Type.Number({ description: "Milliseconds to wait." })),
         ticks: Type.Optional(Type.Number({ description: "Minecraft ticks to wait. 20 ticks is about one second." })),
-        until: Type.Optional(Type.Literal("light", { description: "Wait until it is light outside (the overworld's day, or a storm passing)." })),
+        until: Type.Optional(Type.Literal("light", { description: "Wait until it is light outside (the overworld's day, or a storm passing). Where there is no day or night, ms or ticks given are waited instead." })),
         maxMs: Type.Optional(Type.Number({ description: "With until: the longest to wait. Default 900000 (15 minutes)." })),
       }),
       async execute(_toolCallId, params, signal) {
+        if (params.until === "light" && !backend.status().time && backend.status().dimension && (params.ms !== undefined || params.ticks !== undefined)) {
+          // no day or night here (the Nether, the End): a wait for light would end at once, so the length given is waited
+          const result = await backend.act({ type: "wait", ms: params.ms, ticks: params.ticks }, signal);
+          const note = `there is no day or night here (${backend.status().dimension}), so it waited the ${params.ms !== undefined ? `${params.ms} ms` : `${params.ticks} ticks`} given instead of until light`;
+          return actionResult({ ...result, message: result.message ? `${result.message}; ${note}` : note }, note);
+        }
         if (params.until === "light") return await waitUntilLight(params.maxMs ?? 900_000, signal);
         const result = await backend.act({ type: "wait", ms: params.ms, ticks: params.ticks }, signal);
         return actionResult(result, "Wait completed");

@@ -145,6 +145,23 @@ describe("createMinecraftTools", () => {
     }
   });
 
+  it("where there is no day or night, a wait until light says so, and waits the ms given instead", async () => {
+    const sent: unknown[] = [];
+    const tools = createMinecraftTools(
+      fakeBackend({
+        status: () => ({ connected: true, spawned: true, host: "", port: 0, health: 20, dimension: "minecraft:the_nether", guardian: { state: "idle" } }) as never,
+        act: async (action) => (sent.push(action), { ok: true, action: "wait", message: "waited 10000 ms" }),
+      }),
+    );
+    const wait = tools.find((tool) => tool.name === "minecraft_wait")!;
+    const timed = (await wait.execute("call", { until: "light", ms: 10_000 }, undefined, undefined, undefined as never)) as { content: Array<{ text: string }> };
+    expect(sent).toEqual([{ type: "wait", ms: 10_000, ticks: undefined }]);
+    expect(timed.content[0]!.text).toBe("waited 10000 ms; there is no day or night here (minecraft:the_nether), so it waited the 10000 ms given instead of until light");
+    const bare = (await wait.execute("call", { until: "light" }, undefined, undefined, undefined as never)) as { content: Array<{ text: string }> };
+    expect(bare.content[0]!.text).toMatch(/^Waited 0 s: there is no day or night here \(minecraft:the_nether\), so it does not get light\.$/);
+    expect(sent).toHaveLength(1);
+  });
+
   it("stops long plan work at a safe point once a message is waiting and the work has run a while, and says how to go on", async () => {
     vi.useFakeTimers();
     try {
