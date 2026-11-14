@@ -186,7 +186,7 @@ async function preflight() {
   rmSync(stopRequestFile, { force: true });
   if (existsSync(stateFile)) {
     const previous = JSON.parse(readFileSync(stateFile, "utf8"));
-    if (isAlive(previous.launcherPid)) throw new Error("npc:local is already running in another console (stop it there, or: npm run npc:local -- --stop)");
+    if (isAlive(previous.launcherPid)) throw new Error(`npc:local is already running in another console (stop it there, or: npm run npc:local -- ${remote ? `--server=${remote} ` : ""}--stop)`);
   }
   if (await stopLeftovers()) log("stopped a stack a previous launcher left running");
   if (remote) {
@@ -648,6 +648,13 @@ async function onConsoleLine(line) {
 async function shutdown(code = 0, hurry = false) {
   if (stopping) return;
   stopping = true;
+  if (!state.serverPid && !state.clientPid && !state.runnerPid) {
+    // this launcher started nothing (refused at preflight: another one is running). The client API and the state file
+    // are that other launcher's: a disconnect sent here took Dobby off the live server on 2026-11-14 and lost its state file
+    clearInterval(stream.timer);
+    term?.close();
+    process.exit(code);
+  }
   log(remote ? "stopping: Pi, then the NPC" : "stopping: Pi, then the NPC, then the server (saving the world)");
   killTree(state.runnerPid);
   try {
