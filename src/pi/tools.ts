@@ -762,7 +762,11 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
       promptSnippet: "minecraft_equip_item: hold or wear a named item.",
       parameters: Type.Object({
         item: Type.String({ description: "Minecraft item registry name or display name." }),
-        destination: Type.Optional(Type.String({ description: "Equipment destination: hand, off-hand, head, torso, legs, or feet. Default hand." })),
+        destination: Type.Optional(
+          Type.Union([Type.Literal("hand"), Type.Literal("off-hand"), Type.Literal("head"), Type.Literal("torso"), Type.Literal("legs"), Type.Literal("feet")], {
+            description: "Where it goes: hand, off-hand, head, torso, legs or feet. Default hand.",
+          }),
+        ),
         timeoutMs: Type.Optional(Type.Number({ description: "Timeout in milliseconds. Default 10000." })),
       }),
       executionMode: "sequential",
