@@ -309,6 +309,9 @@ final class Tidiness {
 		String bed = "{\"type\":\"activate_block\",\"position\":{\"x\":%d,\"y\":%d,\"z\":%d}}".formatted(foot.getX(), foot.getY(), foot.getZ());
 		Api.Response refused = s.api.act(bed);
 		Check.that(!refused.ok() && refused.message().contains("did not lie down") && !refused.message().contains("no reason"), "a bed by day: %s", refused.json());
+		// the time, to know when to come back (benches: beds tried again and again at dusk, time 11864 to 12376)
+		Check.that(refused.message().contains("(it is not dark yet: time 1") && refused.message().contains(" of 24000; in clear weather it gets dark at 12542)"),
+			"a bed by day says the time: %s", refused.json());
 
 		s.command("time set 13000");
 		s.ctx.waitFor(mc -> mc.level.isDarkOutside(), 100);
