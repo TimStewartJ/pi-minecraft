@@ -135,7 +135,8 @@ describe("leaderboard runs", () => {
   });
 });
 
-describe("leaderboard page", () => {
+// loading the real scenario files takes seconds on a loaded machine (the default 5 s timed out once)
+describe("leaderboard page", { timeout: 30_000 }, () => {
   it("is written next to history.jsonl, with tier and category from the scenario files", async () => {
     const real = await loadScenarioInfo();
     expect(real.get("dock")).toMatchObject({ suite: "flat" });

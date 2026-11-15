@@ -355,10 +355,14 @@ describe("FabricBackend", () => {
 
     const controller = new AbortController();
     const pending = backend.act({ type: "move_to", position: { x: 9, y: 64, z: 9 } }, controller.signal);
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    // wait for each request to reach the fake mod rather than a fixed time (a loaded machine took over 50 ms)
+    const arrived = async (count: number) => {
+      for (let waited = 0; mod.acts.length < count && waited < 5_000; waited += 10) await new Promise((resolve) => setTimeout(resolve, 10));
+    };
+    await arrived(1);
     controller.abort();
     expect(await pending).toMatchObject({ ok: false, message: "move_to aborted" });
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await arrived(2);
     expect(mod.acts.map((act) => act.type)).toEqual(["move_to", "cancel"]);
   });
 
