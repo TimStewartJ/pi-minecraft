@@ -777,6 +777,10 @@ public final class ActionRunner {
 				end(mc, attack.stopped(player, "timed out after " + run.action.timeoutMs() + " ms"));
 				return;
 			}
+			if (run.action instanceof AgentAction.DigBlock dig) {
+				end(mc, ActionResult.fail(dig.type(), "timed out after " + dig.timeoutMs() + " ms" + digSoFar(mc, player, run, dig)));
+				return;
+			}
 			Vec3 goal = run.task == null ? walkGoal(mc, run) : null;
 			if (goal != null) {
 				end(mc, walkFailed(mc, player, run, run.action.type(), goal, "timed out after " + run.action.timeoutMs() + " ms"));
@@ -1323,6 +1327,33 @@ public final class ActionRunner {
 			return fromBlockToEye.x > 0 ? Direction.EAST : Direction.WEST;
 		}
 		return fromBlockToEye.z > 0 ? Direction.SOUTH : Direction.NORTH;
+	}
+
+	/**
+	 * Where a dig that ran out of time had got to: still getting to the block, or breaking it, with how long breaking it
+	 * takes at the speed it is going (the tool held, and a head under water or no ground underfoot, which slow it).
+	 */
+	private static String digSoFar(Minecraft mc, LocalPlayer player, Running run, AgentAction.DigBlock dig) {
+		BlockPos pos = toBlockPos(dig.position());
+		BlockState state = mc.level.getBlockState(pos);
+		String name = BuiltInRegistries.BLOCK.getKey(state.getBlock()).getPath();
+		if (run.pickupData != null || state.isAir()) {
+			return " picking up what it dropped";
+		}
+		if (!run.digStarted) {
+			return " before it began breaking " + name + " at " + pos.toShortString() + " (" + Math.round(Math.sqrt(player.blockPosition().distSqr(pos))) + " blocks away)";
+		}
+		float perTick = state.getDestroyProgress(player, mc.level, pos);
+		List<String> slowed = new java.util.ArrayList<>();
+		if (player.isEyeInFluid(net.minecraft.tags.FluidTags.WATER)) {
+			slowed.add("its head under water");
+		}
+		if (!player.onGround()) {
+			slowed.add("no ground under its feet");
+		}
+		String held = player.getMainHandItem().isEmpty() ? "a bare hand" : BuiltInRegistries.ITEM.getKey(player.getMainHandItem().getItem()).getPath();
+		return " breaking " + name + " at " + pos.toShortString() + ": with " + held + (slowed.isEmpty() ? "" : " and " + String.join(" and ", slowed))
+			+ " it takes about " + (perTick <= 0 ? "forever" : Math.round(1 / (perTick * 20)) + " s");
 	}
 
 	private void end(Minecraft mc, ActionResult result) {

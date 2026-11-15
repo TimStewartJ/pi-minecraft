@@ -344,6 +344,21 @@ final class Gathering {
 		s.giveOnly();
 	}
 
+	/**
+	 * A dig that runs out of time says how far it got and how long breaking takes at that speed (benches: obsidian dug
+	 * where the water had made it, "timed out after 30000 ms" and nothing more).
+	 */
+	static void digTimeoutSaysWhy(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly();
+		BlockPos block = s.area.offset(2, 0, 0);
+		s.setBlocks(Blocks.OBSIDIAN, block);
+		Api.Response dug = s.api.act("{\"type\":\"dig_block\",\"position\":{\"x\":%d,\"y\":%d,\"z\":%d},\"timeoutMs\":4000}", block.getX(), block.getY(), block.getZ());
+		Check.that(!dug.ok() && dug.message().startsWith("timed out after 4000 ms breaking obsidian at " + block.toShortString() + ": with a bare hand it takes about 250 s"),
+			"dig out of time: %s", dug.json());
+		s.setBlocks(Blocks.AIR, block);
+	}
+
 	/** A birch too tall to reach from the ground: pillar up the trunk's spot with dirt, then take the pillar down. */
 	static void fellTallBirch(PiAgentClientGameTests.Scenarios s) {
 		s.goToArea();
