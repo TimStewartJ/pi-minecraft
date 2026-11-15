@@ -342,14 +342,21 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
       parameters: Type.Object({
         ms: Type.Optional(Type.Number({ description: "Milliseconds to wait." })),
         ticks: Type.Optional(Type.Number({ description: "Minecraft ticks to wait. 20 ticks is about one second." })),
-        until: Type.Optional(Type.Literal("light", { description: "Wait until it is light outside (the overworld's day, or a storm passing). Where there is no day or night, ms or ticks given are waited instead." })),
+        until: Type.Optional(Type.Literal("light", { description: "Wait until it is light outside (the overworld's day, or a storm passing). Where there is no day or night, or it is light already, ms or ticks given are waited instead." })),
         maxMs: Type.Optional(Type.Number({ description: "With until: the longest to wait. Default 900000 (15 minutes)." })),
       }),
       async execute(_toolCallId, params, signal) {
-        if (params.until === "light" && !backend.status().time && backend.status().dimension && (params.ms !== undefined || params.ticks !== undefined)) {
-          // no day or night here (the Nether, the End): a wait for light would end at once, so the length given is waited
+        const length = (params.ms ?? 0) > 0 || (params.ticks ?? 0) > 0;
+        const status = backend.status();
+        const noDay = !status.time && Boolean(status.dimension);
+        if (params.until === "light" && length && (noDay || (status.time && !status.time.dark))) {
+          // a wait for light would end at once (no day or night here, the Nether or the End; or it is light already), so
+          // the length given is waited (dig-room 2026-11-15: 4 waits of 0 s by day while waiting for an answer)
           const result = await backend.act({ type: "wait", ms: params.ms, ticks: params.ticks }, signal);
-          const note = `there is no day or night here (${backend.status().dimension}), so it waited the ${params.ms !== undefined ? `${params.ms} ms` : `${params.ticks} ticks`} given instead of until light`;
+          const given = (params.ms ?? 0) > 0 ? `${params.ms} ms` : `${params.ticks} ticks`;
+          const note = noDay
+            ? `there is no day or night here (${status.dimension}), so it waited the ${given} given instead of until light`
+            : `it was light already, so it waited the ${given} given`;
           return actionResult({ ...result, message: result.message ? `${result.message}; ${note}` : note }, note);
         }
         if (params.until === "light") return await waitUntilLight(params.maxMs ?? 900_000, signal);

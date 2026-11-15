@@ -164,6 +164,23 @@ describe("createMinecraftTools", () => {
     expect(sent).toHaveLength(1);
   });
 
+  it("by day, a wait until light with a length waits that length (dig-room 2026-11-15: 4 waits of 0 s while waiting for an answer); without one it ends at once", async () => {
+    const sent: unknown[] = [];
+    const tools = createMinecraftTools(
+      fakeBackend({
+        status: () => ({ connected: true, spawned: true, host: "", port: 0, health: 20, dimension: "minecraft:overworld", time: { day: 3014, dark: false }, guardian: { state: "idle" } }) as never,
+        act: async (action) => (sent.push(action), { ok: true, action: "wait", message: "waited 30000 ms" }),
+      }),
+    );
+    const wait = tools.find((tool) => tool.name === "minecraft_wait")!;
+    const timed = (await wait.execute("call", { until: "light", ms: 30_000, ticks: 600, maxMs: 30_000 }, undefined, undefined, undefined as never)) as { content: Array<{ text: string }> };
+    expect(sent).toEqual([{ type: "wait", ms: 30_000, ticks: 600 }]);
+    expect(timed.content[0]!.text).toBe("waited 30000 ms; it was light already, so it waited the 30000 ms given");
+    const bare = (await wait.execute("call", { until: "light", ms: 0 }, undefined, undefined, undefined as never)) as { content: Array<{ text: string }> };
+    expect(bare.content[0]!.text).toMatch(/^Waited 0 s: it is light/);
+    expect(sent).toHaveLength(1);
+  });
+
   it("stops long plan work at a safe point once a message is waiting and the work has run a while, and says how to go on", async () => {
     vi.useFakeTimers();
     try {

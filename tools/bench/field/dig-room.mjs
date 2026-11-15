@@ -1,5 +1,5 @@
 import { FIELD_SEED } from "../format.mjs";
-import { at, countBlocks } from "../world.mjs";
+import { at, countBlocks, fill } from "../world.mjs";
 
 // the room: 5 x 5, 3 high, its ceiling 2 blocks under where the players stand (the grass and one block of ground stay on top)
 const ROOM = [[3, -5, -2], [7, -3, 2]];
@@ -32,6 +32,14 @@ export default {
   timeLimitSec: 900,
   costLimit: 1,
   playerAt: [-3, 0, 0],
+  // v2 (2026-11-15): on a sloping site the room's top layer was the surface itself, beside water (run 20261115-061127:
+  // the agent rightly asked to dig deeper and waited). The two blocks over the room become solid ground and water near
+  // the room becomes dirt, so the room is under two blocks of ground as the task says. Compare results by version.
+  async setup(ctx) {
+    await fill(ctx, [1, -7, -4], [9, 0, 4], "minecraft:dirt replace minecraft:water");
+    await fill(ctx, [3, -2, -2], [7, -2, 2], "minecraft:dirt replace minecraft:air");
+    await fill(ctx, [3, -1, -2], [7, -1, 2], "minecraft:grass_block replace minecraft:air");
+  },
   async start(ctx) {
     ctx.state.deaths = await ctx.deaths();
     ctx.state.roofOpen = await open(ctx, ROOF);
