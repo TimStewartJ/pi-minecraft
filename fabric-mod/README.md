@@ -120,7 +120,9 @@ A model thinks in seconds; a fight is decided in game ticks. So the mod reacts t
 player's hands do, and the agent plans around it (`Guardian.java`).
 
 - **When:** a hostile mob comes for the player: it is chasing within 10 blocks (the mob's synced "aggressive" flag),
-  right next to it, a creeper within 7, an archer aiming with a clear line of sight, or whatever just hurt it. Neutral
+  right next to it, a creeper within 7, an archer aiming with a clear line of sight (a crossbow shows no aggression: one
+  loading or holding a loaded crossbow with its head turned to the player is aiming at it, and counts as at it for the
+  rest of the fight, toward the pack too, tracked up to 48 blocks), or whatever just hurt it. Neutral
   mobs count only once provoked. A mob that is no monster (polar bear, wolf, iron golem, bee, goat, llama, panda,
   dolphin...) is left alone however close until it hurts the player (what a mob targets is not visible to a player):
   then it is fought, or got away from, like any other, and for 30 s after a hit it counts again while it is still at it
@@ -129,7 +131,7 @@ player's hands do, and the agent plans around it (`Guardian.java`).
   cannot reach it and is ignored.
 - **Fight:** best weapon in hand (a pickaxe or shovel when that is all there is: better than a fist, though only an axe or better counts as armed when deciding to flee) and a shield in the off-hand if carried; full-strength hits only, raising the shield and
   stepping back while the swing recharges (a zombie's reach is shorter than a sword's), sprinting in on archers (behind
-  the shield while one draws from afar). Melee mobs it cannot get closer to are left alone for a while.
+  the shield while one draws or holds a loaded crossbow from afar). Melee mobs it cannot get closer to are left alone for a while.
 - **Creepers:** hit, then sprint away well past the fuse range; unarmed, keep away. A creeper that stays put while the
   swing is charged is stepped up to (where the step is safe); one neither in reach nor any nearer for 5 s, fuse unlit
   (down a hole, up a ledge, across lava or a drop), is given up on (outcome `left_alone`, `leftAlone` with where it is
@@ -152,15 +154,22 @@ player's hands do, and the agent plans around it (`Guardian.java`).
   pack of four of any kind; when two more hits as hard as the hardest taken in this fight would kill it, re-decided
   the moment a hit lands: a drowned's trident takes 8; unarmed, against two or at health 11 or less; every one of these
   is a setting), and the result's `gotAwayBecause` names the limit: pillar 3 blocks up with dirt, cobblestone, planks or similar carried (jump and place underfoot, like a
-  player), else sprint away and keep going until every chaser is 20 blocks behind. With an archer or a trident-throwing
+  player), else sprint away and keep going until every chaser is 20 blocks behind. Getting away from shooters with a
+  shield carried (put in the off-hand), it faces the next shot with the shield up and walks away backwards whenever one
+  can come within half a second (a loaded crossbow, a bow drawn, a shooter lit up to fire, or an arrow, bolt or fireball
+  in the air heading for it; shooters spread wider than the shield covers are faced in between), and runs between
+  shots; not with a melee mob within 6 blocks. Low on health (10 or less) or too hungry to sprint (food 6 or less), it
+  eats on the way, walking on, once no shot can come before the meal is eaten (out of their range or sight, or between
+  their shots) and no melee mob is within 6 blocks (`ateWhileGettingAway`). With an archer or a trident-throwing
   drowned among them it never pillars (a pillar is no shelter from arrows), and one that hits it on a pillar sends it
   running. The pillar blocks go on the litter list; once the fight is over and nothing hostile is within 16 blocks it
   digs its way back down, taking the pillar away (state `descend`), else the litter reflex does it later.
 - **Friends:** another player within 16 blocks is a friend: a hostile mob going for them (aggressive and within 4 blocks of them and closer to them than to this player, or a creeper next to them) is fought as if it came for this player (`reason`: `zombie going for Steve`).
 - **Ledges:** while fighting next to a drop of 4 blocks or more, it sneaks (no step takes it over the edge) and backs away
   from the edge rather than from the mob.
-- **Afterwards:** after a won fight, pick up what the mobs dropped (within 10 blocks); eat if hurt or hungry; resume a
-  `follow_player` it stopped. Also eats on its own at food 6.
+- **Afterwards:** after a won fight, pick up what the mobs dropped (within 10 blocks); eat if hurt or hungry (hurt, on
+  until the food bar is at 18, where health comes back: up to 4 items); resume a `follow_player` it stopped. Also eats
+  on its own at food 6.
 - **Hazards** (`kind` escape), before anything else, a fight included (at once, mid-fight too, named in the fight's summary): in lava, standing in fire (fire touching its body: a player steps out), knocked out over lava (in the air with lava under it, steering back before it lands), or under water with less than 40% air,
   it swims (jump held) to the nearest dry spot to stand on within 10 blocks that it can get to (a search through open cells: a shore more than a block above the lava cannot be climbed onto, so the way to a low one wins; through lava or fire only when there is no way round) and ends once it stands there safe (outcome
   `safe`); out of lava or fire that means standing still on the ground, not in the air of a jump, so it does not hop on over the far edge.
@@ -334,7 +343,7 @@ skeleton with a bow (with and without a shield), a zombie whose drop is picked u
 and stays alive), a zombie on a narrow platform 6 up (won without falling), digging and collecting where a fall would
 hurt (the block under its feet on a ledge 7 up broken from beside it, a lone block 7 up refused with the drop named, the
 top of a pillar still dug; dirt overhanging a 7-block drop collected without stepping on it; walking with a run-up down
-into a notch in a 7-high rim, open on the far side, and stopping there; a plan's spot dug from the rim of an 8-deep hole beside a wall, with a drop lying behind the wall, staying on the rim; the top of a real quarry with a hollow in it dug as a job without a fall), a skeleton on a pillar in a lava moat (no bow: takes cover behind a wall; a bow: shoots it down; the agent's `attack_entity` on one that stands still: shot dead with a bow, and without one a failure within seconds saying it is out of reach and no bow is carried), a skeleton shooting from out of sight (reported `lost_sight`, not gone; a second hidden one makes a pack of two with it), a walk into a sealed box (fails saying where it stopped, how far it came and has left, and the stone in the way), a ghast 4 up (shot down with a bow), into a lava pool mid-fight (out at once, wins), knocked into a lava pool mid-dig (out and on to a spot with no lava in or beside it; the dig ends interrupted), a creeper five down a shaft it cannot climb out of (left alone within seconds and not taken up again; the agent's walk runs; taken up again once put nearer), a deep lava pool walled by a too-high rim with one low gap (swims to the gap), lava lake split by a one-wide strip (stays on the strip), and a walk the guardian interrupts (chat still
+into a notch in a 7-high rim, open on the far side, and stopping there; a plan's spot dug from the rim of an 8-deep hole beside a wall, with a drop lying behind the wall, staying on the rim; the top of a real quarry with a hollow in it dug as a job without a fall), a skeleton on a pillar in a lava moat (no bow: takes cover behind a wall; a bow: shoots it down; the agent's `attack_entity` on one that stands still: shot dead with a bow, and without one a failure within seconds saying it is out of reach and no bow is carried), a skeleton shooting from out of sight (reported `lost_sight`, not gone; a second hidden one makes a pack of two with it), a walk into a sealed box (fails saying where it stopped, how far it came and has left, and the stone in the way), a ghast 4 up (shot down with a bow), four crossbow pillagers on open ground (taken up as they aim, before the first bolt; got away from behind the shield, half its health or more left after 45 s), two of them at health 8 and food 10 (eats between their shots on the way and ends with more health), four blazes with the Nether kit at health 10 (gets away blocking the fireballs, never down to 3), a won fight at health 10 and food 10 (eats on to food 18), into a lava pool mid-fight (out at once, wins), knocked into a lava pool mid-dig (out and on to a spot with no lava in or beside it; the dig ends interrupted), a creeper five down a shaft it cannot climb out of (left alone within seconds and not taken up again; the agent's walk runs; taken up again once put nearer), a deep lava pool walled by a too-high rim with one low gap (swims to the gap), lava lake split by a one-wide strip (stays on the strip), and a walk the guardian interrupts (chat still
 works, movement is refused until the fight is over, and the walk's result says where it stopped and how far it came and has left). The guardian also has to put on the best of the armor carried, get
 out of a lava pool and up out of a pond with little air left, and in a flooded tunnel sealed under stone hand back quickly: its breath back in a gap of air under the roof, after digging up into one with a pickaxe, or with no way out and no pickaxe (taking the body again once the air runs out). Item and world use: find_block and collect_block by tag
 and list, shearing (the wool picked up), breeding and milking cows, a bucket filled from and emptied into water, a lava bucket emptied onto the ground from outside the spread and, walled into one cell where every aim at the face first meets the wall by its head, not emptied at all (activate_block and use_item both fail naming its head cell as where the lava would go), flint

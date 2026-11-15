@@ -791,6 +791,148 @@ final class Combat {
 		return s.ctx.computeOnClient(mc -> findClient(mc, uuid).getId());
 	}
 
+	/**
+	 * Four pillagers with crossbows on open ground (no cover), as many as the agent's pack limit; a stone sword, a shield
+	 * (carried, not held) and bread, food 12. Crossbow mobs show no aggression: it sees them aim (loading, loaded, head
+	 * turned to it) and gets away before the first bolt lands. The pack keeps up with a sprint, so it walks away behind
+	 * the shield whenever a bolt can come and runs between volleys: alive after 45 s, with half its health or more.
+	 */
+	static void crossbowPackRetreat(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.STONE_SWORD), new ItemStack(Items.SHIELD), new ItemStack(Items.BREAD, 8));
+		s.combatNight();
+		s.server.runOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).getFoodData().setFoodLevel(12));
+		int deaths = s.deaths();
+		long after = s.lastEventSeq();
+		Flight[] flight = new Flight[1];
+		s.atNormalSpeed(() -> {
+			s.spawn(EntityTypes.PILLAGER, 10, -3, new ItemStack(Items.CROSSBOW));
+			s.spawn(EntityTypes.PILLAGER, 11, 0, new ItemStack(Items.CROSSBOW));
+			s.spawn(EntityTypes.PILLAGER, 10, 3, new ItemStack(Items.CROSSBOW));
+			s.spawn(EntityTypes.PILLAGER, 12, 1, new ItemStack(Items.CROSSBOW));
+			flight[0] = watchFlight(s, 900, deaths);
+		});
+		JsonObject started = s.findEvent(after, "guardian_started");
+		Check.equal("deaths", s.deaths(), deaths);
+		Check.that(started != null && started.get("health").getAsFloat() >= 20 && !started.get("reason").getAsString().startsWith("hurt"),
+			"the reflex only started once a bolt hit: %s", started);
+		Check.that(flight[0].blocked, "the shield never went up while getting away: %s", flight[0]);
+		Check.that(s.npcHealth() >= 10, "health %.1f after 45 s of the pack: %s", s.npcHealth(), flight[0]);
+	}
+
+	/**
+	 * Two pillagers with crossbows, health 8 and food 10 (no healing below 18), a stone sword, a shield and bread: it
+	 * gets away (shot at with little health), behind the shield while a bolt can come, and eats between their shots on
+	 * the way rather than running on with nothing to heal it: alive after 45 s, with more health than it started with.
+	 */
+	static void crossbowFlightEats(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.STONE_SWORD), new ItemStack(Items.SHIELD), new ItemStack(Items.BREAD, 8));
+		s.combatNight();
+		s.server.runOnServer(srv -> {
+			var npc = PiAgentClientGameTests.Scenarios.npc(srv);
+			npc.setHealth(8);
+			npc.getFoodData().setFoodLevel(10);
+		});
+		s.ctx.waitFor(mc -> mc.player.getHealth() <= 8 && mc.player.getFoodData().getFoodLevel() <= 10, 100);
+		int deaths = s.deaths();
+		long after = s.lastEventSeq();
+		Flight[] flight = new Flight[1];
+		s.atNormalSpeed(() -> {
+			s.spawn(EntityTypes.PILLAGER, 10, -2, new ItemStack(Items.CROSSBOW));
+			s.spawn(EntityTypes.PILLAGER, 11, 2, new ItemStack(Items.CROSSBOW));
+			flight[0] = watchFlight(s, 900, deaths);
+		});
+		JsonObject ended = s.findEvent(after, "guardian_ended");
+		PiAgentClientGameTests.LOG.info("flight eats: {} ended {}", flight[0], ended);
+		Check.equal("deaths", s.deaths(), deaths);
+		Check.that(flight[0].ateInFlight, "never ate while getting away: %s, %s", flight[0], ended);
+		Check.that(s.npcHealth() > 8, "health %.1f after 45 s (it started at 8): %s, %s", s.npcHealth(), flight[0], ended);
+	}
+
+	/**
+	 * Hurt (health 10) and food 10, a stone sword and bread: it kills a zombie, then eats until the food bar is at 18 or
+	 * more (health only comes back from there), not just one bread that leaves it at 15 with no healing.
+	 */
+	static void fightEatsToHeal(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.STONE_SWORD), new ItemStack(Items.BREAD, 4));
+		s.combatNight();
+		s.server.runOnServer(srv -> {
+			var npc = PiAgentClientGameTests.Scenarios.npc(srv);
+			npc.setHealth(10);
+			npc.getFoodData().setFoodLevel(10);
+		});
+		s.ctx.waitFor(mc -> mc.player.getHealth() <= 10 && mc.player.getFoodData().getFoodLevel() <= 10, 100);
+		long after = s.lastEventSeq();
+		s.spawn(EntityTypes.ZOMBIE, 6, 0, null);
+		JsonObject ended = s.waitForGuardianEnd(after, 1200);
+		Check.equal("outcome", ended.get("outcome").getAsString(), "won");
+		Check.that(ended.get("food").getAsInt() >= 18, "stopped eating at food %d with health %.1f: %s", ended.get("food").getAsInt(), ended.get("health").getAsFloat(), ended);
+		Check.that(s.serverCount(Items.BREAD) <= 2, "ate %d bread", 4 - s.serverCount(Items.BREAD));
+	}
+
+	/**
+	 * Four blazes and the kit a player takes to the Nether (iron armour, an iron sword, a bow and arrows, a shield carried,
+	 * bread), health 10: shot at with that little health it gets away, and blocks the fireballs (and the fire they set)
+	 * with the shield on the way: alive after 30 s, never down to 3 health.
+	 */
+	static void blazePackRetreat(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.IRON_SWORD), new ItemStack(Items.SHIELD), new ItemStack(Items.BOW), new ItemStack(Items.ARROW, 32), new ItemStack(Items.BREAD, 8),
+			new ItemStack(Items.IRON_CHESTPLATE), new ItemStack(Items.IRON_HELMET), new ItemStack(Items.IRON_LEGGINGS), new ItemStack(Items.IRON_BOOTS));
+		s.server.waitFor(srv -> PiAgentClientGameTests.Scenarios.npc(srv).getItemBySlot(net.minecraft.world.entity.EquipmentSlot.FEET).is(Items.IRON_BOOTS), 400);
+		s.combatNight();
+		// no fires on the ground: this is about the fireballs, the fire escape has its own scenarios
+		s.command("gamerule mob_griefing false");
+		s.server.runOnServer(srv -> {
+			var npc = PiAgentClientGameTests.Scenarios.npc(srv);
+			npc.setHealth(10);
+			npc.getFoodData().setFoodLevel(14);
+		});
+		s.ctx.waitFor(mc -> mc.player.getHealth() <= 10, 100);
+		int deaths = s.deaths();
+		Flight[] flight = new Flight[1];
+		s.atNormalSpeed(() -> {
+			s.spawn(EntityTypes.BLAZE, 10, -2, null);
+			s.spawn(EntityTypes.BLAZE, 11, 1, null);
+			s.spawn(EntityTypes.BLAZE, 10, 3, null);
+			s.spawn(EntityTypes.BLAZE, 12, -1, null);
+			flight[0] = watchFlight(s, 600, deaths);
+		});
+		PiAgentClientGameTests.LOG.info("blaze pack: {} health {}", flight[0], s.npcHealth());
+		Check.equal("deaths", s.deaths(), deaths);
+		Check.that(flight[0].lowest > 3, "down to health %.1f: %s", flight[0].lowest, flight[0]);
+	}
+
+	/** What the body did over a fight: ate while getting away (food went up), blocked with the shield, lowest health. */
+	private record Flight(boolean ateInFlight, boolean blocked, float lowest, String states) {
+	}
+
+	/** Watches the NPC for up to {@code ticks} (or until it dies), every 5 ticks. */
+	private static Flight watchFlight(PiAgentClientGameTests.Scenarios s, int ticks, int deaths) {
+		boolean ate = false;
+		boolean blocked = false;
+		float lowest = 20;
+		int lastFood = s.ctx.computeOnClient(mc -> mc.player.getFoodData().getFoodLevel());
+		java.util.Set<String> states = new java.util.LinkedHashSet<>();
+		for (int t = 0; t < ticks && s.deaths() == deaths; t += 5) {
+			String state = s.guardianState();
+			states.add(state);
+			boolean away = state.equals("flee") || state.equals("cover");
+			float[] now = s.ctx.computeOnClient(mc -> new float[] {mc.player.getFoodData().getFoodLevel(), mc.player.getHealth(), mc.player.isBlocking() ? 1 : 0});
+			ate |= away && now[0] > lastFood;
+			blocked |= away && now[2] > 0;
+			lowest = Math.min(lowest, now[1]);
+			lastFood = (int)now[0];
+			if (t % 20 == 0) {
+				PiAgentClientGameTests.LOG.info("flight {}: {} food {} health {} blocking {}", t, state, now[0], now[1], now[2] > 0);
+			}
+			s.ctx.waitTicks(5);
+		}
+		return new Flight(ate, blocked, lowest, String.join(",", states));
+	}
+
 	private static net.minecraft.world.entity.Entity findClient(net.minecraft.client.Minecraft mc, UUID uuid) {
 		for (net.minecraft.world.entity.Entity entity : mc.level.entitiesForRendering()) {
 			if (entity.getUUID().equals(uuid)) {
