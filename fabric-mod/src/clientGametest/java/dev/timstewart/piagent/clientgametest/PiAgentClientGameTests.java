@@ -145,6 +145,7 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 			new Scenario("lookup", Building::lookup),
 			new Scenario("animals", Using::animals),
 			new Scenario("bucket-and-fire", Using::bucketAndFire),
+			new Scenario("bucket-from-level-pool", Using::bucketFromLevelPool),
 			new Scenario("farm", Using::farm),
 			new Scenario("fish", Using::fish),
 			new Scenario("trade", Using::trade),
