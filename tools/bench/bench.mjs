@@ -60,9 +60,9 @@
 // every session (tools/bench/leaderboard.mjs). The summary scores each scenario (pass rate with its 95% Wilson
 // interval, median time of the passes, steps, tool calls, cost, deaths, hurts, falls, mess, reply times) and the suite
 // (overall, per tier and per category). Uses real model requests: run it on purpose, not per commit.
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { freemem } from "node:os";
 import path from "node:path";
 import readline from "node:readline";
@@ -154,6 +154,22 @@ const log = HELDOUT
   : consoleLog;
 
 // ---- the stacks: one server, NPC client and scripted player client each -------------------------------------
+
+/** The runner every run of this bench starts: its own copy, compiled at the start (see pinRunner). */
+let RUNNER = path.join(root, "dist", "pi", "npc-runner.js");
+
+/**
+ * Compiles the runner from the source as it is now into the bench's own folder and runs every Pi from there, so a bench
+ * that runs for hours measures one version even when the working copy (and its dist/) moves on meanwhile (a held-out run
+ * of 2026-11-14 straddled two builds). The mod is pinned already: each stack copies the jar when it starts.
+ */
+function pinRunner(sessionDir) {
+  const code = path.join(sessionDir, "code");
+  const out = spawnSync(process.execPath, [path.join(root, "node_modules", "typescript", "bin", "tsc"), "-p", path.join(root, "tsconfig.json"), "--outDir", path.join(code, "dist"), "--declaration", "false", "--sourceMap", "false"], { cwd: root, encoding: "utf8" });
+  if (out.status !== 0) throw new Error(`compiling the runner for this bench failed: ${(out.stdout || out.stderr || "").slice(0, 2000)}`);
+  cpSync(path.join(root, "ui"), path.join(code, "ui"), { recursive: true });
+  RUNNER = path.join(code, "dist", "pi", "npc-runner.js");
+}
 
 /**
  * Stack `i` has its own ports, server and client game directories, so stacks run side by side (`--parallel=N`) and the
@@ -392,7 +408,7 @@ function startPi(runDir, model, stack, onEvent) {
   };
   if (WIKI_SNAPSHOT) env.PI_MINECRAFT_WIKI_SNAPSHOT = WIKI_SNAPSHOT;
   else delete env.PI_MINECRAFT_WIKI_SNAPSHOT;
-  const runner = spawn(process.execPath, [path.join(root, "dist", "pi", "npc-runner.js")], {
+  const runner = spawn(process.execPath, [RUNNER], {
     cwd: root,
     env,
     stdio: ["ignore", "pipe", "pipe"],
@@ -1076,6 +1092,7 @@ async function main() {
   const stamp = `${HELDOUT ? "heldout-" : ""}${new Date().toISOString().replace(/[-:]/g, "").replace("T", "-").slice(0, 15)}`;
   const sessionDir = path.join(resultsDir, stamp);
   mkdirSync(sessionDir, { recursive: true });
+  pinRunner(sessionDir);
   if (HELDOUT) consoleLog(`${selected.length} held-out scenario(s) x ${runs} run(s) on ${parallel} stack(s); the details go to bench-heldout/results/ (not for the agent developing the NPC)`);
   const worlds = FIELD ? `, seed${bySeed.size > 1 ? "s" : ""} ${[...bySeed.keys()].join(", ")}` : "";
   log(`${selected.length} scenario(s) x ${runs} run(s)${worlds} on ${parallel} stack(s), tick rate ${tickRate}, model ${model ?? "from the Pi profile"}, thinking ${option("thinking") ?? "default"}${WIKI ? `, open-book (wiki ${wikiSnapshot ? `snapshot ${wikiSnapshot}` : "live"})` : ""}; output ${sessionDir}`);
