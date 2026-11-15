@@ -438,7 +438,7 @@ final class TreeTask implements Task {
 				trunkFailed = true;
 				return false;
 			}
-			ActionRunner.walkToward(mc, player, Vec3.atBottomCenterOf(spot), 0.15);
+			walkThroughLeaves(mc, player, Vec3.atBottomCenterOf(spot), 0.15);
 			return true;
 		}
 		if (!navStarted) {
@@ -490,7 +490,7 @@ final class TreeTask implements Task {
 		Navigator nav = runner.navigator();
 		if (nav == null || (Math.abs(to.y - player.getY()) < 1.2 && fetchTicks < FETCH_TICKS / 2 && Guardian.safeToward(mc.level, player, to.subtract(player.position())))) {
 			cancelNav();
-			ActionRunner.walkToward(mc, player, to, 0.2);
+			walkThroughLeaves(mc, player, to, 0.2);
 		} else if (!navStarted || nav.poll().phase() != Navigator.Phase.RUNNING) {
 			navStarted = true;
 			nav.goTo(nearest.blockPosition(), 1);
@@ -644,16 +644,26 @@ final class TreeTask implements Task {
 		digging = top;
 	}
 
-	/** The nearest leaves within reach that a log of this tree lies on, or null. */
+	/**
+	 * The nearest leaves within the game's reach that a log of this tree lies on, or null: any block of leaves under the
+	 * item (one lying across the edge between two rests on both, and stays up while either is there), as far as the
+	 * game lets a player break (a log settled just past the reach kept back for walking is still knocked down).
+	 */
 	private BlockPos leavesUnderLogs(ClientLevel level, LocalPlayer player) {
-		double reach = player.blockInteractionRange() - ActionRunner.REACH_MARGIN;
+		double reach = player.blockInteractionRange();
 		Vec3 eye = player.getEyePosition();
 		BlockPos nearest = null;
 		for (ItemEntity item : level.getEntitiesOfClass(ItemEntity.class, player.getBoundingBox().inflate(reach), entity -> entity.isAlive() && entity.getItem().is(logItem))) {
-			BlockPos under = BlockPos.containing(item.getX(), item.getY() - 0.1, item.getZ());
-			if (level.getBlockState(under).is(BlockTags.LEAVES) && eye.distanceTo(Vec3.atCenterOf(under)) <= reach
-				&& (nearest == null || eye.distanceToSqr(Vec3.atCenterOf(under)) < eye.distanceToSqr(Vec3.atCenterOf(nearest)))) {
-				nearest = under;
+			net.minecraft.world.phys.AABB box = item.getBoundingBox();
+			int y = net.minecraft.util.Mth.floor(item.getY() - 0.1);
+			for (int x = net.minecraft.util.Mth.floor(box.minX); x <= net.minecraft.util.Mth.floor(box.maxX); x++) {
+				for (int z = net.minecraft.util.Mth.floor(box.minZ); z <= net.minecraft.util.Mth.floor(box.maxZ); z++) {
+					BlockPos under = new BlockPos(x, y, z);
+					if (level.getBlockState(under).is(BlockTags.LEAVES) && eye.distanceTo(Vec3.atCenterOf(under)) <= reach
+						&& (nearest == null || eye.distanceToSqr(Vec3.atCenterOf(under)) < eye.distanceToSqr(Vec3.atCenterOf(nearest)))) {
+						nearest = under;
+					}
+				}
 			}
 		}
 		return nearest;
@@ -683,7 +693,7 @@ final class TreeTask implements Task {
 		Vec3 to = nearest.position();
 		if (Math.abs(to.y - player.getY()) < 1.2 && Guardian.safeToward(mc.level, player, to.subtract(player.position()))) {
 			cancelNav();
-			ActionRunner.walkToward(mc, player, to, 0.2);
+			walkThroughLeaves(mc, player, to, 0.2);
 			return;
 		}
 		Navigator nav = runner.navigator();
@@ -829,6 +839,46 @@ final class TreeTask implements Task {
 
 	private static boolean free(ClientLevel level, BlockPos pos) {
 		return level.getBlockState(pos).getCollisionShape(level, pos).isEmpty();
+	}
+
+	/**
+	 * Walks straight toward {@code to}, first breaking leaves in the way at the feet or the head (a canopy hanging low
+	 * round a trunk, where the logs cut drop), as a player pushes through foliage.
+	 */
+	private void walkThroughLeaves(Minecraft mc, LocalPlayer player, Vec3 to, double range) {
+		BlockPos leaf = leavesAhead(mc.level, player, to);
+		if (leaf != null) {
+			ActionRunner.releaseMovement(mc);
+			dig(mc, player, leaf, !leaf.equals(digging));
+			digging = leaf;
+			lastProgressTick = ticks;
+			return;
+		}
+		if (digging != null && mc.level.getBlockState(digging).is(BlockTags.LEAVES)) {
+			stopDigging(mc);
+		}
+		ActionRunner.walkToward(mc, player, to, range);
+	}
+
+	/** The first leaves the body would run into within a step along the straight way to {@code to} (not in an area it protects), or null. */
+	private static BlockPos leavesAhead(ClientLevel level, LocalPlayer player, Vec3 to) {
+		Vec3 from = player.position();
+		Vec3 flat = new Vec3(to.x - from.x, 0, to.z - from.z);
+		double length = flat.length();
+		if (length < 0.05) {
+			return null;
+		}
+		Vec3 step = flat.normalize();
+		net.minecraft.world.phys.AABB body = player.getBoundingBox().deflate(0.01);
+		for (double d = 0.25; d <= Math.min(length, 1.0) + 0.25; d += 0.25) {
+			net.minecraft.world.phys.AABB moved = body.move(step.scale(d));
+			for (BlockPos pos : BlockPos.betweenClosed(BlockPos.containing(moved.minX, moved.minY, moved.minZ), BlockPos.containing(moved.maxX, moved.maxY, moved.maxZ))) {
+				if (level.getBlockState(pos).is(BlockTags.LEAVES) && !free(level, pos) && Areas.protecting(pos) == null) {
+					return pos.immutable();
+				}
+			}
+		}
+		return null;
 	}
 
 	/** Breaks a block like holding the attack key, with the best tool carried for it. */

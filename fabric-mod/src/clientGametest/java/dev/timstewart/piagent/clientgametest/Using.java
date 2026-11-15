@@ -122,6 +122,40 @@ final class Using {
 		}
 	}
 
+	/**
+	 * An empty bucket on the middle source of a pool 7 across, sunk one into level ground: no block beside it to stand
+	 * on and every shore spot more than 4 blocks off, yet from the shore its surface is within arm's reach, as a player
+	 * fills there (bench 11-13..15 Nether runs: 28 "could not reach ...: no walkable path" with an empty bucket on a
+	 * source). Then a pool 9 across, whose middle is out of reach from every shore: it says so, not "no walkable path".
+	 */
+	static void bucketFromPoolMiddle(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.clearAround(11);
+		s.giveOnly(new ItemStack(Items.BUCKET, 2));
+		try {
+			s.fill(Blocks.LAVA, s.area.offset(2, -1, -3), s.area.offset(8, -1, 3));
+			BlockPos lava = s.area.offset(5, -1, 0);
+			Api.Response scooped = s.api.act("{\"type\":\"activate_block\",\"position\":%s,\"item\":\"bucket\",\"face\":\"up\",\"timeoutMs\":30000}",
+				PiAgentClientGameTests.Scenarios.posJson(lava));
+			PiAgentClientGameTests.LOG.info("bucket on the middle of the lava pool: {}", scooped.json());
+			Check.that(scooped.ok(), "fill from the middle of the lava pool: %s", scooped.json());
+			Check.equal("lava buckets", s.serverCount(Items.LAVA_BUCKET), 1);
+
+			s.clearAround(11);
+			s.fill(Blocks.WATER, s.area.offset(2, -1, -4), s.area.offset(10, -1, 4));
+			BlockPos water = s.area.offset(6, -1, 0);
+			Api.Response tooFar = s.api.act("{\"type\":\"activate_block\",\"position\":%s,\"item\":\"bucket\",\"face\":\"up\",\"timeoutMs\":30000}",
+				PiAgentClientGameTests.Scenarios.posJson(water));
+			PiAgentClientGameTests.LOG.info("bucket on the middle of the wide water pool: {}", tooFar.json());
+			Check.that(!tooFar.ok() && tooFar.message().contains("surface") && !tooFar.message().contains("no walkable path"),
+				"the middle of the wide pool is out of reach from every shore, and it says so: %s", tooFar.json());
+			Check.equal("water buckets", s.serverCount(Items.WATER_BUCKET), 0);
+		} finally {
+			s.giveOnly();
+			s.clearAround(11);
+		}
+	}
+
 	/** Till grass with a hoe, plant seeds, grow them with bone meal and harvest the wheat. */
 	static void farm(PiAgentClientGameTests.Scenarios s) {
 		s.goToArea();
