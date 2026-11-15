@@ -58,6 +58,13 @@ const PASSIVE_TOOLS = new Set(
   ].map((name) => `minecraft_${name}`),
 );
 
+/**
+ * The night watch's notices (night.ts): nightfall, a thunderstorm's dark (beds work in it too), the morning, and the night's
+ * other news. "[dark]" was missing: going to bed in a daytime storm started the reminders over (idle-hour bench
+ * 2026-11-15: two more idle turns after one storm).
+ */
+const ROUTINE_NOTICE = /^\[(nightfall|dark|morning|night)\]/;
+
 /** After this many reminders in a row that led to no work, no more until someone asks for something new. */
 const MAX_IDLE_MISSES = 3;
 /** Each reminder that led to no work makes the next wait this many times longer. */
@@ -103,6 +110,11 @@ export class IdleWatch {
   /** A turn begins with a night or morning notice (not a reminder, not a request). */
   routineTurnStarted(): void {
     this.routine = true;
+  }
+
+  /** A turn of its own begins with a notice: one about the day and night (going to bed, getting up) is routine. */
+  noticeTurnStarted(prompt: string): void {
+    if (ROUTINE_NOTICE.test(prompt)) this.routineTurnStarted();
   }
 
   /** How long after a turn the next reminder comes, or undefined when none will. */

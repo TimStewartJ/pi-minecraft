@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { MinecraftBackend } from "../backend/types.js";
 import type { NpcStatus } from "../protocol/types.js";
 import { IdleWatch, type IdleRequest } from "./idle.js";
+import { NightWatch } from "./night.js";
 
 function setup(options: { requests?: IdleRequest[]; status?: Partial<NpcStatus> } = {}) {
   let now = 10_000_000;
@@ -141,6 +142,42 @@ describe("IdleWatch", () => {
     watch.toolStarted("minecraft_build");
     watch.turnEnded();
     expect(remindAfter(60_000)).toBe(true);
+    watch.toolStarted("minecraft_build");
+    watch.turnEnded();
+    expect(watch.nextDelayMs()).toBe(60_000);
+  });
+
+  it("takes every night watch notice as routine, a thunderstorm's dark too: going to bed in one leaves the back-off as it was", async () => {
+    const status = { connected: true, spawned: true, host: "", port: 0, health: 20, time: { day: 6_000, dark: true } } as NpcStatus;
+    const night = new NightWatch({
+      backend: { status: () => status, observe: async () => undefined, act: async () => ({ ok: false }) } as unknown as MinecraftBackend,
+      session: { isStreaming: false },
+      queue: { enqueue: () => {} },
+      logger: { info: () => {}, error: () => {} },
+    });
+    const notices = [await night.duskNotice(6_000), await night.duskNotice(12_500)];
+    expect(notices.map((notice) => notice.slice(0, notice.indexOf("]") + 1))).toEqual(["[dark]", "[nightfall]"]);
+    for (const notice of notices) {
+      const { watch, queued, advance } = setup();
+      watch.turnEnded();
+      advance(60_000);
+      watch.check();
+      watch.turnEnded();
+      expect(queued).toHaveLength(1);
+      expect(watch.nextDelayMs()).toBe(240_000);
+      watch.noticeTurnStarted(notice);
+      watch.toolStarted("minecraft_activate_block");
+      watch.turnEnded();
+      expect(watch.nextDelayMs()).toBe(240_000);
+    }
+    // a notice that is not about the night (a stalled model, a goal step met) is no routine turn: work in it is work
+    const { watch, advance } = setup();
+    watch.turnEnded();
+    advance(60_000);
+    watch.check();
+    watch.turnEnded();
+    expect(watch.nextDelayMs()).toBe(240_000);
+    watch.noticeTurnStarted("(Your last request to the model got no answer and was cancelled. Nothing else changed: carry on from where you were.)");
     watch.toolStarted("minecraft_build");
     watch.turnEnded();
     expect(watch.nextDelayMs()).toBe(60_000);
