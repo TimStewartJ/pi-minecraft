@@ -4,6 +4,7 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.ItemStack;
@@ -455,6 +456,224 @@ final class Building {
 		// placing took 8300-8500 ticks with a pillar from the ground for each spot or two of the roof's rim and top
 		Check.that(ticks[1] <= 6800, "placing took %d ticks", ticks[1]);
 		Check.that(s.api.act("{\"type\":\"job\",\"mode\":\"finish\"}").ok(), "finish the job");
+		s.clearAround(16);
+	}
+
+	/**
+	 * The plan of the bench's add-floor run that kept the old roof's rim (bench 20261114-125557 add-floor-1: its slabs
+	 * off, walls three high with log corners on the old roof's planks, a roof of planks rimmed with stairs one out and
+	 * capped with slabs, a ladder inside from the floor up through the old roof), worked by build job: true calls of 64
+	 * spots. The old rim stays as an eave one block wide outside the new walls, five blocks over the ground under the new
+	 * rim: in that run the bot was left standing on it, walled off, and spent 182 s of a call placing nothing. Here it
+	 * gets the job done without a fall of more than three blocks or being hurt.
+	 */
+	static void storeyJobKeepingEave(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.clearAround(16);
+		BlockPos o = s.area;
+		benchHouse(s, o);
+		s.giveOnly(new ItemStack(Items.OAK_PLANKS, 64), new ItemStack(Items.OAK_PLANKS, 64), new ItemStack(Items.COBBLESTONE, 32), new ItemStack(Items.OAK_LOG, 16),
+			new ItemStack(Items.SPRUCE_PLANKS, 64), new ItemStack(Items.SPRUCE_STAIRS, 40), new ItemStack(Items.SPRUCE_SLAB, 64), new ItemStack(Items.LADDER, 8),
+			new ItemStack(Items.BREAD, 4));
+		StringBuilder plan = new StringBuilder("[");
+		java.util.function.BiConsumer<int[], String> box = (b, rest) -> plan.append(box(o.offset(b[0], b[1], b[2]), o.offset(b[3], b[4], b[5]), rest)).append(',');
+		box.accept(new int[] {6, 5, -3, 12, 5, 3}, "\"block\":\"air\"");
+		box.accept(new int[] {6, 5, -3, 12, 7, 3}, "\"block\":\"oak_planks\",\"fill\":\"walls\"");
+		for (int[] corner : new int[][] {{6, -3}, {12, -3}, {6, 3}, {12, 3}}) {
+			box.accept(new int[] {corner[0], 5, corner[1], corner[0], 7, corner[1]}, "\"block\":\"oak_log[axis=y]\"");
+		}
+		box.accept(new int[] {6, 8, -3, 12, 8, 3}, "\"block\":\"spruce_planks\"");
+		box.accept(new int[] {6, 9, -3, 12, 9, 3}, "\"block\":\"spruce_slab[type=bottom]\"");
+		roofRim(o, 8).forEach((pos, block) -> plan.append(box(pos, pos, "\"block\":\"%s\"".formatted(block))).append(','));
+		box.accept(new int[] {7, 0, 1, 7, 6, 1}, "\"block\":\"ladder[facing=east]\"");
+		plan.setLength(plan.length() - 1);
+		plan.append(']');
+		long[] ticks = storeyJob(s, o, plan.toString());
+		PiAgentClientGameTests.LOG.info("storey-job-keeping-eave: {} ticks, {} placing", ticks[0], ticks[1]);
+		PiAgentClientGameTests.LOG.info("storey-job-keeping-eave changes: {}", s.api.act("{\"type\":\"changes\",\"radius\":16,\"job\":\"storey\"}").json());
+		List<BlockPos> house = new ArrayList<>();
+		for (BlockPos pos : between(o.offset(6, 1, -3), o.offset(12, 3, 3))) {
+			int x = pos.getX() - o.getX(), y = pos.getY() - GROUND, z = pos.getZ() - o.getZ();
+			boolean wall = x == 6 || x == 12 || z == -3 || z == 3;
+			boolean corner = (x == 6 || x == 12) && (z == -3 || z == 3);
+			boolean opening = (x == 6 && z == 0 && y == 1) || (y == 2 && ((z == -3 || z == 3) && (x == 8 || x == 10) || x == 12 && (z == -1 || z == 1)));
+			if (wall && !corner && !opening) {
+				house.add(pos);
+			}
+		}
+		house.addAll(between(o.offset(7, -1, -2), o.offset(11, -1, 2)));
+		Check.equal("the house's walls and floor broken", missing(s, house, Blocks.OAK_PLANKS), List.of());
+		Check.that(s.api.act("{\"type\":\"job\",\"mode\":\"finish\"}").ok(), "finish the job");
+		s.clearAround(16);
+	}
+
+	/**
+	 * The bench house with a second storey's walls ({@code high} blocks of oak planks, log corners) on the old roof's planks
+	 * (its slabs gone; its rim of stairs kept as an eave one block wide outside the walls, or gone too) and the spruce planks
+	 * of a new roof on top of them. Returns the height (offset from the ground) of the new roof's planks.
+	 */
+	private static int storeyWalls(PiAgentClientGameTests.Scenarios s, BlockPos o, int high, boolean keepEave) {
+		int x0 = 6, x1 = 12, z0 = -3, z1 = 3, top = 4 + high;
+		java.util.function.BiConsumer<int[], String> fill = (box, block) -> s.command("fill %d %d %d %d %d %d %s", o.getX() + box[0], GROUND + box[1], o.getZ() + box[2],
+			o.getX() + box[3], GROUND + box[4], o.getZ() + box[5], block);
+		fill.accept(new int[] {x0, 5, z0, x1, 5, z1}, "minecraft:air");
+		if (!keepEave) {
+			fill.accept(new int[] {x0 - 1, 4, z0 - 1, x1 + 1, 4, z1 + 1}, "minecraft:air replace minecraft:spruce_stairs");
+		}
+		fill.accept(new int[] {x0, 5, z0, x1, top, z1}, "minecraft:oak_planks");
+		fill.accept(new int[] {x0 + 1, 5, z0 + 1, x1 - 1, top, z1 - 1}, "minecraft:air");
+		for (int[] corner : new int[][] {{x0, z0}, {x1, z0}, {x0, z1}, {x1, z1}}) {
+			fill.accept(new int[] {corner[0], 5, corner[1], corner[0], top, corner[1]}, "minecraft:oak_log");
+		}
+		fill.accept(new int[] {x0, top + 1, z0, x1, top + 1, z1}, "minecraft:spruce_planks");
+		s.waitForBlock(o.offset(9, top + 1, 0), Blocks.SPRUCE_PLANKS);
+		return top + 1;
+	}
+
+	/** The rim of stairs of a roof at offset height {@code y} round the storey's walls (x 6 to 12, z -3 to 3), one out, stepping up toward the middle. */
+	private static Map<BlockPos, String> roofRim(BlockPos o, int y) {
+		Map<BlockPos, String> rim = new java.util.LinkedHashMap<>();
+		for (int z = -4; z <= 4; z++) {
+			rim.put(o.offset(5, y, z), "spruce_stairs[facing=east,half=bottom]");
+			rim.put(o.offset(13, y, z), "spruce_stairs[facing=west,half=bottom]");
+		}
+		for (int x = 6; x <= 12; x++) {
+			rim.put(o.offset(x, y, -4), "spruce_stairs[facing=south,half=bottom]");
+			rim.put(o.offset(x, y, 4), "spruce_stairs[facing=north,half=bottom]");
+		}
+		return rim;
+	}
+
+	/** Runs a build of these blocks, watching falls; the game ticks it took (and the result in {@code out[0]}), after checking it fell no more than three blocks and was not hurt. */
+	private static long buildWatching(PiAgentClientGameTests.Scenarios s, String name, Map<BlockPos, String> blocks, Api.Response[] out) {
+		StringBuilder json = new StringBuilder("{\"type\":\"build\",\"timeoutMs\":300000,\"blocks\":[");
+		blocks.forEach((pos, block) -> json.append("{\"x\":%d,\"y\":%d,\"z\":%d,\"block\":\"%s\"},".formatted(pos.getX(), pos.getY(), pos.getZ(), block)));
+		json.setLength(json.length() - 1);
+		json.append("]}");
+		long after = s.lastEventSeq();
+		double fallen = 0;
+		long startTick = s.server.computeOnServer(srv -> srv.overworld().getGameTime());
+		java.util.concurrent.CompletableFuture<java.net.http.HttpResponse<String>> pending = s.api.actLater(json.toString());
+		while (!pending.isDone()) {
+			fallen = Math.max(fallen, s.server.computeOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).fallDistance));
+			s.ctx.waitTick();
+		}
+		Api.Response built = s.api.await(pending);
+		long ticks = s.server.computeOnServer(srv -> srv.overworld().getGameTime()) - startTick;
+		PiAgentClientGameTests.LOG.info("{}: {} blocks in {} ticks: {}", name, blocks.size(), ticks, built.json());
+		Check.that(fallen <= 3.5, "fell %.1f blocks: %s", fallen, built.json());
+		JsonObject hurt = s.findEvent(after, "hurt");
+		Check.that(hurt == null, "hurt: %s; %s", hurt, built.json());
+		out[0] = built;
+		return ticks;
+	}
+
+	/**
+	 * After taking the roof off a house (as for the bench's add-floor): stairs of its rim lie on the ground outside the
+	 * north wall, the bot is inside, and a slab lies up on the old roof where walking cannot get. Picking them up around
+	 * the house's middle at the roof's height (where a plan's pick-up after removals looks): it walks round through the
+	 * door to the ones outside (rather than into the wall at each in turn) and gets every one, leaves the one on the roof
+	 * saying so, and is done in less than half a minute of game time. Before, it pushed against the wall for ten seconds
+	 * an item and left them as "in a hole" or "out of reach".
+	 */
+	static void pickUpRoundTheWall(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.clearAround(16);
+		BlockPos o = s.area;
+		benchHouse(s, o);
+		s.giveOnly(new ItemStack(Items.BREAD, 4));
+		double[][] outside = {{7.5, -4.7}, {9.5, -5.4}, {11.4, -4.8}, {10.3, -6.3}};
+		for (double[] at : outside) {
+			s.command("summon minecraft:item %.2f %d %.2f {Item:{id:\"minecraft:spruce_stairs\",count:1},Motion:[0.0,0.0,0.0]}", o.getX() + at[0], GROUND, o.getZ() + at[1]);
+		}
+		s.command("summon minecraft:item %.2f %.2f %.2f {Item:{id:\"minecraft:spruce_slab\",count:1},Motion:[0.0,0.0,0.0]}", o.getX() + 9.5, GROUND + 5.6, o.getZ() + 0.5);
+		s.server.runOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).teleportTo(srv.overworld(), o.getX() + 8.5, GROUND, o.getZ() - 0.5, java.util.Set.of(), 180, 0, true));
+		s.ctx.waitFor(mc -> mc.player.onGround() && Math.abs(mc.player.getX() - (o.getX() + 8.5)) < 0.01, 100);
+		s.ctx.waitFor(mc -> mc.level.getEntitiesOfClass(ItemEntity.class, new AABB(o.offset(0, 0, -10)).inflate(20), ItemEntity::isAlive).size() == 5, 100);
+		s.ctx.waitTicks(20);
+		long startTick = s.server.computeOnServer(srv -> srv.overworld().getGameTime());
+		Api.Response picked = s.api.act("{\"type\":\"pick_up_items\",\"position\":%s,\"radius\":9,\"items\":[\"spruce_stairs\",\"spruce_slab\"],\"timeoutMs\":120000}",
+			PiAgentClientGameTests.Scenarios.posJson(o.offset(9, 5, 0)));
+		long ticks = s.server.computeOnServer(srv -> srv.overworld().getGameTime()) - startTick;
+		PiAgentClientGameTests.LOG.info("pick-up-round-the-wall: {} ticks: {}", ticks, picked.json());
+		Check.equal("stairs picked up (" + picked.message() + ")", s.serverCount(Items.SPRUCE_STAIRS), outside.length);
+		Check.that(picked.data().get("left").getAsInt() == 1 && picked.message().contains("up"), "the slab on the roof said to be left: %s", picked.json());
+		Check.that(ticks <= 600, "took %d ticks: %s", ticks, picked.json());
+		s.clearAround(16);
+	}
+
+	/**
+	 * Stranded on the eave of a house (the old roof's rim of stairs, one block wide outside a second storey's walls, five
+	 * blocks over the ground, the new roof's rim right overhead), as the bench's add-floor left it, with the middle of the
+	 * new roof to finish: a plank and slabs. Every way down is a drop of five, with nothing under the eave's edge to step
+	 * down on, and every way up is closed: it places what is in reach from the eave (walking round it) and says the rest is
+	 * out of reach from where it is stuck, and why, rather than trying one walk down after another for each (in that run
+	 * 182 s and nothing placed; here 6290 ticks before, under 300 after). Never a fall of more than three blocks, not hurt.
+	 */
+	static void buildOffTheEave(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.clearAround(16);
+		BlockPos o = s.area;
+		benchHouse(s, o);
+		int roof = storeyWalls(s, o, 3, true);
+		roofRim(o, roof).forEach((pos, block) -> s.command("setblock %d %d %d minecraft:%s", pos.getX(), pos.getY(), pos.getZ(), block));
+		BlockPos middle = o.offset(9, roof, 0);
+		s.command("setblock %d %d %d minecraft:air", middle.getX(), middle.getY(), middle.getZ());
+		s.waitForBlock(o.offset(5, roof, 0), Blocks.SPRUCE_STAIRS);
+		s.waitForBlock(middle, Blocks.AIR);
+		s.giveOnly(new ItemStack(Items.SPRUCE_PLANKS, 4), new ItemStack(Items.SPRUCE_SLAB, 32), new ItemStack(Items.OAK_PLANKS, 32), new ItemStack(Items.BREAD, 4));
+		s.standOn(o.offset(5, 4, 0));
+		Map<BlockPos, String> blocks = new java.util.LinkedHashMap<>();
+		blocks.put(middle, "spruce_planks");
+		for (BlockPos pos : between(o.offset(7, roof + 1, -2), o.offset(11, roof + 1, 2))) {
+			blocks.put(pos, "spruce_slab[type=bottom]");
+		}
+		Api.Response[] built = new Api.Response[1];
+		long ticks = buildWatching(s, "build-off-the-eave", blocks, built);
+		JsonObject data = built[0].data();
+		Check.that(data.get("placed").getAsInt() + data.get("skipped").getAsInt() == blocks.size(), "every block placed or said: %s", built[0].json());
+		Check.that(data.get("skipped").getAsInt() == 0 || built[0].message().contains("no way down"), "why the rest is out of reach: %s", built[0].json());
+		Check.that(ticks <= 1200, "took %d ticks: %s", ticks, built[0].json());
+		s.clearAround(16);
+	}
+
+	/** Oak planks around the bench house, server side (its walls are some; the rest are climbing blocks left standing). */
+	private static long oakPlanks(PiAgentClientGameTests.Scenarios s, BlockPos o) {
+		return s.server.computeOnServer(srv -> BlockPos.betweenClosedStream(o.offset(0, 0, -9), o.offset(18, 14, 9)).filter(p -> srv.overworld().getBlockState(p).is(Blocks.OAK_PLANKS)).count());
+	}
+
+	/**
+	 * The rim of a new roof (stairs one out from the walls, at the height of the roof's planks) and its slabs, on a
+	 * storey four high (the walls and the roof's planks stand), the bot on the ground: rim spots are placed from up on the
+	 * roof, as a player who got up there does, not each from a pillar of its own from the ground (with walls four high the
+	 * first look round from the pillar was a block short of the roof's top, and every further rim spot got a pillar).
+	 */
+	static void roofRimFromUpHigh(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.clearAround(16);
+		BlockPos o = s.area;
+		benchHouse(s, o);
+		int roof = storeyWalls(s, o, 4, false);
+		s.giveOnly(new ItemStack(Items.SPRUCE_STAIRS, 32), new ItemStack(Items.SPRUCE_SLAB, 64), new ItemStack(Items.OAK_PLANKS, 64), new ItemStack(Items.BREAD, 4));
+		s.server.runOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).teleportTo(srv.overworld(), o.getX() + 2.5, GROUND, o.getZ() + 0.5, java.util.Set.of(), 270, 0, true));
+		s.ctx.waitFor(mc -> mc.player.onGround() && Math.abs(mc.player.getX() - (o.getX() + 2.5)) < 0.01, 100);
+		long planks = oakPlanks(s, o);
+		Map<BlockPos, String> blocks = roofRim(o, roof);
+		List<BlockPos> rim = new ArrayList<>(blocks.keySet());
+		List<BlockPos> slabs = between(o.offset(6, roof + 1, -3), o.offset(12, roof + 1, 3));
+		slabs.forEach(pos -> blocks.put(pos, "spruce_slab[type=bottom]"));
+		Api.Response[] built = new Api.Response[1];
+		long ticks = buildWatching(s, "roof-rim-from-up-high", blocks, built);
+		Check.that(built[0].ok() && built[0].data().get("skipped").getAsInt() == 0, "the rim and the slabs: %s", built[0].json());
+		Check.equal("rim missing", missing(s, rim, Blocks.SPRUCE_STAIRS), List.of());
+		Check.equal("slabs missing", missing(s, slabs, Blocks.SPRUCE_SLAB), List.of());
+		// 2661 and 2704 ticks while the first pillar (for the rim) looked round for the roof's top only at its first stop, then
+		// stalled 7 high and came down, and a second pillar from the ground went up for the roof; 2146 once neither happened
+		Check.that(ticks <= 2400, "took %d ticks", ticks);
+		s.ctx.waitTicks(40);
+		Check.equal("climbing blocks left standing", oakPlanks(s, o), planks);
+		double y = s.server.computeOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).getY());
+		Check.that(y < GROUND + 0.5, "left up high: y %.1f", y);
 		s.clearAround(16);
 	}
 

@@ -184,8 +184,9 @@ final class PickUpTask implements Task {
 			ActionRunner.walkToward(mc, player, Vec3.atBottomCenterOf(spot), 0.05);
 			return null;
 		}
-		if (spot == null && Math.abs(dy) < STEP_UP && Guardian.safeToward(level, player, to.subtract(player.position()))) {
-			// on the same ground or a step up: walk at it (jumping up what it bumps into)
+		if (spot == null && Math.abs(dy) < STEP_UP && Guardian.safeToward(level, player, to.subtract(player.position())) && !Footing.wallAhead(level, player, to)) {
+			// on the same ground or a step up, nothing but steps on the way: walk at it (jumping up what it bumps into); a
+			// wall between (it lies outside the house the player is in) is walked round
 			stopNav();
 			ActionRunner.walkToward(mc, player, to, 0.2);
 			return null;

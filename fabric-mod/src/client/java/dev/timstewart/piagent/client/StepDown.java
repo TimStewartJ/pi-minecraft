@@ -82,6 +82,17 @@ final class StepDown {
 		navStarted = false;
 	}
 
+	/** Whether there is a step down from where the player stands at all: an edge near it over a drop of more than three, with something under it to put a block against. */
+	boolean possible(ClientLevel level, LocalPlayer player) {
+		BlockPos was = goal;
+		goal = player.blockPosition().below(SEARCH);
+		try {
+			return choose(level, player) != null;
+		} finally {
+			goal = was;
+		}
+	}
+
 	/** Why the last step failed. */
 	String failure() {
 		return failure;
