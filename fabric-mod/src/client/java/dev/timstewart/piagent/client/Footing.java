@@ -100,6 +100,25 @@ public final class Footing {
 	}
 
 	/**
+	 * Whether walking straight toward {@code target} runs into a wall: something solid at the height of the head (one
+	 * above the feet) on the way there. A block at the feet alone is a step it jumps up.
+	 */
+	static boolean wallAhead(ClientLevel level, LocalPlayer player, Vec3 target) {
+		Vec3 from = player.position();
+		Vec3 flat = target.subtract(from).multiply(1, 0, 1);
+		double length = flat.length();
+		int head = BlockPos.containing(from.x, from.y + 0.01, from.z).getY() + 1;
+		for (double along = 0.3; along < length; along += 0.25) {
+			Vec3 at = from.add(flat.scale(along / length));
+			BlockPos pos = BlockPos.containing(at.x, head, at.z);
+			if (!level.getBlockState(pos).getCollisionShape(level, pos).isEmpty()) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
 	 * Where the player can stand to break {@code pos} without it giving way: room for feet and head, solid ground that
 	 * does not go with the block, and the block within {@code reach} of the eyes. Nearest first (pathfinding picks the
 	 * one it can get to).
