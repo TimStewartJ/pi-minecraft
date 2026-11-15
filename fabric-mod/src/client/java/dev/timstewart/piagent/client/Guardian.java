@@ -33,12 +33,14 @@ import net.minecraft.world.item.component.ItemAttributeModifiers;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.entity.projectile.Projectile;
 import net.minecraft.world.entity.monster.Creeper;
 import net.minecraft.world.entity.monster.Enderman;
 import net.minecraft.world.entity.monster.Enemy;
 import net.minecraft.world.entity.monster.piglin.Piglin;
 import net.minecraft.world.entity.monster.spider.Spider;
 import net.minecraft.world.entity.monster.zombie.ZombifiedPiglin;
+import net.minecraft.world.item.CrossbowItem;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.GameType;
@@ -76,6 +78,8 @@ final class Guardian {
 	private static final double SCAN_RADIUS = 24;
 	/** Mobs that hurt the player are tracked this far (a shooter out of the usual radius). */
 	private static final double ATTACKER_RADIUS = 48;
+	/** A pack it is getting away from keeps after it this far (a zombie follows a player it saw for 35 blocks and more). */
+	private static final double FLED_RADIUS = 64;
 
 	/**
 	 * When the reflex stops fighting and gets away: the agent's own settings ({@code reflex_policy}), since how much risk
@@ -147,6 +151,37 @@ final class Guardian {
 	private static final int CREEPER_STUCK_TICKS = 100;
 	/** Running for cover this long with a shooter still in sight: no cover near; it hands back. */
 	private static final int COVER_TICKS = 200;
+	/**
+	 * Shooters this close and in sight can hit it. Getting away with a shield, while one of them is about to loose at it
+	 * (a loaded crossbow, a drawn bow) the shield is up toward it and the body walks away backwards; it runs between
+	 * shots. It eats on the way only out of their range, or between their shots.
+	 */
+	private static final double SHIELD_RANGE = 24;
+	/** A melee mob this close catches up with a body walking behind a shield or eating: it runs instead. */
+	private static final double MELEE_CLOSE = 6;
+	/** Getting away, it eats at this health or less, or at this food or less (a player cannot sprint then). */
+	private static final float FLIGHT_EAT_HEALTH = 10;
+	private static final int SPRINT_FOOD = 6;
+	/** After a fight, hurt, it eats until the food bar is this full (health only comes back from 18 up), at most this many items. */
+	private static final int REGEN_FOOD = 18;
+	private static final int MAX_MEALS = 4;
+	/** A shooter with its head turned at most this far from the player, loading or holding a loaded weapon: aiming at it. */
+	private static final double AIM_DEGREES = 25;
+	/** A crossbow mob holds a loaded crossbow at least this long before it shoots; a bow or trident is drawn this long. */
+	private static final int CROSSBOW_HOLD_TICKS = 20;
+	private static final int DRAW_TICKS = 20;
+	/**
+	 * The shield goes up when a shot can come within this many ticks (a shield only blocks a quarter of a second after it
+	 * is raised), and stays up while one can come within the second; a meal (32 ticks) starts only with no shot possible
+	 * for this long.
+	 */
+	private static final int SHIELD_LEAD_TICKS = 10;
+	private static final int SHIELD_HOLD_TICKS = 20;
+	private static final int MEAL_CLEAR_TICKS = 40;
+	/** The shield stays up this long after a shot was last due: the bolt loosed is still in the air. */
+	private static final int SHIELD_AFTER_TICKS = 8;
+	/** Two shooters this far apart (seen from the player) or more are faced in between. */
+	private static final double SHIELD_SPREAD_DEGREES = 70;
 	private static final int PILLAR_HEIGHT = 3;
 	private static final int PILLAR_STALL_TICKS = 30;
 	/** Sprint this long away from a creeper after hitting it: well past its 7-block fuse range. */
@@ -231,6 +266,12 @@ final class Guardian {
 	private int fleeCheck;
 	private EatTask eat;
 	private String ate;
+	/** Items eaten after this fight (it eats on until health comes back); eaten while getting away, by item. */
+	private int meals;
+	private final Map<String, Integer> ateMidFight = new LinkedHashMap<>();
+	/** The shield was looked for (and put in the off-hand) this engagement, for getting away; the engagement tick a shot was last due. */
+	private boolean shieldReady;
+	private int shotDueAt = -1000;
 	private JsonObject lastEnded;
 	private String escapeReason;
 	private int escapeSafeTicks;
@@ -262,8 +303,11 @@ final class Guardian {
 	/** Mobs it could not get at (a gap, lava, a wall in the way), until this clock tick. */
 	private final Map<Integer, Integer> outOfReachUntil = new HashMap<>();
 	private int refusedTicks;
-	/** Mobs that hurt the player this engagement. */
+	/** Mobs that hurt the player this engagement, and shooters that aimed at it (they are at it between shots too). */
 	private final Set<Integer> attackers = new java.util.HashSet<>();
+	private final Set<Integer> aimers = new java.util.HashSet<>();
+	/** Mobs that were at it when (and while) it got away this engagement: they count toward the pack while alive and within {@link #FLED_RADIUS}. */
+	private final Set<Integer> fledFrom = new java.util.HashSet<>();
 	/** Mobs that are no monsters and hurt the player, and the clock tick they last did, for {@link #PROVOKED_TICKS} (outlives the engagement). */
 	private final Map<Integer, Integer> provokedAt = new HashMap<>();
 	/**
@@ -371,6 +415,8 @@ final class Guardian {
 		hazardsMidFight.clear();
 		outOfReachUntil.clear();
 		attackers.clear();
+		aimers.clear();
+		fledFrom.clear();
 		provokedAt.clear();
 		shooters.clear();
 		leftAloneUntil.clear();
@@ -382,6 +428,7 @@ final class Guardian {
 		escapeNote = null;
 		escapeWhere = null;
 		ate = null;
+		ateMidFight.clear();
 		return had;
 	}
 
@@ -495,7 +542,7 @@ final class Guardian {
 			finish(mc, player, "gave up");
 			return;
 		}
-		if (mode != Mode.FIGHT && mode != Mode.COVER) {
+		if (mode != Mode.FIGHT && mode != Mode.COVER && mode != Mode.FLEE) {
 			lowerShield(mc, player);
 		}
 		if (mode != Mode.FIGHT) {
@@ -529,6 +576,13 @@ final class Guardian {
 		if (engaging.isEmpty()) {
 			if (mode == Mode.PILLAR && !pillarDone) {
 				tickPillar(mc, player, engaging);
+				return;
+			}
+			lowerShield(mc, player);
+			if (eat != null) {
+				// a meal begun while getting away is finished first
+				stopNav();
+				eatInFlight(mc, player, mode == Mode.FLEE ? fleeAway : null);
 				return;
 			}
 			if (mode == Mode.FLEE && fleeAway != null) {
@@ -588,11 +642,11 @@ final class Guardian {
 		}
 		provokedAt.values().removeIf(at -> clock - at > PROVOKED_TICKS);
 		List<Threat> threats = new ArrayList<>();
-		// a shooter that hurt it counts from further away: some shoot from 60 blocks
-		double radius = attackers.isEmpty() && attacker == null ? SCAN_RADIUS : ATTACKER_RADIUS;
+		// a shooter that hurt it (or aimed at it) counts from further away: some shoot from 60 blocks
+		double radius = attackers.isEmpty() && aimers.isEmpty() && attacker == null ? SCAN_RADIUS : ATTACKER_RADIUS;
 		for (Mob mob : level.getEntitiesOfClass(Mob.class, player.getBoundingBox().inflate(radius), m -> m.isAlive() && (m instanceof Enemy || provokedAt.containsKey(m.getId())))) {
 			double distance = mob.distanceTo(player);
-			if (distance > SCAN_RADIUS && (distance > ATTACKER_RADIUS || mob != attacker && !attackers.contains(mob.getId()))) {
+			if (distance > SCAN_RADIUS && (distance > ATTACKER_RADIUS || mob != attacker && !attackers.contains(mob.getId()) && !aimers.contains(mob.getId()))) {
 				continue;
 			}
 			boolean hurtUs = mob == attacker;
@@ -646,6 +700,42 @@ final class Guardian {
 	private static boolean isRanged(Mob mob) {
 		ItemStack held = mob.getMainHandItem();
 		return held.is(Items.BOW) || held.is(Items.CROSSBOW) || held.is(Items.TRIDENT) || RANGED.contains(EntityType.getKey(mob.getType()).toString());
+	}
+
+	/**
+	 * How soon, at the earliest, a shooter can loose its next shot, in ticks, as a player can tell by looking at it: a
+	 * crossbow is loaded for over a second and held loaded a second or more before it is shot; a bow or trident is
+	 * drawn for a second; one that shoots without a weapon in hand lights up first.
+	 */
+	static int ticksToShot(Mob mob) {
+		ItemStack held = mob.getMainHandItem();
+		if (held.is(Items.CROSSBOW)) {
+			if (CrossbowItem.isCharged(held)) {
+				return 0;
+			}
+			int load = CrossbowItem.getChargeDuration(held, mob);
+			return (mob.isUsingItem() ? Math.max(0, load - mob.getTicksUsingItem()) : load) + CROSSBOW_HOLD_TICKS;
+		}
+		if (held.is(Items.BOW) || held.is(Items.TRIDENT)) {
+			return mob.isUsingItem() ? Math.max(0, DRAW_TICKS - mob.getTicksUsingItem()) : DRAW_TICKS;
+		}
+		return mob.isOnFire() ? 0 : DRAW_TICKS;
+	}
+
+	/**
+	 * A shooter loading, drawing or holding a loaded weapon (or, one that shoots without a weapon, lit up to fire) with
+	 * its head turned to the player, which it can see: aiming at it.
+	 */
+	private static boolean aimingAt(Mob mob, LocalPlayer player) {
+		ItemStack held = mob.getMainHandItem();
+		boolean ready = held.is(Items.CROSSBOW) ? CrossbowItem.isCharged(held) || mob.isUsingItem()
+			: held.is(Items.BOW) || held.is(Items.TRIDENT) ? mob.isUsingItem() : ticksToShot(mob) == 0;
+		if (!ready) {
+			return false;
+		}
+		Vec3 to = player.getEyePosition().subtract(mob.getEyePosition());
+		float yaw = (float)(Mth.atan2(to.z, to.x) * Mth.RAD_TO_DEG) - 90.0F;
+		return Math.abs(Mth.wrapDegrees(yaw - mob.getYHeadRot())) <= AIM_DEGREES && mob.hasLineOfSight(player);
 	}
 
 	/**
@@ -726,8 +816,13 @@ final class Guardian {
 			} else if (threat.creeper()) {
 				engages = threat.distance() <= CREEPER_RADIUS;
 			} else if (threat.ranged()) {
-				// one that shot at it this engagement is still at it while it can see the player (not every shooter shows aggression)
-				engages = threat.hurtUs() || ((threat.mob().isAggressive() || attackers.contains(threat.mob().getId())) && player.hasLineOfSight(threat.mob()));
+				// one that shot at it this engagement is still at it while it can see the player (not every shooter shows aggression,
+				// and a crossbow is aimed without it)
+				if (mode != Mode.IDLE && aimingAt(threat.mob(), player)) {
+					aimers.add(threat.mob().getId());
+				}
+				engages = threat.hurtUs() || ((threat.mob().isAggressive() || attackers.contains(threat.mob().getId()) || aimers.contains(threat.mob().getId())
+					|| aimingAt(threat.mob(), player)) && player.hasLineOfSight(threat.mob()));
 			} else {
 				engages = !threat.unreachable()
 					&& (threat.hurtUs() || threat.distance() <= CONTACT_RADIUS || (threat.mob().isAggressive() && threat.distance() <= chase));
@@ -790,6 +885,10 @@ final class Guardian {
 		fleeNav = false;
 		eat = null;
 		ate = null;
+		meals = 0;
+		ateMidFight.clear();
+		shieldReady = false;
+		shotDueAt = -1000;
 		looted = false;
 		lootFound = false;
 		lootNav = false;
@@ -805,6 +904,8 @@ final class Guardian {
 		outOfReachUntil.clear();
 		refusedTicks = 0;
 		attackers.clear();
+		aimers.clear();
+		fledFrom.clear();
 		coverTicks = 0;
 		coverFailed = false;
 		escapeNote = null;
@@ -854,9 +955,22 @@ final class Guardian {
 			}
 		}
 		// shooters that were at it a moment ago are still there out of its sight, and shoot again wherever they see it
-		int hidden = recentShooters(engaging, player, SHOOTER_MEMORY_TICKS).size();
+		List<Mob> hiddenShooters = recentShooters(engaging, player, SHOOTER_MEMORY_TICKS);
+		int hidden = hiddenShooters.size();
 		pack += hidden;
 		shotAt |= hidden > 0;
+		// and what it is getting away from is still on its heels when it falls out of range: turning to fight the one left in
+		// range only runs it back into the rest
+		int behind = 0;
+		Set<Integer> counted = new java.util.HashSet<>();
+		engaging.forEach(threat -> counted.add(threat.mob().getId()));
+		hiddenShooters.forEach(mob -> counted.add(mob.getId()));
+		for (int id : fledFrom) {
+			if (!counted.contains(id) && mc.level.getEntity(id) instanceof Mob mob && mob.isAlive() && !(mob instanceof Creeper) && mob.distanceTo(player) <= FLED_RADIUS) {
+				behind++;
+			}
+		}
+		pack += behind;
 		boolean armed = Inventories.armed(player);
 		float health = player.getHealth();
 		// a pack counts archers and trident throwers too: five drowned are a pack whatever they hold
@@ -866,7 +980,8 @@ final class Guardian {
 		boolean twoHitsFromDeath = Policy.fleeWhenTwoHitsFromDeath && hardestHit >= 3 && health <= 2 * hardestHit;
 		String why = health <= Policy.fleeAtHealth ? "health " + Math.round(health) + " at or below your limit " + Policy.fleeAtHealth
 			: shotAt && health <= Policy.fleeWhenShotAtHealth ? "shot at with health " + Math.round(health) + " (your limit " + Policy.fleeWhenShotAtHealth + ")"
-			: pack >= Policy.fleeFromPackOf ? pack + " hostile mobs at once" + (hidden > 0 ? " (" + hidden + " of them shooting from out of sight)" : "") + " (your limit " + Policy.fleeFromPackOf + ")"
+			: pack >= Policy.fleeFromPackOf ? pack + " hostile mobs at once" + (hidden > 0 ? " (" + hidden + " of them shooting from out of sight)" : "")
+				+ (behind > 0 ? " (" + behind + " of them it is getting away from, still within " + (int)FLED_RADIUS + " blocks)" : "") + " (your limit " + Policy.fleeFromPackOf + ")"
 			: twoHitsFromDeath ? "two more hits like the hardest so far (" + Math.round(hardestHit) + ") would kill (fleeWhenTwoHitsFromDeath)"
 			: !armed && melee >= Policy.unarmedFleeFrom ? "unarmed against " + melee + " (your limit " + Policy.unarmedFleeFrom + ")"
 			: !armed && health <= Policy.unarmedFleeAtHealth ? "unarmed with health " + Math.round(health) + " (your limit " + Policy.unarmedFleeAtHealth + ")"
@@ -877,6 +992,7 @@ final class Guardian {
 		}
 		Threat first = pick(engaging);
 		if (outmatched) {
+			engaging.forEach(threat -> fledFrom.add(threat.mob().getId()));
 			boolean pillar = !Policy.escape.equals("run") && !shotAt && canPillar(mc.level, player);
 			if (mode != Mode.FLEE && (pillar || Policy.escape.equals("pillar") && canPillar(mc.level, player))) {
 				startPillar(mc, player);
@@ -887,6 +1003,10 @@ final class Guardian {
 		}
 		if (mode == Mode.FLEE && (health <= Policy.unarmedFleeAtHealth || !armed)) {
 			// once running without a weapon, keep running until clear rather than turning to punch the nearest chaser
+			return;
+		}
+		if (eat != null && (mode == Mode.FLEE || mode == Mode.COVER)) {
+			// a meal begun while getting away is finished before it turns to fight
 			return;
 		}
 		if (first.creeper() && Inventories.bestWeapon(player) < 0) {
@@ -1039,8 +1159,8 @@ final class Guardian {
 		}
 		player.lookAt(EntityAnchorArgument.Anchor.EYES, mob.getBoundingBox().getCenter());
 		// close in on archers at once; let melee mobs walk into a charged swing
-		if (threat.ranged() && mob.isUsingItem() && flat > 6 && player.getOffhandItem().is(Items.SHIELD)) {
-			// an archer drawing: walk in behind the shield, sprint once it has shot
+		if (threat.ranged() && (mob.isUsingItem() || ticksToShot(mob) <= SHIELD_LEAD_TICKS) && flat > 6 && player.getOffhandItem().is(Items.SHIELD)) {
+			// an archer drawing (or a crossbow loaded): walk in behind the shield, sprint once it has shot
 			raiseShield(mc, player);
 			trackRefused(threat, approach(mc, player, toMob, false));
 			trackApproach(threat, flat);
@@ -1404,7 +1524,9 @@ final class Guardian {
 
 	/**
 	 * Run from the chasers: sprint straight away (turning aside from drops and hazards), which outpaces a zombie on open
-	 * ground; when that gets stuck, Baritone's run-away goal finds a walkable way out for a few seconds.
+	 * ground; when that gets stuck, Baritone's run-away goal finds a walkable way out for a few seconds. With a shield,
+	 * a shooter about to loose at it is faced with the shield up while it walks away backwards; low on health (or too
+	 * hungry to sprint) it eats on the way, unless a melee mob is close behind.
 	 */
 	private void tickFlee(Minecraft mc, LocalPlayer player, List<Threat> engaging) {
 		if (mode == Mode.COVER) {
@@ -1413,14 +1535,20 @@ final class Guardian {
 					// something it can fight came along: that comes first
 					stopNav();
 					release(mc);
+					lowerShield(mc, player);
+					stopEating(mc);
 					mode = threat.creeper() ? Mode.CREEPER : Mode.FIGHT;
 					return;
 				}
 			}
 			if (engaging.stream().noneMatch(threat -> threat.mob().hasLineOfSight(player))) {
-				// behind cover: stay there until they lose interest
+				// behind cover: stay there until they lose interest, eating if it needs to
 				stopNav();
 				release(mc);
+				lowerShield(mc, player);
+				if (eat != null || hungryInFlight(player, engaging)) {
+					eatInFlight(mc, player, null);
+				}
 				return;
 			}
 			if (++coverTicks > COVER_TICKS) {
@@ -1430,6 +1558,7 @@ final class Guardian {
 				return;
 			}
 		}
+		readyShield(mc, player);
 		Vec3 center = Vec3.ZERO;
 		for (Threat threat : engaging) {
 			center = center.add(threat.mob().position());
@@ -1460,6 +1589,39 @@ final class Guardian {
 			coverDir = null;
 		}
 		fleeAway = toThreats;
+		boolean meleeClose = meleeClose(engaging);
+		boolean shield = player.getOffhandItem().is(Items.SHIELD);
+		Mob next = nextShooter(shooters, player);
+		Projectile flying = incoming(mc.level, player);
+		int soonest = Math.min(next == null ? Integer.MAX_VALUE : ticksToShot(next), flying == null ? Integer.MAX_VALUE : 0);
+		if (soonest <= (shieldUp ? SHIELD_HOLD_TICKS : SHIELD_LEAD_TICKS)) {
+			shotDueAt = ticks;
+		}
+		// a shot is due (or one is in the air): the shield stays up a moment after, for the shot just loosed
+		boolean block = !meleeClose && shield && ticks - shotDueAt <= SHIELD_AFTER_TICKS;
+		// a meal only while no shot can come before it is eaten (out of their range, or between their shots)
+		if (eat != null || !block && hungryInFlight(player, engaging) && flying == null && soonest >= MEAL_CLEAR_TICKS) {
+			stopNav();
+			lowerShield(mc, player);
+			eatInFlight(mc, player, toThreats);
+			fleeFrom = player.position();
+			fleeCheck = ticks;
+			return;
+		}
+		if (block) {
+			// a shot is coming: shield up toward it, backing away; the run goes on between shots
+			stopNav();
+			player.lookAt(EntityAnchorArgument.Anchor.EYES, player.getEyePosition().add(shieldFacing(player, shooters, next, flying, toThreats)));
+			raiseShield(mc, player);
+			if (shieldUp) {
+				mc.options.keySprint.setDown(false);
+				walkToward(mc, player, toThreats.scale(-1));
+				fleeFrom = player.position();
+				fleeCheck = ticks;
+				return;
+			}
+		}
+		lowerShield(mc, player);
 		Navigator nav = runner.navigator();
 		if (fleeNav) {
 			if (nav.poll().phase() == Navigator.Phase.RUNNING && ticks - fleeCheck < 100) {
@@ -1487,6 +1649,172 @@ final class Guardian {
 				fleeNav = true;
 			}
 		}
+	}
+
+	/** A melee mob (or a creeper) close enough to catch up with a body that stops sprinting. */
+	private static boolean meleeClose(List<Threat> engaging) {
+		return engaging.stream().anyMatch(threat -> !threat.ranged() && threat.distance() < MELEE_CLOSE);
+	}
+
+	/**
+	 * An arrow, bolt, fireball or the like in the air, not its own, heading for the player: passing within a block and a
+	 * half of it in the next second. The nearest such, or null.
+	 */
+	private static Projectile incoming(ClientLevel level, LocalPlayer player) {
+		Vec3 body = player.getBoundingBox().getCenter();
+		Projectile nearest = null;
+		for (Projectile projectile : level.getEntitiesOfClass(Projectile.class, player.getBoundingBox().inflate(SHIELD_RANGE), Entity::isAlive)) {
+			Vec3 velocity = projectile.getDeltaMovement();
+			if (projectile.getOwner() == player || velocity.lengthSqr() < 0.01) {
+				continue;
+			}
+			Vec3 to = body.subtract(projectile.position());
+			double along = to.dot(velocity) / velocity.lengthSqr();
+			if (along < 0 || along > 20) {
+				continue;
+			}
+			if (to.subtract(velocity.scale(along)).length() <= 1.5 && (nearest == null || projectile.distanceToSqr(player) < nearest.distanceToSqr(player))) {
+				nearest = projectile;
+			}
+		}
+		return nearest;
+	}
+
+	/**
+	 * Which way to hold the shield: against a shot in the air; else at the shooter that can shoot soonest, or, when
+	 * another that can shoot within the second stands too far off to its side for a shield (it covers a half circle), in
+	 * between them; else toward the threats.
+	 */
+	private static Vec3 shieldFacing(LocalPlayer player, List<Mob> shooters, Mob next, Projectile flying, Vec3 toThreats) {
+		if (flying != null) {
+			return flying.getDeltaMovement().normalize().scale(-1);
+		}
+		if (next == null) {
+			return new Vec3(toThreats.x, 0, toThreats.z);
+		}
+		Vec3 toNext = next.getEyePosition().subtract(player.getEyePosition());
+		Vec3 flatNext = new Vec3(toNext.x, 0, toNext.z).normalize();
+		Vec3 sum = flatNext;
+		boolean wide = false;
+		for (Mob shooter : shooters) {
+			if (shooter != next && shooter.distanceTo(player) <= shotRange(shooter) && ticksToShot(shooter) <= SHIELD_HOLD_TICKS) {
+				Vec3 to = shooter.getEyePosition().subtract(player.getEyePosition());
+				Vec3 flat = new Vec3(to.x, 0, to.z).normalize();
+				sum = sum.add(flat);
+				wide |= flat.dot(flatNext) < Math.cos(Math.toRadians(SHIELD_SPREAD_DEGREES));
+			}
+		}
+		if (!wide || sum.lengthSqr() < 0.04) {
+			return toNext;
+		}
+		// at the height of the next one: looking along the ground ahead, the crosshair could rest on a block
+		Vec3 flat = sum.normalize().scale(Math.max(1, new Vec3(toNext.x, 0, toNext.z).length()));
+		return new Vec3(flat.x, toNext.y, flat.z);
+	}
+
+	/** How far a shooter can hit from: a fireball flies on until it hits something, arrows and tridents drop. */
+	private static double shotRange(Mob mob) {
+		ItemStack held = mob.getMainHandItem();
+		return held.is(Items.BOW) || held.is(Items.CROSSBOW) || held.is(Items.TRIDENT) ? SHIELD_RANGE : ATTACKER_RADIUS;
+	}
+
+	/** Of the shooters in sight within their range ({@link #shotRange}), the one that can shoot soonest (the nearer of two), or null. */
+	private static Mob nextShooter(List<Mob> shooters, LocalPlayer player) {
+		Mob next = null;
+		for (Mob shooter : shooters) {
+			if (shooter.distanceTo(player) > shotRange(shooter)) {
+				continue;
+			}
+			int diff = next == null ? -1 : Integer.compare(ticksToShot(shooter), ticksToShot(next));
+			if (diff < 0 || diff == 0 && shooter.distanceTo(player) < next.distanceTo(player)) {
+				next = shooter;
+			}
+		}
+		return next;
+	}
+
+	/** Once an engagement: a shield carried goes into the off-hand for getting away (fighting puts it there too). */
+	private void readyShield(Minecraft mc, LocalPlayer player) {
+		if (shieldReady) {
+			return;
+		}
+		shieldReady = true;
+		int shield = Inventories.find(player, stack -> stack.is(Items.SHIELD));
+		if (shield >= 0 && !player.getOffhandItem().is(Items.SHIELD)) {
+			Inventories.equipInto(mc, player, shield, EquipmentSlot.OFFHAND);
+		}
+	}
+
+	/** Low on health, or too hungry to sprint, with food it can eat and no melee mob close behind. */
+	private static boolean hungryInFlight(LocalPlayer player, List<Threat> engaging) {
+		boolean low = player.getHealth() <= FLIGHT_EAT_HEALTH || player.getFoodData().getFoodLevel() <= SPRINT_FOOD;
+		return low && player.canEat(false) && Inventories.bestFood(player) >= 0 && !meleeClose(engaging);
+	}
+
+	/**
+	 * One tick of eating while getting away: walking on away from {@code toThreats} (eating slows a player to a walk), or
+	 * standing still behind cover (null).
+	 */
+	private void eatInFlight(Minecraft mc, LocalPlayer player, Vec3 toThreats) {
+		if (eat == null) {
+			eat = new EatTask(new AgentAction.Eat(null, 10_000));
+		}
+		mc.options.keySprint.setDown(false);
+		ActionResult done = eat.tick(mc, player);
+		if (done != null) {
+			eat.stop(mc);
+			eat = null;
+			// the weapon goes back in hand when it fights again
+			weaponChosen = false;
+			if (done.ok() && done.data() != null && done.data().has("item")) {
+				ateMidFight.merge(done.data().get("item").getAsString(), 1, Integer::sum);
+			}
+			release(mc);
+			return;
+		}
+		if (toThreats == null || toThreats.lengthSqr() < 1e-6) {
+			release(mc);
+			return;
+		}
+		Vec3 away = toThreats.scale(-1);
+		float yaw = (float)(Mth.atan2(away.z, away.x) * Mth.RAD_TO_DEG) - 90.0F;
+		player.setYRot(yaw);
+		player.setYHeadRot(yaw);
+		boolean safe = safeToward(mc.level, player, away);
+		mc.options.keyUp.setDown(safe);
+		mc.options.keyJump.setDown(safe && player.horizontalCollision && player.onGround() && Footing.safeToJump(mc.level, player, away));
+	}
+
+	private void stopEating(Minecraft mc) {
+		if (eat != null) {
+			eat.stop(mc);
+			eat = null;
+		}
+	}
+
+	/** Presses the movement keys (relative to where the player faces) that take it along {@code direction}, if that way is safe. */
+	private static void walkToward(Minecraft mc, LocalPlayer player, Vec3 direction) {
+		mc.options.keyUp.setDown(false);
+		mc.options.keyDown.setDown(false);
+		mc.options.keyLeft.setDown(false);
+		mc.options.keyRight.setDown(false);
+		mc.options.keyJump.setDown(false);
+		Vec3 flat = direction.multiply(1, 0, 1);
+		if (flat.lengthSqr() < 1.0e-6 || !safeToward(mc.level, player, flat)) {
+			return;
+		}
+		flat = flat.normalize();
+		Vec3 forward = Vec3.directionFromRotation(0, player.getYRot());
+		Vec3 right = new Vec3(-forward.z, 0, forward.x);
+		double ahead = flat.dot(forward);
+		double side = flat.dot(right);
+		if (Math.abs(ahead) > 0.38) {
+			(ahead > 0 ? mc.options.keyUp : mc.options.keyDown).setDown(true);
+		}
+		if (Math.abs(side) > 0.38) {
+			(side > 0 ? mc.options.keyRight : mc.options.keyLeft).setDown(true);
+		}
+		mc.options.keyJump.setDown(player.horizontalCollision && player.onGround() && Footing.safeToJump(mc.level, player, flat));
 	}
 
 	/**
@@ -1566,6 +1894,15 @@ final class Guardian {
 		eat.stop(mc);
 		eat = null;
 		ate = done.ok() && done.data() != null && done.data().has("item") ? done.data().get("item").getAsString() : "nothing";
+		if (done.ok()) {
+			meals++;
+		}
+		int food = player.getFoodData().getFoodLevel();
+		if (done.ok() && player.getHealth() < player.getMaxHealth() && food < REGEN_FOOD && meals < MAX_MEALS && Inventories.bestFood(player) >= 0) {
+			// health only comes back with the food bar at 18 or more: one bite is not always enough
+			startEating(mc);
+			return;
+		}
 		finish(mc, player, null);
 	}
 
@@ -2515,6 +2852,11 @@ final class Guardian {
 		if (ate != null) {
 			json.addProperty("ate", ate);
 		}
+		if (!ateMidFight.isEmpty()) {
+			JsonObject eaten = new JsonObject();
+			ateMidFight.forEach(eaten::addProperty);
+			json.add("ateWhileGettingAway", eaten);
+		}
 		if (player != null) {
 			json.addProperty("health", player.getHealth());
 			json.addProperty("healthBefore", startHealth);
@@ -2607,7 +2949,12 @@ final class Guardian {
 			parts.add("came back down and took the pillar away");
 		}
 		if (ate != null && !ate.equals("nothing") && !ate.equals("interrupted")) {
-			parts.add("ate " + ate.replace("minecraft:", ""));
+			parts.add("ate " + ate.replace("minecraft:", "") + (meals > 1 ? " (" + meals + " items in all)" : ""));
+		}
+		if (!ateMidFight.isEmpty()) {
+			List<String> eaten = new ArrayList<>();
+			ateMidFight.forEach((item, count) -> eaten.add(count + " " + item.replace("minecraft:", "")));
+			parts.add("ate " + String.join(", ", eaten) + " while getting away");
 		}
 		if (player != null) {
 			parts.add(String.format(Locale.ROOT, "health %.0f/20, food %d/20", player.getHealth(), player.getFoodData().getFoodLevel()));
