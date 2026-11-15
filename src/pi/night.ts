@@ -95,7 +95,9 @@ export class NightWatch {
     const at = day === undefined ? "" : ` (time ${day} of 24000)`;
     // a skipped night sets the time to sunrise; the sky reads dark a moment longer (the live server, 2026-11-12: woke at time 0, dark)
     if (!event.dark || (day !== undefined && isSunrise(day))) {
-      // the morning, whatever the agent is doing: it hears it after its current action
+      // the morning, whatever the agent is doing: it hears it after its current action. Once: the night skipped by
+      // sleeping also turns the sky light, and that dawn may have told it a moment ago (the live server 2026-11-14: both, 49 nights)
+      if (this.now() - this.lastMorning < MORNING_QUIET_MS) return;
       this.lastMorning = this.now();
       await this.tell(`[morning] You got out of bed: it is light again${at}.${this.before()}`, "morning");
       return;

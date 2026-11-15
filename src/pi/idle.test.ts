@@ -31,6 +31,31 @@ function setup(options: { requests?: IdleRequest[]; status?: Partial<NpcStatus> 
 }
 
 describe("IdleWatch", () => {
+  it("lets a bedtime turn leave the back-off as it was: three ignored reminders stay three across nights (the live server 2026-11-14: 94 reminders in 9.5 idle hours)", () => {
+    const { watch, queued, advance } = setup();
+    watch.turnEnded();
+    for (const wait of [60_000, 240_000, 960_000]) {
+      advance(wait);
+      watch.check();
+      watch.turnEnded();
+    }
+    expect(queued).toHaveLength(3);
+    expect(watch.nextDelayMs()).toBeUndefined();
+    // nightfall: it goes to bed (an action), then the morning: it gets up
+    for (let night = 0; night < 3; night++) {
+      watch.routineTurnStarted();
+      watch.toolStarted("minecraft_activate_block");
+      watch.turnEnded();
+      advance(20 * 60_000);
+      watch.check();
+    }
+    expect(queued).toHaveLength(3);
+    expect(watch.nextDelayMs()).toBeUndefined();
+    // real work of its own still starts the reminders over
+    watch.toolStarted("minecraft_build");
+    watch.turnEnded();
+    expect(watch.nextDelayMs()).toBe(60_000);
+  });
   it("reminds an agent that stopped after a piece of a long job (the live server: a quarry strip, then 6 min idle) with the facts", () => {
     const { watch, queued, advance } = setup({ status: { changes: { spots: 3, job: "quarry_strip_z70" } } });
     watch.toolStarted("minecraft_collect_block");

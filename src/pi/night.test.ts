@@ -105,6 +105,12 @@ describe("NightWatch", () => {
     await watch.handle({ type: "dawn", timestamp: 0, day: 20 });
     expect(queued).toHaveLength(2);
     expect(queued[1]).toMatch(/^\[morning\] You got out of bed/);
+    // the other order (the live server 2026-11-14, 49 nights: a skipped night turns the sky light before the body is up): one morning
+    advance(20 * 60_000);
+    await watch.handle({ type: "dawn", timestamp: 0, day: 0 });
+    await watch.handle({ type: "woke", timestamp: 0, day: 1, dark: false });
+    expect(queued).toHaveLength(3);
+    expect(queued[2]).toMatch(/^\[morning\] It is light again/);
     status.sleeping = true;
   });
 
