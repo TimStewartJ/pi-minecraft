@@ -188,6 +188,10 @@ final class CraftTask implements Task {
 				return ActionResult.fail(action.type(), Inventories.id(item) + " needs a crafting table (its recipe is bigger than 2x2)");
 			}
 			String noTable = findTable(mc, player);
+			if (noTable != null && noTable.isEmpty()) {
+				// in the air: planned again next tick, once landed
+				return null;
+			}
 			if (noTable != null) {
 				return ActionResult.fail(action.type(), noTable);
 			}
@@ -203,7 +207,8 @@ final class CraftTask implements Task {
 
 	/**
 	 * Picks the crafting table: the nearest within the radius; else, when one is carried, a free spot beside the player
-	 * to put it down at (taken back afterwards). The failure to report when there is neither, else null.
+	 * to put it down at (taken back afterwards). The failure to report when there is neither, else null; empty while the
+	 * body is still in the air with a carried table to put down (it lands first).
 	 */
 	private String findTable(Minecraft mc, LocalPlayer player) {
 		List<BlockPos> tables = Observer.nearest(mc.level, player, state -> state.is(Blocks.CRAFTING_TABLE), action.radius(), 1);
@@ -215,6 +220,9 @@ final class CraftTask implements Task {
 		int carried = Inventories.count(player, Items.CRAFTING_TABLE);
 		if (carried == 0) {
 			return none + " (craft one from 4 planks and place it)";
+		}
+		if (PlaceTask.airborne(player) && phaseTicks <= PlaceTask.LAND_LIMIT_TICKS) {
+			return "";
 		}
 		BlockPos spot = PlaceTask.spotBeside(mc, player);
 		if (spot == null) {
@@ -269,6 +277,10 @@ final class CraftTask implements Task {
 				return ActionResult.fail(action.type(), Inventories.id(item) + " needs a crafting table (its recipe is bigger than 2x2)");
 			}
 			String noTable = findTable(mc, player);
+			if (noTable != null && noTable.isEmpty()) {
+				// in the air: planned again next tick, once landed
+				return null;
+			}
 			if (noTable != null) {
 				return ActionResult.fail(action.type(), noTable);
 			}
