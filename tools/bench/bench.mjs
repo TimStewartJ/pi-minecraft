@@ -285,11 +285,13 @@ async function reuseStacks(count, tickRate, seed, structures) {
 }
 
 /**
- * Memory a stack takes (server about 1.5 GB, NPC client about 2.7 GB, scripted player 0.3 GB, measured 2026-11-14) and
- * what the machine keeps free besides; stacks wait for room rather than push the machine into swapping, which slows
- * every running game and changes what the bench measures.
+ * Memory a stack takes once its games have grown (measured 2026-11-15 over 7 stacks a few hours in: server about 1.0 GB,
+ * NPC client about 2.5 GB, scripted player client about 2.5 GB, their two launchers 0.4 GB; 2026-11-14's 4.5 GB was
+ * measured early, before the clients grew) and what the machine keeps free besides; stacks wait for room rather than
+ * push the machine into swapping, which slows every running game and changes what the bench measures. Stacks started
+ * moments ago have not grown yet, so the free memory seen then overstates the room.
  */
-const STACK_MEMORY_GB = 4.5;
+const STACK_MEMORY_GB = 6.5;
 const MEMORY_HEADROOM_GB = 6;
 
 async function waitForMemory(count) {
