@@ -1346,8 +1346,25 @@ public final class ActionRunner {
 					PiAgentClient.LOG.warn("pi-agent: cleaning up {} failed", run.action.type(), e);
 				}
 			}
-			run.result.complete(withSpawnBed(withHurts(mc, run, result)));
+			run.result.complete(withSpawnBed(withHurts(mc, run, withHandBreaking(mc, run, result))));
 		}
+	}
+
+	/** dig_block and collect_block took this long a call breaking by hand before it is worth a mention (a log is 3 s, dirt under 1). */
+	private static final double BY_HAND_MENTION_SECONDS = 2;
+
+	/** The blocks a dig or a collection broke by hand that a tool kind not carried breaks faster, added to its result. */
+	private static ActionResult withHandBreaking(Minecraft mc, Running run, ActionResult result) {
+		if (!(run.action instanceof AgentAction.DigBlock || run.action instanceof AgentAction.CollectBlock) || mc.level == null || mc.player == null) {
+			return result;
+		}
+		JsonObject byHand = HandBreaking.of(mc.player, HandBreaking.dugSince(mc.level, run.startedMs, run.action.type()), BY_HAND_MENTION_SECONDS);
+		if (byHand == null) {
+			return result;
+		}
+		JsonObject data = result.data() == null ? new JsonObject() : result.data();
+		data.add("brokenByHand", byHand);
+		return new ActionResult(result.ok(), result.action(), (result.message() == null ? "" : result.message()) + "; " + HandBreaking.describe(byHand), data);
 	}
 
 	/** The respawn bed this action broke, added to its result. */

@@ -72,6 +72,9 @@ describe("createMinecraftTools", () => {
     );
     const moveTo = createMinecraftTools(fakeBackend()).find((tool) => tool.name === "minecraft_move_to");
     expect(moveTo?.description).toContain("pathfinding");
+    // benches: 255 tool equips before breaking, which the body does itself
+    const equip = createMinecraftTools(fakeBackend()).find((tool) => tool.name === "minecraft_equip_item");
+    expect(equip?.description).toContain("Whenever the body breaks a block it already holds the best carried tool for it.");
     for (const tool of createMinecraftTools(fakeBackend())) {
       expect(`${tool.description} ${tool.promptSnippet ?? ""}`).not.toMatch(/mineflayer/i);
     }

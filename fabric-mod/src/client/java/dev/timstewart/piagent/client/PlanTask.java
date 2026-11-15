@@ -465,37 +465,6 @@ final class PlanTask implements Task {
 	/** Hand-breaking worth a mention: the seconds it took in all. */
 	private static final double BY_HAND_MENTION_SECONDS = 20;
 
-	/**
-	 * The blocks this call broke by hand that a kind of tool, none of it carried, breaks faster: how many, about how long
-	 * each took, which blocks and which tool; null when that was little.
-	 */
-	private JsonObject byHand(LocalPlayer player) {
-		int count = 0;
-		double seconds = 0;
-		Set<String> blocks = new java.util.TreeSet<>();
-		Set<String> tools = new java.util.TreeSet<>();
-		for (BlockState state : broken) {
-			String tool = Inventories.fasterToolNotCarried(player, state);
-			if (tool == null) {
-				continue;
-			}
-			count++;
-			// by hand a block takes 1.5 s per point of hardness, 5 s when it needs the tool to drop anything
-			seconds += state.getBlock().defaultDestroyTime() * (state.requiresCorrectToolForDrops() ? 5 : 1.5);
-			blocks.add(BuiltInRegistries.BLOCK.getKey(state.getBlock()).getPath());
-			tools.add(tool);
-		}
-		if (count == 0 || seconds < BY_HAND_MENTION_SECONDS) {
-			return null;
-		}
-		JsonObject json = new JsonObject();
-		json.addProperty("count", count);
-		json.addProperty("secondsEach", (int)Math.max(1, Math.round(seconds / count)));
-		json.addProperty("blocks", String.join(", ", blocks.stream().limit(4).toList()) + (blocks.size() > 4 ? " and more" : ""));
-		json.addProperty("fasterWith", String.join(" or ", tools.stream().map(tool -> (tool.startsWith("a") ? "an " : "a ") + tool).toList()));
-		return json;
-	}
-
 	/** The spots a build skipped, and why. */
 	private static Map<BlockPos, String> skippedBlocks(ActionResult result) {
 		Map<BlockPos, String> reasons = new java.util.HashMap<>();
@@ -580,11 +549,10 @@ final class PlanTask implements Task {
 					return at.get("x").getAsInt() + " " + at.get("y").getAsInt() + " " + at.get("z").getAsInt() + (at.get("source").getAsBoolean() ? " a source" : " flowing");
 				}).toList())).append(")");
 		}
-		JsonObject byHand = byHand(player);
+		JsonObject byHand = HandBreaking.of(player, broken, BY_HAND_MENTION_SECONDS);
 		if (byHand != null) {
 			data.add("brokenByHand", byHand);
-			message.append("; broke ").append(byHand.get("count").getAsInt()).append(" by hand, about ").append(byHand.get("secondsEach").getAsInt())
-				.append(" s each (").append(byHand.get("blocks").getAsString()).append("; ").append(byHand.get("fasterWith").getAsString()).append(" breaks them faster)");
+			message.append("; ").append(HandBreaking.describe(byHand));
 		}
 		long dugThrough = Changes.here(level).stream()
 			.filter(entry -> entry.at >= startedAt && entry.cause.equals(action.type()) && entry.kind() == Changes.Kind.DUG && plan.target(entry.pos) == null).count();

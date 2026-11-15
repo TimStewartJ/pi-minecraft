@@ -46,6 +46,17 @@ public final class WorldEdits {
 		useAt = null;
 	}
 
+	/** What the blocks held that {@code cause} broke in the last few ticks, gone now but not yet in the ledger. */
+	static List<BlockState> breaking(ClientLevel level, String cause) {
+		List<BlockState> broken = new ArrayList<>();
+		for (Pending entry : pending) {
+			if (entry.expected == Blocks.AIR && entry.cause.equals(cause) && level.isLoaded(entry.at) && !level.getBlockState(entry.at).is(entry.before.getBlock())) {
+				broken.add(entry.before);
+			}
+		}
+		return broken;
+	}
+
 	public static boolean mayBreak(BlockPos pos) {
 		return Areas.mayBreak(pos) && Footing.mayBreak(pos);
 	}

@@ -83,6 +83,7 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 			new Scenario("collect-logs", Scenarios::collectLogs),
 			new Scenario("collect-ore", Gathering::collectOre),
 			new Scenario("fell-oak", Gathering::fellOak),
+			new Scenario("hand-breaking", Gathering::handBreaking),
 			new Scenario("fell-tall-birch", Gathering::fellTallBirch),
 			new Scenario("fell-oak-on-litter", Gathering::fellOakOnLitter),
 			new Scenario("fell-tree-on-rise", Gathering::fellTreeOnRise),
@@ -1106,7 +1107,10 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 			for (ItemStack stack : stacks) {
 				counts.merge(stack.getItem(), stack.getCount(), Integer::sum);
 			}
-			ctx.waitFor(mc -> counts.entrySet().stream().allMatch(entry -> mc.player.getInventory().countItem(entry.getKey()) == entry.getValue()), 100);
+			// and nothing else: what an earlier scenario left carried is gone on the client too (a count taken now is not stale)
+			int total = counts.values().stream().mapToInt(Integer::intValue).sum();
+			ctx.waitFor(mc -> counts.entrySet().stream().allMatch(entry -> mc.player.getInventory().countItem(entry.getKey()) == entry.getValue())
+				&& java.util.stream.IntStream.range(0, mc.player.getInventory().getContainerSize()).map(slot -> mc.player.getInventory().getItem(slot).getCount()).sum() == total, 100);
 		}
 
 		int serverCount(net.minecraft.world.item.Item item) {

@@ -311,6 +311,39 @@ final class Gathering {
 		});
 	}
 
+	/**
+	 * Blocks broken by hand that a tool kind not carried breaks faster are a fact in the result, as the build worker says
+	 * it (benches: 81% of logs and planks broken with no axe carried): an oak felled with only a pickaxe, a plank dug
+	 * with it; with an axe carried, or a dirt block (well under a second by hand), nothing is said.
+	 */
+	static void handBreaking(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.STONE_PICKAXE));
+		withoutRandomTicks(s, () -> {
+			BlockPos base = s.area.offset(4, 0, 2);
+			tree(s, base, Blocks.OAK_LOG, Blocks.OAK_LEAVES, 5);
+			Api.Response felled = s.api.act("{\"type\":\"collect_block\",\"block\":\"minecraft:oak_log\",\"count\":1,\"radius\":16,\"timeoutMs\":120000}");
+			Check.that(felled.ok() && felled.data().has("brokenByHand"), "fell the oak by hand: %s", felled.json());
+			com.google.gson.JsonObject byHand = felled.data().getAsJsonObject("brokenByHand");
+			Check.equal("logs broken by hand", byHand.get("count").getAsInt(), 5);
+			Check.equal("seconds each", byHand.get("secondsEach").getAsInt(), 3);
+			Check.that(felled.message().contains("broke 5 by hand, about 3 s each (oak_log; an axe breaks them faster)"), "felled: %s", felled.message());
+		});
+		BlockPos plank = s.area.offset(-3, 1, 1);
+		s.setBlocks(Blocks.OAK_PLANKS, plank);
+		Api.Response dug = s.api.act("{\"type\":\"dig_block\",\"position\":{\"x\":%d,\"y\":%d,\"z\":%d}}", plank.getX(), plank.getY(), plank.getZ());
+		Check.that(dug.ok() && dug.message().contains("broke 1 by hand, about 3 s (oak_planks; an axe breaks it faster)"), "plank by hand: %s", dug.json());
+		BlockPos dirt = s.area.offset(-3, 1, -1);
+		s.setBlocks(Blocks.DIRT, dirt);
+		Api.Response quick = s.api.act("{\"type\":\"dig_block\",\"position\":{\"x\":%d,\"y\":%d,\"z\":%d}}", dirt.getX(), dirt.getY(), dirt.getZ());
+		Check.that(quick.ok() && !quick.data().has("brokenByHand"), "dirt by hand is quick: %s", quick.json());
+		s.giveOnly(new ItemStack(Items.STONE_PICKAXE), new ItemStack(Items.WOODEN_AXE));
+		s.setBlocks(Blocks.OAK_PLANKS, plank);
+		Api.Response axed = s.api.act("{\"type\":\"dig_block\",\"position\":{\"x\":%d,\"y\":%d,\"z\":%d}}", plank.getX(), plank.getY(), plank.getZ());
+		Check.that(axed.ok() && !axed.data().has("brokenByHand") && !axed.message().contains("by hand"), "plank with an axe: %s", axed.json());
+		s.giveOnly();
+	}
+
 	/** A birch too tall to reach from the ground: pillar up the trunk's spot with dirt, then take the pillar down. */
 	static void fellTallBirch(PiAgentClientGameTests.Scenarios s) {
 		s.goToArea();

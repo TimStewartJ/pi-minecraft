@@ -763,7 +763,8 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
     defineTool({
       name: "minecraft_equip_item",
       label: "Minecraft Equip Item",
-      description: "Equip an inventory item by name to hand, off-hand, head, torso, legs, or feet.",
+      description:
+        "Equip an inventory item by name to hand, off-hand, head, torso, legs, or feet. Whenever the body breaks a block it already holds the best carried tool for it.",
       promptSnippet: "minecraft_equip_item: hold or wear a named item.",
       parameters: Type.Object({
         item: Type.String({ description: "Minecraft item registry name or display name." }),
