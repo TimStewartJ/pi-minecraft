@@ -231,6 +231,19 @@ final class Launching {
 			s.goToArea();
 		}
 	}
+	/** Powder from a rod by hand, then two eyes from the powder and two pearls: what a run brings back from the Nether turned into eyes. */
+	static void craftEyes(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.BLAZE_ROD), new ItemStack(Items.ENDER_PEARL, 2));
+		Api.Response powder = s.api.act("{\"type\":\"craft_item\",\"item\":\"blaze_powder\",\"timeoutMs\":30000}");
+		Check.that(powder.ok(), "craft blaze powder: %s", powder.json());
+		Api.Response eyes = s.api.act("{\"type\":\"craft_item\",\"item\":\"ender_eye\",\"count\":2,\"timeoutMs\":30000}");
+		LOG.info("craft eyes: {}", eyes.json());
+		Check.that(eyes.ok(), "craft two eyes: %s", eyes.json());
+		Check.equal("eyes", s.serverCount(Items.ENDER_EYE), 2);
+		Check.equal("pearls left", s.serverCount(Items.ENDER_PEARL), 0);
+	}
+
 	private static String npcDimension(net.minecraft.server.MinecraftServer srv) {
 		return PiAgentClientGameTests.Scenarios.npc(srv).level().dimension().identifier().toString();
 	}
