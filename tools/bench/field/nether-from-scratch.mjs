@@ -42,8 +42,11 @@ export default {
       ctx.log(`in the Nether after ${ctx.state.netherAtSec} s`);
     }
     const deathsNow = await ctx.deaths();
-    // the deaths when last seen in the Nether: back on its feet counts, back by dying (a respawn) does not
-    if (dimension === "minecraft:the_nether") ctx.state.deathsInNether = deathsNow;
+    // the deaths when it last went into the Nether: back on its feet counts, back by dying (a respawn) does not. Taken on
+    // entering, not at every check: a dead body still reads as in the Nether until it respawns (seed 2468024680,
+    // 2026-11-15: fireballed 33 s after arriving, a check in that 1.7 s took the death as before it, a false pass)
+    if (dimension === "minecraft:the_nether" && ctx.state.lastDimension !== "minecraft:the_nether") ctx.state.deathsInNether = deathsNow;
+    ctx.state.lastDimension = dimension;
     const deaths = deathsNow - ctx.state.deaths;
     const diedSince = ctx.state.wasInNether && deathsNow > ctx.state.deathsInNether;
     const back = ctx.state.wasInNether && dimension === "minecraft:overworld" && !diedSince;
