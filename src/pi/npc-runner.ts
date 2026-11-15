@@ -29,6 +29,7 @@ import { SleepRuleStore } from "./sleep-rule.js";
 import { BlankRunaway, StallWatch, stallMsFromEnv } from "./stall-watch.js";
 import { createMinecraftTools, goalFacts } from "./tools.js";
 import { wikiFromEnv } from "./wiki.js";
+import { schematicLibraryFromEnv } from "./schematics.js";
 
 /** PI_MINECRAFT_CONSOLE=quiet: the launcher draws its own console from the activity feed, so nothing is printed here. */
 const quietConsole = process.env.PI_MINECRAFT_CONSOLE?.trim().toLowerCase() === "quiet";
@@ -191,7 +192,7 @@ async function main(): Promise<void> {
   const { session } = await createAgentSession({
     agentDir: piRuntime.agentDir,
     noTools: "builtin",
-    customTools: createMinecraftTools(backend, { memory, inventory, areas, reflexes, crossings, goals, usage, disabled, wiki, onMessageWaiting: (listener) => inbox?.onWaiting(listener) ?? (() => {}) }),
+    customTools: createMinecraftTools(backend, { memory, inventory, areas, reflexes, crossings, goals, usage, disabled, wiki, schematics: schematicLibraryFromEnv(process.env, piRuntime.agentDir), onMessageWaiting: (listener) => inbox?.onWaiting(listener) ?? (() => {}) }),
     resourceLoader,
     sessionManager: SessionManager.create(process.cwd(), piRuntime.sessionDir),
   });

@@ -9,7 +9,8 @@
 		"MinecraftTickRateMixin",
 		"BreakGuardMixin",
 		"EdgeGuardMixin",
-		"BiomeManagerAccessor"
+		"BiomeManagerAccessor",
+		"BlockItemPlacement"
 	],
 	"injectors": {
 		"defaultRequire": 1

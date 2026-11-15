@@ -81,6 +81,10 @@ docs/           # durable design docs
 - Seeing: `minecraft_map` (a top-down picture of the land) and `minecraft_view` (what it would see from its eyes, the
   ground cut open along a line, an area's heights as numbers, or every block of a box with its exact state, like a
   schematic), drawn from the blocks since the headless client has no screen.
+- Schematics: `minecraft_schematic` lists the schematic files it has (`.schem`, structure `.nbt`, `.litematic`) or reads
+  one (or downloads a link a player gives): its size turned or mirrored as it would be set down, the box it would cover,
+  blocks per layer, the items its blocks need against what it carries, and a map of a layer. `minecraft_build` and a
+  job's plan take a `schematic` part to build it. See "Schematics" below.
 - Reflexes and habits: `minecraft_reflexes` (when the combat reflex gets away instead of fighting: health, being shot
   at, pack size, two hits from death, unarmed limits, and how it escapes; and the body's habits: eating, torches while
   mining in the dark, replanting, taking away its own leftovers when idle, crafting a new tool when one wears out,
@@ -248,6 +252,34 @@ mod unexpanded (`src/pi/build-plan.ts` checks them; up to 256 parts, bounds up t
   "removed 64 (layer y61 done; y60: 38 left), placed 0; job cellar: 182 of 500 as planned (318 left, lowest layer
   left y58); gave up on …". A build without `only`, `keep`, `limit` or `job` and up to 512 blocks is a plain build as
   before.
+
+### Schematics
+
+A schematic file is one more kind of plan part: `{schematic, x, y, z, rotate?, mirror?, air?, only?}`, its lowest
+west-north corner at `x, y, z`. The mod reads the file itself (`Schematic.java`): Sponge `.schem` versions 1 to 3 (as
+WorldEdit saves them), the game's structure `.nbt` (structure blocks; older ones brought up to date by the game's data
+fixer) and Litematica `.litematic` (all regions). Old MCEdit `.schematic` files with block numbers (before 1.13) are
+refused with that reason. `mirror` (`x` swaps east and west, `z` north and south) then `rotate` (0, 90, 180, 270
+clockwise seen from above) turn the positions and every block state with the game's own rules. `air: "clear"` (the
+default) plans the schematic's air as air, so whatever stands there is dug out; `leave` places only its blocks.
+Structure void and spots a file leaves empty are not part of the plan.
+
+- What a spot is planned as: the block with the properties a player sets by placing it (`facing`, `axis`, `half`,
+  `type`, `rotation`, `face`, `hanging`, `attachment`, `orientation`, `vertical_direction`, `part`); connections,
+  waterlogging, power and the like follow from neighbours. Blocks no item places (water, lava, fire) are left out and
+  named. A door's upper half and a bed's head are filled by placing the other half, never placed on their own. A
+  double slab or several candles in one spot are built with one item (counted and said). Chest contents, sign text
+  and entities are counted, not built.
+- `minecraft_schematic` with no file lists the folder: `PI_MINECRAFT_SCHEMATICS_DIR`, else `.pi\agent\schematics\`
+  (a bench run has its own: `ctx.schematicsDir`). A file is a name from the list (extension and case optional), a path,
+  or an http(s) link, downloaded into the folder first (at most 16 MB, NBT only). It answers the size, the box from
+  `at`, the blocks to place and air spots, the items needed against those carried and what is missing, what is not
+  placed and why, blocks per layer and, with `layer`, a map of that layer.
+- Building one: `minecraft_build` with `schematic` (worked like a plan with a limit, a call at a time; boxes and blocks
+  given with it apply after it, so a single `air` block can still cut a door), or `minecraft_job` begin with
+  `plan.schematic` and then `minecraft_build` with `job: true` (progress kept across restarts; the plan is fixed when
+  the job begins, so the file is not needed afterwards). `preview` says what it would remove and place and which items
+  are missing. Getting those items is the agent's own business: the tools only report.
 
 ## Play with it locally (one command)
 

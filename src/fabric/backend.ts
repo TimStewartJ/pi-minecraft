@@ -31,6 +31,7 @@ const READ_ONLY_ACTIONS: ReadonlySet<MinecraftActionType> = new Set<MinecraftAct
   "inventory_policy",
   "survey_area",
   "lookup",
+  "schematic",
   "area_policy",
   "job",
   "changes",
@@ -1084,6 +1085,15 @@ function toModAction(action: MinecraftAction): Record<string, JsonValue> {
       return withOptional(withOptional({ type: "survey_area" }, "radius", clamp(action.radius, 4, 48)), "height", clamp(action.height, 4, 32));
     case "lookup":
       return { type: "lookup", name: action.name };
+    case "schematic": {
+      const body: Record<string, JsonValue> = { type: "schematic", schematic: action.schematic };
+      if (action.rotate) body.rotate = action.rotate;
+      if (action.mirror) body.mirror = action.mirror;
+      if (action.air) body.air = action.air;
+      if (action.at) body.at = blockOf(action.at);
+      if (action.layer !== undefined) body.layer = action.layer;
+      return body;
+    }
     case "area_policy": {
       const body: Record<string, JsonValue> = { type: "area_policy" };
       if (action.areas) body.areas = action.areas.map((area) => ({ ...area, from: blockOf(area.from), to: blockOf(area.to) }) as unknown as Record<string, JsonValue>);

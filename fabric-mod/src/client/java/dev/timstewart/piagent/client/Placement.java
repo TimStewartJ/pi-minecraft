@@ -79,6 +79,8 @@ record Placement(BlockPos reference, Direction face, Vec3 hit, float yaw, float 
 	 */
 	static Placement plan(ClientLevel level, LocalPlayer player, BlockPos target, BlockItem item, Wanted wanted, BlockPos support) {
 		Placement best = null;
+		// a wall variant of the item's block (a torch on a wall): what the item puts down decides
+		boolean wall = wanted != null && !wanted.state().is(item.getBlock());
 		float yaw = player.getYRot();
 		float pitch = player.getXRot();
 		try {
@@ -91,7 +93,7 @@ record Placement(BlockPos reference, Direction face, Vec3 hit, float yaw, float 
 				Direction face = direction.getOpposite();
 				for (Vec3 hit : hits(reference, face)) {
 					if (wanted == null || !wanted.oriented()) {
-						BlockState predicted = predict(level, player, item, reference, face, hit, target, assumed);
+						BlockState predicted = predict(level, player, item, reference, face, hit, target, assumed, wall);
 						if (predicted != null) {
 							return new Placement(reference, face, hit, yaw, pitch, false, predicted, 0);
 						}
@@ -101,7 +103,7 @@ record Placement(BlockPos reference, Direction face, Vec3 hit, float yaw, float 
 						for (float tryPitch : PITCHES) {
 							player.setYRot(tryYaw);
 							player.setXRot(tryPitch);
-							BlockState predicted = predict(level, player, item, reference, face, hit, target, assumed);
+							BlockState predicted = predict(level, player, item, reference, face, hit, target, assumed, wall);
 							int matched = wanted.matched(predicted);
 							if (matched >= 0 && (best == null || matched > best.matched())) {
 								best = new Placement(reference, face, hit, tryYaw, tryPitch, true, predicted, matched);
@@ -130,7 +132,7 @@ record Placement(BlockPos reference, Direction face, Vec3 hit, float yaw, float 
 	}
 
 	private static BlockState predict(ClientLevel level, LocalPlayer player, BlockItem item, BlockPos reference, Direction face, Vec3 hit, BlockPos target,
-		boolean assumed) {
+		boolean assumed, boolean wall) {
 		BlockHitResult hitResult = new BlockHitResult(hit, face, reference, false);
 		if (assumed) {
 			// the reference is still air: place as if clicking a block there (the game would otherwise put the block into it)
@@ -140,13 +142,17 @@ record Placement(BlockPos reference, Direction face, Vec3 hit, float yaw, float 
 					return target;
 				}
 			};
-			return level.getBlockState(target).canBeReplaced() ? item.getBlock().getStateForPlacement(context) : null;
+			return level.getBlockState(target).canBeReplaced() ? state(item, context, wall) : null;
 		}
 		BlockPlaceContext context = new BlockPlaceContext(player, InteractionHand.MAIN_HAND, new ItemStack(item), hitResult);
 		context = item.updatePlacementContext(context);
 		if (context == null || !context.getClickedPos().equals(target) || !context.canPlace()) {
 			return null;
 		}
-		return item.getBlock().getStateForPlacement(context);
+		return state(item, context, wall);
+	}
+
+	private static BlockState state(BlockItem item, BlockPlaceContext context, boolean wall) {
+		return wall ? ((dev.timstewart.piagent.client.mixin.BlockItemPlacement) item).piAgent$placementState(context) : item.getBlock().getStateForPlacement(context);
 	}
 }
