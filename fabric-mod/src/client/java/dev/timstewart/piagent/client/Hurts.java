@@ -21,7 +21,7 @@ import net.minecraft.world.entity.player.Player;
  * the agent's call, but an action stops when the hurt brings health to the agent's own limit ({@link Habits}).
  * Client thread.
  */
-final class Hurts {
+public final class Hurts {
 	/** One hit: when (wall clock), what kind, from what, how much, the health after, how far a fall was, during a fight. */
 	record Hurt(long at, String cause, String by, float amount, float health, int fell, boolean inFight) {
 		String describe() {
@@ -51,8 +51,13 @@ final class Hurts {
 		}
 	}
 
+	private record Drop(long at, String cause, String by, float amount, float health) {
+	}
+
 	private static final int KEPT = 64;
 	private static final Deque<Hurt> RECENT = new ArrayDeque<>();
+	/** Drops in health seen since the last tick, made into hits there. */
+	private static final Deque<Drop> PENDING = new ArrayDeque<>();
 	private static float lastHealth = -1;
 	/** The highest point of the jump or fall going on now; NaN on the ground. */
 	private static double airTop = Double.NaN;
@@ -71,11 +76,32 @@ final class Hurts {
 		return count;
 	}
 
+	/**
+	 * Each change of the player's health as it arrives (the mixin on its synced data): a drop is a hit, of the kind the
+	 * server's damage event (which comes ahead of the new health) named. Taken change by change, not once a tick: a
+	 * client behind the server (under load) takes several server ticks' health in one of its own, a hit and the
+	 * regeneration after it among them.
+	 * Client thread.
+	 */
+	public static void healthChanged(LocalPlayer player) {
+		if (player != Minecraft.getInstance().player) {
+			return;
+		}
+		float health = player.getHealth();
+		if (lastHealth >= 0 && health < lastHealth - 0.01f && health > 0) {
+			DamageSource source = player.getLastDamageSource();
+			String cause = source == null ? "unknown" : source.typeHolder().unwrapKey().map(key -> key.identifier().getPath()).orElse(source.getMsgId());
+			PENDING.addLast(new Drop(System.currentTimeMillis(), cause.toLowerCase(Locale.ROOT), name(source == null ? null : source.getEntity()), lastHealth - health, health));
+		}
+		lastHealth = health;
+	}
+
 	static void tick(Minecraft mc, EventLog log, Guardian guardian) {
 		LocalPlayer player = mc.player;
 		if (player == null || mc.level == null) {
 			lastHealth = -1;
 			airTop = Double.NaN;
+			PENDING.clear();
 			return;
 		}
 		// how far a fall was: from the top of the air time to where it landed (water, ladders and vines break a fall)
@@ -87,21 +113,17 @@ final class Hurts {
 			lastFallAt = System.currentTimeMillis();
 			airTop = Double.NaN;
 		}
-		float health = player.getHealth();
-		if (lastHealth >= 0 && health < lastHealth - 0.01f && health > 0) {
-			DamageSource source = player.getLastDamageSource();
-			String cause = source == null ? "unknown" : source.typeHolder().unwrapKey().map(key -> key.identifier().getPath()).orElse(source.getMsgId());
-			Entity by = source == null ? null : source.getEntity();
-			int fell = cause.equals("fall") && System.currentTimeMillis() - lastFallAt < 2_000 ? lastFall : 0;
-			Hurt hurt = new Hurt(System.currentTimeMillis(), cause.toLowerCase(Locale.ROOT), name(by), lastHealth - health, health, fell,
-				guardian != null && guardian.active());
+		healthChanged(player);
+		while (!PENDING.isEmpty()) {
+			Drop drop = PENDING.removeFirst();
+			int fell = drop.cause().equals("fall") && System.currentTimeMillis() - lastFallAt < 2_000 ? lastFall : 0;
+			Hurt hurt = new Hurt(drop.at(), drop.cause(), drop.by(), drop.amount(), drop.health(), fell, guardian != null && guardian.active());
 			RECENT.addLast(hurt);
 			while (RECENT.size() > KEPT) {
 				RECENT.removeFirst();
 			}
 			log.add("hurt", hurt.json());
 		}
-		lastHealth = health;
 	}
 
 	/** The hits since {@code sinceMillis}, outside fights (the combat reflex reports those itself). */

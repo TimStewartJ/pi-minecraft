@@ -69,7 +69,7 @@ POST /observe   {"radius":12,"maxBlocks":64,"maxEntities":32,"maxPlayers":32}
 GET  /events?after=<seq>&waitMs=10000
                 long poll: chat (kind chat, whisper or system; a player's chat has `speaker`: where
                 they stood, facing, and the block or entity their eyes pointed at, `Pointing.java`),
-                hurt (each drop in health: `cause` as the game names the damage, `by`, `amount`, `health`,
+                hurt (each drop in health as it arrives: `cause` as the game names the damage, `by`, `amount`, `health`,
                 `fell` blocks for a fall, `inFight`, `text`; an action's result also lists the hits during it),
                 player_joined, player_left, guardian_started, guardian_ended, sleep_status (what the server
                 says when anyone gets into or out of a bed: `enough`, `asleep` and `needed` when it says

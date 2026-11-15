@@ -9,6 +9,7 @@
 		"MinecraftTickRateMixin",
 		"BreakGuardMixin",
 		"EdgeGuardMixin",
+		"HealthChangeMixin",
 		"BiomeManagerAccessor"
 	],
 	"injectors": {
