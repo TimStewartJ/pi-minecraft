@@ -230,8 +230,14 @@ final class Inventories {
 		return scaffoldBlock(player, minCount, removable, item -> true);
 	}
 
-	/** Like {@link #scaffoldBlock(LocalPlayer, int, boolean)}, among items {@code allowed} accepts. */
+	/**
+	 * Like {@link #scaffoldBlock(LocalPlayer, int, boolean)}, among items {@code allowed} accepts. Of blocks that must come
+	 * down again ({@code removable}), the one that breaks fastest with what is carried (planks with an axe, cobblestone
+	 * with a pickaxe, dirt by hand), the earlier one of the list when as fast.
+	 */
 	static int scaffoldBlock(LocalPlayer player, int minCount, boolean removable, java.util.function.Predicate<net.minecraft.world.item.Item> allowed) {
+		int best = -1;
+		double bestTicks = Double.MAX_VALUE;
 		for (String wanted : SCAFFOLD_BLOCKS) {
 			for (int i = 0; i < MAIN_SIZE; i++) {
 				ItemStack stack = player.getInventory().getItem(i);
@@ -240,13 +246,29 @@ final class Inventories {
 					continue;
 				}
 				BlockState state = blockItem.getBlock().defaultBlockState();
-				if (removable && state.requiresCorrectToolForDrops() && find(player, tool -> tool.isCorrectToolForDrops(state)) < 0) {
+				if (!removable) {
+					return i;
+				}
+				if (state.requiresCorrectToolForDrops() && find(player, tool -> tool.isCorrectToolForDrops(state)) < 0) {
 					continue;
 				}
-				return i;
+				double ticks = breakTicks(player, state);
+				if (ticks < bestTicks - 0.01) {
+					best = i;
+					bestTicks = ticks;
+				}
 			}
 		}
-		return -1;
+		return best;
+	}
+
+	/** Ticks breaking a block takes with the best tool carried for it (or the hand). */
+	static double breakTicks(LocalPlayer player, BlockState state) {
+		int tool = bestTool(player, state);
+		ItemStack stack = tool >= 0 ? player.getInventory().getItem(tool) : player.getMainHandItem();
+		boolean drops = !state.requiresCorrectToolForDrops() || stack.isCorrectToolForDrops(state);
+		float speed = Math.max(1.0f, toolSpeed(stack, state));
+		return state.getBlock().defaultDestroyTime() * (drops ? 30 : 100) / speed;
 	}
 
 	static boolean isScaffold(ItemStack stack) {

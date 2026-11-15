@@ -37,16 +37,20 @@ import net.minecraft.world.phys.Vec3;
  * starts on, so no tops are left floating; the leaves then decay on their own), lowest logs first, then standing in
  * the trunk's spot (stepping up onto it when the tree stands higher) to reach the rest. Logs still out of reach are
  * climbed to by pillaring up the trunk's spot with dirt or cobblestone carried, or the logs cut so far (picked up
- * first when they are lying around), and the pillar is broken again on the way down. Then it picks up the drops and plants
- * a sapling where the tree stood if it carries one. Only natural trees (logs with natural leaves, or nether wart
+ * first when they are lying around), and the pillar is broken again on the way down; logs out of reach from there too
+ * (branches out to the side) from a pillar put up from the ground under the lowest of them. Then it picks up the drops
+ * and plants saplings where the trunk stood if it carries them: four in a square for a trunk two wide (with fewer, the
+ * result says how many of the four it planted), else one. Only natural trees (logs with natural leaves, or nether wart
  * blocks, around them), so a log house is never taken for a tree. It finishes every tree it starts, so it may bring
  * more logs than asked for.
  */
 final class TreeTask implements Task {
 	private enum Phase { PICK, APPROACH, CHOP, DESCEND, SWEEP, REPLANT }
 
-	private static final int MAX_TREE_LOGS = 128;
-	private static final int MAX_PILLAR = 20;
+	/** The largest trees: a jungle giant has a trunk two wide up to 31 high (124 logs) and branches. */
+	private static final int MAX_TREE_LOGS = 192;
+	/** The tallest trees (giant spruces and jungle trees, about 30 logs high) are topped from a pillar this high. */
+	private static final int MAX_PILLAR = 32;
 	private static final int APPROACH_LIMIT_TICKS = 600;
 	private static final int CHOP_STALL_TICKS = 200;
 	private static final int SWEEP_LIMIT_TICKS = 200;
@@ -69,6 +73,8 @@ final class TreeTask implements Task {
 	private Phase phase = Phase.PICK;
 	private List<BlockPos> tree;
 	private BlockPos base;
+	/** The lowest log's spot of the tree being felled (base is where the current pillar goes up). */
+	private BlockPos treeBase;
 	private int phaseTicks;
 	private int lastProgressTick;
 	private int ticks;
@@ -125,6 +131,11 @@ final class TreeTask implements Task {
 				tree = next;
 				done.addAll(next);
 				base = next.stream().min(Comparator.<BlockPos>comparingInt(BlockPos::getY).thenComparingDouble(p -> p.distToCenterSqr(player.position()))).orElseThrow();
+				trunkSpots = trunkSpots(next, base);
+				treeBase = base;
+				columns = 0;
+				reapproaches = 0;
+				nextColumn = null;
 				pillar.clear();
 				trunkFailed = false;
 				trunkProblem = null;
@@ -240,6 +251,10 @@ final class TreeTask implements Task {
 			}
 		}
 		if (phaseTicks > APPROACH_LIMIT_TICKS) {
+			if (!base.equals(treeBase)) {
+				giveUp(remaining(mc.level), "no way to the ground under them");
+				return;
+			}
 			// cannot get there: leave this tree
 			setPhase(Phase.PICK);
 		}
@@ -307,10 +322,16 @@ final class TreeTask implements Task {
 		}
 		// nothing in reach: stand where the trunk was (its lowest log's spot), right under the rest
 		boolean inColumn = player.blockPosition().getX() == base.getX() && player.blockPosition().getZ() == base.getZ();
-		BlockPos highest = left.stream().max(Comparator.comparingInt(BlockPos::getY)).orElseThrow();
+		BlockPos highest = highestOver(left, player);
 		boolean needsClimb = highest.getY() > Math.max(player.getEyeY(), base.getY() + player.getEyeHeight()) + 1;
 		if (needsClimb && pillar.isEmpty() && climbingSlot(player) < 0 && fetchLogs(mc, player)) {
 			// the logs cut so far are what it climbs on: pick them up first
+			return;
+		}
+		if (!inColumn && pillar.isEmpty() && !free(level, base) && reapproaches < 3) {
+			// the trunk's foot still stands out of reach (logs nearer to where it came from were cut first): closer first
+			reapproaches++;
+			setPhase(Phase.APPROACH);
 			return;
 		}
 		if (!inColumn && toTrunk(mc, player)) {
@@ -321,8 +342,81 @@ final class TreeTask implements Task {
 			climb(mc, player, left);
 			return;
 		}
+		if (inColumn && climbingSlot(player) >= 0 && columns < MAX_COLUMNS) {
+			// the rest is out of reach from this column (branches out to the side): down, and up again under them
+			nextColumn = column(level, left);
+			if (nextColumn != null) {
+				columns++;
+				PiAgentClient.LOG.info("pi-agent tree: {} logs out of reach from {}; next up from {}", left.size(), base.toShortString(), nextColumn.toShortString());
+				if (pillar.isEmpty()) {
+					toNextColumn();
+				} else {
+					setPhase(Phase.DESCEND);
+				}
+				return;
+			}
+		}
 		giveUp(left, climbingSlot(player) < 0 ? "nothing to climb with (dirt, cobblestone, planks or logs)"
 			: !inColumn && trunkProblem != null ? "could not get onto the trunk's spot: " + trunkProblem : "out of reach");
+	}
+
+	/** The highest log left within reach across of the column it climbs (all of them when none is). */
+	private BlockPos highestOver(List<BlockPos> left, LocalPlayer player) {
+		double across = player.blockInteractionRange() + 1;
+		return left.stream().filter(pos -> Math.hypot(pos.getX() - base.getX(), pos.getZ() - base.getZ()) <= across).max(Comparator.comparingInt(BlockPos::getY))
+			.orElseGet(() -> left.stream().max(Comparator.comparingInt(BlockPos::getY)).orElseThrow());
+	}
+
+	/** Pillars put up for one tree at most: its trunk's and some under branches out of reach from it. */
+	private static final int MAX_COLUMNS = 6;
+	private int columns;
+	/** Walks back toward the trunk's foot after cutting what was in reach before it (a few a tree). */
+	private int reapproaches;
+	/** Where to stand next to climb to the logs the last pillar did not reach; null when none. */
+	private BlockPos nextColumn;
+
+	private void toNextColumn() {
+		base = nextColumn;
+		nextColumn = null;
+		trunkFailed = false;
+		trunkProblem = null;
+		trunkTicks = 0;
+		setPhase(Phase.APPROACH);
+	}
+
+	/**
+	 * A spot on the ground to put a pillar up from to the lowest log left: right under it, else beside it, with nothing
+	 * but leaves and the tree's own logs between (which come off on the way up); null when there is none.
+	 */
+	private BlockPos column(ClientLevel level, List<BlockPos> left) {
+		List<BlockPos> logs = left.stream().sorted(Comparator.<BlockPos>comparingInt(BlockPos::getY).thenComparingDouble(pos -> pos.distSqr(base))).toList();
+		int[][] offsets = {{0, 0}, {1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {1, -1}, {-1, 1}, {-1, -1}};
+		for (BlockPos log : logs) {
+			for (int[] offset : offsets) {
+				if (log.getX() + offset[0] == base.getX() && log.getZ() + offset[1] == base.getZ()) {
+					continue;
+				}
+				BlockPos stand = groundUnder(level, log.offset(offset[0], offset[0] == 0 && offset[1] == 0 ? -1 : 0, offset[1]), log.getY() - MAX_PILLAR - 3);
+				if (stand != null) {
+					return stand;
+				}
+			}
+		}
+		return null;
+	}
+
+	/** The spot to stand on the first solid ground below {@code from} (leaves and the tree's logs are passed through), or null. */
+	private BlockPos groundUnder(ClientLevel level, BlockPos from, int lowest) {
+		for (BlockPos pos = from; pos.getY() >= lowest; pos = pos.below()) {
+			BlockState state = level.getBlockState(pos);
+			if (free(level, pos) || state.is(BlockTags.LEAVES) || state.is(log)) {
+				continue;
+			}
+			BlockPos stand = pos.above();
+			return free(level, stand) && free(level, stand.above()) && level.getFluidState(stand).isEmpty() && level.getFluidState(pos).isEmpty() && !pillar.contains(pos)
+				? stand : null;
+		}
+		return null;
 	}
 
 	/**
@@ -372,7 +466,7 @@ final class TreeTask implements Task {
 	/** Walks over the nearest log lying around the tree; false when there is none (or it has tried long enough). */
 	private boolean fetchLogs(Minecraft mc, LocalPlayer player) {
 		ItemEntity nearest = null;
-		for (ItemEntity item : mc.level.getEntitiesOfClass(ItemEntity.class, new net.minecraft.world.phys.AABB(base).inflate(SWEEP_RADIUS, 12, SWEEP_RADIUS), ItemEntity::isAlive)) {
+		for (ItemEntity item : mc.level.getEntitiesOfClass(ItemEntity.class, new net.minecraft.world.phys.AABB(treeBase).inflate(SWEEP_RADIUS, 12, SWEEP_RADIUS), ItemEntity::isAlive)) {
 			if (item.getItem().is(net.minecraft.tags.ItemTags.LOGS) && !fetchSkipped.contains(item.getId())
 				&& (nearest == null || item.distanceToSqr(player) < nearest.distanceToSqr(player))) {
 				nearest = item;
@@ -513,13 +607,21 @@ final class TreeTask implements Task {
 		}
 		if (pillar.isEmpty()) {
 			if (player.onGround()) {
-				setPhase(Phase.SWEEP);
+				if (nextColumn != null) {
+					toNextColumn();
+				} else {
+					setPhase(Phase.SWEEP);
+				}
 			}
 			return;
 		}
 		if (ticks - lastProgressTick > CHOP_STALL_TICKS) {
 			// cannot take it down (knocked off it, say): leave the rest for the clean-up
 			stopReason = "left " + pillar.size() + " pillar blocks";
+			if (nextColumn != null) {
+				leftOutOfReach += remaining(level).size();
+				nextColumn = null;
+			}
 			leavePillar(mc);
 			setPhase(Phase.SWEEP);
 			return;
@@ -528,24 +630,53 @@ final class TreeTask implements Task {
 		if (!player.onGround()) {
 			return;
 		}
+		if (digging == null || !digging.equals(top)) {
+			// logs that fell onto the leaves within reach: the leaves under them broken, so they drop to the ground to be picked up
+			BlockPos leaf = leavesUnderLogs(level, player);
+			if (leaf != null) {
+				dig(mc, player, leaf, !leaf.equals(digging));
+				digging = leaf;
+				lastProgressTick = ticks;
+				return;
+			}
+		}
 		dig(mc, player, top, !top.equals(digging));
 		digging = top;
 	}
 
+	/** The nearest leaves within reach that a log of this tree lies on, or null. */
+	private BlockPos leavesUnderLogs(ClientLevel level, LocalPlayer player) {
+		double reach = player.blockInteractionRange() - ActionRunner.REACH_MARGIN;
+		Vec3 eye = player.getEyePosition();
+		BlockPos nearest = null;
+		for (ItemEntity item : level.getEntitiesOfClass(ItemEntity.class, player.getBoundingBox().inflate(reach), entity -> entity.isAlive() && entity.getItem().is(logItem))) {
+			BlockPos under = BlockPos.containing(item.getX(), item.getY() - 0.1, item.getZ());
+			if (level.getBlockState(under).is(BlockTags.LEAVES) && eye.distanceTo(Vec3.atCenterOf(under)) <= reach
+				&& (nearest == null || eye.distanceToSqr(Vec3.atCenterOf(under)) < eye.distanceToSqr(Vec3.atCenterOf(nearest)))) {
+				nearest = under;
+			}
+		}
+		return nearest;
+	}
+
 	// ---- afterwards -------------------------------------------------------------------------------------------------
 
-	/** Pick up logs, saplings, apples, sticks and scaffold blocks lying around the tree. */
+	/** Pick up logs, saplings, apples, sticks and scaffold blocks lying around the tree (a bigger tree drops more, further out). */
 	private void tickSweep(Minecraft mc, LocalPlayer player) {
 		ItemEntity nearest = null;
-		Vec3 center = Vec3.atBottomCenterOf(base);
-		for (ItemEntity item : mc.level.getEntitiesOfClass(ItemEntity.class, new net.minecraft.world.phys.AABB(base).inflate(SWEEP_RADIUS, 12, SWEEP_RADIUS),
+		Vec3 center = Vec3.atBottomCenterOf(treeBase);
+		for (ItemEntity item : mc.level.getEntitiesOfClass(ItemEntity.class, new net.minecraft.world.phys.AABB(treeBase).inflate(SWEEP_RADIUS, 12, SWEEP_RADIUS),
 			ItemEntity::isAlive)) {
-			if (wanted(item) && item.position().distanceTo(center) <= SWEEP_RADIUS + 4
+			if (wanted(item) && !noWayTo.contains(item.getId()) && item.position().distanceTo(center) <= SWEEP_RADIUS + 4
 				&& (nearest == null || item.distanceToSqr(player) < nearest.distanceToSqr(player))) {
 				nearest = item;
 			}
 		}
-		if (nearest == null || phaseTicks > SWEEP_LIMIT_TICKS) {
+		if (nearest == null || phaseTicks > SWEEP_LIMIT_TICKS + 4 * tree.size()) {
+			leftLying += (int)mc.level.getEntitiesOfClass(ItemEntity.class, new net.minecraft.world.phys.AABB(treeBase).inflate(SWEEP_RADIUS, MAX_PILLAR + 4, SWEEP_RADIUS),
+				item -> item.isAlive() && item.getItem().is(logItem)).stream().mapToInt(item -> item.getItem().getCount()).sum();
+			noWayTo.clear();
+			sweepingFor = -1;
 			setPhase(Phase.REPLANT);
 			return;
 		}
@@ -556,11 +687,26 @@ final class TreeTask implements Task {
 			return;
 		}
 		Navigator nav = runner.navigator();
-		if (nav != null && (!navStarted || nav.poll().phase() != Navigator.Phase.RUNNING)) {
+		if (nav == null) {
+			return;
+		}
+		if (navStarted && sweepingFor == nearest.getId() && nav.poll().phase() == Navigator.Phase.FAILED) {
+			// no walkable way to it (up on the leaves): the rest first
+			noWayTo.add(nearest.getId());
+			cancelNav();
+			return;
+		}
+		if (!navStarted || sweepingFor != nearest.getId() || nav.poll().phase() != Navigator.Phase.RUNNING) {
 			navStarted = true;
+			sweepingFor = nearest.getId();
 			nav.goTo(nearest.blockPosition(), 1);
 		}
 	}
+
+	/** The item the sweep is walking to, the items it found no way to, and logs left lying after the sweeps. */
+	private int sweepingFor = -1;
+	private final Set<Integer> noWayTo = new HashSet<>();
+	private int leftLying;
 
 	private boolean wanted(ItemEntity entity) {
 		Housekeeping housekeeping = runner.housekeeping();
@@ -571,38 +717,73 @@ final class TreeTask implements Task {
 		return stack.is(logItem) || (sapling != null && stack.is(sapling)) || stack.is(Items.APPLE) || stack.is(Items.STICK) || Inventories.isScaffold(stack);
 	}
 
-	/** Plant a sapling where the trunk stood, if one is carried and the ground takes it. */
+	/** Plant saplings where the trunk stood (four in a square for a trunk two wide), as many as are carried and the ground takes. */
 	private void tickReplant(Minecraft mc, LocalPlayer player) {
 		ClientLevel level = mc.level;
-		BlockPos ground = base.below();
-		boolean possible = Habits.replant && sapling != null && Inventories.count(player, sapling) > 0 && sapling instanceof BlockItem item
-			&& item.getBlock().defaultBlockState().canSurvive(level, base) && level.getBlockState(base).isAir() && level.getBlockState(base.above()).isAir();
-		if (!possible || phaseTicks > 200) {
-			nextTree();
+		List<BlockPos> spots = trunkSpots.stream().filter(spot -> !planted(level, spot)).toList();
+		boolean possible = Habits.replant && sapling != null && Inventories.count(player, sapling) > 0 && sapling instanceof BlockItem item && !spots.isEmpty()
+			&& spots.stream().anyMatch(spot -> item.getBlock().defaultBlockState().canSurvive(level, spot) && level.getBlockState(spot).isAir());
+		if (!possible || phaseTicks > 300) {
+			endReplant(level, player);
 			return;
 		}
+		BlockItem item = (BlockItem)sapling;
+		BlockPos spot = spots.stream().filter(pos -> item.getBlock().defaultBlockState().canSurvive(level, pos) && level.getBlockState(pos).isAir()).findFirst().orElseThrow();
+		BlockPos ground = spot.below();
 		Vec3 hit = new Vec3(ground.getX() + 0.5, ground.getY() + 1.0, ground.getZ() + 0.5);
 		double reach = player.blockInteractionRange() - ActionRunner.REACH_MARGIN;
-		boolean onSpot = player.blockPosition().equals(base);
-		if (player.getEyePosition().distanceTo(hit) > reach || onSpot) {
-			// close enough, and not standing on the spot itself
-			Vec3 toSpot = hit.subtract(player.position()).multiply(1, 0, 1);
-			Vec3 stand = onSpot ? hit.add(1.5, 0, 0) : hit.subtract(toSpot.normalize().scale(1.5));
-			ActionRunner.walkToward(mc, player, stand, 0.4);
+		// close enough to every spot, and not standing on any of them
+		Vec3 middle = trunkSpots.stream().map(pos -> new Vec3(pos.getX() + 0.5, ground.getY() + 1.0, pos.getZ() + 0.5)).reduce(Vec3.ZERO, Vec3::add).scale(1.0 / trunkSpots.size());
+		boolean onSpot = trunkSpots.stream().anyMatch(pos -> player.getBoundingBox().intersects(new net.minecraft.world.phys.AABB(pos)));
+		double out = trunkSpots.size() > 1 ? 2.2 : 1.5;
+		if (player.getEyePosition().distanceTo(hit) > reach || onSpot || player.position().subtract(middle).horizontalDistance() < out - 0.6) {
+			Vec3 away = player.position().subtract(middle).multiply(1, 0, 1);
+			Vec3 stand = middle.add(away.lengthSqr() < 0.01 ? new Vec3(out, 0, 0) : away.normalize().scale(out));
+			ActionRunner.walkToward(mc, player, stand, 0.3);
 			return;
 		}
 		ActionRunner.releaseMovement(mc);
-		if (level.getBlockState(base).is(BlockTags.SAPLINGS) || level.getBlockState(base).is(Blocks.MANGROVE_PROPAGULE)) {
-			replanted++;
-			nextTree();
-			return;
-		}
 		if (phaseTicks % 10 == 1) {
 			Inventories.holdInMainHand(mc, player, sapling);
 			player.lookAt(EntityAnchorArgument.Anchor.EYES, hit);
 			mc.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, new BlockHitResult(hit, Direction.UP, ground, false));
 			player.swing(InteractionHand.MAIN_HAND, player.getMainHandItem().getInteractAnimation(), false);
 		}
+	}
+
+	private static boolean planted(ClientLevel level, BlockPos spot) {
+		return level.getBlockState(spot).is(BlockTags.SAPLINGS) || level.getBlockState(spot).is(Blocks.MANGROVE_PROPAGULE);
+	}
+
+	/** Counts what was planted for this tree (and, for a trunk two wide, notes fewer than the four it grows from) and goes on. */
+	private void endReplant(ClientLevel level, LocalPlayer player) {
+		int planted = (int)trunkSpots.stream().filter(spot -> planted(level, spot)).count();
+		replanted += planted;
+		if (planted > 0 && trunkSpots.size() == 4 && planted < 4) {
+			fewerPlanted = planted + " of the 4 in a square that a tree with a trunk two wide grows from; " + Inventories.count(player, sapling) + " more "
+				+ BuiltInRegistries.ITEM.getKey(sapling).getPath() + " carried";
+		}
+		nextTree();
+	}
+
+	/** Where the trunk stood: its lowest log's spot, or the four of a trunk two wide. */
+	private List<BlockPos> trunkSpots = List.of();
+	/** The last tree two wide replanted with fewer than four saplings: what was planted. */
+	private String fewerPlanted;
+
+	/** The spots of the trunk at its foot: the four of a square of logs at the lowest log's height, else the lowest log's own. */
+	private static List<BlockPos> trunkSpots(List<BlockPos> tree, BlockPos base) {
+		Set<BlockPos> logs = new HashSet<>(tree);
+		for (int sx = -1; sx <= 0; sx++) {
+			for (int sz = -1; sz <= 0; sz++) {
+				BlockPos corner = base.offset(sx, 0, sz);
+				List<BlockPos> square = List.of(corner, corner.east(), corner.south(), corner.south().east());
+				if (square.stream().allMatch(spot -> logs.contains(spot) || logs.contains(spot.above()))) {
+					return square.stream().map(spot -> logs.contains(spot) ? spot : spot.above()).toList();
+				}
+			}
+		}
+		return List.of(base);
 	}
 
 	private void nextTree() {
@@ -625,8 +806,15 @@ final class TreeTask implements Task {
 		if (replanted > 0) {
 			message.append(", planted ").append(replanted).append(" sapling").append(replanted == 1 ? "" : "s");
 		}
+		if (fewerPlanted != null) {
+			message.append(" (").append(fewerPlanted).append(")");
+		}
 		if (leftOutOfReach > 0) {
 			message.append("; left ").append(leftOutOfReach).append(" log").append(leftOutOfReach == 1 ? "" : "s").append(" up a tree (").append(stopReason).append(")");
+		}
+		if (leftLying > 0) {
+			data.addProperty("leftLying", leftLying);
+			message.append("; ").append(leftLying).append(" log").append(leftLying == 1 ? "" : "s").append(" left lying around the tree, not picked up");
 		}
 		if (collected <= 0) {
 			return ActionResult.fail(action.type(), "could not collect any " + id + (why == null ? "" : ": " + why), data);

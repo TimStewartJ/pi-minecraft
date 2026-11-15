@@ -1,5 +1,6 @@
 package dev.timstewart.piagent.clientgametest;
 
+import com.google.gson.JsonObject;
 import java.util.List;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.entity.item.ItemEntity;
@@ -433,6 +434,158 @@ final class Gathering {
 			Check.equal("spruce logs carried", s.serverCount(Items.SPRUCE_LOG), height);
 			Check.equal("spruce logs left lying", itemsNear(s, base, 12, Items.SPRUCE_LOG), 0);
 		});
+	}
+
+	/**
+	 * A dark oak as the game grows it (a trunk two wide, branches), an axe, dirt and four saplings: one request for a log
+	 * takes the whole tree, and four saplings go in a square where the trunk stood (a dark oak grows from nothing less).
+	 */
+	static void fellDarkOak(PiAgentClientGameTests.Scenarios s) {
+		BigTree tree = bigTree(s, Blocks.DARK_OAK_LOG, new ItemStack(Items.DARK_OAK_SAPLING, 4),
+			base -> s.command("place feature minecraft:dark_oak %d %d %d", base.getX(), base.getY(), base.getZ()));
+		Check.equal("saplings planted in the trunk's square", tree.saplingsInSquare(Blocks.DARK_OAK_SAPLING), 4);
+		Check.equal("saplings planted", tree.result().data().get("replanted").getAsInt(), 4);
+	}
+
+	/**
+	 * A jungle giant as the game grows it (a trunk two wide, up to some 30 high, branches out to the sides), an axe, dirt
+	 * and four saplings: the whole tree comes down, every log is picked up, the pillar goes, and four saplings are planted
+	 * in the trunk's square.
+	 */
+	static void fellMegaJungle(PiAgentClientGameTests.Scenarios s) {
+		BigTree tree = bigTree(s, Blocks.JUNGLE_LOG, new ItemStack(Items.JUNGLE_SAPLING, 4),
+			base -> s.command("place feature minecraft:mega_jungle_tree %d %d %d", base.getX(), base.getY(), base.getZ()));
+		Check.equal("saplings planted in the trunk's square", tree.saplingsInSquare(Blocks.JUNGLE_SAPLING), 4);
+	}
+
+	/**
+	 * A giant spruce 28 high (a trunk two wide; as tall as the game grows them) and only one sapling: the whole tree comes
+	 * down from one pillar, and the result says that one was planted where four are needed for a tree like it.
+	 */
+	static void fellMegaSpruce(PiAgentClientGameTests.Scenarios s) {
+		int height = 28;
+		BigTree tree = bigTree(s, Blocks.SPRUCE_LOG, new ItemStack(Items.SPRUCE_SAPLING, 1), base -> s.server.runOnServer(srv -> {
+			var level = srv.overworld();
+			BlockState leaf = Blocks.SPRUCE_LEAVES.defaultBlockState().setValue(LeavesBlock.PERSISTENT, false).setValue(LeavesBlock.DISTANCE, 1);
+			int top = base.getY() + height - 1;
+			for (int y = top - 12; y <= top + 1; y++) {
+				int r = y > top - 2 ? 1 : 2 + (top - 2 - y) / 4;
+				for (int dx = -r; dx <= r + 1; dx++) {
+					for (int dz = -r; dz <= r + 1; dz++) {
+						level.setBlockAndUpdate(base.offset(dx, y - base.getY(), dz), leaf);
+					}
+				}
+			}
+			for (int y = base.getY(); y <= top; y++) {
+				for (BlockPos column : List.of(base, base.east(), base.south(), base.south().east())) {
+					level.setBlockAndUpdate(new BlockPos(column.getX(), y, column.getZ()), Blocks.SPRUCE_LOG.defaultBlockState());
+				}
+			}
+		}));
+		Check.equal("logs in the tree", tree.logs(), 4 * height);
+		Check.equal("saplings planted", tree.result().data().get("replanted").getAsInt(), 1);
+		Check.equal("saplings planted in the trunk's square", tree.saplingsInSquare(Blocks.SPRUCE_SAPLING), 1);
+		Check.that(tree.result().message().contains("of the 4"), "does not say how many a tree like it grows from: %s", tree.result().json());
+	}
+
+	/**
+	 * A jungle giant built block by block (a trunk two wide, 26 high, and two branches reaching 6 out to the east and west
+	 * at 18 and 22 up, with leaves on their ends and the top): the branch ends are out of reach from a pillar in the
+	 * trunk's spot, so they are cut from pillars put up under them; no log is left in the air or lying on the leaves.
+	 */
+	static void fellJungleBranches(PiAgentClientGameTests.Scenarios s) {
+		int height = 26;
+		BigTree tree = bigTree(s, Blocks.JUNGLE_LOG, new ItemStack(Items.JUNGLE_SAPLING, 4), base -> s.server.runOnServer(srv -> {
+			var level = srv.overworld();
+			BlockState leaf = Blocks.JUNGLE_LEAVES.defaultBlockState().setValue(LeavesBlock.PERSISTENT, false).setValue(LeavesBlock.DISTANCE, 1);
+			BlockState log = Blocks.JUNGLE_LOG.defaultBlockState();
+			BlockState across = log.setValue(net.minecraft.world.level.block.RotatedPillarBlock.AXIS, net.minecraft.core.Direction.Axis.X);
+			java.util.function.BiConsumer<BlockPos, Integer> blob = (center, r) -> {
+				for (BlockPos pos : BlockPos.betweenClosed(center.offset(-r, -1, -r), center.offset(r, 1, r))) {
+					if (level.getBlockState(pos).isAir()) {
+						level.setBlockAndUpdate(pos, leaf);
+					}
+				}
+			};
+			for (int y = 0; y < height; y++) {
+				for (BlockPos column : List.of(base, base.east(), base.south(), base.south().east())) {
+					level.setBlockAndUpdate(column.above(y), log);
+				}
+			}
+			for (int dx = 2; dx <= 7; dx++) {
+				level.setBlockAndUpdate(base.offset(dx, 18, 0), across);
+			}
+			for (int dx = -1; dx >= -6; dx--) {
+				level.setBlockAndUpdate(base.offset(dx, 22, 1), across);
+			}
+			blob.accept(base.offset(7, 19, 0), 2);
+			blob.accept(base.offset(-6, 23, 1), 2);
+			blob.accept(base.offset(0, height, 0), 3);
+		}));
+		Check.equal("logs in the tree", tree.logs(), 4 * height + 12);
+		Check.equal("saplings planted in the trunk's square", tree.saplingsInSquare(Blocks.JUNGLE_SAPLING), 4);
+	}
+
+	record BigTree(PiAgentClientGameTests.Scenarios s, BlockPos base, int logs, Api.Response result) {
+		int saplingsInSquare(Block sapling) {
+			return s.server.computeOnServer(srv -> (int)java.util.stream.Stream.of(base, base.east(), base.south(), base.south().east())
+				.filter(pos -> srv.overworld().getBlockState(pos).is(sapling)).count());
+		}
+	}
+
+	/**
+	 * A tree with a trunk two wide (its north-west trunk block at {@code base}), grown by {@code grow}, felled with one
+	 * request for a log: the whole tree, every log carried, none left lying, its pillar taken down, back on the ground,
+	 * never a fall of more than three blocks, not hurt.
+	 */
+	private static BigTree bigTree(PiAgentClientGameTests.Scenarios s, Block log, ItemStack saplings, java.util.function.Consumer<BlockPos> grow) {
+		s.goToArea();
+		int radius = 14;
+		int high = 40;
+		BlockPos base = s.area.offset(5, 0, 1);
+		BlockPos a = base.offset(-radius, 0, -radius);
+		BlockPos b = base.offset(radius, high, radius);
+		s.command("fill %d %d %d %d %d %d minecraft:grass_block", a.getX(), GROUND - 1, a.getZ(), b.getX(), GROUND - 1, b.getZ());
+		s.command("fill %d %d %d %d %d %d minecraft:air", a.getX(), GROUND, a.getZ(), b.getX(), GROUND + high / 2, b.getZ());
+		s.command("fill %d %d %d %d %d %d minecraft:air", a.getX(), GROUND + high / 2 + 1, a.getZ(), b.getX(), GROUND + high, b.getZ());
+		s.command("kill @e[type=minecraft:item]");
+		s.giveOnly(new ItemStack(Items.STONE_AXE), new ItemStack(Items.DIRT, 48), saplings);
+		BigTree[] tree = new BigTree[1];
+		withoutRandomTicks(s, () -> {
+			grow.accept(base);
+			s.waitForBlock(base, log);
+			s.waitForBlock(base.south().east(), log);
+			s.ctx.waitTicks(20);
+			java.util.function.ToIntFunction<net.minecraft.server.MinecraftServer> logsIn = srv -> (int)BlockPos.betweenClosedStream(a, b)
+				.filter(pos -> srv.overworld().getBlockState(pos).is(log)).count();
+			int logs = s.server.computeOnServer(logsIn::applyAsInt);
+			long after = s.lastEventSeq();
+			double fallen = 0;
+			var pending = s.api.actLater("{\"type\":\"collect_block\",\"block\":\"%s\",\"count\":1,\"radius\":16,\"timeoutMs\":300000}",
+				net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(log));
+			while (!pending.isDone()) {
+				fallen = Math.max(fallen, s.server.computeOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).fallDistance));
+				s.ctx.waitTick();
+			}
+			Api.Response collected = s.api.await(pending);
+			PiAgentClientGameTests.LOG.info("big tree of {} {}: {}", logs, log, collected.json());
+			Check.that(collected.ok() && collected.data().get("trees").getAsInt() == 1 && !collected.data().has("leftOutOfReach"), "fell the tree of %d logs: %s", logs,
+				collected.json());
+			Check.equal("logs left in the tree", s.server.computeOnServer(logsIn::applyAsInt), 0);
+			List<String> lying = s.server.computeOnServer(srv -> srv.overworld().getEntitiesOfClass(ItemEntity.class, new AABB(base).inflate(20),
+				entity -> entity.isAlive() && entity.getItem().is(log.asItem())).stream().map(entity -> entity.blockPosition().subtract(base).toShortString()).toList());
+			Check.that(lying.isEmpty(), "logs left lying at %s (from the trunk): %s", lying, collected.json());
+			Check.equal("logs carried", s.serverCount(log.asItem()), logs);
+			Check.that(fallen <= 3.5, "fell %.1f blocks: %s", fallen, collected.json());
+			JsonObject hurt = s.findEvent(after, "hurt");
+			Check.that(hurt == null, "hurt: %s; %s", hurt, collected.json());
+			long dirt = s.server.computeOnServer(srv -> BlockPos.betweenClosedStream(a, b).filter(pos -> srv.overworld().getBlockState(pos).is(Blocks.DIRT)).count());
+			Check.equal("pillar blocks left standing", dirt, 0L);
+			double y = s.server.computeOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).getY());
+			Check.that(Math.abs(y - GROUND) < 0.6, "not back on the ground: y %.2f", y);
+			tree[0] = new BigTree(s, base, logs, collected);
+		});
+		return tree[0];
 	}
 
 	/**
