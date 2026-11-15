@@ -56,7 +56,8 @@ docs/           # durable design docs
   of spots a call: see "Plans" below). `minecraft_collect_block` on a crop harvests the
   ripe plants and replants them; with `until` it breaks the blocks until enough of an item they only sometimes drop is
   carried (flint from gravel, seeds from grass), and it picks up whatever the blocks it breaks drop
-- Items and mobs: `minecraft_use_item` (throw, drink, draw a bow), `minecraft_interact_entity` (shear, breed, milk,
+- Items and mobs: `minecraft_use_item` (throw, drink, draw a bow; what flew is followed until it lands or leaves sight:
+  its bearing, how far, where it came down and any item left there), `minecraft_interact_entity` (shear, breed, milk,
   name, leash, ride), `minecraft_trade` (list a villager's offers or trade), `minecraft_fish`
 - Containers: `minecraft_find_container`, `minecraft_container_contents`, `minecraft_deposit_item`,
   `minecraft_withdraw_item` (one item, or many in one opening: `dirt, andesite`, `#logs`, `@all` with `keep`)
