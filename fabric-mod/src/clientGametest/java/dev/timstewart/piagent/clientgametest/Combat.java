@@ -379,7 +379,17 @@ final class Combat {
 					return mob.getUUID();
 				});
 				angerAt(s, secondBear);
+				watchAggression(secondBear);
 				JsonObject unarmedEnded = s.waitForGuardianEnd(afterUnarmed, 1200);
+				// a bear now and then stops going for it by itself for a moment (its attack ends: no longer aggressive): the reflex
+				// leaves a calm bear alone, as above, and that engagement ends clear; it takes the bear up again at its next blow and
+				// gets away then. A fight that ends clear while the bear was at it throughout is still a failure.
+				for (int lapse = 0; lapse < 2 && lapsedJustBefore(unarmedEnded); lapse++) {
+					PiAgentClientGameTests.LOG.info("the polar bear stopped going for it by itself ({}) just before the fight ended clear; on to the next engagement", lapseNote);
+					angerAt(s, secondBear);
+					unarmedEnded = s.waitForGuardianEnd(unarmedEnded.get("seq").getAsLong(), 1200);
+				}
+				watched = null;
 				Check.that(Set.of("escaped", "sheltered").contains(unarmedEnded.get("outcome").getAsString()) && unarmedEnded.has("gotAwayBecause"),
 					"did not get away from the polar bear unarmed: %s", unarmedEnded);
 				Check.equal("deaths", s.deaths(), deaths);
@@ -388,6 +398,64 @@ final class Combat {
 			s.command("kill @e[type=minecraft:polar_bear]");
 			s.command("kill @e[type=minecraft:wolf]");
 		}
+	}
+
+	/** The mob {@link #watchAggression} watches; whether it is going for the NPC; when it last stopped by itself, and how. */
+	private static volatile UUID watched;
+	private static volatile boolean watchedGoesFor;
+	private static volatile long lapsedAt;
+	private static volatile String lapseNote = "";
+	private static boolean watching;
+
+	/** Notes, every server tick, when a mob that went for the NPC stops doing so (its attack ends: no longer aggressive). */
+	private static void watchAggression(UUID id) {
+		watchedGoesFor = false;
+		lapsedAt = 0;
+		watched = id;
+		if (watching) {
+			return;
+		}
+		watching = true;
+		net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents.END_SERVER_TICK.register(srv -> {
+			UUID current = watched;
+			if (current == null || !(srv.overworld().getEntity(current) instanceof net.minecraft.world.entity.Mob mob)) {
+				return;
+			}
+			if (mob.isAggressive()) {
+				watchedGoesFor = true;
+			} else if (watchedGoesFor) {
+				watchedGoesFor = false;
+				lapsedAt = System.currentTimeMillis();
+				var npc = PiAgentClientGameTests.Scenarios.npc(srv);
+				var target = mob.getTargetUnchecked();
+				lapseNote = String.format(java.util.Locale.ROOT, "%.1f from the NPC, target %s, sees the NPC %s, NPC health %.1f", mob.distanceTo(npc),
+					target == null ? "none" : target.getName().getString(), mob.hasLineOfSight(npc), npc.getHealth());
+				PiAgentClientGameTests.LOG.info("{} stopped going for the NPC: {}", mob.getName().getString(), lapseNote);
+			}
+		});
+	}
+
+	/**
+	 * An engagement that ended clear at most five seconds after the watched mob stopped going for the NPC by itself (the reflex
+	 * ends a fight after two calm seconds; a lagging server stretches them).
+	 */
+	private static boolean lapsedJustBefore(JsonObject ended) {
+		long since = ended.get("timestamp").getAsLong() - lapsedAt;
+		return ended.get("outcome").getAsString().equals("clear") && lapsedAt > 0 && since >= -250 && since <= 5000;
+	}
+
+	/** Stops mobs where they stand (no AI), or lets them go again. */
+	private static void freeze(PiAgentClientGameTests.Scenarios s, UUID[] ids, boolean frozen) {
+		s.server.runOnServer(srv -> {
+			for (UUID id : ids) {
+				if (srv.overworld().getEntity(id) instanceof net.minecraft.world.entity.Mob mob) {
+					mob.setNoAi(frozen);
+					if (frozen) {
+						mob.setDeltaMovement(net.minecraft.world.phys.Vec3.ZERO);
+					}
+				}
+			}
+		});
 	}
 
 	/** Makes a mob go for the NPC, as one the NPC hit would. */
@@ -1211,10 +1279,11 @@ final class Combat {
 		s.combatNight();
 		int deaths = s.deaths();
 		long after = s.lastEventSeq();
-		s.spawn(EntityTypes.ZOMBIE, 6, 0, null);
-		s.spawn(EntityTypes.ZOMBIE, -5, 4, null);
-		s.spawn(EntityTypes.ZOMBIE, 0, -6, null);
+		UUID[] zombies = {s.spawn(EntityTypes.ZOMBIE, 6, 0, null), s.spawn(EntityTypes.ZOMBIE, -5, 4, null), s.spawn(EntityTypes.ZOMBIE, 0, -6, null)};
 		s.server.waitFor(srv -> PiAgentClientGameTests.Scenarios.npc(srv).getY() >= GROUND + 2.9 && PiAgentClientGameTests.Scenarios.npc(srv).onGround(), 600);
+		// the zombies at the foot of the pillar stand still from the phantom's blow until the NPC has landed and chosen what to
+		// do: one striking it as it lands would be what hurt it last, and the knock-off theirs
+		freeze(s, zombies, true);
 		UUID phantom = s.spawn(EntityTypes.PHANTOM, 2, 2, null);
 		s.server.runOnServer(srv -> {
 			var by = srv.overworld().getEntity(phantom);
@@ -1228,9 +1297,14 @@ final class Combat {
 			npc.setDeltaMovement(0.6, 0.3, 0.2);
 			npc.connection.send(new net.minecraft.network.protocol.game.ClientboundSetEntityMotionPacket(npc));
 		});
-		s.server.waitFor(srv -> PiAgentClientGameTests.Scenarios.npc(srv).getY() < GROUND + 0.5, 100);
-		boolean upAgain = false;
+		s.server.waitFor(srv -> PiAgentClientGameTests.Scenarios.npc(srv).getY() < GROUND + 0.5 && PiAgentClientGameTests.Scenarios.npc(srv).onGround(), 100);
 		boolean ran = false;
+		for (int t = 0; t < 40 && !ran; t += 5) {
+			s.ctx.waitTicks(5);
+			ran = s.guardianState().equals("flee");
+		}
+		freeze(s, zombies, false);
+		boolean upAgain = false;
 		for (int t = 0; t < 300 && !upAgain && s.deaths() == deaths; t += 5) {
 			s.ctx.waitTicks(5);
 			ran |= s.guardianState().equals("flee");

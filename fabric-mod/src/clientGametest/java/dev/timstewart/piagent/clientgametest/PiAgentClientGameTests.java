@@ -308,7 +308,12 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 				ctx.waitFor(mc -> Math.abs(mc.level.tickRateManager().tickrate() - tickRate) < 0.01f, 100);
 				LOG.info("running at tick rate {}", tickRate);
 			}
-			List<Scenario> selected = scenarios().stream().filter(sc -> only.isEmpty() || only.contains(sc.name())).toList();
+			List<Scenario> once = scenarios().stream().filter(sc -> only.isEmpty() || only.contains(sc.name())).toList();
+			// -Prepeat=8 runs the selection that many times over (for flaky scenarios)
+			List<Scenario> selected = new ArrayList<>();
+			for (int round = Math.max(1, Integer.getInteger("piagent.gametest.repeat", 1)); round > 0; round--) {
+				selected.addAll(once);
+			}
 			for (int index = 0; index < selected.size(); index++) {
 				Scenario scenario = selected.get(index);
 				s.area = new BlockPos(100 * (index + 1), GROUND, 0);
