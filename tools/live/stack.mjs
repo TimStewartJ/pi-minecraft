@@ -117,9 +117,12 @@ export async function prepareClient(log) {
     writeFileSync(hmcJar, Buffer.from(await response.arrayBuffer()));
   }
 
-  log("building the pi-agent mod (incremental)");
-  const gradle = runGradle(["jar", "fetchBaritone", "--console=plain", "-q"], { capture: true });
-  if (gradle.status !== 0) throw new Error(`mod build failed:\n${gradle.stdout}\n${gradle.stderr}`);
+  // a bench pins the jar it built first (PI_MOD_JAR): the source may move on while it runs
+  if (!process.env.PI_MOD_JAR) {
+    log("building the pi-agent mod (incremental)");
+    const gradle = runGradle(["jar", "fetchBaritone", "--console=plain", "-q"], { capture: true });
+    if (gradle.status !== 0) throw new Error(`mod build failed:\n${gradle.stdout}\n${gradle.stderr}`);
+  }
 
   if (!existsSync(modsDir) || !readdirSync(modsDir).some((name) => name.startsWith("fabric-api-"))) {
     log("installing Fabric API into the headless client");
@@ -137,7 +140,7 @@ export async function prepareClient(log) {
 /** The mod jars every NPC client needs: the freshly built pi-agent mod, Baritone and Fabric API. */
 function modJars() {
   const libs = path.join(root, "fabric-mod", "build", "libs");
-  const modJar = readdirSync(libs)
+  const modJar = process.env.PI_MOD_JAR || readdirSync(libs)
     .filter((name) => name.startsWith("pi-agent-fabric-") && name.endsWith(".jar") && !name.includes("sources"))
     .map((name) => path.join(libs, name))
     .sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)[0];

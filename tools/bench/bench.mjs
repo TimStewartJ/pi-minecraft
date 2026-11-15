@@ -62,7 +62,7 @@
 // (overall, per tier and per category). Uses real model requests: run it on purpose, not per commit.
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { freemem } from "node:os";
 import path from "node:path";
 import readline from "node:readline";
@@ -169,6 +169,27 @@ function pinRunner(sessionDir) {
   if (out.status !== 0) throw new Error(`compiling the runner for this bench failed: ${(out.stdout || out.stderr || "").slice(0, 2000)}`);
   cpSync(path.join(root, "ui"), path.join(code, "ui"), { recursive: true });
   RUNNER = path.join(code, "dist", "pi", "npc-runner.js");
+  PIN_DIR = code;
+}
+
+/** The bench's own folder for its pinned code (set by pinRunner). */
+let PIN_DIR;
+
+/**
+ * After the first build of the mod, keeps a copy of its jar beside the pinned runner and has every later stack start (a
+ * new seed's world) install that copy, not a jar built from the source as it is by then.
+ */
+function pinModJar() {
+  if (process.env.PI_MOD_JAR || !PIN_DIR) return;
+  const libs = path.join(root, "fabric-mod", "build", "libs");
+  const jar = readdirSync(libs)
+    .filter((name) => name.startsWith("pi-agent-fabric-") && name.endsWith(".jar") && !name.includes("sources"))
+    .map((name) => path.join(libs, name))
+    .sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)[0];
+  if (!jar) return;
+  const pinned = path.join(PIN_DIR, path.basename(jar));
+  cpSync(jar, pinned);
+  process.env.PI_MOD_JAR = pinned;
 }
 
 /**
@@ -303,6 +324,7 @@ async function startStacks(count, tickRate, seed, structures = false) {
   await waitForMemory(count);
 
   await prepareClient(log);
+  pinModJar();
   const state = { seed, structures, stacks: [] };
   const stacks = [];
   for (let i = STACK_BASE; i < STACK_BASE + count; i++) {
