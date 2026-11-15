@@ -128,6 +128,7 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 		new Scenario("unreachable-archer-bow", Combat::unreachableArcherShot),
 		new Scenario("creeper-out-of-reach", Combat::creeperOutOfReach),
 		new Scenario("ghast-shot-down", Combat::ghastShotDown),
+		new Scenario("ghast-cover-under-roof", Combat::ghastCoverUnderRoof),
 		new Scenario("shooter-out-of-sight", Combat::shooterOutOfSight),
 		new Scenario("attack-shoots-out-of-reach", Combat::attackShootsOutOfReach),
 		new Scenario("attack-out-of-reach-no-bow", Combat::attackOutOfReachNoBow),

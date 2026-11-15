@@ -574,6 +574,57 @@ final class Combat {
 	}
 
 	/**
+	 * Under a roof 20 blocks up (as all over the Nether), a ghast 50 blocks off (they shoot from up to 64) hits it with a
+	 * fireball; a stone sword only. It takes cover from the ghast: behind a wall (3 high, x 1 to 14, 3 blocks south) off
+	 * to the side of straight away, where the ghast cannot see it. The ghast stands still (no AI); the hit is dealt as its
+	 * fireball by command.
+	 */
+	static void ghastCoverUnderRoof(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.STONE_SWORD));
+		s.combatNight();
+		java.util.List<BlockPos> wall = new java.util.ArrayList<>();
+		for (int x = 1; x <= 14; x++) {
+			for (int y = 0; y < 3; y++) {
+				wall.add(s.area.offset(x, y, -3));
+			}
+		}
+		s.setBlocks(net.minecraft.world.level.block.Blocks.STONE, wall.toArray(BlockPos[]::new));
+		BlockPos roofFrom = s.area.offset(-20, 20, -40);
+		BlockPos roofTo = s.area.offset(20, 20, 14);
+		s.fill(net.minecraft.world.level.block.Blocks.STONE, roofFrom, roofTo);
+		int deaths = s.deaths();
+		try {
+			s.atNormalSpeed(() -> {
+				UUID ghast = s.server.computeOnServer(srv -> {
+					var mob = EntityTypes.GHAST.create(srv.overworld(), net.minecraft.world.entity.EntitySpawnReason.COMMAND);
+					mob.snapTo(s.area.getX() + 0.5, GROUND + 4, s.area.getZ() + 50.5, 180, 0);
+					mob.setPersistenceRequired();
+					mob.setNoAi(true);
+					srv.overworld().addFreshEntity(mob);
+					return mob.getUUID();
+				});
+				clientEntity(s, ghast);
+				long after = s.lastEventSeq();
+				s.command("damage %s 3 minecraft:fireball by %s", PiAgentClientGameTests.NPC, ghast);
+				JsonObject ended = s.waitForGuardianEnd(after, 600);
+				JsonObject started = s.findEvent(after, "guardian_started");
+				Check.that(started != null && started.get("reason").getAsString().contains("ghast"), "the fight was not about the ghast: %s", started);
+				Check.equal("outcome", ended.get("outcome").getAsString(), "took_cover");
+				Check.that(!ended.get("summary").getAsString().contains("found none"), "found no cover: %s", ended);
+				Check.that(s.server.computeOnServer(srv -> {
+					net.minecraft.world.entity.Mob mob = (net.minecraft.world.entity.Mob)srv.overworld().getEntity(ghast);
+					return !mob.hasLineOfSight(PiAgentClientGameTests.Scenarios.npc(srv));
+				}), "the ghast can still see it: %s", ended);
+			});
+		} finally {
+			s.command("fill %d %d %d %d %d %d minecraft:air", roofFrom.getX(), roofFrom.getY(), roofFrom.getZ(), roofTo.getX(), roofTo.getY(), roofTo.getZ());
+			s.setBlocks(net.minecraft.world.level.block.Blocks.AIR, wall.toArray(BlockPos[]::new));
+		}
+		Check.equal("deaths", s.deaths(), deaths);
+	}
+
+	/**
 	 * A one-wide stone pillar 6 high, 8 blocks east, standing in a lava moat (5 by 5, flush with the ground) so nobody gets to
 	 * its foot, and a 4-high wall 3 blocks west running north (z 1 to 14).
 	 */

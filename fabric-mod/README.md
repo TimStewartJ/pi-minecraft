@@ -122,7 +122,7 @@ player's hands do, and the agent plans around it (`Guardian.java`).
 - **When:** a hostile mob comes for the player: it is chasing within 10 blocks (the mob's synced "aggressive" flag),
   right next to it, a creeper within 7, an archer aiming with a clear line of sight (a crossbow shows no aggression: one
   loading or holding a loaded crossbow with its head turned to the player is aiming at it, and counts as at it for the
-  rest of the fight, toward the pack too, tracked up to 48 blocks), or whatever just hurt it. Neutral
+  rest of the fight, toward the pack too, tracked up to 64 blocks (a ghast shoots from that far)), or whatever just hurt it. Neutral
   mobs count only once provoked. A mob that is no monster (polar bear, wolf, iron golem, bee, goat, llama, panda,
   dolphin...) is left alone however close until it hurts the player (what a mob targets is not visible to a player):
   then it is fought, or got away from, like any other, and for 30 s after a hit it counts again while it is still at it
@@ -156,13 +156,13 @@ player's hands do, and the agent plans around it (`Guardian.java`).
 - **Out of reach:** a mob it cannot get within arm's length of (flying with nothing under it, right up above on a pillar
   or ledge, or across lava or a drop it will not step into) is never chased. With a bow or crossbow and arrows it stands
   and shoots (fully drawn, aimed along the arrow's real arc and ahead of the mob); else, from a shooter, it runs for
-  cover (the nearest way within a right angle of straight away whose spot the shooters cannot see, along a straight run
+  cover (the nearest way within a right angle of straight away whose spot (standing on its floor near its own height, under a roof too) the shooters cannot see, along a straight run
   with no wall or lava in it), stays there and hands back (outcome `took_cover`; that shooter is then left to the agent
   for a minute unless it hurts the player again; no cover within 10 s also hands back). A shooter that hurt it stays
-  engaged while it can see the player, tracked up to 48 blocks. The summary says what it shot and took cover from.
+  engaged while it can see the player, tracked up to 64 blocks (a ghast shoots from that far). The summary says what it shot and took cover from.
   Shooters that were at it (seen shooting or hurting it in the last 10 s) and are now out of its sight still count
   toward the pack limit (`gotAwayBecause` says how many of the pack shoot from out of sight). A fight that ends with
-  such shooters still about, alive and within 48 blocks, is not "clear": outcome `lost_sight`, the summary naming them
+  such shooters still about, alive and within 64 blocks, is not "clear": outcome `lost_sight`, the summary naming them
   and how far off they are (`shootersOutOfSight`); after other outcomes the summary adds them too.
 - **Escape** when outmatched: at or below the agent's `reflex_policy` limits (defaults: health 6; 10 while shot at; a
   pack of four of any kind; when two more hits as hard as the hardest taken in this fight would kill it, re-decided
