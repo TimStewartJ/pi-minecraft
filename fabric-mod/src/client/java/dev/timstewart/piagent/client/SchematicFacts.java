@@ -175,6 +175,12 @@ final class SchematicFacts {
 			message.append("; not built: what ").append(schematic.blockEntities).append(" blocks hold (chest contents, sign text) and ")
 				.append(schematic.entities).append(" entities");
 		}
+		int planSpots = blocks + (clearAir ? air : 0);
+		data.addProperty("planSpots", planSpots);
+		if (planSpots > Plan.MAX_SPOTS) {
+			message.append("; as a plan it is ").append(planSpots).append(" spots, over the ").append(Plan.MAX_SPOTS).append(" one plan takes")
+				.append(clearAir && blocks <= Plan.MAX_SPOTS ? " (air: leave plans only its blocks)" : "");
+		}
 		return ActionResult.ok(info.type(), message.toString(), data);
 	}
 

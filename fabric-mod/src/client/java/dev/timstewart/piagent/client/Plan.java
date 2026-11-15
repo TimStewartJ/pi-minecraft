@@ -204,7 +204,9 @@ final class Plan {
 		}
 		Plan plan = new Plan(Changes.place(level), minX, minY, minZ, sizeX, sizeY, sizeZ, codes, targets, System.currentTimeMillis(), -1, leftOut, level);
 		if (plan.total > MAX_SPOTS) {
-			throw new IllegalArgumentException("the plan has " + plan.total + " spots; at most " + MAX_SPOTS + ": make it smaller or several jobs");
+			boolean clearing = schematics.keySet().stream().anyMatch(part -> part.schematic().clearAir());
+			throw new IllegalArgumentException("the plan has " + plan.total + " spots; at most " + MAX_SPOTS + ": make it smaller or several jobs"
+				+ (clearing ? " (a schematic with air: leave plans only its blocks)" : ""));
 		}
 		return plan;
 	}
