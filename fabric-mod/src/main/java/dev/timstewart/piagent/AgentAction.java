@@ -323,7 +323,31 @@ public sealed interface AgentAction {
 	 * {@code only} (a block matcher: names, #tags, comma list) limits the part to the spots holding a matching block when
 	 * the plan is made; {@code keep} takes the part's spots out of the plan (left as they are). Later parts win per spot.
 	 */
-	record PlanPart(IntPos from, IntPos to, String block, String fill, String only, boolean keep) {
+	record PlanPart(IntPos from, IntPos to, String block, String fill, String only, boolean keep, SchematicRef schematic) {
+		PlanPart(IntPos from, IntPos to, String block, String fill, String only, boolean keep) {
+			this(from, to, block, fill, only, keep, null);
+		}
+	}
+
+	/**
+	 * A schematic file as a plan part: its blocks, turned clockwise (seen from above) by {@code rotate} degrees after
+	 * {@code mirror} ({@code x} or {@code z}, or null), with the low corner (west, bottom, north) at the part's
+	 * {@code from}. {@code clearAir}: its air spots are planned as air (what stands there is removed); else left as they are.
+	 */
+	record SchematicRef(String path, int rotate, String mirror, boolean clearAir) {
+	}
+
+	/** What a schematic file holds and takes to build ({@code layer}: also a map of that layer, 0 the bottom). */
+	record SchematicInfo(SchematicRef schematic, IntPos at, Integer layer) implements AgentAction {
+		@Override
+		public String type() {
+			return "schematic";
+		}
+
+		@Override
+		public long timeoutMs() {
+			return 20_000;
+		}
 	}
 
 	/** Most parts one plan takes. */
@@ -694,6 +718,8 @@ public sealed interface AgentAction {
 			}
 			case "survey_area" -> new SurveyArea(intField(json, "radius", 24, 4, 48), intField(json, "height", 12, 4, 32));
 			case "lookup" -> new Lookup(lookupName(json));
+			case "schematic" -> new SchematicInfo(schematicRef(json), has(json, "at") ? IntPos.parse(json, "at") : null,
+				has(json, "layer") ? intField(json, "layer", 0, 0, 4095) : null);
 			case "area_policy" -> new AreaPolicy(has(json, "areas") && json.get("areas").isJsonArray() ? json.getAsJsonArray("areas") : null, optionalBoolean(json, "onlyMineInMineAreas"));
 			case "look_at" -> lookAt(json);
 			case "equip_item" -> new EquipItem(itemName(json, "item"), destination(json));
@@ -879,6 +905,16 @@ public sealed interface AgentAction {
 				throw new IllegalArgumentException("each part must be an object: a box {from, to, block} or a spot {x, y, z, block}");
 			}
 			JsonObject part = item.getAsJsonObject();
+			if (has(part, "schematic")) {
+				if (has(part, "from") || has(part, "to") || has(part, "block") || Boolean.TRUE.equals(optionalBoolean(part, "keep"))) {
+					throw new IllegalArgumentException("a schematic part is {schematic, x, y, z (its low west-north corner), rotate?, mirror?, air?, only?}");
+				}
+				JsonObject wrapper = new JsonObject();
+				wrapper.add("position", part);
+				IntPos at = IntPos.parse(wrapper, "position");
+				parts.add(new PlanPart(at, at, null, "solid", has(part, "only") ? onlyNames(part) : null, false, schematicRef(part)));
+				continue;
+			}
 			IntPos from;
 			IntPos to;
 			if (has(part, "from") || has(part, "to")) {
@@ -899,27 +935,61 @@ public sealed interface AgentAction {
 			if (!java.util.Set.of("solid", "hollow", "walls").contains(fill)) {
 				throw new IllegalArgumentException("fill must be solid, hollow or walls");
 			}
-			String only = null;
-			if (has(part, "only")) {
-				java.util.List<String> names = new java.util.ArrayList<>();
-				for (String name : stringField(part, "only").split(",")) {
-					String clean = name.strip().toLowerCase(java.util.Locale.ROOT).replace(' ', '_');
-					if (clean.isEmpty()) {
-						continue;
-					}
-					if (!clean.matches("#?([a-z0-9_.-]+:)?[a-z0-9_./-]+")) {
-						throw new IllegalArgumentException("only must be block names or #tags, comma-separated: " + name);
-					}
-					names.add(clean);
-				}
-				if (names.isEmpty()) {
-					throw new IllegalArgumentException("only names no block");
-				}
-				only = String.join(",", names);
-			}
+			String only = has(part, "only") ? onlyNames(part) : null;
 			parts.add(new PlanPart(from, to, block, fill, only, keep));
 		}
 		return java.util.List.copyOf(parts);
+	}
+
+	/** {@code only}: block names or #tags, comma-separated, normalized. */
+	private static String onlyNames(JsonObject part) {
+		java.util.List<String> names = new java.util.ArrayList<>();
+		for (String name : stringField(part, "only").split(",")) {
+			String clean = name.strip().toLowerCase(java.util.Locale.ROOT).replace(' ', '_');
+			if (clean.isEmpty()) {
+				continue;
+			}
+			if (!clean.matches("#?([a-z0-9_.-]+:)?[a-z0-9_./-]+")) {
+				throw new IllegalArgumentException("only must be block names or #tags, comma-separated: " + name);
+			}
+			names.add(clean);
+		}
+		if (names.isEmpty()) {
+			throw new IllegalArgumentException("only names no block");
+		}
+		return String.join(",", names);
+	}
+
+	/**
+	 * A schematic file and how it is set down: {@code schematic} (an absolute path to a .schem, .nbt or .litematic file),
+	 * {@code rotate} (0, 90, 180 or 270 degrees clockwise seen from above), {@code mirror} (x or z) and {@code air} (clear,
+	 * the default, or leave).
+	 */
+	static SchematicRef schematicRef(JsonObject json) {
+		String path = stringField(json, "schematic").strip();
+		if (path.isEmpty()) {
+			throw new IllegalArgumentException("schematic must name a file");
+		}
+		String lower = path.toLowerCase(java.util.Locale.ROOT);
+		if (!(lower.endsWith(".schem") || lower.endsWith(".schematic") || lower.endsWith(".nbt") || lower.endsWith(".litematic"))) {
+			throw new IllegalArgumentException("schematic must be a .schem, .nbt or .litematic file");
+		}
+		int rotate = intField(json, "rotate", 0, -270, 270);
+		if (rotate % 90 != 0) {
+			throw new IllegalArgumentException("rotate must be 0, 90, 180 or 270");
+		}
+		String mirror = has(json, "mirror") ? stringField(json, "mirror").strip().toLowerCase(java.util.Locale.ROOT) : "";
+		if (mirror.equals("none")) {
+			mirror = "";
+		}
+		if (!java.util.Set.of("", "x", "z").contains(mirror)) {
+			throw new IllegalArgumentException("mirror must be x (east and west swap) or z (north and south swap)");
+		}
+		String air = has(json, "air") ? stringField(json, "air").strip().toLowerCase(java.util.Locale.ROOT) : "clear";
+		if (!java.util.Set.of("clear", "leave").contains(air)) {
+			throw new IllegalArgumentException("air must be clear or leave");
+		}
+		return new SchematicRef(path, rotate, mirror.isEmpty() ? null : mirror, air.equals("clear"));
 	}
 
 	/**

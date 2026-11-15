@@ -393,6 +393,8 @@ export type MinecraftAction =
   | { type: "survey_area"; radius?: number | undefined; height?: number | undefined }
   /** Facts from the game's own data about an item, block, mob, potion or #tag: recipes making and using it, what drops it, which tool mines it. */
   | { type: "lookup"; name: string }
+  /** What a schematic file holds and takes to build, set down turned/mirrored (at: its low corner; layer: a map of that layer). */
+  | { type: "schematic"; schematic: string; rotate?: number | undefined; mirror?: "x" | "z" | undefined; air?: "clear" | "leave" | undefined; at?: Vec3Like | undefined; layer?: number | undefined }
   /** The agent's areas (replacing the list when given) and whether mining keeps to mine areas. */
   | { type: "area_policy"; areas?: AreaSpec[] | undefined; onlyMineInMineAreas?: boolean | undefined }
   | { type: "find_container"; container?: string | undefined; radius?: number | undefined; count?: number | undefined }
@@ -532,7 +534,9 @@ export type BuildBlock = { x: number; y: number; z: number; block: string };
  */
 export type PlanPart =
   | { from: Vec3Like; to: Vec3Like; block?: string; fill?: "hollow" | "walls"; only?: string; keep?: true }
-  | { x: number; y: number; z: number; block?: string; only?: string; keep?: true };
+  | { x: number; y: number; z: number; block?: string; only?: string; keep?: true }
+  /** A schematic file (absolute path) with its low west-north corner at x, y, z, turned clockwise by rotate after mirror. */
+  | { schematic: string; x: number; y: number; z: number; rotate?: number; mirror?: "x" | "z"; air?: "clear" | "leave"; only?: string };
 
 /**
  * A plan measured against the world (the mod's job and build answers carry it whole; the status the first four):

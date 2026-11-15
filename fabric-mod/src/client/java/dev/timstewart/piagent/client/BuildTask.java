@@ -105,6 +105,11 @@ final class BuildTask implements Task {
 	private final long windDownAt;
 	private final List<Target> pending = new ArrayList<>();
 	private final Map<BlockPos, Integer> attempts = new HashMap<>();
+	/**
+	 * Blocks wanted a way round they cannot be put now, waiting for a block of the build beside them (a torch for its wall):
+	 * the height they are placed at in the bottom-up order, that of the block they wait for.
+	 */
+	private final Map<BlockPos, Integer> waiting = new HashMap<>();
 	private final Map<String, Integer> skipped = new LinkedHashMap<>();
 	private final JsonArray skippedList = new JsonArray();
 	/** Scaffold blocks placed under unsupported blocks, to take down at the end. */
@@ -485,7 +490,8 @@ final class BuildTask implements Task {
 		// clear first (top down), then build (bottom up), nearest first; on a pillar only what is in reach from it
 		Vec3 eye = player.getEyePosition();
 		Comparator<Target> order = Comparator.<Target, Boolean>comparing(target -> !target.clear())
-			.thenComparingInt(target -> target.clear() ? -target.pos().getY() : target.pos().getY())
+			.thenComparingInt(target -> target.clear() ? -target.pos().getY() : waiting.getOrDefault(target.pos(), target.pos().getY()))
+			.thenComparing(target -> waiting.containsKey(target.pos()))
 			.thenComparingDouble(target -> Vec3.atCenterOf(target.pos()).distanceToSqr(eye));
 		List<Target> candidates = new ArrayList<>(pending);
 		candidates.sort(order);
@@ -635,6 +641,15 @@ final class BuildTask implements Task {
 		}
 		if (player.getBoundingBox().intersects(new AABB(target.pos()))) {
 			return stepAway(mc, player, target.pos());
+		}
+		if (!target.clear() && !waiting.containsKey(target.pos())) {
+			BlockPos beside = toWaitFor(mc.level, player, target);
+			if (beside != null) {
+				// once: after that block, at its height in the order
+				waiting.put(target.pos(), Math.max(target.pos().getY(), beside.getY()));
+				attempts.merge(target.pos(), -1, Integer::sum);
+				return null;
+			}
 		}
 		BlockPos support = supportFor(mc.level, player, target);
 		if (support != null) {
@@ -1595,6 +1610,30 @@ final class BuildTask implements Task {
 			}
 		}
 		return best;
+	}
+
+	/**
+	 * For a block wanted in a state it cannot be put in now (a torch on the side of a wall not built yet): a block of the
+	 * build beside it still to be placed, which may give it that state; null when it can be put as wanted now, or nothing
+	 * of the build is still to come beside it.
+	 */
+	private BlockPos toWaitFor(ClientLevel level, LocalPlayer player, Target target) {
+		if (target.wanted() == null || !(target.item() instanceof net.minecraft.world.item.BlockItem item)) {
+			return null;
+		}
+		BlockPos coming = null;
+		for (Direction direction : Direction.values()) {
+			BlockPos spot = target.pos().relative(direction);
+			if (targetSpots.contains(spot) && level.getBlockState(spot).canBeReplaced()
+				&& pending.stream().anyMatch(other -> other.pos().equals(spot) && !other.clear() && !other.equals(target))) {
+				coming = coming == null || spot.getY() > coming.getY() ? spot : coming;
+			}
+		}
+		if (coming == null) {
+			return null;
+		}
+		Placement now = Placement.plan(level, player, target.pos(), item, target.wanted());
+		return now != null && now.matched() >= target.wanted().properties().size() ? null : coming;
 	}
 
 	/**

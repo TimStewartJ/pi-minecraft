@@ -2,7 +2,7 @@ import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { defineTool } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import type { MinecraftActionType, MinecraftBackend } from "../backend/types.js";
-import type { ActionResult, BuildBlock, MinecraftAction } from "../protocol/types.js";
+import type { ActionResult, BuildBlock, MinecraftAction, PlanPart } from "../protocol/types.js";
 import { materials, needsPlan, onlyWhereNothingIs, planBuild, planParts, planSpots } from "./build-plan.js";
 import { AreaStore, describeAreas } from "./areas.js";
 import { type CrossingStore, dimensionFacts } from "./dimensions.js";
@@ -11,6 +11,8 @@ import { describeReflexes, ReflexStore } from "./reflexes.js";
 import type { NpcMemory } from "./memory.js";
 import { type GoalFacts, GoalStore } from "./goals.js";
 import type { MinecraftWiki } from "./wiki.js";
+import path from "node:path";
+import { SchematicLibrary, schematicLibraryFromEnv } from "./schematics.js";
 
 function textResult(text: string, details: unknown = {}) {
   return {
@@ -143,6 +145,8 @@ export interface MinecraftToolOptions {
   onMessageWaiting?: ((listener: () => void) => () => void) | undefined;
   /** The Minecraft wiki (optional, off by default: PI_MINECRAFT_WIKI=1); adds minecraft_wiki. Scores with it are open-book. */
   wiki?: MinecraftWiki | undefined;
+  /** Where schematic files are found (default: PI_MINECRAFT_SCHEMATICS_DIR, else .pi/agent/schematics under the working folder). */
+  schematics?: SchematicLibrary | undefined;
 }
 
 /** Long plan work keeps going at least this long before it stops for a waiting message (it never stops for nothing). */
@@ -179,6 +183,25 @@ const planSpot = Type.Object({
   keep: Type.Optional(Type.Boolean({ description: KEEP_DESCRIPTION })),
 });
 
+const ROTATE_DESCRIPTION = "Turn it clockwise, seen from above, by 0, 90, 180 or 270 degrees.";
+const MIRROR_DESCRIPTION = "none (default), or mirror it before turning: x swaps east and west, z swaps north and south.";
+const AIR_DESCRIPTION = "clear (default): its air spots end as air, removing what stands there; leave: only its blocks are placed, what stands at its air spots stays.";
+
+/** A schematic file set down in the world, as a part of a build or plan. */
+const schematicPart = Type.Object(
+  {
+    file: Type.String({ description: "The schematic: a name minecraft_schematic lists, or a path." }),
+    x: Type.Number({ description: "Its lowest west-north corner (the smallest x, y and z it covers)." }),
+    y: Type.Number(),
+    z: Type.Number(),
+    rotate: Type.Optional(Type.Number({ description: ROTATE_DESCRIPTION })),
+    mirror: Type.Optional(Type.Union([Type.Literal("none"), Type.Literal("x"), Type.Literal("z")], { description: MIRROR_DESCRIPTION })),
+    air: Type.Optional(Type.Union([Type.Literal("clear"), Type.Literal("leave")], { description: AIR_DESCRIPTION })),
+    only: Type.Optional(Type.String({ description: ONLY_DESCRIPTION })),
+  },
+  { description: "A schematic file as the plan, before any boxes and blocks (which then win per spot)." },
+);
+
 /** The difference in usage since a job began, rounded for reading. */
 function usageSince(start: Usage | undefined, now: Usage | undefined): Record<string, number> | undefined {
   if (!start || !now) return undefined;
@@ -212,6 +235,24 @@ function withNotesAbout(backend: MinecraftBackend, memory: NpcMemory | undefined
 
 export function createMinecraftTools(rawBackend: MinecraftBackend, options: MinecraftToolOptions = {}): ToolDefinition[] {
   const backend = withNotesAbout(rawBackend, options.memory);
+  const schematics = options.schematics ?? schematicLibraryFromEnv(process.env, path.join(process.cwd(), ".pi", "agent"));
+  /** A schematic part as the mod takes it: the file resolved to its absolute path. */
+  const schematicPlanPart = (part: { file: string; x: number; y: number; z: number; rotate?: number | undefined; mirror?: "none" | "x" | "z" | undefined; air?: "clear" | "leave" | undefined; only?: string | undefined }): PlanPart => {
+    if (![part.x, part.y, part.z].every(Number.isFinite)) throw new Error("A schematic needs its corner: numbers x, y and z.");
+    const rotate = part.rotate === undefined ? 0 : ((Math.round(part.rotate) % 360) + 360) % 360;
+    if (rotate % 90 !== 0) throw new Error("rotate is 0, 90, 180 or 270.");
+    const only = part.only?.split(",").map((name) => name.trim()).filter(Boolean).join(",");
+    return {
+      schematic: schematics.resolve(part.file),
+      x: Math.floor(part.x),
+      y: Math.floor(part.y),
+      z: Math.floor(part.z),
+      ...(rotate ? { rotate } : {}),
+      ...(part.mirror && part.mirror !== "none" ? { mirror: part.mirror } : {}),
+      ...(part.air ? { air: part.air } : {}),
+      ...(only ? { only } : {}),
+    };
+  };
   const inventoryRules = options.inventory ?? new InventoryPolicyStore();
   const areaStore = options.areas ?? new AreaStore();
   const reflexStore = options.reflexes ?? new ReflexStore();
@@ -953,11 +994,13 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
         "Build, or dig out, to a plan in one action. A plan is boxes (two corners; fill solid, hollow or walls) and single blocks, applied in order, a later one winning per spot: block is what a spot should end as (air: removed; a single air block cuts a door or window). only limits a box or block to the spots holding one of the named blocks right now (names, #tags, comma list); keep leaves its spots as they are. Examples: a trench is an air box; a keep box inside it leaves that part standing; a stone box with only air,water fills just the gaps; every gravel in a box is an air box with only gravel. " +
         "Up to 512 blocks without only or keep: checks the materials first, clears what is in the way, places bottom-up from the inventory, scaffolds and pillars for high or floating blocks and takes the scaffolding down again; it works from outside the structure and never leaves itself shut in. " +
         "With only or keep, more blocks, a limit, or job: true (works toward the open minecraft_job's plan; no boxes needed), it changes at most limit spots a call (default 64): removals first (also a block where the plan wants another), the top layer down and the nearest first, digging its way to buried spots, reaching one out of walking reach from any other spot it can stand on or from a pillar beside it that it takes down again (from up there it goes on to the others it can see within reach, stepping onto what is walkable at that height), and picking up what they drop all together afterwards (on the way it never breaks into protected areas or kept spots; it stops when the inventory is full), then placements bottom up. Its answer says how far the plan is: spots as planned of all, what is left per layer, spots it gave up on and why, and planned spots holding water or lava. " +
-        "A block can carry its state in Minecraft syntax, placed the right way round: oak_stairs[facing=north,half=bottom], oak_log[axis=x], oak_slab[type=top], oak_door[facing=south] (one entry for a door, at its lower half), red_bed[facing=east] (at its foot), furnace[facing=west], glass_pane, torch. onlyEmpty places only where nothing is (air, water, plants) and never breaks anything (filling, adding to what stands). followGround makes heights relative to the ground: the lowest y of the plan goes right on top of the ground in each column. preview reports what it would place, what it would break, what it needs and lacks, doing nothing.",
+        "A block can carry its state in Minecraft syntax, placed the right way round: oak_stairs[facing=north,half=bottom], oak_log[axis=x], oak_slab[type=top], oak_door[facing=south] (one entry for a door, at its lower half), red_bed[facing=east] (at its foot), furnace[facing=west], glass_pane, torch. onlyEmpty places only where nothing is (air, water, plants) and never breaks anything (filling, adding to what stands). followGround makes heights relative to the ground: the lowest y of the plan goes right on top of the ground in each column. preview reports what it would place, what it would break, what it needs and lacks, doing nothing. " +
+        "schematic sets down a schematic file (minecraft_schematic lists them and says what one needs) as the plan, worked as a plan with a limit; boxes and blocks given with it apply after it.",
       promptSnippet: "minecraft_build: build or dig out to a plan of boxes and single blocks in one action, or work toward the open job's plan.",
       parameters: Type.Object({
         boxes: Type.Optional(Type.Array(planBox)),
         blocks: Type.Optional(Type.Array(planSpot)),
+        schematic: Type.Optional(schematicPart),
         job: Type.Optional(Type.Boolean({ description: "Work toward the open job's plan (minecraft_job begin with plan); give no boxes or blocks." })),
         limit: Type.Optional(Type.Number({ description: "Working to a plan: stop after this many spots were changed. Default 64, at most 512." })),
         onlyEmpty: Type.Optional(Type.Boolean({ description: "Place only where nothing is; never break anything." })),
@@ -969,6 +1012,17 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
       async execute(_toolCallId, params, signal) {
         const boxes = params.boxes ?? [];
         const blocks = params.blocks ?? [];
+        // models fill every field: a schematic without a file is none
+        const schematic = params.schematic?.file ? params.schematic : undefined;
+        if (schematic) {
+          if (params.job) throw new Error("job: true works toward the open job's plan: leave out schematic, or leave out job.");
+          if (params.onlyEmpty || params.followGround) {
+            throw new Error("onlyEmpty and followGround work on a plain build; with a schematic, only: \"air,water\" places only where nothing is.");
+          }
+          const parts = [schematicPlanPart(schematic), ...(boxes.length + blocks.length ? planParts(boxes, blocks) : [])];
+          const { result, yielded } = await yieldingAct({ type: "build", parts, limit: params.limit, timeoutMs: params.timeoutMs, preview: params.preview }, signal, !params.preview);
+          return yielded ? yieldResult("the same plan carries on from here (spots already as planned are skipped)") : actionResult(result, "Built");
+        }
         if (params.job) {
           if (boxes.length || blocks.length) throw new Error("job: true works toward the open job's plan: leave out boxes and blocks, or leave out job.");
           const { result, yielded } = await yieldingAct({ type: "build", job: true, limit: params.limit, timeoutMs: params.timeoutMs, preview: params.preview }, signal, !params.preview);
@@ -1118,7 +1172,7 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
       label: "Minecraft Job",
       description:
         "Name a piece of work and, optionally, the box it is meant to change and its plan. Everything you change meanwhile is noted with the job. review (or finish, which ends it) reports what changed inside and outside the box, blocks you put down only for yourself and left, farmland trampled, logs left hanging, items lying around, an unfinished build, and what the job used. Beginning a new job finishes the last one. " +
-        "plan (boxes and blocks as minecraft_build takes them, with only and keep) is what the job should end as: fixed when the job begins (only is read then), kept with the job across restarts, its box by default. Its progress is measured from the world: begin, review, finish and minecraft_status (changes.progress) say how many spots are as planned, how many are left and the lowest layer left. minecraft_build with job: true works toward it.",
+        "plan (boxes and blocks as minecraft_build takes them, with only and keep, and a schematic file) is what the job should end as: fixed when the job begins (only is read then), kept with the job across restarts, its box by default. Its progress is measured from the world: begin, review, finish and minecraft_status (changes.progress) say how many spots are as planned, how many are left and the lowest layer left. minecraft_build with job: true works toward it.",
       promptSnippet: "minecraft_job: begin a named job (with its area and plan), then review or finish it to see what it changed, left behind and has left to do.",
       parameters: Type.Object({
         mode: Type.Union([Type.Literal("begin"), Type.Literal("review"), Type.Literal("finish")]),
@@ -1127,16 +1181,18 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
         to: Type.Optional(point("The opposite corner.")),
         plan: Type.Optional(
           Type.Object(
-            { boxes: Type.Optional(Type.Array(planBox)), blocks: Type.Optional(Type.Array(planSpot)) },
-            { description: "For begin: what the job should end as, as boxes and blocks (later ones win per spot)." },
+            { boxes: Type.Optional(Type.Array(planBox)), blocks: Type.Optional(Type.Array(planSpot)), schematic: Type.Optional(schematicPart) },
+            { description: "For begin: what the job should end as, as a schematic, boxes and blocks (later ones win per spot)." },
           ),
         ),
       }),
       async execute(_toolCallId, params, signal) {
         // an empty plan (boxes and blocks both empty, an optional field filled in) is no plan
-        const given = params.plan && (params.plan.boxes?.length ?? 0) + (params.plan.blocks?.length ?? 0) > 0 ? params.plan : undefined;
+        const planSchematic = params.plan?.schematic?.file ? params.plan.schematic : undefined;
+        const given = params.plan && ((params.plan.boxes?.length ?? 0) + (params.plan.blocks?.length ?? 0) > 0 || planSchematic) ? params.plan : undefined;
         if (given && params.mode !== "begin") throw new Error("A plan is given when the job begins.");
-        const plan = given ? planParts(given.boxes ?? [], given.blocks ?? []) : undefined;
+        const shapes = given && (given.boxes?.length ?? 0) + (given.blocks?.length ?? 0) > 0 ? planParts(given.boxes ?? [], given.blocks ?? []) : [];
+        const plan = given ? [...(planSchematic ? [schematicPlanPart(planSchematic)] : []), ...shapes] : undefined;
         const result = await backend.act({ type: "job", mode: params.mode, name: params.name, from: spot(params.from), to: spot(params.to), plan }, signal);
         const now = options.usage?.();
         if (result.ok && isObject(result.data)) {
@@ -1352,6 +1408,52 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
       async execute(_toolCallId, params, signal) {
         const result = await backend.act({ type: "lookup", name: params.name }, signal);
         return actionResult(result, "Looked up");
+      },
+    }),
+    defineTool({
+      name: "minecraft_schematic",
+      label: "Minecraft Schematic",
+      description:
+        "Schematic files (.schem, .nbt structure, .litematic) saved by building tools, as a player reads them in a schematic viewer. With no file: the files in the schematics folder. With file (a name it lists, a path, or an http(s) link, which is downloaded into the folder first): its size as set down (rotate, mirror), how many blocks it places and air spots it clears, the items its blocks need against what you carry and what is missing, what no item places (fluids, fire) and what is not built (chest contents, sign text, entities), and blocks per layer; at gives the box it would cover with that low west-north corner; layer adds a map of that layer from above (0 the bottom; a row per z north first, a character per x west first, . air). Changes nothing in the world. minecraft_build or a job's plan builds one.",
+      promptSnippet: "minecraft_schematic: list schematic files, or read one: size, blocks per layer, items needed and missing.",
+      parameters: Type.Object({
+        file: Type.Optional(Type.String({ description: "A schematic name from the list, a path, or an http(s) link to download. Leave out to list the files." })),
+        rotate: Type.Optional(Type.Number({ description: ROTATE_DESCRIPTION })),
+        mirror: Type.Optional(Type.Union([Type.Literal("none"), Type.Literal("x"), Type.Literal("z")], { description: MIRROR_DESCRIPTION })),
+        air: Type.Optional(Type.Union([Type.Literal("clear"), Type.Literal("leave")], { description: AIR_DESCRIPTION })),
+        at: Type.Optional(point("Where its lowest west-north corner would go: reports the box it would cover.")),
+        layer: Type.Optional(Type.Number({ description: "Also map this layer (0 the bottom)." })),
+      }),
+      async execute(_toolCallId, params, signal) {
+        if (!params.file) {
+          const files = schematics.list();
+          const text = files.length
+            ? `${files.length} schematic files in ${schematics.dir}:\n${files.map((file) => `${file.name} (${Math.max(1, Math.round(file.bytes / 1024))} KB, ${file.modified})`).join("\n")}`
+            : `No schematic files in ${schematics.dir}.`;
+          return textResult(text, { dir: schematics.dir, files });
+        }
+        let name = params.file.trim();
+        let downloaded: string | undefined;
+        if (/^https?:\/\//i.test(name)) {
+          downloaded = await schematics.download(name, signal);
+          name = downloaded;
+        }
+        const rotate = params.rotate === undefined ? undefined : ((Math.round(params.rotate) % 360) + 360) % 360;
+        if (rotate !== undefined && rotate % 90 !== 0) throw new Error("rotate is 0, 90, 180 or 270.");
+        const result = await backend.act(
+          {
+            type: "schematic",
+            schematic: schematics.resolve(name),
+            rotate,
+            mirror: params.mirror === "none" ? undefined : params.mirror,
+            air: params.air,
+            at: spot(params.at),
+            layer: params.layer === undefined ? undefined : Math.max(0, Math.floor(params.layer)),
+          },
+          signal,
+        );
+        if (downloaded && result.message) result.message = `Downloaded as ${downloaded}. ${result.message}`;
+        return actionResult(result, "Read");
       },
     }),
     defineTool({

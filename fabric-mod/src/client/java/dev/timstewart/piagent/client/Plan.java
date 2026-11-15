@@ -49,6 +49,8 @@ final class Plan {
 	private final short[] codes;
 	private final List<String> targets;
 	private final Block[] blocks;
+	/** Per target: the second spot of a block placed once over two (a door's upper half, a bed's head), never placed itself. */
+	private final boolean[] companions;
 	final int total;
 	final long frozenAt;
 	final int doneAtFreeze;
@@ -71,8 +73,10 @@ final class Plan {
 		this.codes = codes;
 		this.targets = List.copyOf(targets);
 		this.blocks = new Block[targets.size()];
+		this.companions = new boolean[targets.size()];
 		for (int i = 0; i < blocks.length; i++) {
 			blocks[i] = Changes.block(targets.get(i));
+			companions[i] = companion(targets.get(i));
 		}
 		int count = 0;
 		for (short code : codes) {
@@ -91,6 +95,21 @@ final class Plan {
 		if (parts.isEmpty()) {
 			throw new IllegalArgumentException("a plan needs at least one part");
 		}
+		Map<AgentAction.PlanPart, Schematic> schematics = new java.util.IdentityHashMap<>();
+		List<AgentAction.PlanPart> resolved = new ArrayList<>();
+		for (AgentAction.PlanPart part : parts) {
+			if (part.schematic() == null) {
+				resolved.add(part);
+				continue;
+			}
+			Schematic schematic = loadSchematic(part.schematic());
+			AgentAction.IntPos to = new AgentAction.IntPos(part.from().x() + schematic.sizeX - 1, part.from().y() + schematic.sizeY - 1,
+				part.from().z() + schematic.sizeZ - 1);
+			AgentAction.PlanPart sized = new AgentAction.PlanPart(part.from(), to, null, "solid", part.only(), false, part.schematic());
+			schematics.put(sized, schematic);
+			resolved.add(sized);
+		}
+		parts = resolved;
 		int minX = Integer.MAX_VALUE, minY = Integer.MAX_VALUE, minZ = Integer.MAX_VALUE;
 		int maxX = Integer.MIN_VALUE, maxY = Integer.MIN_VALUE, maxZ = Integer.MIN_VALUE;
 		for (AgentAction.PlanPart part : parts) {
@@ -114,6 +133,45 @@ final class Plan {
 		BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
 		for (AgentAction.PlanPart part : parts) {
 			Predicate<BlockState> only = part.only() == null ? null : matcher(part.only());
+			Schematic schematic = schematics.get(part);
+			if (schematic != null) {
+				short[] byPalette = new short[schematic.palette.size()];
+				for (int i = 0; i < byPalette.length; i++) {
+					BlockState state = schematic.palette.get(i);
+					String spec = Schematic.target(state);
+					if (spec == null || (state.isAir() && !part.schematic().clearAir())) {
+						byPalette[i] = NONE;
+					} else {
+						byPalette[i] = (short) (2 + index.computeIfAbsent(spec, key -> {
+							targets.add(key);
+							return targets.size() - 1;
+						}));
+					}
+				}
+				for (int y = 0; y < schematic.sizeY; y++) {
+					for (int z = 0; z < schematic.sizeZ; z++) {
+						for (int x = 0; x < schematic.sizeX; x++) {
+							int cell = schematic.cells[schematic.index(x, y, z)];
+							if (cell == Schematic.NOTHING || byPalette[cell] == NONE) {
+								continue;
+							}
+							int wx = part.from().x() + x, wy = part.from().y() + y, wz = part.from().z() + z;
+							if (only != null) {
+								pos.set(wx, wy, wz);
+								if (!level.isLoaded(pos)) {
+									leftOut++;
+									continue;
+								}
+								if (!only.test(level.getBlockState(pos))) {
+									continue;
+								}
+							}
+							codes[((wy - minY) * sizeZ + (wz - minZ)) * sizeX + (wx - minX)] = byPalette[cell];
+						}
+					}
+				}
+				continue;
+			}
 			short code = part.keep() ? KEEP : (short) (2 + index.computeIfAbsent(target(part.block()), key -> {
 				targets.add(key);
 				return targets.size() - 1;
@@ -146,9 +204,20 @@ final class Plan {
 		}
 		Plan plan = new Plan(Changes.place(level), minX, minY, minZ, sizeX, sizeY, sizeZ, codes, targets, System.currentTimeMillis(), -1, leftOut, level);
 		if (plan.total > MAX_SPOTS) {
-			throw new IllegalArgumentException("the plan has " + plan.total + " spots; at most " + MAX_SPOTS + ": make it smaller or several jobs");
+			boolean clearing = schematics.keySet().stream().anyMatch(part -> part.schematic().clearAir());
+			throw new IllegalArgumentException("the plan has " + plan.total + " spots; at most " + MAX_SPOTS + ": make it smaller or several jobs"
+				+ (clearing ? " (a schematic with air: leave plans only its blocks)" : ""));
 		}
 		return plan;
+	}
+
+	/** A schematic part's file, read and turned as the part says; throws with what is wrong. */
+	static Schematic loadSchematic(AgentAction.SchematicRef ref) {
+		try {
+			return Schematic.load(java.nio.file.Path.of(ref.path())).transformed(ref.rotate(), ref.mirror());
+		} catch (java.io.IOException | java.nio.file.InvalidPathException e) {
+			throw new IllegalArgumentException("schematic " + ref.path().replaceAll("^.*[\\\\/]", "") + ": " + e.getMessage());
+		}
 	}
 
 	/** A part's target as a block state string ({@code minecraft:air} for anything air); throws when it cannot be placed. */
@@ -166,6 +235,22 @@ final class Plan {
 			throw new IllegalArgumentException(block + " has no item to place it with");
 		}
 		return block;
+	}
+
+	/** A target naming the upper half of a two-high block or the head of a bed: placing the other half fills it. */
+	private static boolean companion(String target) {
+		if (target.indexOf('[') < 0) {
+			return false;
+		}
+		try {
+			Placement.Wanted wanted = Placement.Wanted.parse(target);
+			return wanted.properties().get(net.minecraft.world.level.block.state.properties.BlockStateProperties.DOUBLE_BLOCK_HALF)
+				== net.minecraft.world.level.block.state.properties.DoubleBlockHalf.UPPER
+				|| wanted.properties().get(net.minecraft.world.level.block.state.properties.BlockStateProperties.BED_PART)
+				== net.minecraft.world.level.block.state.properties.BedPart.HEAD;
+		} catch (CommandSyntaxException | RuntimeException e) {
+			return false;
+		}
 	}
 
 	/** {@code only}: what a spot must hold for the part to apply there; {@code air} counts cave air too. */
@@ -291,6 +376,10 @@ final class Plan {
 				continue;
 			}
 			BlockState state = level.getBlockState(pos);
+			if (!removals && companions[code - 2]) {
+				// filled by placing its other half
+				continue;
+			}
 			if (!done(state, code) && (!removals || removal || inTheWay(state))) {
 				list.add(pos.immutable());
 			}

@@ -421,6 +421,8 @@ function startPi(runDir, model, stack, onEvent) {
     PI_MINECRAFT_SESSION_DIR: path.join(runDir, "session"),
     // a fresh notebook per run (a scenario may write one first: ctx.memoryFile)
     PI_MINECRAFT_MEMORY_FILE: path.join(runDir, "memory.json"),
+    // schematic files a scenario hands the NPC (ctx.schematicsDir), apart for every run
+    PI_MINECRAFT_SCHEMATICS_DIR: path.join(runDir, "schematics"),
     // its own log: runs do not mix into the shared .pi\agent\logs\npc.jsonl a live NPC writes
     PI_MINECRAFT_LOG_FILE: path.join(runDir, "npc.jsonl"),
     ...(option("personality") ? { PI_MINECRAFT_PERSONALITY: option("personality") } : {}),
@@ -648,6 +650,8 @@ async function runOnce(job, area, sessionDir, stack, model, prefix) {
     dashboard: () => dashboardState(stack),
     /** The NPC's notebook for this run (write it in setup to give the NPC memories from an earlier session). */
     memoryFile: path.join(runDir, "memory.json"),
+    /** The NPC's schematics folder for this run (a scenario puts schematic files here in setup). */
+    schematicsDir: path.join(runDir, "schematics"),
     /** How many times a player has died on this server (the deaths scoreboard). */
     deaths: async (name = NPC) => Number(/has (\d+)/.exec(await stack.rcon.command(`scoreboard players get ${name} deaths`))?.[1] ?? 0),
     /** Whether Pi is working on something, and for how long it has been quiet. */

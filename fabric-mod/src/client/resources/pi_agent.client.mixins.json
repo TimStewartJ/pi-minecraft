@@ -10,7 +10,8 @@
 		"BreakGuardMixin",
 		"EdgeGuardMixin",
 		"HealthChangeMixin",
-		"BiomeManagerAccessor"
+		"BiomeManagerAccessor",
+		"BlockItemPlacement"
 	],
 	"injectors": {
 		"defaultRequire": 1
