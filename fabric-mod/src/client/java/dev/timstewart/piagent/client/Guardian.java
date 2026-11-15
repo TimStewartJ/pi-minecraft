@@ -78,6 +78,8 @@ final class Guardian {
 	private static final double SCAN_RADIUS = 24;
 	/** Mobs that hurt the player are tracked this far (a shooter out of the usual radius). */
 	private static final double ATTACKER_RADIUS = 48;
+	/** A pack it is getting away from keeps after it this far (a zombie follows a player it saw for 35 blocks and more). */
+	private static final double FLED_RADIUS = 64;
 
 	/**
 	 * When the reflex stops fighting and gets away: the agent's own settings ({@code reflex_policy}), since how much risk
@@ -304,6 +306,8 @@ final class Guardian {
 	/** Mobs that hurt the player this engagement, and shooters that aimed at it (they are at it between shots too). */
 	private final Set<Integer> attackers = new java.util.HashSet<>();
 	private final Set<Integer> aimers = new java.util.HashSet<>();
+	/** Mobs that were at it when (and while) it got away this engagement: they count toward the pack while alive and within {@link #FLED_RADIUS}. */
+	private final Set<Integer> fledFrom = new java.util.HashSet<>();
 	/** Mobs that are no monsters and hurt the player, and the clock tick they last did, for {@link #PROVOKED_TICKS} (outlives the engagement). */
 	private final Map<Integer, Integer> provokedAt = new HashMap<>();
 	/**
@@ -412,6 +416,7 @@ final class Guardian {
 		outOfReachUntil.clear();
 		attackers.clear();
 		aimers.clear();
+		fledFrom.clear();
 		provokedAt.clear();
 		shooters.clear();
 		leftAloneUntil.clear();
@@ -900,6 +905,7 @@ final class Guardian {
 		refusedTicks = 0;
 		attackers.clear();
 		aimers.clear();
+		fledFrom.clear();
 		coverTicks = 0;
 		coverFailed = false;
 		escapeNote = null;
@@ -949,9 +955,22 @@ final class Guardian {
 			}
 		}
 		// shooters that were at it a moment ago are still there out of its sight, and shoot again wherever they see it
-		int hidden = recentShooters(engaging, player, SHOOTER_MEMORY_TICKS).size();
+		List<Mob> hiddenShooters = recentShooters(engaging, player, SHOOTER_MEMORY_TICKS);
+		int hidden = hiddenShooters.size();
 		pack += hidden;
 		shotAt |= hidden > 0;
+		// and what it is getting away from is still on its heels when it falls out of range: turning to fight the one left in
+		// range only runs it back into the rest
+		int behind = 0;
+		Set<Integer> counted = new java.util.HashSet<>();
+		engaging.forEach(threat -> counted.add(threat.mob().getId()));
+		hiddenShooters.forEach(mob -> counted.add(mob.getId()));
+		for (int id : fledFrom) {
+			if (!counted.contains(id) && mc.level.getEntity(id) instanceof Mob mob && mob.isAlive() && !(mob instanceof Creeper) && mob.distanceTo(player) <= FLED_RADIUS) {
+				behind++;
+			}
+		}
+		pack += behind;
 		boolean armed = Inventories.armed(player);
 		float health = player.getHealth();
 		// a pack counts archers and trident throwers too: five drowned are a pack whatever they hold
@@ -961,7 +980,8 @@ final class Guardian {
 		boolean twoHitsFromDeath = Policy.fleeWhenTwoHitsFromDeath && hardestHit >= 3 && health <= 2 * hardestHit;
 		String why = health <= Policy.fleeAtHealth ? "health " + Math.round(health) + " at or below your limit " + Policy.fleeAtHealth
 			: shotAt && health <= Policy.fleeWhenShotAtHealth ? "shot at with health " + Math.round(health) + " (your limit " + Policy.fleeWhenShotAtHealth + ")"
-			: pack >= Policy.fleeFromPackOf ? pack + " hostile mobs at once" + (hidden > 0 ? " (" + hidden + " of them shooting from out of sight)" : "") + " (your limit " + Policy.fleeFromPackOf + ")"
+			: pack >= Policy.fleeFromPackOf ? pack + " hostile mobs at once" + (hidden > 0 ? " (" + hidden + " of them shooting from out of sight)" : "")
+				+ (behind > 0 ? " (" + behind + " of them it is getting away from, still within " + (int)FLED_RADIUS + " blocks)" : "") + " (your limit " + Policy.fleeFromPackOf + ")"
 			: twoHitsFromDeath ? "two more hits like the hardest so far (" + Math.round(hardestHit) + ") would kill (fleeWhenTwoHitsFromDeath)"
 			: !armed && melee >= Policy.unarmedFleeFrom ? "unarmed against " + melee + " (your limit " + Policy.unarmedFleeFrom + ")"
 			: !armed && health <= Policy.unarmedFleeAtHealth ? "unarmed with health " + Math.round(health) + " (your limit " + Policy.unarmedFleeAtHealth + ")"
@@ -972,6 +992,7 @@ final class Guardian {
 		}
 		Threat first = pick(engaging);
 		if (outmatched) {
+			engaging.forEach(threat -> fledFrom.add(threat.mob().getId()));
 			boolean pillar = !Policy.escape.equals("run") && !shotAt && canPillar(mc.level, player);
 			if (mode != Mode.FLEE && (pillar || Policy.escape.equals("pillar") && canPillar(mc.level, player))) {
 				startPillar(mc, player);

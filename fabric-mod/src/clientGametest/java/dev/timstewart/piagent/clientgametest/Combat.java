@@ -185,8 +185,9 @@ final class Combat {
 
 	/**
 	 * Armed, but a pack of five drowned comes for it, one with a trident: it gets away (or shelters) instead of fighting
-	 * on to the death (a trident hit takes 8 of an unarmoured player's 20 health). Whether it survives the pack's next
-	 * approach is down to luck without armour, so only the choice is checked.
+	 * on to the death (a trident hit takes 8 of an unarmoured player's 20 health), and once getting away it does not turn
+	 * back to fight the one still in range (the trident thrower, which keeps aiming from afar) while the rest of the pack
+	 * is about. Whether it survives the pack's next approach is down to luck without armour, so only the choice is checked.
 	 */
 	static void drownedPackSurvives(PiAgentClientGameTests.Scenarios s) {
 		s.goToArea();
@@ -199,8 +200,27 @@ final class Combat {
 			s.spawn(EntityTypes.DROWNED, 12, -4, null);
 			s.spawn(EntityTypes.DROWNED, 14, 2, null);
 			s.spawn(EntityTypes.DROWNED, 13, -2, null);
+			// once getting away, it does not turn back to fight the one still in range while the rest of the pack is about
+			boolean fled = false;
+			String turnedBack = null;
+			for (int t = 0; t < 1200 && s.findEvent(after, "guardian_ended") == null; t += 5) {
+				String state = s.guardianState();
+				fled |= state.equals("flee") || state.equals("pillar");
+				if (fled && state.equals("fight") && turnedBack == null) {
+					long about = s.server.computeOnServer(srv -> {
+						var npc = PiAgentClientGameTests.Scenarios.npc(srv);
+						return srv.overworld().getEntitiesOfClass(net.minecraft.world.entity.monster.zombie.Drowned.class, npc.getBoundingBox().inflate(64),
+							drowned -> drowned.isAlive() && drowned.distanceTo(npc) <= 64).size();
+					});
+					if (about >= 4) {
+						turnedBack = "turned back to fight after getting away, with " + about + " of the pack within 64 blocks at tick " + t;
+					}
+				}
+				s.ctx.waitTicks(5);
+			}
 			JsonObject ended = s.waitForGuardianEnd(after, 1200);
 			Check.that(Set.of("escaped", "sheltered").contains(ended.get("outcome").getAsString()), "did not get away from the pack: %s", ended);
+			Check.that(turnedBack == null, "%s: %s", turnedBack, ended);
 		});
 	}
 
