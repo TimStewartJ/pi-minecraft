@@ -644,16 +644,26 @@ final class TreeTask implements Task {
 		digging = top;
 	}
 
-	/** The nearest leaves within reach that a log of this tree lies on, or null. */
+	/**
+	 * The nearest leaves within the game's reach that a log of this tree lies on, or null: any block of leaves under the
+	 * item (one lying across the edge between two rests on both, and stays up while either is there), as far as the
+	 * game lets a player break (a log settled just past the reach kept back for walking is still knocked down).
+	 */
 	private BlockPos leavesUnderLogs(ClientLevel level, LocalPlayer player) {
-		double reach = player.blockInteractionRange() - ActionRunner.REACH_MARGIN;
+		double reach = player.blockInteractionRange();
 		Vec3 eye = player.getEyePosition();
 		BlockPos nearest = null;
 		for (ItemEntity item : level.getEntitiesOfClass(ItemEntity.class, player.getBoundingBox().inflate(reach), entity -> entity.isAlive() && entity.getItem().is(logItem))) {
-			BlockPos under = BlockPos.containing(item.getX(), item.getY() - 0.1, item.getZ());
-			if (level.getBlockState(under).is(BlockTags.LEAVES) && eye.distanceTo(Vec3.atCenterOf(under)) <= reach
-				&& (nearest == null || eye.distanceToSqr(Vec3.atCenterOf(under)) < eye.distanceToSqr(Vec3.atCenterOf(nearest)))) {
-				nearest = under;
+			net.minecraft.world.phys.AABB box = item.getBoundingBox();
+			int y = net.minecraft.util.Mth.floor(item.getY() - 0.1);
+			for (int x = net.minecraft.util.Mth.floor(box.minX); x <= net.minecraft.util.Mth.floor(box.maxX); x++) {
+				for (int z = net.minecraft.util.Mth.floor(box.minZ); z <= net.minecraft.util.Mth.floor(box.maxZ); z++) {
+					BlockPos under = new BlockPos(x, y, z);
+					if (level.getBlockState(under).is(BlockTags.LEAVES) && eye.distanceTo(Vec3.atCenterOf(under)) <= reach
+						&& (nearest == null || eye.distanceToSqr(Vec3.atCenterOf(under)) < eye.distanceToSqr(Vec3.atCenterOf(nearest)))) {
+						nearest = under;
+					}
+				}
 			}
 		}
 		return nearest;
@@ -850,7 +860,7 @@ final class TreeTask implements Task {
 		ActionRunner.walkToward(mc, player, to, range);
 	}
 
-	/** The first leaves at the feet or the head of the body within a step along the straight way to {@code to} (not in an area it protects), or null. */
+	/** The first leaves the body would run into within a step along the straight way to {@code to} (not in an area it protects), or null. */
 	private static BlockPos leavesAhead(ClientLevel level, LocalPlayer player, Vec3 to) {
 		Vec3 from = player.position();
 		Vec3 flat = new Vec3(to.x - from.x, 0, to.z - from.z);
@@ -859,12 +869,12 @@ final class TreeTask implements Task {
 			return null;
 		}
 		Vec3 step = flat.normalize();
-		double ahead = Math.min(length, 1.0) + player.getBbWidth() / 2;
-		for (double d = 0; d <= ahead; d += 0.25) {
-			for (double up : new double[] {0.5, 1.5}) {
-				BlockPos pos = BlockPos.containing(from.x + step.x * d, from.y + up, from.z + step.z * d);
+		net.minecraft.world.phys.AABB body = player.getBoundingBox().deflate(0.01);
+		for (double d = 0.25; d <= Math.min(length, 1.0) + 0.25; d += 0.25) {
+			net.minecraft.world.phys.AABB moved = body.move(step.scale(d));
+			for (BlockPos pos : BlockPos.betweenClosed(BlockPos.containing(moved.minX, moved.minY, moved.minZ), BlockPos.containing(moved.maxX, moved.maxY, moved.maxZ))) {
 				if (level.getBlockState(pos).is(BlockTags.LEAVES) && !free(level, pos) && Areas.protecting(pos) == null) {
-					return pos;
+					return pos.immutable();
 				}
 			}
 		}
