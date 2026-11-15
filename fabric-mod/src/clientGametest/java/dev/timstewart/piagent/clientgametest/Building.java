@@ -797,6 +797,28 @@ final class Building {
 		s.setBlocks(Blocks.AIR, walls.toArray(BlockPos[]::new));
 		s.giveOnly();
 	}
+	/**
+	 * container_contents on a furnace lists its input, fuel and output, as a player opening it sees them (benches: 21
+	 * "furnace ... is not a storage container", the agent looking whether its smelting was done).
+	 */
+	static void furnaceContents(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		BlockPos at = s.area.offset(2, 0, 1);
+		s.setBlocks(Blocks.FURNACE, at);
+		s.server.runOnServer(srv -> {
+			if (srv.overworld().getBlockEntity(at) instanceof net.minecraft.world.level.block.entity.AbstractFurnaceBlockEntity furnace) {
+				furnace.setItem(0, new ItemStack(Items.RAW_IRON, 2));
+				furnace.setItem(2, new ItemStack(Items.IRON_INGOT, 3));
+			}
+		});
+		Api.Response listed = s.api.act("{\"type\":\"container_contents\",\"position\":{\"x\":%d,\"y\":%d,\"z\":%d}}", at.getX(), at.getY(), at.getZ());
+		Check.that(listed.ok(), "list the furnace: %s", listed.json());
+		String items = listed.data().getAsJsonObject("container").getAsJsonArray("items").toString();
+		Check.that(items.contains("\"name\":\"minecraft:raw_iron\"") && items.contains("\"role\":\"input\"") && items.contains("\"name\":\"minecraft:iron_ingot\"")
+			&& items.contains("\"role\":\"output\"") && !items.contains("\"role\":\"fuel\""), "furnace items: %s", items);
+		s.setBlocks(Blocks.AIR, at);
+	}
+
 	/** Smelting at a spot where there is no furnace yet, carrying one: it is put down there and stays (the agent chose the spot). */
 	static void smeltAtSpot(PiAgentClientGameTests.Scenarios s) {
 		s.goToArea();

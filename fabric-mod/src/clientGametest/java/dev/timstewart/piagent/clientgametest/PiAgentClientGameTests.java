@@ -159,6 +159,7 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 			new Scenario("build-not-shut-in", Building::buildNotShutIn),
 			new Scenario("smelt-places-furnace", Building::smeltPlacesFurnace),
 			new Scenario("craft-and-smelt-in-shaft", Building::craftAndSmeltInShaft),
+			new Scenario("furnace-contents", Building::furnaceContents),
 			new Scenario("smelt-at-spot", Building::smeltAtSpot),
 			new Scenario("harvest", Using::harvest),
 			new Scenario("pockets-tidy-while-collecting", Pockets::tidiesWhileCollecting),

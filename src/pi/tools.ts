@@ -679,8 +679,8 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
     defineTool({
       name: "minecraft_container_contents",
       label: "Minecraft Container Contents",
-      description: "Open a storage container at coordinates, list its contents, and close it.",
-      promptSnippet: "minecraft_container_contents: inspect a chest/barrel/shulker/dispenser/dropper/hopper by coordinates.",
+      description: "Open a storage container at coordinates, list its contents, and close it. A furnace, smoker or blast furnace lists its input, fuel and output.",
+      promptSnippet: "minecraft_container_contents: inspect a chest/barrel/shulker/dispenser/dropper/hopper or a furnace by coordinates.",
       parameters: Type.Object({
         x: Type.Number(),
         y: Type.Number(),

@@ -65,7 +65,9 @@ final class ContainerTask implements Task {
 		switch (phase) {
 			case PREPARE -> {
 				BlockState state = mc.level.getBlockState(target);
-				if (!Observer.isStorageContainer(state)) {
+				// a player opens a furnace to see what is in it too (its input, fuel and output)
+				boolean furnaceLook = state.getBlock() instanceof net.minecraft.world.level.block.AbstractFurnaceBlock && action.mode().equals("container_contents");
+				if (!Observer.isStorageContainer(state) && !furnaceLook) {
 					return ActionResult.fail(action.type(), BuiltInRegistries.BLOCK.getKey(state.getBlock()) + " at " + target.toShortString() + " is not a storage container");
 				}
 				if (action.item() != null && (action.item().matches(".*[,#@].*") || !action.keep().isEmpty())) {
@@ -300,6 +302,9 @@ final class ContainerTask implements Task {
 		return total;
 	}
 
+	/** A furnace's slots, in its menu's order. */
+	private static final String[] FURNACE_SLOTS = {"input", "fuel", "output"};
+
 	private JsonObject contents(AbstractContainerMenu menu, LocalPlayer player) {
 		JsonObject data = new JsonObject();
 		JsonObject container = new JsonObject();
@@ -307,10 +312,15 @@ final class ContainerTask implements Task {
 		container.add("position", action.position().toJson());
 		JsonArray items = new JsonArray();
 		List<Integer> containerSlots = slots(menu, player, true);
+		boolean furnace = menu instanceof net.minecraft.world.inventory.AbstractFurnaceMenu;
 		for (int i = 0; i < containerSlots.size(); i++) {
 			ItemStack stack = menu.slots.get(containerSlots.get(i)).getItem();
 			if (!stack.isEmpty()) {
-				items.add(Observer.item(stack, i));
+				JsonObject entry = Observer.item(stack, i);
+				if (furnace && i < FURNACE_SLOTS.length) {
+					entry.addProperty("role", FURNACE_SLOTS[i]);
+				}
+				items.add(entry);
 			}
 		}
 		container.add("items", items);
