@@ -732,10 +732,13 @@ public final class ActionRunner {
 			target = entity.getBoundingBox().getCenter();
 		}
 		player.lookAt(EntityAnchorArgument.Anchor.EYES, target);
+		net.minecraft.world.entity.monster.Enderman avoided = Gaze.avert(level, player, true);
 		JsonObject data = new JsonObject();
 		data.addProperty("yaw", player.getYRot());
 		data.addProperty("pitch", player.getXRot());
-		return ActionResult.ok(look.type(), "looking at " + String.format("%.1f %.1f %.1f", target.x, target.y, target.z), data);
+		return ActionResult.ok(look.type(), "looking at " + String.format("%.1f %.1f %.1f", target.x, target.y, target.z)
+			+ (avoided == null ? "" : String.format(java.util.Locale.ROOT, " (head tipped to pitch %.0f: that look met the eyes of an enderman %.0f blocks away)",
+				player.getXRot(), avoided.distanceTo(player))), data);
 	}
 
 	void tick(Minecraft mc) {

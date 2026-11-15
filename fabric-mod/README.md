@@ -128,10 +128,21 @@ player's hands do, and the agent plans around it (`Guardian.java`).
   then it is fought, or got away from, like any other, and for 30 s after a hit it counts again while it is still at it
   (synced "aggressive", or a spitting llama that hit it this fight), so one that comes back is taken up before it
   hits; the pillar is not taken down with one about. Players are never attacked. A melee mob below the player's feet
-  cannot reach it and is ignored.
+  cannot reach it and is ignored (an angry enderman within a sword's reach excepted: see Endermen).
 - **Fight:** best weapon in hand (a pickaxe or shovel when that is all there is: better than a fist, though only an axe or better counts as armed when deciding to flee) and a shield in the off-hand if carried; full-strength hits only, raising the shield and
   stepping back while the swing recharges (a zombie's reach is shorter than a sword's), sprinting in on archers (behind
   the shield while one draws or holds a loaded crossbow from afar). Melee mobs it cannot get closer to are left alone for a while.
+- **Endermen:** with a shield, it stands its ground behind the shield toward the enderman (its blow, about 4 through iron
+  every second, is blocked and pushes it back) and lowers it for a full-strength hit only within 12 ticks after the blow
+  of every enderman within 6 blocks, so the shield is up again before the next can land (it is effective a quarter of a
+  second after it goes up); after 3 s with no such moment it hits in its target's own window, or when its target has not
+  struck for 2 s (looked at, an enderman stands frozen). One it hit this fight stays in the fight while within 10 blocks,
+  frozen or not. Another angry one within 4
+  blocks is looked in the eyes (where the server has it), which makes an enderman teleport away from the player it is
+  after, so they come one at a time. One more than 4 blocks off that does not come is walked up to behind the shield. An
+  angry enderman below its feet (it up on a pillar) cannot strike it, but one within a sword's reach is still fought,
+  struck from above. It never shoots at an enderman (an arrow never hits one: it teleports away), nor does `attack` (out
+  of reach, it says so instead).
 - **Creepers:** hit, then sprint away well past the fuse range; unarmed, keep away. A creeper that stays put while the
   swing is charged is stepped up to (where the step is safe); one neither in reach nor any nearer for 5 s, fuse unlit
   (down a hole, up a ledge, across lava or a drop), is given up on (outcome `left_alone`, `leftAlone` with where it is
@@ -154,7 +165,15 @@ player's hands do, and the agent plans around it (`Guardian.java`).
   pack of four of any kind; when two more hits as hard as the hardest taken in this fight would kill it, re-decided
   the moment a hit lands: a drowned's trident takes 8; unarmed, against two or at health 11 or less; every one of these
   is a setting), and the result's `gotAwayBecause` names the limit: pillar 3 blocks up with dirt, cobblestone, planks or similar carried (jump and place underfoot, like a
-  player), else sprint away and keep going until every chaser is 20 blocks behind. What it is getting away from still
+  player; with a melee mob within 6 blocks and a shield, the shield is up toward the nearest while it builds, so a blow
+  neither hurts nor knocks it off the column, and an angry enderman within 4 blocks is looked in the eyes so it teleports
+  away), else sprint away and keep going until every chaser is 20 blocks behind.
+  Up there it is beyond the reach of a blow from the ground around (an enderman, the tallest, stands 2.9 high); the
+  summary says so as a fact (`out of reach of blows from the ground around it`), or that some near can still strike
+  it, or that the ground right beside it is higher in places. Knocked off the column while building, it starts again
+  where it landed (three pillars an engagement, then it runs); knocked off the finished pillar (by a hit from something
+  flying, say), it decides afresh where it landed (a new pillar, by the limits); either way the summary says where and
+  by what (`knocked off its pillar at x y z by ...`). What it is getting away from still
   counts toward the pack while alive and within 64 blocks, so it does not turn back to fight the one still in range (a
   shooter aiming from afar) with the rest of the pack behind it. Getting away from shooters with a
   shield carried (put in the off-hand), it faces the next shot with the shield up and walks away backwards whenever one
@@ -183,6 +202,13 @@ player's hands do, and the agent plans around it (`Guardian.java`).
   Short of air with no dry ground it can get to, it does not swim at dry ground behind rock: head out (afloat, or in a gap of air under a flooded tunnel's roof) it keeps still and, its breath back for a second, ends `safe`; under water with nothing to swim to or dig, not hurt, it hands back after 3 s with outcome `no_way_out`. Both say where the nearest dry ground (`nearestDry`) and, for `no_way_out`, the nearest air (`nearestAir`) are, and an air escape still going after 20 s with no drowning damage for 5 s hands back the same way. After such a hand-back the next air escape waits 30 s for the air to fall below 15% (with no way out: to run out) or for a hurt, so the agent's next action can run.
 - **Armor:** while no action runs and no screen is open, it puts on the best armor carried for each slot (by armor points
   and toughness), one piece every 2 seconds.
+- **Eyes off endermen** (`Gaze.java`, always on, not part of the guardian): a look that meets a calm enderman's eyes
+  (in sight, within 64 blocks, no carved pumpkin worn) angers it. Last thing every tick, whatever turned the head
+  (walking, `look_at`, a fight with another mob, idling where an action left it), such a look is tipped down (or up),
+  the least it takes, to well outside the game's stare cone; the way it faces and walks stays. Not while the crosshair
+  is on a block within reach or an item other than a shield is in use (a bow drawn), and, while the guardian fights,
+  not for endermen that are angry already (looked at, an angry one stands frozen and comes on as soon as the player
+  looks away, so out of a fight those are looked off too). `look_at` says when it tipped the head (`head tipped to pitch N: that look met the eyes of an enderman`).
 - **The agent's actions:** the running action ends as failed with `data.interruptedBy: "guardian"` (a `move_to` or
   `go_to_player` also says, as one that fails does, where it stopped and how far it came and has left: `interrupted: the
   bot had to defend itself: ...; stopped at x y z, ...`, `data.position`, `distanceMoved`, `distanceLeft`, `inTheWay`); while the
@@ -342,7 +368,7 @@ Baritone paths around a wall, digging behind a wall, digging and picking up the 
 equipping and placing, crafting (2x2, then at a placed table), a chest, dropping and looking, eating (and the hunger
 reflex), attacking and retreating, a lever, respawning after death, and disconnecting. More scenarios pit the guardian against
 real mobs at night on normal difficulty with nobody driving: a zombie (wooden sword), a creeper (no explosion), a
-skeleton with a bow (with and without a shield), a zombie whose drop is picked up afterwards, three zombies with only dirt (pillars up and stays up a game minute), three zombies with nothing (runs
+skeleton with a bow (with and without a shield), a zombie whose drop is picked up afterwards, three zombies with only dirt (pillars up and stays up a game minute; knocked off the pillar mid-fight, it pillars up again and says by what), calm endermen with their eyes at its eye height left calm while it looks at a player in front of one and walks toward another, the End's kit against one angry enderman (killed behind the shield, health 14 or more, no arrows) and two at once (alive a minute, health 6 or more), three zombies with nothing (runs
 and stays alive), a zombie on a narrow platform 6 up (won without falling), digging and collecting where a fall would
 hurt (the block under its feet on a ledge 7 up broken from beside it, a lone block 7 up refused with the drop named, the
 top of a pillar still dug; dirt overhanging a 7-block drop collected without stepping on it; walking with a run-up down
