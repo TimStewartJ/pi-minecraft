@@ -840,6 +840,112 @@ final class Hazards {
 		Check.equal("deaths", s.deaths(), deaths);
 	}
 
+	/**
+	 * A lake twelve deep in a stone basin, its shore a stone bank level with the water: move_to a spot on the bottom from
+	 * the bank gets there (diving, as a player swims down) and says it is under water and how much air is left; move_to
+	 * the bank again comes up and climbs out.
+	 */
+	static void diveToLakeBed(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly();
+		BlockPos c = s.area;
+		try {
+			lake(s, null);
+			diveAndBack(s, c.offset(8, 0, 0), false);
+		} finally {
+			clearLake(s);
+		}
+	}
+
+	/**
+	 * The same lake frozen over (a sheet of ice one thick on eleven of water): move_to a spot on the bottom says the ice is
+	 * in the way and that dig: true breaks through; with dig: true it breaks the ice above the spot, dives, and comes back
+	 * up through the hole to the bank.
+	 */
+	static void diveUnderIce(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly();
+		BlockPos c = s.area;
+		try {
+			lake(s, Blocks.ICE);
+			diveAndBack(s, c.offset(8, 0, 0), true);
+		} finally {
+			clearLake(s);
+		}
+	}
+
+	/**
+	 * The same lake under packed ice (broken over water it leaves air, and the water's top too far below the rim to climb
+	 * out), with a strip of ice three blocks off: it breaks through the ice rather than the packed ice right over the spot,
+	 * swims under the packed ice to the spot, and comes back out through its hole.
+	 */
+	static void diveUnderPackedIce(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly();
+		BlockPos c = s.area;
+		try {
+			lake(s, Blocks.PACKED_ICE);
+			s.fill(Blocks.ICE, c.offset(11, 11, -4), c.offset(12, 11, 4));
+			diveAndBack(s, c.offset(8, 0, 0), true);
+			Check.that(s.server.computeOnServer(srv -> srv.overworld().getBlockState(c.offset(8, 11, 0)).is(Blocks.PACKED_ICE)), "broke the packed ice over the spot");
+		} finally {
+			clearLake(s);
+		}
+	}
+
+	private static void diveAndBack(PiAgentClientGameTests.Scenarios s, BlockPos bed, boolean ice) {
+		BlockPos bank = s.area.offset(-1, 12, 0);
+		s.standOn(bank.below());
+		int deaths = s.deaths();
+		s.atNormalSpeed(() -> {
+			if (ice) {
+				Api.Response refused = s.api.act("{\"type\":\"move_to\",\"position\":%s,\"range\":1,\"timeoutMs\":40000}", PiAgentClientGameTests.Scenarios.posJson(bed));
+				PiAgentClientGameTests.LOG.info("move_to under the ice without dig: {}", refused.json());
+				Check.that(!refused.ok() && refused.message().contains("ice") && refused.message().contains("dig: true"),
+					"without dig the answer does not say the ice is in the way and dig: true breaks it: %s", refused.json());
+			}
+			Api.Response down = s.api.act("{\"type\":\"move_to\",\"position\":%s,\"range\":1,\"dig\":%s,\"timeoutMs\":40000}",
+				PiAgentClientGameTests.Scenarios.posJson(bed), ice);
+			PiAgentClientGameTests.LOG.info("move_to the bed: {}", down.json());
+			Check.that(down.ok(), "move_to the bed failed: %s", down.json());
+			Check.that(down.message().contains("under water") && down.message().contains("air"), "the answer does not say it is under water and its air: %s", down.json());
+			Check.that(down.data() != null && down.data().has("air"), "no air in the data: %s", down.json());
+			Check.that(!ice || down.message().contains("to go in"), "the answer does not say what it broke to go in: %s", down.json());
+			net.minecraft.world.phys.Vec3 at = s.server.computeOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).position());
+			Check.that(at.distanceTo(net.minecraft.world.phys.Vec3.atBottomCenterOf(bed)) < 1.8, "not at the bed %s: at %s", bed, at);
+			Api.Response up = s.api.act("{\"type\":\"move_to\",\"position\":%s,\"range\":1,\"timeoutMs\":40000}", PiAgentClientGameTests.Scenarios.posJson(bank));
+			PiAgentClientGameTests.LOG.info("move_to the bank: {}", up.json());
+			Check.that(up.ok(), "move_to the bank failed: %s", up.json());
+			Check.that(s.server.computeOnServer(srv -> !PiAgentClientGameTests.Scenarios.npc(srv).isInWater()
+				&& PiAgentClientGameTests.Scenarios.npc(srv).getY() > GROUND + 11.5), "not out on the bank: %s", up.json());
+		});
+		Check.equal("deaths", s.deaths(), deaths);
+	}
+
+	/**
+	 * A stone basin (offsets 1..13, 0..11, -5..5 from the area) holding water at 2..12, 0..11, -4..4 (the top layer
+	 * {@code lid} instead when there is one), and a stone bank at -3..0, 0..11, -2..2 level with its rim.
+	 */
+	private static void lake(PiAgentClientGameTests.Scenarios s, net.minecraft.world.level.block.Block lid) {
+		BlockPos c = s.area;
+		s.command("fill %d %d %d %d %d %d minecraft:stone", c.getX() + 1, GROUND, c.getZ() - 5, c.getX() + 13, GROUND + 11, c.getZ() + 5);
+		s.command("fill %d %d %d %d %d %d minecraft:stone", c.getX() - 3, GROUND, c.getZ() - 2, c.getX(), GROUND + 11, c.getZ() + 2);
+		s.command("fill %d %d %d %d %d %d minecraft:water", c.getX() + 2, GROUND, c.getZ() - 4, c.getX() + 12, GROUND + 11, c.getZ() + 4);
+		if (lid != null) {
+			s.command("fill %d %d %d %d %d %d %s", c.getX() + 2, GROUND + 11, c.getZ() - 4, c.getX() + 12, GROUND + 11, c.getZ() + 4,
+				net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(lid));
+		}
+		s.ctx.waitFor(mc -> mc.level.getBlockState(c.offset(8, 0, 0)).is(Blocks.WATER) && mc.level.getBlockState(c.offset(8, 11, 0)).is(lid != null ? lid : Blocks.WATER)
+			&& mc.level.getBlockState(c.offset(-1, 11, 0)).is(Blocks.STONE), 600);
+	}
+
+	private static void clearLake(PiAgentClientGameTests.Scenarios s) {
+		BlockPos c = s.area;
+		s.command("fill %d %d %d %d %d %d minecraft:air", c.getX() - 3, GROUND, c.getZ() - 5, c.getX() + 13, GROUND + 13, c.getZ() + 5);
+		s.command("kill @e[type=minecraft:item]");
+		s.goToArea();
+	}
+
 	/** A zombie on a narrow platform 6 up: the fight is won without falling off the edge. */
 	static void fightOnLedge(PiAgentClientGameTests.Scenarios s) {
 		s.goToArea();
