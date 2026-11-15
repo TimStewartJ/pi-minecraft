@@ -69,6 +69,7 @@ import readline from "node:readline";
 import { Rcon } from "../live/rcon.mjs";
 import { FIELD_SEED, isNatural, kitCommands, loadScenarios, planJobs, renderGoal, worldKey } from "./format.mjs";
 import { createRecorder, parseFramesOption } from "./record.mjs";
+import { fieldSpot, solidGround } from "./field-spot.mjs";
 import { forgetClientMemory } from "./forget.mjs";
 import { buildLeaderboard, HELDOUT_HISTORY } from "./leaderboard.mjs";
 import { buildIndex, buildReplay } from "./replay.mjs";
@@ -535,18 +536,18 @@ const HOSTILES = ["zombie", "husk", "drowned", "zombie_villager", "skeleton", "s
 async function resetFieldArea(ctx, scenario, area, stackIndex) {
   const from = { x: FIELD_SPACING * (area + 1), z: FIELD_SPACING * (stackIndex - STACK_BASE) - 2 * FIELD_SPACING };
   const biome = scenario.biome ?? "minecraft:forest";
-  const located = await ctx.cmd(`execute positioned ${from.x} 64 ${from.z} run locate biome ${biome}`);
-  const match = /\[(-?\d+), [^,]+, (-?\d+)\]/.exec(located);
-  if (!match) throw new Error(`no ${biome} near ${from.x} ${from.z}: ${located}`);
-  const [bx, bz] = [Number(match[1]), Number(match[2])];
   const [px, , pz] = scenario.playerAt ?? [3, 0, 3];
-  // players can only be put into loaded chunks: load the patch (generating it) until both are there
-  const patch = `${bx - 24} ${bz - 24} ${bx + Math.max(24, px + 24)} ${bz + Math.max(24, pz + 24)}`;
-  await ctx.cmd(`forceload add ${patch}`, 120_000);
-  await waitFor(`the ${biome} patch to load`, 120_000, async () =>
-    /test passed/i.test(await ctx.cmd(`execute if loaded ${bx} 64 ${bz}`)) && /test passed/i.test(await ctx.cmd(`execute if loaded ${bx + px} 64 ${bz + pz}`)), 1_000);
-  const spot = await solidGround(ctx, bx, bz);
-  const playerSpot = await solidGround(ctx, spot.x + px, spot.z + pz);
+  // the patch stays loaded until both players are there
+  const { spot, playerSpot, located, patch } = await fieldSpot(ctx, {
+    from,
+    biome,
+    playerAt: [px, pz],
+    load: async (patch, bx, bz) => {
+      await ctx.cmd(`forceload add ${patch}`, 120_000);
+      await waitFor(`the ${biome} patch to load`, 120_000, async () =>
+        /test passed/i.test(await ctx.cmd(`execute if loaded ${bx} 64 ${bz}`)) && /test passed/i.test(await ctx.cmd(`execute if loaded ${bx + px} 64 ${bz + pz}`)), 1_000);
+    },
+  });
   for (const name of [NPC, PLAYER]) {
     await ctx.cmd(`clear ${name}`);
     await ctx.cmd(`effect clear ${name}`);
@@ -581,25 +582,6 @@ async function resetFieldArea(ctx, scenario, area, stackIndex) {
 }
 
 const fmtPos = (p) => (p ? `${p.x.toFixed(1)} ${p.y.toFixed(1)} ${p.z.toFixed(1)}` : "?");
-
-/** The nearest column (spiralling out from x, z) whose top block is solid ground: not a log, leaves or water. */
-async function solidGround(ctx, x, z) {
-  // up to 24 blocks out: a beach or a river bank has water all round
-  for (let ring = 0; ring <= 12; ring++) {
-    for (let dx = -ring; dx <= ring; dx++) {
-      for (let dz = -ring; dz <= ring; dz++) {
-        if (Math.max(Math.abs(dx), Math.abs(dz)) !== ring) continue;
-        const at = `execute positioned ${x + dx * 2} 0 ${z + dz * 2} positioned over motion_blocking_no_leaves`;
-        // not on a trunk, in water or ice, and not inside a canopy (leaves where the head would be)
-        const tests = ["#minecraft:logs", "minecraft:water", "minecraft:lava", "#minecraft:leaves", "minecraft:ice"].map((block) => `~ ~-1 ~ ${block}`)
-          .concat(["~ ~ ~ #minecraft:leaves", "~ ~1 ~ #minecraft:leaves", "~ ~2 ~ #minecraft:leaves"]);
-        const bad = await Promise.all(tests.map((test) => ctx.cmd(`${at} if block ${test}`)));
-        if (!bad.some((out) => /test passed/i.test(out))) return { x: x + dx * 2, z: z + dz * 2 };
-      }
-    }
-  }
-  throw new Error(`no solid ground near ${x} ${z}`);
-}
 
 /**
  * One run of a job ({ scenario, run, seed, dir, costLimit }) on a stack whose world is the job's: a fresh area, the NPC's
@@ -697,6 +679,7 @@ async function runOnce(job, area, sessionDir, stack, model, prefix) {
       let spot;
       try {
         spot = await solidGround(ctx, cx, cz);
+        if (!spot) throw new Error(`no solid ground near ${cx} ${cz}`);
       } finally {
         await stack.rcon.command(`forceload remove ${cx - 16} ${cz - 16} ${cx + 16} ${cz + 16}`).catch(() => {});
       }
