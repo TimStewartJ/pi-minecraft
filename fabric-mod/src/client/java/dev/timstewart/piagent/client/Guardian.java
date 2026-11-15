@@ -184,6 +184,14 @@ final class Guardian {
 	private static final int PILLAR_STALL_TICKS = 30;
 	/** Pillars begun in one engagement (knocked off one while building, it starts again where it landed) before it runs instead. */
 	private static final int PILLAR_TRIES = 3;
+	/**
+	 * Without a shield, a pillar is begun with melee mobs at least this far off: a zombie walks about 2.3 blocks a second,
+	 * and one that comes within reach before the first block is under the feet knocks it off the column (knocked off a
+	 * pillar with zombies 1-2 blocks off, a pillar begun where it landed was knocked over in 7 of 12 tries).
+	 */
+	private static final double PILLAR_ROOM = 4;
+	/** Running this long for that room without getting it, it pillars anyway. */
+	private static final int PILLAR_ROOM_TICKS = 40;
 	/** Sprint this long away from a creeper after hitting it: well past its 7-block fuse range. */
 	private static final int CREEPER_RUN_TICKS = 14;
 	/** Eat on its own at this food level: below 7 a player can no longer sprint away. */
@@ -341,6 +349,9 @@ final class Guardian {
 	private final List<String> knockedOff = new ArrayList<>();
 	/** Pillars begun this engagement. */
 	private int pillarTries;
+	/** Running to get room for a pillar (see {@link #pillarWithRoom}), since this tick. */
+	private boolean pillarWanted;
+	private int pillarRoomFrom;
 	/** Out of the lava or fire: the way on to a spot with none in or beside it, and how long it has been at that. */
 	private List<BlockPos> clearRoute;
 	private int clearTicks;
@@ -975,6 +986,7 @@ final class Guardian {
 		leftAlone.clear();
 		knockedOff.clear();
 		pillarTries = 0;
+		pillarWanted = false;
 		struckAt = clock;
 		givenUp.values().removeIf(given -> given.until() <= clock);
 		Inventories.closeContainer(player);
@@ -1057,7 +1069,7 @@ final class Guardian {
 			engaging.forEach(threat -> fledFrom.add(threat.mob().getId()));
 			boolean pillar = !Policy.escape.equals("run") && !shotAt && canPillar(mc.level, player);
 			if (mode != Mode.FLEE && (pillar || Policy.escape.equals("pillar") && canPillar(mc.level, player))) {
-				startPillar(mc, player);
+				pillarWithRoom(mc, player, engaging);
 			} else if (mode != Mode.FLEE) {
 				startFlee();
 			}
@@ -1192,9 +1204,16 @@ final class Guardian {
 			tickEnderman(mc, player, threat, engaging, distance <= reach && player.hasLineOfSight(mob), ready, toMob, flat, ledge);
 			return;
 		}
+		// an archer's shot due within half a second, or a shot in the air heading for it: with a shield, the shield is up until
+		// a moment after (the arrow loosed is still in the air when the bow comes down), not lowered for a swing or a sprint
+		boolean shield = player.getOffhandItem().is(Items.SHIELD);
+		if (shield && (threat.ranged() && shotIn(mob) <= SHIELD_LEAD_TICKS || incoming(mc.level, player) != null)) {
+			shotDueAt = ticks;
+		}
+		boolean shotComing = shield && ticks - shotDueAt <= SHIELD_AFTER_TICKS;
 		if (distance <= reach && player.hasLineOfSight(mob)) {
 			player.lookAt(EntityAnchorArgument.Anchor.EYES, mob.getBoundingBox().getCenter());
-			if (ready) {
+			if (ready && !shotComing) {
 				lowerShield(mc, player);
 				attack(mc, player, mob);
 				return;
@@ -1227,8 +1246,10 @@ final class Guardian {
 		}
 		player.lookAt(EntityAnchorArgument.Anchor.EYES, mob.getBoundingBox().getCenter());
 		// close in on archers at once; let melee mobs walk into a charged swing
-		if (threat.ranged() && (mob.isUsingItem() || ticksToShot(mob) <= SHIELD_LEAD_TICKS) && flat > 6 && player.getOffhandItem().is(Items.SHIELD)) {
-			// an archer drawing (or a crossbow loaded): walk in behind the shield, sprint once it has shot
+		// an archer drawing (or a crossbow loaded): walk in behind the shield, sprint once it has shot. Near it the sprint goes
+		// on through the draw (it may get there first), but not through its last half second: an archer backs off as it
+		// draws, and the shot comes before the sprint gets there
+		if (threat.ranged() && shield && (shotComing || mob.isUsingItem() && flat > 6)) {
 			raiseShield(mc, player);
 			trackRefused(threat, approach(mc, player, toMob, false));
 			trackApproach(threat, flat);
@@ -1585,9 +1606,33 @@ final class Guardian {
 		return Inventories.scaffoldBlock(player, PILLAR_HEIGHT, false);
 	}
 
+	/**
+	 * Pillars up here; or, with no shield to take their blows on while it builds and a melee mob within
+	 * {@link #PILLAR_ROOM}, runs first and pillars once they are that far behind (a blow while it builds knocks it off the
+	 * column), or once it has run {@link #PILLAR_ROOM_TICKS} without getting that far ahead.
+	 */
+	private void pillarWithRoom(Minecraft mc, LocalPlayer player, List<Threat> engaging) {
+		boolean shield = player.getOffhandItem().is(Items.SHIELD) || Inventories.find(player, stack -> stack.is(Items.SHIELD)) >= 0;
+		if (!shield && nearestMelee(engaging) < PILLAR_ROOM) {
+			startFlee();
+			PiAgentClient.LOG.info("pi-agent guardian: running for room to pillar (nearest {} blocks off)", Math.round(nearestMelee(engaging)));
+			pillarWanted = true;
+			pillarRoomFrom = ticks;
+			return;
+		}
+		startPillar(mc, player);
+	}
+
+	/** How far off the nearest melee mob (not a creeper, nor one below its feet) is; infinity for none. */
+	private static double nearestMelee(List<Threat> engaging) {
+		return engaging.stream().filter(threat -> !threat.creeper() && !threat.ranged() && !threat.unreachable())
+			.mapToDouble(Threat::distance).min().orElse(Double.POSITIVE_INFINITY);
+	}
+
 	private void startPillar(Minecraft mc, LocalPlayer player) {
 		stopNav();
 		mode = Mode.PILLAR;
+		pillarWanted = false;
 		pillarTries++;
 		// a shield carried goes in the off-hand: up toward a melee mob at it while the blocks go in
 		readyShield(mc, player);
@@ -1613,6 +1658,12 @@ final class Guardian {
 			pillarStall = 0;
 		}
 		boolean high = pillarTop >= pillarBase.getY() + PILLAR_HEIGHT - 1;
+		if (!high && pillarTop < pillarBase.getY() && player.onGround() && player.getDeltaMovement().horizontalDistanceSqr() > 0.01 && pillarStall++ < PILLAR_STALL_TICKS) {
+			// still moving from a run: it stops first (a jump now would carry it off the column), and the column goes where it stops
+			release(mc);
+			pillarBase = player.blockPosition();
+			return;
+		}
 		if (high) {
 			mc.options.keyJump.setDown(false);
 			if (pillarDone && player.onGround() && offPillar(player)) {
@@ -1648,15 +1699,16 @@ final class Guardian {
 		boolean displaced = Math.abs(player.getX() - (pillarBase.getX() + 0.5)) > 1.2 || Math.abs(player.getZ() - (pillarBase.getZ() + 0.5)) > 1.2;
 		if (++pillarStall > PILLAR_STALL_TICKS || displaced) {
 			mc.options.keyJump.setDown(false);
-			if (displaced && !player.onGround() && pillarStall <= PILLAR_STALL_TICKS) {
-				// still flying from the blow: land first
+			if (displaced && !player.onGround() && !player.isInWater() && !player.isInLava()) {
+				// still flying from the blow: land first (where it lands decides what it can do there)
 				return;
 			}
 			if (displaced) {
 				knockedOff(player, "while pillaring up");
 				if (pillarTries < PILLAR_TRIES && canPillar(level, player)) {
-					// start again where it landed: running gets nowhere against what knocked it there
-					startPillar(mc, player);
+					// start again where it landed (or a few steps on, out of their reach): running gets nowhere against what
+					// knocked it there
+					pillarWithRoom(mc, player, engaging);
 					return;
 				}
 			}
@@ -1782,6 +1834,7 @@ final class Guardian {
 		}
 		mode = Mode.FLEE;
 		fled = true;
+		pillarWanted = false;
 		fleeNav = false;
 		fleeFrom = null;
 		fleeAway = null;
@@ -1799,6 +1852,13 @@ final class Guardian {
 	 * hungry to sprint) it eats on the way, unless a melee mob is close behind.
 	 */
 	private void tickFlee(Minecraft mc, LocalPlayer player, List<Threat> engaging) {
+		if (mode == Mode.FLEE && pillarWanted && player.onGround() && canPillar(mc.level, player)
+			&& (nearestMelee(engaging) >= PILLAR_ROOM || ticks - pillarRoomFrom >= PILLAR_ROOM_TICKS)) {
+			// far enough ahead to put a pillar in before they get here
+			release(mc);
+			startPillar(mc, player);
+			return;
+		}
 		if (mode == Mode.COVER) {
 			for (Threat threat : engaging) {
 				if (!threat.outOfReach() || !threat.ranged()) {
@@ -2306,6 +2366,13 @@ final class Guardian {
 
 	/** Get out of lava, fire or water: head for the nearest dry spot to stand on, swimming (jump held) all the way. */
 	private void tickEscape(Minecraft mc, LocalPlayer player) {
+		if (escapeHot && !kind.equals("escape") && target != null && target.isAlive() && !(target instanceof Creeper)
+			&& player.getAttackStrengthScale(0.5f) >= 0.95f && player.hasLineOfSight(target)
+			&& Math.sqrt(target.getBoundingBox().distanceToSqr(player.getEyePosition())) <= player.entityInteractionRange() - 0.25) {
+			// knocked into it mid-fight with the mob at the edge where it climbs out: a charged hit knocks it back from the
+			// edge (its blow there would knock the player straight back in); a hit needs no turn from the way out
+			attack(mc, player, target);
+		}
 		boolean lava = player.isInLava() || inFire(player);
 		boolean wet = player.isInWater();
 		boolean overLava = !player.onGround() && Footing.overLava(mc.level, player.getBoundingBox());
