@@ -108,4 +108,7 @@ much of the development score is fitting.
   and scenarios with nights let one sleeper pass them.
 - Cost depends on provider prices on the day; USD figures are as charged then.
 - Field worlds have no structures unless a scenario asks (`structures: true`); older scenarios needing one build a
-  stand-in (stated in the scenario).
+  stand-in (stated in the scenario). Rungs that practise one stretch of a long goal (the Nether and End ladders in
+  `tools/bench/field`) start from a kit and a setup standing in for the stretches before it (blaze rods and pearls
+  carried, a run moved 400 blocks from a stronghold, a stand-in portal room, a run put on the End's island); their
+  checks still ask the server (a structure predicate, frames counted in place, the dimension).
