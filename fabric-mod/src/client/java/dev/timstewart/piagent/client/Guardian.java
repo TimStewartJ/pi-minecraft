@@ -356,6 +356,12 @@ final class Guardian {
 	private int knockedOffByFlier = -1;
 	private int knockedOffByFlierAt;
 	private static final int FLIER_MEMORY_TICKS = 1200;
+	/**
+	 * Off its pillar (or its column) and not landed yet: whether it has left it, and what hurt it last as it did (the blow
+	 * that knocked it off, not one that meets it as it lands among the mobs at the foot).
+	 */
+	private boolean offPillarNoted;
+	private Entity offPillarBy;
 	/** Pillars begun this engagement. */
 	private int pillarTries;
 	/** Running to get room for a pillar (see {@link #pillarWithRoom}), since this tick. */
@@ -955,6 +961,8 @@ final class Guardian {
 		runTicks = 0;
 		pillarBase = null;
 		pillarDone = false;
+		offPillarNoted = false;
+		offPillarBy = null;
 		descended = false;
 		descendTicks = 0;
 		fleeNav = false;
@@ -1659,6 +1667,8 @@ final class Guardian {
 		pillarTop = pillarBase.getY() - 1;
 		pillarStall = 0;
 		pillarDone = false;
+		offPillarNoted = false;
+		offPillarBy = null;
 		Inventories.holdInMainHand(mc, player, pillarBlock(player));
 	}
 
@@ -1685,6 +1695,12 @@ final class Guardian {
 		}
 		if (high) {
 			mc.options.keyJump.setDown(false);
+			if (pillarDone && offPillar(player)) {
+				noteOffPillar(player);
+			} else if (pillarDone) {
+				offPillarNoted = false;
+				offPillarBy = null;
+			}
 			if (pillarDone && player.onGround() && offPillar(player)) {
 				// knocked off it: on the ground among them again, it decides afresh (a new pillar where it landed, by the limits)
 				knockedOff(player, "its pillar");
@@ -1718,6 +1734,9 @@ final class Guardian {
 		boolean displaced = Math.abs(player.getX() - (pillarBase.getX() + 0.5)) > 1.2 || Math.abs(player.getZ() - (pillarBase.getZ() + 0.5)) > 1.2;
 		if (++pillarStall > PILLAR_STALL_TICKS || displaced) {
 			mc.options.keyJump.setDown(false);
+			if (displaced) {
+				noteOffPillar(player);
+			}
 			if (displaced && !player.onGround() && !player.isInWater() && !player.isInLava()) {
 				// still flying from the blow: land first (where it lands decides what it can do there)
 				return;
@@ -1790,9 +1809,22 @@ final class Guardian {
 			|| player.getY() < pillarTop + 0.5;
 	}
 
-	/** Notes for the report that it came off its pillar, where, and what hurt it last (within two seconds), if anything did. */
+	/** The first tick off its pillar or column: what hurt it last then is what knocked it off. */
+	private void noteOffPillar(LocalPlayer player) {
+		if (!offPillarNoted) {
+			offPillarNoted = true;
+			offPillarBy = attacker(player);
+		}
+	}
+
+	/**
+	 * Notes for the report that it came off its pillar, where, and what hurt it last (within two seconds) as it left it, if
+	 * anything did.
+	 */
 	private void knockedOff(LocalPlayer player, String when) {
-		Entity by = attacker(player);
+		Entity by = offPillarNoted ? offPillarBy : attacker(player);
+		offPillarNoted = false;
+		offPillarBy = null;
 		String note = (by != null ? "knocked off " : "came off ") + when + " at " + pillarBase.getX() + " " + (pillarTop + 1) + " " + pillarBase.getZ()
 			+ (by != null ? " by " + aMob(name(by)) : "");
 		knockedOff.add(note);

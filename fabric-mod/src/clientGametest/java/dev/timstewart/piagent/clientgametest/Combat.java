@@ -1272,6 +1272,19 @@ final class Combat {
 	 * again into the same flier but runs, and the report says it was knocked off by the phantom and ran instead.
 	 */
 	static void pillarKnockedOffByFlier(PiAgentClientGameTests.Scenarios s) {
+		pillarKnockedOffByFlier(s, false);
+	}
+
+	/**
+	 * As {@link #pillarKnockedOffByFlier}, the phantom's blow throwing it higher, and one of the zombies at the foot strikes
+	 * it as it comes down, before it lands: the knock-off is still the phantom's (the blow it left the pillar by), not the
+	 * zombie's (what hurt it last), and it runs.
+	 */
+	static void pillarKnockedOffByFlierStruckLanding(PiAgentClientGameTests.Scenarios s) {
+		pillarKnockedOffByFlier(s, true);
+	}
+
+	private static void pillarKnockedOffByFlier(PiAgentClientGameTests.Scenarios s, boolean struckLanding) {
 		s.goToArea();
 		s.giveOnly(new ItemStack(Items.DIRT, 32), new ItemStack(Items.IRON_CHESTPLATE), new ItemStack(Items.IRON_HELMET), new ItemStack(Items.IRON_LEGGINGS),
 			new ItemStack(Items.IRON_BOOTS));
@@ -1290,14 +1303,38 @@ final class Combat {
 			by.teleportTo(by.getX(), GROUND + 7, by.getZ());
 		});
 		s.ctx.waitTicks(10);
-		s.server.runOnServer(srv -> {
-			var npc = PiAgentClientGameTests.Scenarios.npc(srv);
-			var by = srv.overworld().getEntity(phantom);
-			npc.hurtServer(srv.overworld(), srv.overworld().damageSources().mobAttack((net.minecraft.world.entity.LivingEntity)by), 2);
-			npc.setDeltaMovement(0.6, 0.3, 0.2);
-			npc.connection.send(new net.minecraft.network.protocol.game.ClientboundSetEntityMotionPacket(npc));
-		});
-		s.server.waitFor(srv -> PiAgentClientGameTests.Scenarios.npc(srv).getY() < GROUND + 0.5 && PiAgentClientGameTests.Scenarios.npc(srv).onGround(), 100);
+		boolean[] struckInAir = {false};
+		Runnable knock = () -> {
+			long blowAt = s.server.computeOnServer(srv -> {
+				var npc = PiAgentClientGameTests.Scenarios.npc(srv);
+				var by = srv.overworld().getEntity(phantom);
+				npc.hurtServer(srv.overworld(), srv.overworld().damageSources().mobAttack((net.minecraft.world.entity.LivingEntity)by), 2);
+				npc.setDeltaMovement(0.6, struckLanding ? 0.6 : 0.3, 0.2);
+				npc.connection.send(new net.minecraft.network.protocol.game.ClientboundSetEntityMotionPacket(npc));
+				return srv.overworld().getGameTime();
+			});
+			if (struckLanding) {
+				// past the half second a blow keeps off a weaker one, coming down to the zombies: a zombie's blow, before it lands
+				s.server.waitFor(srv -> srv.overworld().getGameTime() >= blowAt + 12 && PiAgentClientGameTests.Scenarios.npc(srv).getY() < GROUND + 2.5, 100);
+				struckInAir[0] = s.server.computeOnServer(srv -> {
+					var npc = PiAgentClientGameTests.Scenarios.npc(srv);
+					if (npc.onGround() || !(srv.overworld().getEntity(zombies[0]) instanceof net.minecraft.world.entity.LivingEntity zombie)) {
+						return false;
+					}
+					npc.hurtServer(srv.overworld(), srv.overworld().damageSources().mobAttack(zombie), 3);
+					return true;
+				});
+			}
+			s.server.waitFor(srv -> PiAgentClientGameTests.Scenarios.npc(srv).getY() < GROUND + 0.5 && PiAgentClientGameTests.Scenarios.npc(srv).onGround(), 100);
+		};
+		if (struckLanding) {
+			// in real time: the blow before it lands is timed in ticks
+			s.atNormalSpeed(knock);
+		} else {
+			knock.run();
+		}
+		double landedY = s.server.computeOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).getY());
+		Check.that(struckInAir[0] || !struckLanding, "landed before the zombie's blow (y %.2f)", landedY);
 		boolean ran = false;
 		for (int t = 0; t < 40 && !ran; t += 5) {
 			s.ctx.waitTicks(5);
