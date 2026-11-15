@@ -92,4 +92,16 @@ describe("idle-hour check", () => {
     await tick();
     expect(commands).toEqual(["weather thunder", "weather clear"]);
   });
+
+  it("ends the storm when the NPC gets out of bed, as sleeping through one does in a game", async () => {
+    const from = Date.now() - 20 * 60_000;
+    const commands: string[] = [];
+    const events: Event[] = [];
+    const ctx = { state: { fromMs: from, stormAtMs: from, stormFromMs: Date.now() - 30_000 } as Record<string, unknown>, piEvents: () => events, cmd: async (command: string) => commands.push(command), log() {} };
+    await scenario.tick!(ctx as never, 0);
+    expect(commands).toEqual([]);
+    events.push(world(Date.now(), "woke"));
+    await scenario.tick!(ctx as never, 0);
+    expect(commands).toEqual(["weather clear"]);
+  });
 });

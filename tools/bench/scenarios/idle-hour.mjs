@@ -10,7 +10,7 @@ const AWAY = [0, 0, 200];
 /** A daytime thunderstorm (beds work in one, as at night): two minutes after the first morning this far into the idle stretch... */
 const STORM_AFTER_SEC = 900;
 const STORM_DELAY_SEC = 120;
-/** ...for this long, unless sleeping through it ends it first (the world's weather stands still on the bench). */
+/** ...for this long, or until it gets out of bed (the world's weather stands still on the bench; sleeping ends a storm in a game). */
 const STORM_SEC = 240;
 const round = (value, digits = 3) => Math.round(value * 10 ** digits) / 10 ** digits;
 
@@ -70,7 +70,10 @@ export default {
       s.stormFromMs = now;
       await ctx.cmd("weather thunder");
       ctx.log(`a thunderstorm at idle minute ${((now - s.fromMs) / 60_000).toFixed(1)}`);
-    } else if (s.stormFromMs !== undefined && s.stormToMs === undefined && now - s.stormFromMs >= STORM_SEC * 1000) {
+    } else if (s.stormFromMs !== undefined && s.stormToMs === undefined) {
+      // sleeping through a storm ends it in a game whose weather goes on (here it stands still): it ends when it gets up
+      const woke = ctx.piEvents().some((event) => event.event === "minecraft_event" && event.details?.type === "woke" && event.at >= s.stormFromMs);
+      if (!woke && now - s.stormFromMs < STORM_SEC * 1000) return;
       s.stormToMs = now;
       await ctx.cmd("weather clear");
     }
