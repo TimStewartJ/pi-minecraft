@@ -154,13 +154,18 @@ player's hands do, and the agent plans around it (`Guardian.java`).
   pack of four of any kind; when two more hits as hard as the hardest taken in this fight would kill it, re-decided
   the moment a hit lands: a drowned's trident takes 8; unarmed, against two or at health 11 or less; every one of these
   is a setting), and the result's `gotAwayBecause` names the limit: pillar 3 blocks up with dirt, cobblestone, planks or similar carried (jump and place underfoot, like a
-  player), else sprint away and keep going until every chaser is 20 blocks behind. What it is getting away from still
-  counts toward the pack while alive and within 64 blocks, so it does not turn back to fight the one still in range (a
-  shooter aiming from afar) with the rest of the pack behind it. Getting away from shooters with a
+  player), else sprint away, jumping as it sprints on open ground (a pillager patrol keeps up with a plain sprint), and
+  keep going until every chaser is 20 blocks behind. What it is getting away from still
+  counts toward the pack while alive until it has got away, so it does not turn back to fight the one still in range (a
+  shooter aiming from afar, or the faster chasers once a jumping sprint left the rest behind) with the rest of the pack
+  about (counted while within 64 blocks, a member at that edge turned it between fight and flight every second). Getting away from shooters with a
   shield carried (put in the off-hand), it faces the next shot with the shield up and walks away backwards whenever one
   can come within half a second (a loaded crossbow, a bow drawn, a shooter lit up to fire, or an arrow, bolt or fireball
-  in the air heading for it; shooters spread wider than the shield covers are faced in between), and runs between
-  shots; not with a melee mob within 6 blocks. Low on health (10 or less) or too hungry to sprint (food 6 or less), it
+  in the air heading for it; shooters spread wider than the shield covers are faced in between; a crossbow seen being
+  loaded is held a second before it is shot, so the shield goes up half a second after), and runs between
+  shots; not with a melee mob within 6 blocks. A crossbow mob loads only within 8 blocks of its target: a pack left
+  behind stops shooting, while one kept up with shoots a bolt every second or so, and a shield misses some of those
+  (one that grazes the top or side of the body counts as from beside it). Low on health (10 or less) or too hungry to sprint (food 6 or less), it
   eats on the way, walking on, once no shot can come before the meal is eaten (out of their range or sight, or between
   their shots) and no melee mob is within 6 blocks (`ateWhileGettingAway`). With an archer or a trident-throwing
   drowned among them it never pillars (a pillar is no shelter from arrows), and one that hits it on a pillar sends it
