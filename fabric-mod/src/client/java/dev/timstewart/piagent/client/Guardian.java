@@ -77,8 +77,8 @@ final class Guardian {
 	enum Mode { IDLE, FIGHT, CREEPER, PILLAR, FLEE, COVER, LOOT, EAT, ESCAPE, DESCEND }
 
 	private static final double SCAN_RADIUS = 24;
-	/** Mobs that hurt the player are tracked this far (a shooter out of the usual radius). */
-	private static final double ATTACKER_RADIUS = 48;
+	/** Mobs that hurt the player are tracked this far (a shooter out of the usual radius): a ghast shoots from up to 64 blocks. */
+	private static final double ATTACKER_RADIUS = 64;
 
 	/**
 	 * When the reflex stops fighting and gets away: the agent's own settings ({@code reflex_policy}), since how much risk
@@ -2228,8 +2228,8 @@ final class Guardian {
 					break;
 				}
 				Vec3 spot = player.position().add(dir.scale(distance));
-				int ground = level.getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, Mth.floor(spot.x), Mth.floor(spot.z));
-				if (Math.abs(ground - player.getY()) > 3) {
+				double ground = floorNear(level, Mth.floor(spot.x), Mth.floor(spot.z), Mth.floor(player.getY() + 0.01), 3);
+				if (Double.isNaN(ground)) {
 					continue;
 				}
 				Vec3 eye = new Vec3(spot.x, ground + player.getEyeHeight(), spot.z);
@@ -2248,6 +2248,29 @@ final class Guardian {
 			}
 		}
 		return flat;
+	}
+
+	/**
+	 * The height of the feet standing on the floor of a column, within {@code within} blocks of {@code feetY} (the
+	 * nearest), with room for the body above it and no lava or fire there; NaN if none. Not the top of the column: under
+	 * a roof (the Nether's, a cave's) that is far above.
+	 */
+	private static double floorNear(ClientLevel level, int x, int z, int feetY, int within) {
+		for (int i = 0; i <= 2 * within; i++) {
+			int y = feetY + (i % 2 == 0 ? i / 2 : -(i + 1) / 2);
+			BlockPos feet = new BlockPos(x, y, z);
+			BlockPos floor = feet.below();
+			net.minecraft.world.phys.shapes.VoxelShape under = level.getBlockState(floor).getCollisionShape(level, floor);
+			if (under.isEmpty() || !level.getBlockState(feet).getCollisionShape(level, feet).isEmpty()
+				|| !level.getBlockState(feet.above()).getCollisionShape(level, feet.above()).isEmpty()) {
+				continue;
+			}
+			if (hazard(level, feet) || hazard(level, floor)) {
+				return Double.NaN;
+			}
+			return floor.getY() + under.max(net.minecraft.core.Direction.Axis.Y);
+		}
+		return Double.NaN;
 	}
 
 	/** Whether a straight run that far that way meets nothing at head height and no lava or fire underfoot. */
