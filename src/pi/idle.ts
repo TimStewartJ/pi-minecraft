@@ -74,6 +74,7 @@ export class IdleWatch {
   private lastTurnEnd: number | undefined;
   private acted = false;
   private reminded = false;
+  private routine = false;
   private misses = 0;
   private requestSeen: number | undefined;
 
@@ -90,10 +91,18 @@ export class IdleWatch {
   /** The agent's turn is over: what it did decides how soon it is reminded again. */
   turnEnded(): void {
     if (this.reminded) this.misses = this.acted ? 0 : this.misses + 1;
-    else if (this.acted) this.misses = 0;
+    // a turn that answered a night or morning notice (going to bed, getting up) is no sign of work being taken up again:
+    // on the live server each 20-minute game day's bed reset the reminders, 94 idle notices in 9.5 idle hours (2026-11-14)
+    else if (this.acted && !this.routine) this.misses = 0;
     this.reminded = false;
     this.acted = false;
+    this.routine = false;
     this.lastTurnEnd = this.now();
+  }
+
+  /** A turn begins with a night or morning notice (not a reminder, not a request). */
+  routineTurnStarted(): void {
+    this.routine = true;
   }
 
   /** How long after a turn the next reminder comes, or undefined when none will. */

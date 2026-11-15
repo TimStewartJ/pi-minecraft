@@ -302,6 +302,8 @@ async function main(): Promise<void> {
   // a notice (nightfall, morning, a stalled model) is not a request: the request being worked on stays what it was
   const queue = new Inbox(session, logger, (prompt, notice) => {
     if (!notice) router?.promptStarted(prompt);
+    // a turn of its own for a night or morning notice (not one steered into work under way)
+    if (notice && !session.isStreaming && /^\[(nightfall|morning|night)\]/.test(prompt)) idle?.routineTurnStarted();
   });
   inbox = queue;
   // what it was asked lately, kept beside the notebook: a restart does not forget it
