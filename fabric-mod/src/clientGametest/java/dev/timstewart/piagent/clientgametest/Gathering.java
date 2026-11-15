@@ -313,6 +313,33 @@ final class Gathering {
 	}
 
 	/**
+	 * An oak whose leaves hang low, from one block over the ground (radius 2 round the trunk up to the top, as a bushy
+	 * oak grows): no spot beside the trunk to stand on under them, and logs cut can come to rest on or among the leaves.
+	 * The whole tree comes down and every log is picked up, none left lying.
+	 */
+	static void fellOakLowLeaves(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.clearAround(10);
+		s.giveOnly(new ItemStack(Items.STONE_AXE), new ItemStack(Items.OAK_SAPLING, 2));
+		try {
+			withoutRandomTicks(s, () -> {
+				BlockPos base = s.area.offset(5, 0, 2);
+				tree(s, base, Blocks.OAK_LOG, Blocks.OAK_LEAVES, 5, 1);
+				Api.Response collected = s.api.act("{\"type\":\"collect_block\",\"block\":\"minecraft:oak_log\",\"count\":1,\"radius\":16,\"timeoutMs\":120000}");
+				PiAgentClientGameTests.LOG.info("fell the low-leaved oak: {}", collected.json());
+				Check.that(collected.ok() && collected.data().get("trees").getAsInt() == 1, "fell the oak: %s", collected.json());
+				Check.equal("oak logs left standing", logsLeft(s, base, 5, Blocks.OAK_LOG), 0);
+				Check.equal("oak logs left lying", itemsNear(s, base, 12, Items.OAK_LOG), 0);
+				Check.equal("oak logs carried", s.serverCount(Items.OAK_LOG), 5);
+				Check.that(!collected.data().has("leftLying"), "logs left lying: %s", collected.json());
+			});
+		} finally {
+			s.giveOnly();
+			s.clearAround(10);
+		}
+	}
+
+	/**
 	 * Blocks broken by hand that a tool kind not carried breaks faster are a fact in the result, as the build worker says
 	 * it (benches: 81% of logs and planks broken with no axe carried): an oak felled with only a pickaxe, a plank dug
 	 * with it; with an axe carried, or a dirt block (well under a second by hand), nothing is said.
@@ -634,6 +661,11 @@ final class Gathering {
 
 	/** A tree of fixed shape: a trunk and a canopy of natural (decaying, not player-placed) leaves. */
 	static void tree(PiAgentClientGameTests.Scenarios s, BlockPos base, Block log, Block leaves, int height) {
+		tree(s, base, log, leaves, height, height - 3);
+	}
+
+	/** As {@link #tree(PiAgentClientGameTests.Scenarios, BlockPos, Block, Block, int)}, with the leaves from {@code leavesFrom} over the trunk's foot. */
+	static void tree(PiAgentClientGameTests.Scenarios s, BlockPos base, Block log, Block leaves, int height, int leavesFrom) {
 		int top = base.getY() + height - 1;
 		s.server.runOnServer(srv -> {
 			var level = srv.overworld();
@@ -641,7 +673,7 @@ final class Gathering {
 			for (int y = base.getY(); y <= top; y++) {
 				level.setBlockAndUpdate(new BlockPos(base.getX(), y, base.getZ()), log.defaultBlockState());
 			}
-			for (int y = top - 2; y <= top + 1; y++) {
+			for (int y = base.getY() + leavesFrom; y <= top + 1; y++) {
 				int r = y >= top ? 1 : 2;
 				for (int dx = -r; dx <= r; dx++) {
 					for (int dz = -r; dz <= r; dz++) {
