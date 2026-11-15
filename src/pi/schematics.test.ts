@@ -111,6 +111,25 @@ describe("schematic tools", () => {
     await expect(build.execute("c", { schematic: { file: "hut", x: 0, y: 0, z: 0 }, job: true }, undefined, undefined, undefined as never)).rejects.toThrow(/job/);
     await expect(build.execute("c", { schematic: { file: "hut", x: 0, y: 0, z: 0 }, onlyEmpty: true }, undefined, undefined, undefined as never)).rejects.toThrow(/air,water/);
     await expect(build.execute("c", { schematic: { file: "castle", x: 0, y: 0, z: 0 } }, undefined, undefined, undefined as never)).rejects.toThrow(/hut\.schem/);
+    // models fill every optional field: mirror none is no mirror (a bench run mirrored the cabin when only x and z were offered)
+    sent.length = 0;
+    await build.execute("c", { schematic: { file: "hut", x: 0, y: 0, z: 0, mirror: "none", rotate: 0 } }, undefined, undefined, undefined as never);
+    expect((sent[0] as { parts: unknown[] }).parts[0]).toEqual({ schematic: path.join(dir, "hut.schem"), x: 0, y: 0, z: 0 });
+    // and a schematic filled in with no file is no schematic: a plain build goes on as before
+    sent.length = 0;
+    await build.execute(
+      "c",
+      { boxes: [{ from: { x: 0, y: 0, z: 0 }, to: { x: 1, y: 0, z: 0 }, block: "stone" }], schematic: { file: "", x: 0, y: 0, z: 0, mirror: "none", only: "" } },
+      undefined,
+      undefined,
+      undefined as never,
+    );
+    expect(sent[0]).toMatchObject({ type: "build", blocks: [{ x: 0, y: 0, z: 0, block: "stone" }, { x: 1, y: 0, z: 0, block: "stone" }] });
+    const job = tools.find((t) => t.name === "minecraft_job")!;
+    sent.length = 0;
+    await job.execute("c", { mode: "review", plan: { boxes: [], blocks: [], schematic: { file: "", x: 0, y: 0, z: 0 } } }, undefined, undefined, undefined as never);
+    expect(sent[0]).toMatchObject({ type: "job", mode: "review" });
+    expect((sent[0] as { plan?: unknown }).plan).toBeUndefined();
   });
 
   it("minecraft_job begins with a schematic as its plan", async () => {

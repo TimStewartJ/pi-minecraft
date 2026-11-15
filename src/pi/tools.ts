@@ -184,7 +184,7 @@ const planSpot = Type.Object({
 });
 
 const ROTATE_DESCRIPTION = "Turn it clockwise, seen from above, by 0, 90, 180 or 270 degrees.";
-const MIRROR_DESCRIPTION = "Mirror it before turning: x swaps east and west, z swaps north and south.";
+const MIRROR_DESCRIPTION = "none (default), or mirror it before turning: x swaps east and west, z swaps north and south.";
 const AIR_DESCRIPTION = "clear (default): its air spots end as air, removing what stands there; leave: only its blocks are placed, what stands at its air spots stays.";
 
 /** A schematic file set down in the world, as a part of a build or plan. */
@@ -195,7 +195,7 @@ const schematicPart = Type.Object(
     y: Type.Number(),
     z: Type.Number(),
     rotate: Type.Optional(Type.Number({ description: ROTATE_DESCRIPTION })),
-    mirror: Type.Optional(Type.Union([Type.Literal("x"), Type.Literal("z")], { description: MIRROR_DESCRIPTION })),
+    mirror: Type.Optional(Type.Union([Type.Literal("none"), Type.Literal("x"), Type.Literal("z")], { description: MIRROR_DESCRIPTION })),
     air: Type.Optional(Type.Union([Type.Literal("clear"), Type.Literal("leave")], { description: AIR_DESCRIPTION })),
     only: Type.Optional(Type.String({ description: ONLY_DESCRIPTION })),
   },
@@ -237,7 +237,7 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
   const backend = withNotesAbout(rawBackend, options.memory);
   const schematics = options.schematics ?? schematicLibraryFromEnv(process.env, path.join(process.cwd(), ".pi", "agent"));
   /** A schematic part as the mod takes it: the file resolved to its absolute path. */
-  const schematicPlanPart = (part: { file: string; x: number; y: number; z: number; rotate?: number | undefined; mirror?: "x" | "z" | undefined; air?: "clear" | "leave" | undefined; only?: string | undefined }): PlanPart => {
+  const schematicPlanPart = (part: { file: string; x: number; y: number; z: number; rotate?: number | undefined; mirror?: "none" | "x" | "z" | undefined; air?: "clear" | "leave" | undefined; only?: string | undefined }): PlanPart => {
     if (![part.x, part.y, part.z].every(Number.isFinite)) throw new Error("A schematic needs its corner: numbers x, y and z.");
     const rotate = part.rotate === undefined ? 0 : ((Math.round(part.rotate) % 360) + 360) % 360;
     if (rotate % 90 !== 0) throw new Error("rotate is 0, 90, 180 or 270.");
@@ -248,7 +248,7 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
       y: Math.floor(part.y),
       z: Math.floor(part.z),
       ...(rotate ? { rotate } : {}),
-      ...(part.mirror ? { mirror: part.mirror } : {}),
+      ...(part.mirror && part.mirror !== "none" ? { mirror: part.mirror } : {}),
       ...(part.air ? { air: part.air } : {}),
       ...(only ? { only } : {}),
     };
@@ -1012,12 +1012,14 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
       async execute(_toolCallId, params, signal) {
         const boxes = params.boxes ?? [];
         const blocks = params.blocks ?? [];
-        if (params.schematic) {
+        // models fill every field: a schematic without a file is none
+        const schematic = params.schematic?.file ? params.schematic : undefined;
+        if (schematic) {
           if (params.job) throw new Error("job: true works toward the open job's plan: leave out schematic, or leave out job.");
           if (params.onlyEmpty || params.followGround) {
             throw new Error("onlyEmpty and followGround work on a plain build; with a schematic, only: \"air,water\" places only where nothing is.");
           }
-          const parts = [schematicPlanPart(params.schematic), ...(boxes.length + blocks.length ? planParts(boxes, blocks) : [])];
+          const parts = [schematicPlanPart(schematic), ...(boxes.length + blocks.length ? planParts(boxes, blocks) : [])];
           const { result, yielded } = await yieldingAct({ type: "build", parts, limit: params.limit, timeoutMs: params.timeoutMs, preview: params.preview }, signal, !params.preview);
           return yielded ? yieldResult("the same plan carries on from here (spots already as planned are skipped)") : actionResult(result, "Built");
         }
@@ -1186,10 +1188,11 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
       }),
       async execute(_toolCallId, params, signal) {
         // an empty plan (boxes and blocks both empty, an optional field filled in) is no plan
-        const given = params.plan && ((params.plan.boxes?.length ?? 0) + (params.plan.blocks?.length ?? 0) > 0 || params.plan.schematic) ? params.plan : undefined;
+        const planSchematic = params.plan?.schematic?.file ? params.plan.schematic : undefined;
+        const given = params.plan && ((params.plan.boxes?.length ?? 0) + (params.plan.blocks?.length ?? 0) > 0 || planSchematic) ? params.plan : undefined;
         if (given && params.mode !== "begin") throw new Error("A plan is given when the job begins.");
         const shapes = given && (given.boxes?.length ?? 0) + (given.blocks?.length ?? 0) > 0 ? planParts(given.boxes ?? [], given.blocks ?? []) : [];
-        const plan = given ? [...(given.schematic ? [schematicPlanPart(given.schematic)] : []), ...shapes] : undefined;
+        const plan = given ? [...(planSchematic ? [schematicPlanPart(planSchematic)] : []), ...shapes] : undefined;
         const result = await backend.act({ type: "job", mode: params.mode, name: params.name, from: spot(params.from), to: spot(params.to), plan }, signal);
         const now = options.usage?.();
         if (result.ok && isObject(result.data)) {
@@ -1416,7 +1419,7 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
       parameters: Type.Object({
         file: Type.Optional(Type.String({ description: "A schematic name from the list, a path, or an http(s) link to download. Leave out to list the files." })),
         rotate: Type.Optional(Type.Number({ description: ROTATE_DESCRIPTION })),
-        mirror: Type.Optional(Type.Union([Type.Literal("x"), Type.Literal("z")], { description: MIRROR_DESCRIPTION })),
+        mirror: Type.Optional(Type.Union([Type.Literal("none"), Type.Literal("x"), Type.Literal("z")], { description: MIRROR_DESCRIPTION })),
         air: Type.Optional(Type.Union([Type.Literal("clear"), Type.Literal("leave")], { description: AIR_DESCRIPTION })),
         at: Type.Optional(point("Where its lowest west-north corner would go: reports the box it would cover.")),
         layer: Type.Optional(Type.Number({ description: "Also map this layer (0 the bottom)." })),
@@ -1442,7 +1445,7 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
             type: "schematic",
             schematic: schematics.resolve(name),
             rotate,
-            mirror: params.mirror,
+            mirror: params.mirror === "none" ? undefined : params.mirror,
             air: params.air,
             at: spot(params.at),
             layer: params.layer === undefined ? undefined : Math.max(0, Math.floor(params.layer)),
