@@ -28,7 +28,7 @@ export function describeCall(toolName: string, rawArgs: JsonValue | undefined): 
     case "wait":
       return out("wait", `${seconds(num(args.ms) ?? (num(args.ticks) ?? 20) * 50)} s`);
     case "move_to":
-      return out("walk", `to ${where}${args.dig ? " (digging)" : ""}`);
+      return out("walk", `${args.stepIn ? "into" : "to"} ${where}${args.dig ? " (digging)" : ""}`);
     case "go_to_player":
       return out("go", `to ${name(args.username)}`);
     case "follow_player":

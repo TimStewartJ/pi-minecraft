@@ -52,9 +52,10 @@ public sealed interface AgentAction {
 	/**
 	 * Walk to within {@code range} blocks of the block. Uses Baritone's pathfinding when it is installed (walking only,
 	 * pushing through leaves; with {@code dig}, digging through what is in the way when there is no walkable path), else a
-	 * straight line.
+	 * straight line. With {@code stepIn}, it walks beside the block and takes the last step into it even where that is no
+	 * ground to stand on (StepInTask).
 	 */
-	record MoveTo(IntPos position, double range, long timeoutMs, boolean dig) implements AgentAction {
+	record MoveTo(IntPos position, double range, long timeoutMs, boolean dig, boolean stepIn) implements AgentAction {
 		@Override
 		public String type() {
 			return "move_to";
@@ -663,7 +664,8 @@ public sealed interface AgentAction {
 		}
 		String type = typeElement.getAsString();
 		return switch (type) {
-			case "move_to" -> new MoveTo(IntPos.parse(json, "position"), range(json, 1.0), timeout(json), Boolean.TRUE.equals(optionalBoolean(json, "dig")));
+			case "move_to" -> new MoveTo(IntPos.parse(json, "position"), range(json, 1.0), timeout(json), Boolean.TRUE.equals(optionalBoolean(json, "dig")),
+				Boolean.TRUE.equals(optionalBoolean(json, "stepIn")));
 			case "dig_block" -> new DigBlock(IntPos.parse(json, "position"), timeout(json), !Boolean.FALSE.equals(optionalBoolean(json, "pickup")));
 			case "chat" -> new Chat(chatMessage(json));
 			case "go_to_player" -> new GoToPlayer(username(json), range(json, 2.0), timeout(json), Boolean.TRUE.equals(optionalBoolean(json, "dig")));

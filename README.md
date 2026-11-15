@@ -132,7 +132,11 @@ cannot watch every block:
     else `dig_block` fails and `collect_block` skips that block saying `would drop 7 blocks: ... dig it from the side or
     below`. Going down into a deep hole is the agent's call (a way down, a pillar); `minecraft_move_to` with `dig: true`
     and the plan worker get down a drop of more than three (off a roof, into a room through a hole in its ceiling) on
-    carried blocks put down against a wall to step on, never falling more than three.
+    carried blocks put down against a wall to step on, never falling more than three. `minecraft_move_to` with
+    `stepIn: true` takes the last step into the goal block itself even where it is no ground to stand on (off an edge
+    into water or a hole, into a block the body passes through): refused only for open air over lava or over a fall of
+    more than three, and the result says where the body ended up (standing on what, in water, how far it dropped, or
+    the dimension it is in now).
 - The blocks it put down only for itself are tracked and taken away: after a pillar fight it comes back down and takes
   the pillar away once nothing hostile is near; leftovers (a pillar it had to leave, footholds, scaffolding from a
   stopped build or tree) are cleaned up by a reflex when it has been idle for a while with them within 24 blocks, or

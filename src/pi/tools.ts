@@ -481,19 +481,20 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
       name: "minecraft_move_to",
       label: "Minecraft Move To",
       description:
-        "Walk to a block position with pathfinding: around obstacles and hazards, pushing through leaves but breaking and placing nothing else, and failing when there is no walkable path. With dig: true it may also break what is in the way and climb up or step down on carried blocks (listed as your leftovers); never inside your protected areas.",
+        "Walk to a block position with pathfinding: around obstacles and hazards, pushing through leaves but breaking and placing nothing else, and failing when there is no walkable path. With dig: true it may also break what is in the way and climb up or step down on carried blocks (listed as your leftovers); never inside your protected areas. With stepIn: true it walks beside the block and takes the last step into the block itself even where that is no ground to stand on (off an edge into a hole or water, into a block the body passes through), refused for open air over lava or over a fall of more than 3 blocks; the result says where the body ended up and in which dimension.",
       parameters: Type.Object({
         x: Type.Number(),
         y: Type.Number(),
         z: Type.Number(),
         range: Type.Optional(Type.Number({ description: "Stop within this many blocks of the target. Default 1." })),
         dig: Type.Optional(Type.Boolean({ description: "Dig through what is in the way if there is no walkable path. Default false." })),
+        stepIn: Type.Optional(Type.Boolean({ description: "Step into the target block itself at the end, even if it is no ground to stand on. Default false." })),
         timeoutMs: Type.Optional(Type.Number({ description: "Timeout in milliseconds. Default 60000." })),
       }),
       executionMode: "sequential",
       async execute(_toolCallId, params, signal) {
         const result = await backend.act(
-          { type: "move_to", position: { x: params.x, y: params.y, z: params.z }, range: params.range, timeoutMs: params.timeoutMs, dig: params.dig },
+          { type: "move_to", position: { x: params.x, y: params.y, z: params.z }, range: params.range, timeoutMs: params.timeoutMs, dig: params.dig, stepIn: params.stepIn },
           signal,
         );
         return actionResult(result, "Arrived");

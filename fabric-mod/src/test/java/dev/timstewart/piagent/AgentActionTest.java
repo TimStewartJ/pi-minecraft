@@ -27,6 +27,8 @@ class AgentActionTest {
 			AgentAction.parse(json("{\"type\":\"move_to\",\"position\":{\"x\":1,\"y\":2,\"z\":3}}")));
 		assertEquals(1.0, move.range());
 		assertEquals(AgentAction.DEFAULT_TIMEOUT_MS, move.timeoutMs());
+		assertEquals(false, move.stepIn());
+		assertEquals(true, ((AgentAction.MoveTo) AgentAction.parse(json("{\"type\":\"move_to\",\"position\":{\"x\":1,\"y\":2,\"z\":3},\"stepIn\":true}"))).stepIn());
 	}
 
 	@Test

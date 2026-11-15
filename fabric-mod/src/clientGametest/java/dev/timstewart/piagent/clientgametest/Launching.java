@@ -175,6 +175,15 @@ final class Launching {
 			String legend = after.data().getAsJsonObject("legend").toString();
 			Check.that(legend.contains("eye=true") && !legend.contains("eye=false") && legend.contains("end_portal\""), "the view after: %s", legend);
 			Check.that(s.server.computeOnServer(srv -> npcDimension(srv)).equals("minecraft:overworld"), "the body went through the opening");
+
+			// walking into the opening as the agent's move_to would: the body goes where it opens to
+			Api.Response walked = s.api.act("{\"type\":\"move_to\",\"position\":%s,\"range\":0.5,\"stepIn\":true,\"timeoutMs\":30000}", PiAgentClientGameTests.Scenarios.posJson(center.offset(-1, 0, 0)));
+			LOG.info("walk into the opening: {}", walked.json());
+			for (int i = 0; i < 100 && s.server.computeOnServer(srv -> npcDimension(srv)).equals("minecraft:overworld"); i++) {
+				s.ctx.waitTicks(5);
+			}
+			String went = s.server.computeOnServer(srv -> npcDimension(srv));
+			Check.equal("dimension after walking into the opening (" + walked.json() + ")", went, "minecraft:the_end");
 		} finally {
 			s.server.runOnServer(srv -> {
 				var level = srv.overworld();
@@ -185,9 +194,43 @@ final class Launching {
 				}
 				frames.forEach(pos -> level.setBlockAndUpdate(pos, Blocks.AIR.defaultBlockState()));
 			});
+			if (!s.server.computeOnServer(srv -> npcDimension(srv)).equals("minecraft:overworld")) {
+				s.goToArea();
+			}
 		}
 	}
 
+	/**
+	 * move_to with stepIn from the top of a stone block five high: refused where the step is a fall of five onto grass and
+	 * where lava lies three below; off the edge into a pool on the ground (in the water, about five below).
+	 */
+	static void stepIn(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		BlockPos a = s.area;
+		try {
+			s.fill(Blocks.STONE, a.offset(-2, 0, -2), a.offset(2, 4, 2));
+			s.fill(Blocks.STONE, a.offset(-1, 0, -4), a.offset(1, 2, -2));
+			s.setBlocks(Blocks.LAVA, a.offset(0, 2, -3));
+			s.setBlocks(Blocks.WATER, a.offset(-4, -1, -1), a.offset(-4, -1, 0), a.offset(-4, -1, 1), a.offset(-3, -1, -1), a.offset(-3, -1, 0), a.offset(-3, -1, 1));
+			s.standOn(a.offset(0, 4, 0));
+			Api.Response dry = s.api.act("{\"type\":\"move_to\",\"position\":%s,\"stepIn\":true}", PiAgentClientGameTests.Scenarios.posJson(a.offset(3, 5, 0)));
+			LOG.info("step off over grass: {}", dry.json());
+			Check.that(!dry.ok() && dry.message().contains("a fall of 5 blocks"), "stepping off five above the grass: %s", dry.json());
+			Api.Response hot = s.api.act("{\"type\":\"move_to\",\"position\":%s,\"stepIn\":true}", PiAgentClientGameTests.Scenarios.posJson(a.offset(0, 5, -3)));
+			LOG.info("step off over lava: {}", hot.json());
+			Check.that(!hot.ok() && hot.message().contains("lava"), "stepping off over the lava: %s", hot.json());
+			Check.that(s.server.computeOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).getY()) >= GROUND + 5, "the body left the top though both steps were refused");
+
+			Api.Response wet = s.api.act("{\"type\":\"move_to\",\"position\":%s,\"stepIn\":true,\"timeoutMs\":30000}", PiAgentClientGameTests.Scenarios.posJson(a.offset(-3, 5, 0)));
+			LOG.info("step off into the pool: {}", wet.json());
+			Check.that(wet.ok() && wet.message().contains("in water") && wet.data().get("dropped").getAsDouble() >= 4, "step off into the pool: %s", wet.json());
+			double y = s.server.computeOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).getY());
+			Check.that(y < GROUND + 1, "the body is at y %s, not in the pool", y);
+		} finally {
+			s.clearAround(8);
+			s.goToArea();
+		}
+	}
 	private static String npcDimension(net.minecraft.server.MinecraftServer srv) {
 		return PiAgentClientGameTests.Scenarios.npc(srv).level().dimension().identifier().toString();
 	}
