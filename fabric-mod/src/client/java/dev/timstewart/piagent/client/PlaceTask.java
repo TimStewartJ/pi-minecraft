@@ -204,7 +204,11 @@ final class PlaceTask implements Task {
 		return ActionResult.ok(action.type(), "placed " + name(state) + " at " + target.toShortString(), data);
 	}
 
-	/** A free spot with solid ground next to the player (not where it stands), to put a block down for a while; null if none. */
+	/**
+	 * A free spot next to the player (not where it stands), to put a block down for a while; null if none. A spot with
+	 * solid ground first; else, as a player at the bottom of a shaft or on a pillar does, any free spot in reach with
+	 * something solid beside it to place against (beside the head, over it, beside the block it stands on).
+	 */
 	static BlockPos spotBeside(Minecraft mc, LocalPlayer player) {
 		BlockPos feet = player.blockPosition();
 		for (int radius = 1; radius <= 2; radius++) {
@@ -212,7 +216,7 @@ final class PlaceTask implements Task {
 				for (int dz = -radius; dz <= radius; dz++) {
 					for (int dy = 0; dy >= -1; dy--) {
 						BlockPos pos = feet.offset(dx, dy, dz);
-						if ((dx == 0 && dz == 0) || player.getBoundingBox().intersects(new AABB(pos))) {
+						if ((dx == 0 && dz == 0) || player.getBoundingBox().intersects(new AABB(pos)) || !inSight(mc, player, pos)) {
 							continue;
 						}
 						if (mc.level.getBlockState(pos).canBeReplaced() && mc.level.getBlockState(pos).getFluidState().isEmpty()
@@ -223,7 +227,37 @@ final class PlaceTask implements Task {
 				}
 			}
 		}
+		double reach = player.blockInteractionRange() - ActionRunner.REACH_MARGIN;
+		for (int radius = 0; radius <= 2; radius++) {
+			for (int dx = -radius; dx <= radius; dx++) {
+				for (int dz = -radius; dz <= radius; dz++) {
+					if (Math.max(Math.abs(dx), Math.abs(dz)) != radius) {
+						continue;
+					}
+					for (int dy : new int[] {1, 2, 0, -1}) {
+						BlockPos pos = feet.offset(dx, dy, dz);
+						BlockState state = mc.level.getBlockState(pos);
+						if (player.getBoundingBox().intersects(new AABB(pos)) || !state.canBeReplaced() || !state.getFluidState().isEmpty()
+							|| player.getEyePosition().distanceTo(Vec3.atCenterOf(pos)) > reach || !inSight(mc, player, pos)) {
+							continue;
+						}
+						for (Direction direction : Direction.values()) {
+							BlockState beside = mc.level.getBlockState(pos.relative(direction));
+							if (!beside.canBeReplaced() && beside.getFluidState().isEmpty()) {
+								return pos;
+							}
+						}
+					}
+				}
+			}
+		}
 		return null;
+	}
+
+	/** Whether nothing stands between the eyes and the middle of {@code pos} (a player puts a block only where it can see). */
+	private static boolean inSight(Minecraft mc, LocalPlayer player, BlockPos pos) {
+		return mc.level.clip(new net.minecraft.world.level.ClipContext(player.getEyePosition(), Vec3.atCenterOf(pos), net.minecraft.world.level.ClipContext.Block.COLLIDER,
+			net.minecraft.world.level.ClipContext.Fluid.NONE, player)).getType() == net.minecraft.world.phys.HitResult.Type.MISS;
 	}
 
 	private void next(Phase next) {

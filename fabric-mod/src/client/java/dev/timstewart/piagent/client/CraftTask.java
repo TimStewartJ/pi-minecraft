@@ -218,7 +218,7 @@ final class CraftTask implements Task {
 		}
 		BlockPos spot = PlaceTask.spotBeside(mc, player);
 		if (spot == null) {
-			return none + ", and there is no free spot with ground beside the NPC to put down the one carried";
+			return none + ", and there is no free spot in reach beside the NPC to put down the one carried";
 		}
 		table = spot;
 		placedTable = spot;
