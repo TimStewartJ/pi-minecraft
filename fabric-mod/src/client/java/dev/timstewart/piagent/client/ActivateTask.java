@@ -31,6 +31,8 @@ final class ActivateTask implements Task {
 	private Pour pour;
 	private Item pourBucket;
 	private boolean pourChecked;
+	/** Filling an empty bucket or bottle from a source (null otherwise): where to stand so the surface is in reach and sight. */
+	private Fill fill;
 	private InteractionResult result;
 	private String before;
 	private Item item;
@@ -88,6 +90,8 @@ final class ActivateTask implements Task {
 				pourChecked = true;
 				pour = Pour.of(mc.level, player, target, action.face() == null ? null : Direction.byName(action.face()));
 				pourBucket = player.getMainHandItem().getItem();
+				// an empty bucket on a source: where its surface is in reach and sight decides where to stand
+				fill = Fill.of(mc.level, target, player.getMainHandItem().getItem());
 			}
 			if (pour != null && !pour.placeBody(mc, player, runner)) {
 				return null;
@@ -95,7 +99,13 @@ final class ActivateTask implements Task {
 			if (pour != null && pour.failure() != null) {
 				return ActionResult.fail(action.type(), pour.failure(), pour.refusalData());
 			}
-			switch (reach.tick(mc, player)) {
+			if (fill != null && !fill.placeBody(mc, player, runner)) {
+				return null;
+			}
+			if (fill != null && fill.failure() != null) {
+				return ActionResult.fail(action.type(), fill.failure());
+			}
+			switch (fill != null ? Reach.Status.IN_REACH : reach.tick(mc, player)) {
 				case RUNNING -> {
 					return null;
 				}
@@ -251,6 +261,9 @@ final class ActivateTask implements Task {
 		reach.stop(mc);
 		if (pour != null) {
 			pour.stop(mc, runner);
+		}
+		if (fill != null) {
+			fill.stop(mc, runner);
 		}
 	}
 }

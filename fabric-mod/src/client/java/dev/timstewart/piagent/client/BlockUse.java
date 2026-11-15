@@ -61,22 +61,38 @@ final class BlockUse {
 	 * with the feet). Null when {@code pos} holds no source or no point of its surface is in sight and reach.
 	 */
 	static Vec3 sourceAim(ClientLevel level, LocalPlayer player, BlockPos pos) {
+		return sourceAim(level, player, player.getEyePosition(), pos, player.blockInteractionRange());
+	}
+
+	/** As {@link #sourceAim(ClientLevel, LocalPlayer, BlockPos)}, from eyes at {@code eye} (a spot it might stand on) and within {@code range}. */
+	static Vec3 sourceAim(ClientLevel level, LocalPlayer player, Vec3 eye, BlockPos pos, double range) {
 		net.minecraft.world.level.material.FluidState fluid = level.getFluidState(pos);
 		if (fluid.isEmpty() || !fluid.isSource()) {
 			return null;
 		}
-		Vec3 eye = player.getEyePosition();
-		double surface = pos.getY() + fluid.getHeight(level, pos) - 0.05;
-		double range = player.blockInteractionRange();
-		for (double[] spot : new double[][] {{0.5, 0.5}, {0.2, 0.5}, {0.8, 0.5}, {0.5, 0.2}, {0.5, 0.8}, {0.2, 0.2}, {0.8, 0.2}, {0.2, 0.8}, {0.8, 0.8}}) {
-			Vec3 aim = new Vec3(pos.getX() + spot[0], surface, pos.getZ() + spot[1]);
+		for (Vec3 aim : surfacePoints(level, pos)) {
 			Vec3 end = eye.add(aim.subtract(eye).normalize().scale(range));
-			BlockHitResult hit = level.clip(new ClipContext(eye, end, ClipContext.Block.OUTLINE, ClipContext.Fluid.SOURCE_ONLY, player));
+			BlockHitResult hit = sourceRay(level, player, eye, end);
 			if (hit.getType() == HitResult.Type.BLOCK && hit.getBlockPos().equals(pos)) {
 				return aim;
 			}
 		}
 		return null;
+	}
+
+	/** Points on the surface of the fluid at {@code pos} to aim at: its middle, then nearer its edges and corners. */
+	static java.util.List<Vec3> surfacePoints(ClientLevel level, BlockPos pos) {
+		double surface = pos.getY() + level.getFluidState(pos).getHeight(level, pos) - 0.05;
+		java.util.List<Vec3> points = new java.util.ArrayList<>();
+		for (double[] spot : new double[][] {{0.5, 0.5}, {0.2, 0.5}, {0.8, 0.5}, {0.5, 0.2}, {0.5, 0.8}, {0.2, 0.2}, {0.8, 0.2}, {0.2, 0.8}, {0.8, 0.8}}) {
+			points.add(new Vec3(pos.getX() + spot[0], surface, pos.getZ() + spot[1]));
+		}
+		return points;
+	}
+
+	/** The ray of an item that stops at a source (a bucket's): blocks by their outline, fluids only where a source is. */
+	static BlockHitResult sourceRay(ClientLevel level, LocalPlayer player, Vec3 eye, Vec3 end) {
+		return level.clip(new ClipContext(eye, end, ClipContext.Block.OUTLINE, ClipContext.Fluid.SOURCE_ONLY, player));
 	}
 
 	static InteractionResult use(Minecraft mc, LocalPlayer player, BlockPos pos, Direction face) {
