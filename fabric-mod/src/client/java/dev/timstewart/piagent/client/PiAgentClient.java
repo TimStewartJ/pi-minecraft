@@ -45,6 +45,8 @@ public final class PiAgentClient implements ClientModInitializer {
 			if (keeper != null) {
 				keeper.tick(mc);
 			}
+			// last: whatever turned the head this tick, the look the server gets keeps off endermen's eyes
+			Gaze.tick(mc);
 		});
 		GAME_EVENTS.register();
 		BotLoginResponder.register();

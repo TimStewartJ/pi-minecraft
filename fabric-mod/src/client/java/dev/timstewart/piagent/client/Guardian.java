@@ -182,6 +182,8 @@ final class Guardian {
 	private static final double SHIELD_SPREAD_DEGREES = 70;
 	private static final int PILLAR_HEIGHT = 3;
 	private static final int PILLAR_STALL_TICKS = 30;
+	/** Pillars begun in one engagement (knocked off one while building, it starts again where it landed) before it runs instead. */
+	private static final int PILLAR_TRIES = 3;
 	/** Sprint this long away from a creeper after hitting it: well past its 7-block fuse range. */
 	private static final int CREEPER_RUN_TICKS = 14;
 	/** Eat on its own at this food level: below 7 a player can no longer sprint away. */
@@ -330,6 +332,15 @@ final class Guardian {
 	}
 	/** This engagement: the mobs it gave up on, where they were and why, for the report. */
 	private final List<JsonObject> leftAlone = new ArrayList<>();
+	/** Melee mobs (endermen) and the clock tick they last swung an arm, as a player sees a blow coming or blocked. */
+	private final Map<Integer, Integer> swungAt = new HashMap<>();
+	private final Set<Integer> swinging = new java.util.HashSet<>();
+	/** The clock tick of its last swing at an enderman: the shield comes down for a blow only between theirs, unless that starves it. */
+	private int struckAt;
+	/** This engagement: where it was knocked off its pillar and by what, for the report. */
+	private final List<String> knockedOff = new ArrayList<>();
+	/** Pillars begun this engagement. */
+	private int pillarTries;
 	/** Out of the lava or fire: the way on to a spot with none in or beside it, and how long it has been at that. */
 	private List<BlockPos> clearRoute;
 	private int clearTicks;
@@ -503,6 +514,7 @@ final class Guardian {
 			return;
 		}
 		List<Threat> threats = scan(mc.level, player);
+		watchSwings(threats);
 		if (mode == Mode.IDLE) {
 			if (clock % ARMOR_CHECK_TICKS == 0) {
 				wearBestArmor(mc, player);
@@ -545,7 +557,7 @@ final class Guardian {
 			finish(mc, player, "gave up");
 			return;
 		}
-		if (mode != Mode.FIGHT && mode != Mode.COVER && mode != Mode.FLEE) {
+		if (mode != Mode.FIGHT && mode != Mode.COVER && mode != Mode.FLEE && mode != Mode.PILLAR) {
 			lowerShield(mc, player);
 		}
 		if (mode != Mode.FIGHT) {
@@ -861,8 +873,13 @@ final class Guardian {
 				engages = threat.hurtUs() || ((threat.mob().isAggressive() || attackers.contains(threat.mob().getId()) || aimers.contains(threat.mob().getId())
 					|| aimingAt(threat.mob(), player)) && player.hasLineOfSight(threat.mob()));
 			} else {
-				engages = !threat.unreachable()
-					&& (threat.hurtUs() || threat.distance() <= CONTACT_RADIUS || (threat.mob().isAggressive() && threat.distance() <= chase));
+				// an angry enderman below its feet cannot strike it, but one within reach of a sword is still at it: struck from above
+				boolean struckFromAbove = threat.unreachable() && threat.mob() instanceof Enderman
+					&& Math.sqrt(threat.mob().getBoundingBox().distanceToSqr(player.getEyePosition())) <= player.entityInteractionRange() - 0.25;
+				engages = (!threat.unreachable() || struckFromAbove)
+					&& (threat.hurtUs() || threat.distance() <= CONTACT_RADIUS || (threat.mob().isAggressive() && threat.distance() <= chase)
+						// an enderman hit this fight that stands still (looked at, it freezes) is still in it
+						|| threat.mob() instanceof Enderman && hit.containsKey(threat.mob().getId()) && threat.distance() <= chase);
 			}
 			if (engages) {
 				result.add(threat);
@@ -956,6 +973,9 @@ final class Guardian {
 		clearFailed = false;
 		heatLeft = null;
 		leftAlone.clear();
+		knockedOff.clear();
+		pillarTries = 0;
+		struckAt = clock;
 		givenUp.values().removeIf(given -> given.until() <= clock);
 		Inventories.closeContainer(player);
 		String interrupted = runner.interruptForGuardian(mc, kind.equals("eat") ? "stopped to eat: " + reason : kind.equals("escape") ? "had to get to safety: " + reason : "had to defend itself: " + reason);
@@ -1025,6 +1045,10 @@ final class Guardian {
 			: !armed && health <= Policy.unarmedFleeAtHealth ? "unarmed with health " + Math.round(health) + " (your limit " + Policy.unarmedFleeAtHealth + ")"
 			: null;
 		boolean outmatched = why != null;
+		if (outmatched && !engaging.isEmpty() && engaging.stream().allMatch(threat -> threat.unreachable() && !threat.ranged() && !threat.creeper())) {
+			// all of them below its feet (up on its pillar): none can strike it, there is nothing to get away from
+			outmatched = false;
+		}
 		if (outmatched && gotAwayBecause == null) {
 			gotAwayBecause = why;
 		}
@@ -1132,7 +1156,8 @@ final class Guardian {
 		}
 		double reach = player.entityInteractionRange() - 0.25;
 		double distance = Math.sqrt(mob.getBoundingBox().distanceToSqr(player.getEyePosition()));
-		boolean shooting = threat.outOfReach() && !threat.creeper() && rangedWeapon(player) >= 0;
+		// an arrow never hits an enderman (it teleports away from it): a bow is no use against one
+		boolean shooting = threat.outOfReach() && !threat.creeper() && !(mob instanceof Enderman) && rangedWeapon(player) >= 0;
 		if (!shooting) {
 			stopDrawing(mc, player);
 			if (player.getMainHandItem().is(Items.BOW) || player.getMainHandItem().is(Items.CROSSBOW)) {
@@ -1163,6 +1188,10 @@ final class Guardian {
 			tickCreeper(mc, player, (Creeper)mob, distance, reach, ready, toMob);
 			return;
 		}
+		if (mob instanceof Enderman && !threat.outOfReach() && player.getOffhandItem().is(Items.SHIELD)) {
+			tickEnderman(mc, player, threat, engaging, distance <= reach && player.hasLineOfSight(mob), ready, toMob, flat, ledge);
+			return;
+		}
 		if (distance <= reach && player.hasLineOfSight(mob)) {
 			player.lookAt(EntityAnchorArgument.Anchor.EYES, mob.getBoundingBox().getCenter());
 			if (ready) {
@@ -1170,11 +1199,12 @@ final class Guardian {
 				attack(mc, player, mob);
 				return;
 			}
-			// while the swing recharges: shield up, and out of its reach (a zombie's arm is shorter than a sword)
+			// while the swing recharges: shield up, and out of its reach (a zombie's arm is shorter than a sword); one below
+			// the feet cannot strike, and a step back could be off the top of a pillar
 			raiseShield(mc, player);
 			if (ledge != null) {
 				moveAwayFrom(mc, player, ledge);
-			} else if (flat < 2.6 && safeToward(mc.level, player, toMob.scale(-1))) {
+			} else if (!threat.unreachable() && flat < 2.6 && safeToward(mc.level, player, toMob.scale(-1))) {
 				mc.options.keyDown.setDown(true);
 			}
 			return;
@@ -1220,6 +1250,133 @@ final class Guardian {
 			outOfReachUntil.put(threat.mob().getId(), clock + IGNORE_TICKS);
 			PiAgentClient.LOG.info("pi-agent guardian: cannot get at the {}: the way there is not safe", name(threat.mob()));
 		}
+	}
+
+	/**
+	 * An enderman, a shield in the off-hand. Its blow takes about a fifth of the health through iron and comes every
+	 * second, faster than a player can step out of reach: the shield stays up toward it (a blocked blow does no harm and
+	 * pushes it back), and comes down for a full-strength hit only just after one of its blows, so the shield is up again
+	 * before the next can land (a raised shield blocks after a quarter of a second). It comes to the player, so the player
+	 * stands its ground; one that keeps away is walked up to behind the shield.
+	 */
+	private void tickEnderman(Minecraft mc, LocalPlayer player, Threat threat, List<Threat> engaging, boolean inReach, boolean ready, Vec3 toMob, double flat, Vec3 ledge) {
+		Mob mob = threat.mob();
+		player.lookAt(EntityAnchorArgument.Anchor.EYES, mob.getBoundingBox().getCenter());
+		if (threat.unreachable()) {
+			// below the feet (it on the ground, the player up on its pillar): its blow cannot reach, a sword's does
+			lowerShield(mc, player);
+			if (inReach && ready) {
+				attack(mc, player, mob);
+				struckAt = clock;
+			}
+			return;
+		}
+		if (inReach && ready && strikeWindow(engaging, mob)) {
+			lowerShield(mc, player);
+			attack(mc, player, mob);
+			struckAt = clock;
+			return;
+		}
+		raiseShield(mc, player);
+		// another one close by as well: looked in the eyes, it teleports away (as an enderman does from the player it is after,
+		// stared at within 4 blocks), so it is one at a time
+		stareAway(player, engaging, mob);
+		if (ledge != null) {
+			moveAwayFrom(mc, player, ledge);
+			return;
+		}
+		if (!inReach) {
+			trackApproach(threat, flat);
+			if (flat > ENDERMAN_WAIT_DISTANCE) {
+				trackRefused(threat, approach(mc, player, toMob, false));
+			}
+		} else {
+			// at it (and pushed back by the shield now and then): not one that keeps away
+			bestApproach = flat;
+			approachTicks = 0;
+		}
+	}
+
+	/** An enderman this near (or nearer) is waited for behind the shield; further off it is walked up to. */
+	private static final double ENDERMAN_WAIT_DISTANCE = 4;
+	/** Endermen this near can land a blow while the shield is down (one 6 blocks off closes in within the quarter second the shield takes to go up again). */
+	private static final double ENDERMAN_DANGER_DISTANCE = 6;
+	/**
+	 * After an enderman's blow its next comes 20 ticks later at the soonest; the shield, back up the tick after a hit,
+	 * blocks 5 ticks after that: a hit up to this many ticks after its blow is safe.
+	 */
+	private static final int STRIKE_AFTER_BLOW_TICKS = 12;
+	/** An enderman strikes at most once a second. */
+	private static final int ENDERMAN_BLOW_TICKS = 20;
+	/** This long without a hit (endermen taking turns, so one is always due) and it strikes in its target's own window. */
+	private static final int STRIKE_STARVED_TICKS = 60;
+
+	/**
+	 * Whether a hit now is safe from enderman blows: every enderman near enough to strike (the target among them) struck
+	 * lately, so none can strike again before the shield is back up. A target seen to strike lately is enough once it has
+	 * gone {@link #STRIKE_STARVED_TICKS} without a hit; one in reach that has never struck at all is no danger either then.
+	 */
+	private boolean strikeWindow(List<Threat> engaging, Mob target) {
+		Integer own = swungAt.get(target.getId());
+		boolean ownOpen = own != null && clock - own <= STRIKE_AFTER_BLOW_TICKS;
+		if (clock - struckAt > STRIKE_STARVED_TICKS) {
+			// not one blow from it for two seconds (frozen while looked at, or never yet at the player): not striking now either
+			return ownOpen || own == null || clock - own > 2 * ENDERMAN_BLOW_TICKS;
+		}
+		if (!ownOpen) {
+			return false;
+		}
+		for (Threat threat : engaging) {
+			if (threat.mob() != target && threat.mob() instanceof Enderman && !threat.unreachable() && threat.distance() <= ENDERMAN_DANGER_DISTANCE) {
+				Integer at = swungAt.get(threat.mob().getId());
+				if (at == null || clock - at > STRIKE_AFTER_BLOW_TICKS) {
+					return false;
+				}
+			}
+		}
+		return true;
+	}
+
+	/**
+	 * An angry enderman within 4 blocks (other than {@code except}) that it can see: looked straight in the eyes, it
+	 * teleports away at once (the game's own rule for the player an enderman is after). Returns whether it looked at one.
+	 */
+	private static boolean stareAway(LocalPlayer player, List<Threat> engaging, Mob except) {
+		Enderman nearest = null;
+		for (Threat threat : engaging) {
+			if (threat.mob() instanceof Enderman enderman && enderman != except && enderman.isCreepy() && !threat.unreachable()
+				&& enderman.distanceToSqr(player) < STARE_AWAY_DISTANCE * STARE_AWAY_DISTANCE
+				&& player.hasLineOfSight(enderman, net.minecraft.world.level.ClipContext.Block.COLLIDER, net.minecraft.world.level.ClipContext.Fluid.NONE, enderman.getEyeY())
+				&& (nearest == null || enderman.distanceToSqr(player) < nearest.distanceToSqr(player))) {
+				nearest = enderman;
+			}
+		}
+		if (nearest == null) {
+			return false;
+		}
+		// where the server has it now: the client draws a fast mob a few ticks behind, and the stare is judged on the server
+		Vec3 at = nearest.getInterpolation().hasActiveInterpolation() ? nearest.getInterpolation().target().position() : nearest.position();
+		player.lookAt(EntityAnchorArgument.Anchor.EYES, new Vec3(at.x, at.y + nearest.getEyeHeight(), at.z));
+		return true;
+	}
+
+	/** An enderman stared at by the player it is after teleports away when nearer than 4 blocks (feet to feet); a little less, as it moves. */
+	private static final double STARE_AWAY_DISTANCE = 3.8;
+
+	/** Notes when an enderman about starts a swing of its arm (a blow at someone), as a player sees it. */
+	private void watchSwings(List<Threat> threats) {
+		Set<Integer> now = new java.util.HashSet<>();
+		for (Threat threat : threats) {
+			if (threat.mob() instanceof Enderman && threat.mob().isSwinging()) {
+				now.add(threat.mob().getId());
+				if (!swinging.contains(threat.mob().getId())) {
+					swungAt.put(threat.mob().getId(), clock);
+				}
+			}
+		}
+		swinging.clear();
+		swinging.addAll(now);
+		swungAt.values().removeIf(at -> clock - at > 200);
 	}
 
 	/** Runs for cover from a shooter it can neither hit nor shoot back at. */
@@ -1431,6 +1588,9 @@ final class Guardian {
 	private void startPillar(Minecraft mc, LocalPlayer player) {
 		stopNav();
 		mode = Mode.PILLAR;
+		pillarTries++;
+		// a shield carried goes in the off-hand: up toward a melee mob at it while the blocks go in
+		readyShield(mc, player);
 		pillarBase = player.blockPosition();
 		pillarTop = pillarBase.getY() - 1;
 		pillarStall = 0;
@@ -1455,12 +1615,24 @@ final class Guardian {
 		boolean high = pillarTop >= pillarBase.getY() + PILLAR_HEIGHT - 1;
 		if (high) {
 			mc.options.keyJump.setDown(false);
+			if (pillarDone && player.onGround() && offPillar(player)) {
+				// knocked off it: on the ground among them again, it decides afresh (a new pillar where it landed, by the limits)
+				knockedOff(player, "its pillar");
+				pillarDone = false;
+				lowerShield(mc, player);
+				mode = Mode.FIGHT;
+				if (!engaging.isEmpty()) {
+					replan(mc, player, engaging);
+				}
+				return;
+			}
 			if (!pillarDone && player.onGround()) {
 				pillarDone = true;
 				PiAgentClient.LOG.info("pi-agent guardian: pillared up at {}", player.blockPosition().toShortString());
 			}
 			// stand still up there; hit anything that climbs up or flies within reach
 			release(mc);
+			lowerShield(mc, player);
 			for (Threat threat : engaging) {
 				double distance = Math.sqrt(threat.mob().getBoundingBox().distanceToSqr(player.getEyePosition()));
 				if (distance <= player.entityInteractionRange() - 0.25 && !threat.creeper()) {
@@ -1473,14 +1645,29 @@ final class Guardian {
 			}
 			return;
 		}
-		if (++pillarStall > PILLAR_STALL_TICKS || Math.abs(player.getX() - (pillarBase.getX() + 0.5)) > 1.2 || Math.abs(player.getZ() - (pillarBase.getZ() + 0.5)) > 1.2) {
-			// knocked off or blocked: run instead
+		boolean displaced = Math.abs(player.getX() - (pillarBase.getX() + 0.5)) > 1.2 || Math.abs(player.getZ() - (pillarBase.getZ() + 0.5)) > 1.2;
+		if (++pillarStall > PILLAR_STALL_TICKS || displaced) {
 			mc.options.keyJump.setDown(false);
+			if (displaced && !player.onGround() && pillarStall <= PILLAR_STALL_TICKS) {
+				// still flying from the blow: land first
+				return;
+			}
+			if (displaced) {
+				knockedOff(player, "while pillaring up");
+				if (pillarTries < PILLAR_TRIES && canPillar(level, player)) {
+					// start again where it landed: running gets nowhere against what knocked it there
+					startPillar(mc, player);
+					return;
+				}
+			}
+			// knocked off once too often, or blocked: run instead
+			lowerShield(mc, player);
 			startFlee();
 			return;
 		}
 		int slot = pillarBlock(player);
 		if (slot < 0) {
+			lowerShield(mc, player);
 			startFlee();
 			return;
 		}
@@ -1488,7 +1675,29 @@ final class Guardian {
 			Inventories.holdInMainHand(mc, player, slot);
 		}
 		release(mc);
-		player.setXRot(90.0F);
+		// a melee mob at it while it builds: the shield up toward the nearest (a blocked blow neither hurts nor knocks it off the
+		// column); the feet are where the blocks go, whichever way it faces
+		Mob blowFrom = null;
+		for (Threat threat : engaging) {
+			if (!threat.creeper() && !threat.ranged() && !threat.unreachable() && threat.distance() <= MELEE_CLOSE
+				&& (blowFrom == null || threat.distance() < blowFrom.distanceTo(player))) {
+				blowFrom = threat.mob();
+			}
+		}
+		if (blowFrom != null && player.getOffhandItem().is(Items.SHIELD)) {
+			Vec3 to = blowFrom.position().subtract(player.position());
+			float yaw = (float)(Mth.atan2(to.z, to.x) * Mth.RAD_TO_DEG) - 90.0F;
+			player.setYRot(yaw);
+			player.setYHeadRot(yaw);
+			raiseShield(mc, player, true);
+		} else {
+			lowerShield(mc, player);
+		}
+		// an angry enderman within 4 blocks is looked in the eyes (it teleports away) before the blocks go in; the blocks go
+		// in under the feet whichever way it looks
+		if (!stareAway(player, engaging, null)) {
+			player.setXRot(90.0F);
+		}
 		mc.options.keyJump.setDown(true);
 		if (player.getY() >= column.getY() + 1.05 && level.getBlockState(column).canBeReplaced()) {
 			BlockPos below = column.below();
@@ -1496,6 +1705,21 @@ final class Guardian {
 			mc.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, new BlockHitResult(hitAt, Direction.UP, below, false));
 			player.swing(InteractionHand.MAIN_HAND, player.getMainHandItem().getInteractAnimation(), false);
 		}
+	}
+
+	/** No longer on top of this engagement's pillar: beside it, or lower than its top. */
+	private boolean offPillar(LocalPlayer player) {
+		return Math.abs(player.getX() - (pillarBase.getX() + 0.5)) > 0.9 || Math.abs(player.getZ() - (pillarBase.getZ() + 0.5)) > 0.9
+			|| player.getY() < pillarTop + 0.5;
+	}
+
+	/** Notes for the report that it came off its pillar, where, and what hurt it last (within two seconds), if anything did. */
+	private void knockedOff(LocalPlayer player, String when) {
+		Entity by = attacker(player);
+		String note = (by != null ? "knocked off " : "came off ") + when + " at " + pillarBase.getX() + " " + (pillarTop + 1) + " " + pillarBase.getZ()
+			+ (by != null ? " by " + aMob(name(by)) : "");
+		knockedOff.add(note);
+		PiAgentClient.LOG.info("pi-agent guardian: {}", note);
 	}
 
 	/** Standing on top of an escape pillar the bot built (the block under the feet is one of its own). */
@@ -1553,6 +1777,9 @@ final class Guardian {
 	}
 
 	private void startFlee() {
+		if (mode != Mode.FLEE) {
+			PiAgentClient.LOG.info("pi-agent guardian: running (from {})", mode.name().toLowerCase(Locale.ROOT));
+		}
 		mode = Mode.FLEE;
 		fled = true;
 		fleeNav = false;
@@ -1964,7 +2191,12 @@ final class Guardian {
 	 * would open a door or chest there if blocking stopped.
 	 */
 	private void raiseShield(Minecraft mc, LocalPlayer player) {
-		if (!player.getOffhandItem().is(Items.SHIELD) || (mc.hitResult != null && mc.hitResult.getType() == HitResult.Type.BLOCK)) {
+		raiseShield(mc, player, false);
+	}
+
+	/** {@code overBlock}: even with the crosshair on a block (building a pillar: the block underfoot, where a use would put a block anyway). */
+	private void raiseShield(Minecraft mc, LocalPlayer player, boolean overBlock) {
+		if (!player.getOffhandItem().is(Items.SHIELD) || !overBlock && (mc.hitResult != null && mc.hitResult.getType() == HitResult.Type.BLOCK)) {
 			lowerShield(mc, player);
 			return;
 		}
@@ -2941,8 +3173,7 @@ final class Guardian {
 			case "safe", "not_clear" -> parts.add(escapeNote != null ? escapeNote : reason.contains("knocked") ? "kept out of the lava it was knocked over" : reason.contains("lava") ? "got out of the lava"
 				: reason.contains("fire") ? "got out of the fire" : "got out of the water for air");
 			case "no_way_out" -> parts.add(escapeNote);
-			case "sheltered" -> parts.add("pillared " + PILLAR_HEIGHT + " blocks up out of reach at "
-				+ pillarBase.getX() + " " + (pillarBase.getY() + PILLAR_HEIGHT) + " " + pillarBase.getZ());
+			case "sheltered" -> parts.add(shelterNote(player, remaining));
 			case "escaped" -> parts.add("ran away");
 			case "stopped" -> parts.add("stopped");
 			default -> {
@@ -2970,6 +3201,7 @@ final class Guardian {
 			hazardsMidFight.forEach((what, count) -> got.add(what + (count > 1 ? " " + count + " times" : "")));
 			parts.add("had to get out of " + String.join(" and ", got) + " mid-fight");
 		}
+		parts.addAll(knockedOff);
 		if (escapeNote != null && !outcome.equals("safe") && !outcome.equals("no_way_out")) {
 			parts.add(escapeNote);
 		}
@@ -3023,6 +3255,39 @@ final class Guardian {
 			parts.add(String.join(", ", near) + (elevated ? " below" : " still within " + (int)(furthest > SCAN_RADIUS ? ATTACKER_RADIUS : SCAN_RADIUS) + " blocks"));
 		}
 		return String.join("; ", parts);
+	}
+
+	/**
+	 * The pillar, and as facts whether anything can still strike it there: mobs near whose blows reach its feet, or the
+	 * ground right beside the pillar standing a block or more above where the pillar stands (a mob as tall as an enderman,
+	 * 2.9 blocks, standing there reaches a player 3 blocks up).
+	 */
+	private String shelterNote(LocalPlayer player, List<Threat> remaining) {
+		String at = "pillared " + PILLAR_HEIGHT + " blocks up" + " at " + pillarBase.getX() + " " + (pillarBase.getY() + PILLAR_HEIGHT) + " " + pillarBase.getZ();
+		long reaching = remaining.stream().filter(threat -> !threat.ranged() && !threat.creeper() && !threat.unreachable()).count();
+		if (reaching > 0) {
+			return at + "; " + reaching + " of the mobs near can still strike it there";
+		}
+		if (player != null && higherBeside(player.level(), pillarBase)) {
+			return at + "; the ground right beside it is a block or more higher in places, and a mob standing there can strike it";
+		}
+		return at + ", out of reach of blows from the ground around it";
+	}
+
+	/** Whether a column right beside the pillar has ground to stand on a block or more above the pillar's base. */
+	private static boolean higherBeside(net.minecraft.world.level.Level level, BlockPos base) {
+		for (Direction direction : Direction.Plane.HORIZONTAL) {
+			for (BlockPos side : new BlockPos[] {base.relative(direction), base.relative(direction).relative(direction.getClockWise())}) {
+				for (int dy = PILLAR_HEIGHT + 1; dy >= 1; dy--) {
+					BlockPos under = side.above(dy - 1);
+					BlockPos feet = side.above(dy);
+					if (!level.getBlockState(under).getCollisionShape(level, under).isEmpty() && level.getBlockState(feet).getCollisionShape(level, feet).isEmpty()) {
+						return true;
+					}
+				}
+			}
+		}
+		return false;
 	}
 
 	/** "3 skeletons", "1 skeleton and 2 strays" for a list of threats. */

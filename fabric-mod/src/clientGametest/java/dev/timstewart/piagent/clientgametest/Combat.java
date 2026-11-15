@@ -960,4 +960,221 @@ final class Combat {
 			}
 		}
 		return null;
-	}}
+	}
+
+	/**
+	 * Calm endermen about with their eyes at the NPC's eye height (each stood a block lower, as on the End's uneven
+	 * ground: in the field one 15 blocks east at the same eye height was angered while the NPC stood still): looking at a
+	 * player in front of one, walking toward another and standing about after must not meet their eyes, which angers them.
+	 */
+	static void endermenLeftCalm(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.IRON_SWORD));
+		double bx = s.area.getX() + 4.5;
+		double bz = s.area.getZ() + 0.5;
+		s.server.runOnServer(srv -> FakePlayers.spawn(srv, "Buddy", bx, GROUND, bz));
+		s.ctx.waitFor(mc -> mc.level.players().stream().anyMatch(p -> p.getGameProfile().name().equals("Buddy")), 200);
+		// Buddy faces the NPC, away from the endermen (a player's stare angers them too)
+		s.server.runOnServer(srv -> {
+			var buddy = srv.getPlayerList().getPlayerByName("Buddy");
+			buddy.teleportTo(srv.overworld(), bx, GROUND, bz, Set.of(), 90, 0, true);
+			buddy.setYHeadRot(90);
+		});
+		s.combatNight();
+		s.command("gamerule mob_griefing false");
+		java.util.List<BlockPos> pits = java.util.List.of(s.area.offset(16, -1, 0), s.area.offset(0, -1, -18), s.area.offset(11, -1, -13));
+		try {
+			s.setBlocks(net.minecraft.world.level.block.Blocks.AIR, pits.toArray(BlockPos[]::new));
+			java.util.List<UUID> endermen = new java.util.ArrayList<>();
+			for (BlockPos pit : pits) {
+				endermen.add(stillEnderman(s, pit));
+			}
+			s.ctx.waitFor(mc -> mc.level.getEntitiesOfClass(net.minecraft.world.entity.monster.Enderman.class, mc.player.getBoundingBox().inflate(32)).size() == pits.size(), 200);
+			long after = s.lastEventSeq();
+			Api.Response look = s.api.act("{\"type\":\"look_at\",\"username\":\"Buddy\"}");
+			Check.that(look.ok(), "look at Buddy: %s", look.json());
+			s.ctx.waitTicks(100);
+			Check.that(angered(s, endermen) == null, "looking at Buddy angered an enderman: %s (%s)", angered(s, endermen), look.json());
+			Api.Response walk = s.api.act("{\"type\":\"move_to\",\"position\":{\"x\":%d,\"y\":%d,\"z\":%d},\"range\":1,\"timeoutMs\":30000}",
+				s.area.getX(), GROUND, s.area.getZ() - 7);
+			Check.that(walk.ok(), "walk north: %s", walk.json());
+			s.ctx.waitTicks(160);
+			Check.that(angered(s, endermen) == null, "walking toward one and standing there angered an enderman: %s", angered(s, endermen));
+			Check.that(s.findEvent(after, "guardian_started") == null, "the guardian started: %s", s.findEvent(after, "guardian_started"));
+		} finally {
+			s.command("kill @e[type=minecraft:enderman]");
+			s.setBlocks(net.minecraft.world.level.block.Blocks.GRASS_BLOCK, pits.toArray(BlockPos[]::new));
+		}
+	}
+
+	/** An enderman standing where it is put, its own AI otherwise (it angers, attacks and teleports as any). */
+	private static UUID stillEnderman(PiAgentClientGameTests.Scenarios s, BlockPos feet) {
+		return s.server.computeOnServer(srv -> {
+			var mob = EntityTypes.ENDERMAN.create(srv.overworld(), net.minecraft.world.entity.EntitySpawnReason.COMMAND);
+			mob.snapTo(feet.getX() + 0.5, feet.getY(), feet.getZ() + 0.5, 0, 0);
+			mob.setPersistenceRequired();
+			mob.getAttribute(net.minecraft.world.entity.ai.attributes.Attributes.MOVEMENT_SPEED).setBaseValue(0);
+			srv.overworld().addFreshEntity(mob);
+			return mob.getUUID();
+		});
+	}
+
+	/** Where the first enderman going for the NPC is, or null if none is. */
+	private static String angered(PiAgentClientGameTests.Scenarios s, java.util.List<UUID> endermen) {
+		return s.server.computeOnServer(srv -> {
+			var npc = PiAgentClientGameTests.Scenarios.npc(srv);
+			for (UUID id : endermen) {
+				if (srv.overworld().getEntity(id) instanceof net.minecraft.world.entity.monster.Enderman enderman && enderman.getTarget() == npc) {
+					return "the enderman at " + enderman.blockPosition().toShortString();
+				}
+			}
+			return null;
+		});
+	}
+
+	/** The End's kit: iron armour worn, an iron sword, a shield, a bow and arrows, bread and cobblestone. */
+	private static void endKit(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.IRON_SWORD), new ItemStack(Items.SHIELD), new ItemStack(Items.BOW), new ItemStack(Items.ARROW, 32), new ItemStack(Items.BREAD, 8),
+			new ItemStack(Items.COBBLESTONE, 64), new ItemStack(Items.IRON_CHESTPLATE), new ItemStack(Items.IRON_HELMET), new ItemStack(Items.IRON_LEGGINGS),
+			new ItemStack(Items.IRON_BOOTS));
+		s.server.waitFor(srv -> PiAgentClientGameTests.Scenarios.npc(srv).getItemBySlot(net.minecraft.world.entity.EquipmentSlot.FEET).is(Items.IRON_BOOTS), 400);
+		s.combatNight();
+		s.command("gamerule mob_griefing false");
+	}
+
+	/**
+	 * An enderman {@code dx, dz} from the area angry at the NPC as one provoked is (its anger set on the NPC: it takes
+	 * the NPC as its target through its own look-for-player goal, as when stared at).
+	 */
+	private static UUID angryEnderman(PiAgentClientGameTests.Scenarios s, double dx, double dz) {
+		UUID id = s.spawn(EntityTypes.ENDERMAN, dx, dz, null);
+		s.server.runOnServer(srv -> {
+			if (srv.overworld().getEntity(id) instanceof net.minecraft.world.entity.monster.Enderman enderman) {
+				enderman.setPersistentAngerTarget(net.minecraft.world.entity.EntityReference.of(PiAgentClientGameTests.Scenarios.npc(srv)));
+				enderman.startPersistentAngerTimer();
+			}
+		});
+		return id;
+	}
+
+	/**
+	 * The End's kit against an angry enderman (in the field one took 15 of 20 health in iron armour before it died): the
+	 * shield takes its blows, and it is killed with the sword, not shot at (arrows never hit an enderman).
+	 */
+	static void endermanFight(PiAgentClientGameTests.Scenarios s) {
+		endKit(s);
+		int deaths = s.deaths();
+		long after = s.lastEventSeq();
+		UUID[] enderman = new UUID[1];
+		float[] lowest = {20};
+		s.atNormalSpeed(() -> {
+			enderman[0] = angryEnderman(s, 6, 0);
+			for (int t = 0; t < 1200 && s.alive(enderman[0]) && s.deaths() == deaths; t += 10) {
+				lowest[0] = Math.min(lowest[0], s.npcHealth());
+				if (t % 40 == 0) {
+					PiAgentClientGameTests.LOG.info("enderman {}: {} health {}; {}", t, s.guardianState(), s.npcHealth(), endermanState(s, enderman[0]));
+				}
+				s.ctx.waitTicks(10);
+			}
+		});
+		java.util.List<JsonObject> ended = guardianEnds(s, after);
+		Check.equal("deaths", s.deaths(), deaths);
+		Check.that(!s.alive(enderman[0]), "the enderman is still alive after a minute: %s", ended);
+		Check.that(ended.stream().noneMatch(end -> end.has("shots")), "shot arrows: %s", ended);
+		Check.that(lowest[0] >= 14, "down to health %.1f against one enderman, in iron with a shield: %s", lowest[0], ended);
+	}
+
+	/**
+	 * Three zombies, no weapon, dirt: up on its pillar, a blow (from a zombie, as a flier's would be) knocks it off while the
+	 * zombies are still at it. It does not stand on the ground among them as if still up: it pillars up again where it
+	 * landed, and the report says it was knocked off and by what.
+	 */
+	static void pillarKnockedOff(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.DIRT, 32));
+		s.combatNight();
+		int deaths = s.deaths();
+		long after = s.lastEventSeq();
+		UUID zombie = s.spawn(EntityTypes.ZOMBIE, 6, 0, null);
+		s.spawn(EntityTypes.ZOMBIE, -5, 4, null);
+		s.spawn(EntityTypes.ZOMBIE, 0, -6, null);
+		s.server.waitFor(srv -> PiAgentClientGameTests.Scenarios.npc(srv).getY() >= GROUND + 2.9 && PiAgentClientGameTests.Scenarios.npc(srv).onGround(), 600);
+		s.server.runOnServer(srv -> {
+			var npc = PiAgentClientGameTests.Scenarios.npc(srv);
+			var by = srv.overworld().getEntity(zombie);
+			npc.hurtServer(srv.overworld(), srv.overworld().damageSources().mobAttack((net.minecraft.world.entity.LivingEntity)by), 2);
+			npc.setDeltaMovement(0.6, 0.3, 0.2);
+			npc.connection.send(new net.minecraft.network.protocol.game.ClientboundSetEntityMotionPacket(npc));
+		});
+		s.server.waitFor(srv -> PiAgentClientGameTests.Scenarios.npc(srv).getY() < GROUND + 0.5, 100);
+		boolean upAgain = false;
+		for (int t = 0; t < 400 && !upAgain && s.deaths() == deaths; t += 5) {
+			s.ctx.waitTicks(5);
+			upAgain = s.server.computeOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).getY() >= GROUND + 2.9 && PiAgentClientGameTests.Scenarios.npc(srv).onGround());
+		}
+		Check.equal("deaths", s.deaths(), deaths);
+		Check.that(upAgain, "not up a pillar again 20 s after it was knocked off: y %.2f, guardian %s", s.server.computeOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).getY()), s.guardianState());
+		for (int waited = 0; waited < 600 && !s.guardianState().equals("idle"); waited += 10) {
+			s.ctx.waitTicks(10);
+		}
+		java.util.List<JsonObject> ended = guardianEnds(s, after);
+		Check.that(ended.stream().anyMatch(end -> end.get("summary").getAsString().contains("knocked off its pillar") && end.get("summary").getAsString().contains("by a zombie")),
+			"no report says it was knocked off its pillar, and by what: %s", ended);
+	}
+
+	/** For the log: where an enderman is from the NPC, whether it is after it, and how far the NPC's look is from its eyes. */
+	private static String endermanState(PiAgentClientGameTests.Scenarios s, UUID id) {
+		return s.server.computeOnServer(srv -> {
+			var npc = PiAgentClientGameTests.Scenarios.npc(srv);
+			if (!(srv.overworld().getEntity(id) instanceof net.minecraft.world.entity.monster.Enderman enderman)) {
+				return "gone";
+			}
+			var to = new net.minecraft.world.phys.Vec3(enderman.getX() - npc.getX(), enderman.getEyeY() - npc.getEyeY(), enderman.getZ() - npc.getZ());
+			double off = Math.toDegrees(Math.acos(Math.max(-1, Math.min(1, npc.getViewVector(1).dot(to.normalize())))));
+			return String.format(java.util.Locale.ROOT, "%.1f away, %.1f up, target %s, aggressive %s, health %.0f, look %.0f deg off its eyes; NPC using %s, blocking %s, yaw %.0f, at %.1f %.1f %.1f",
+				enderman.distanceTo(npc), enderman.getY() - npc.getY(), enderman.getTarget() == null ? "none" : enderman.getTarget().getName().getString(),
+				enderman.isAggressive(), enderman.getHealth(), off, npc.getUseItem().getItem(), npc.isBlocking(), npc.getYHeadRot(), npc.getX(), npc.getY(), npc.getZ());
+		});
+	}
+
+	/** Every guardian_ended event after a sequence number. */
+	private static java.util.List<JsonObject> guardianEnds(PiAgentClientGameTests.Scenarios s, long after) {
+		java.util.List<JsonObject> ends = new java.util.ArrayList<>();
+		for (var e : s.api.get("/events?after=" + after + "&waitMs=0").json().getAsJsonArray("events")) {
+			if (e.getAsJsonObject().get("type").getAsString().equals("guardian_ended")) {
+				ends.add(e.getAsJsonObject());
+			}
+		}
+		return ends;
+	}
+
+	/**
+	 * The End's kit against two angry endermen at once, the agent's limits as they come: for a minute it stays alive with
+	 * health to spare, fighting or getting away as the limits say, and never shoots at them.
+	 */
+	static void endermenPackSurvives(PiAgentClientGameTests.Scenarios s) {
+		endKit(s);
+		int deaths = s.deaths();
+		long after = s.lastEventSeq();
+		float[] lowest = {20};
+		s.atNormalSpeed(() -> {
+			java.util.List<UUID> endermen = java.util.List.of(angryEnderman(s, 6, 0), angryEnderman(s, -5, 4));
+			for (int t = 0; t < 1200 && s.deaths() == deaths; t += 10) {
+				lowest[0] = Math.min(lowest[0], s.npcHealth());
+				if (t % 40 == 0) {
+					PiAgentClientGameTests.LOG.info("endermen {}: {} health {}", t, s.guardianState(), s.npcHealth());
+					for (UUID id : endermen) {
+						PiAgentClientGameTests.LOG.info("  {}", endermanState(s, id));
+					}
+				}
+				s.ctx.waitTicks(10);
+			}
+		});
+		java.util.List<JsonObject> ended = guardianEnds(s, after);
+		PiAgentClientGameTests.LOG.info("endermen pack: lowest {} now {}; {}", lowest[0], s.npcHealth(), ended);
+		Check.equal("deaths", s.deaths(), deaths);
+		Check.that(lowest[0] >= 6, "down to health %.1f against two endermen: %s", lowest[0], ended);
+		Check.that(ended.stream().noneMatch(end -> end.has("shots")), "shot arrows: %s", ended);
+	}
+}

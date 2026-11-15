@@ -133,6 +133,10 @@ final class AttackTask implements Task {
 	/** Out of reach of a hit: shoots it while it is in sight and there are arrows; the result once it cannot. */
 	private ActionResult shoot(Minecraft mc, LocalPlayer player, double distance) {
 		String where = String.format(Locale.ROOT, "%s is out of reach, %.0f blocks away (%s)", name, distance, outOfReach);
+		if (target instanceof net.minecraft.world.entity.monster.Enderman && !archery.drawing()) {
+			String why = where + "; not shot at: an arrow never hits an enderman (it teleports away from it)";
+			return hits > 0 ? done(player, why + ", after " + hitNote(), false) : fail(player, why);
+		}
 		if (Archery.weapon(player) < 0 && !archery.drawing()) {
 			if (shots > 0 || hits > 0) {
 				return done(player, where + "; out of arrows after " + hitNote(), false);
