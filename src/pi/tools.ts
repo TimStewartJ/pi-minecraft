@@ -488,19 +488,20 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
       name: "minecraft_move_to",
       label: "Minecraft Move To",
       description:
-        "Walk to a block position with pathfinding: around obstacles and hazards, pushing through leaves but breaking and placing nothing else, and failing when there is no walkable path. With dig: true it may also break what is in the way and climb up or step down on carried blocks (listed as your leftovers); never inside your protected areas.",
+        "Walk to a block position with pathfinding: around obstacles and hazards, pushing through leaves but breaking and placing nothing else, and failing when there is no walkable path. With dig: true it may also break what is in the way and climb up or step down on carried blocks (listed as your leftovers); never inside your protected areas. With stepIn: true it walks beside the block and takes the last step into the block itself even where that is no ground to stand on (off an edge into a hole or water, into a block the body passes through), refused for open air over lava or over a fall of more than 3 blocks; the result says where the body ended up and in which dimension.",
       parameters: Type.Object({
         x: Type.Number(),
         y: Type.Number(),
         z: Type.Number(),
         range: Type.Optional(Type.Number({ description: "Stop within this many blocks of the target. Default 1." })),
         dig: Type.Optional(Type.Boolean({ description: "Dig through what is in the way if there is no walkable path. Default false." })),
+        stepIn: Type.Optional(Type.Boolean({ description: "Step into the target block itself at the end, even if it is no ground to stand on. Default false." })),
         timeoutMs: Type.Optional(Type.Number({ description: "Timeout in milliseconds. Default 60000." })),
       }),
       executionMode: "sequential",
       async execute(_toolCallId, params, signal) {
         const result = await backend.act(
-          { type: "move_to", position: { x: params.x, y: params.y, z: params.z }, range: params.range, timeoutMs: params.timeoutMs, dig: params.dig },
+          { type: "move_to", position: { x: params.x, y: params.y, z: params.z }, range: params.range, timeoutMs: params.timeoutMs, dig: params.dig, stepIn: params.stepIn },
           signal,
         );
         return actionResult(result, "Arrived");
@@ -811,7 +812,7 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
       name: "minecraft_activate_block",
       label: "Minecraft Activate Block",
       description:
-        "Right-click/use a loaded block at coordinates, such as a button, lever, door, bed, or crafting table; with item, hold that item while doing it: a bucket on water or lava (fill) or on a block (empty it there, into the cell beside the clicked side: it stands where its aim meets that side, outside the liquid's spread when there is such a spot in reach, never with lava in or beside its own cells, and says where the liquid went; with no such spot it does not pour and says where the liquid would have gone), flint_and_steel on a block (lights a fire on it), bone_meal on a crop or sapling, a hoe on dirt or grass (farmland), seeds/wheat_seeds/carrot/potato on farmland (plant). With to, it does the same to every block of the box from x/y/z to to (up to 64; a field: till it, then plant it), skipping blocks where nothing happens.",
+        "Right-click/use a loaded block at coordinates, such as a button, lever, door, bed, or crafting table; with item, hold that item while doing it: a bucket on water or lava (fill) or on a block (empty it there, into the cell beside the clicked side: it stands where its aim meets that side, outside the liquid's spread when there is such a spot in reach, never with lava in or beside its own cells, and says where the liquid went; with no such spot it does not pour and says where the liquid would have gone), flint_and_steel on a block (lights a fire on it), bone_meal on a crop or sapling, a hoe on dirt or grass (farmland), seeds/wheat_seeds/carrot/potato on farmland (plant). With to, it does the same to every block of the box from x/y/z to to (up to 64; a field: till it, then plant it), skipping blocks where nothing happens. When the block changes, the result gives its full state afterwards (open, powered, lit, holding an item...); when the click does nothing with the block, the item is used as in the air, and what that sent flying is reported as minecraft_use_item does.",
       promptSnippet: "minecraft_activate_block: right-click a block, optionally holding an item (bucket, hoe, seeds, bone meal, flint and steel).",
       parameters: Type.Object({
         x: Type.Number(),
@@ -840,8 +841,8 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
       name: "minecraft_use_item",
       label: "Minecraft Use Item",
       description:
-        "Use (right-click) the held item or a named one, as a player would in the air: throw an egg, snowball or ender pearl, drink a potion or milk, eat, blow a horn, place a boat. Aim at coordinates (lookAt), a block, an entity, or straight ahead; holdTicks keeps it held (draw a bow, raise a shield). For an item used on a block use minecraft_activate_block; on a mob, minecraft_interact_entity.",
-      promptSnippet: "minecraft_use_item: right-click with an item in the air (throw, drink, bow).",
+        "Use (right-click) the held item or a named one, as a player would in the air: throw an egg, snowball or ender pearl, drink a potion or milk, eat, blow a horn, place a boat. Aim at coordinates (lookAt), a block, an entity, or straight ahead; holdTicks keeps it held (draw a bow, raise a shield). For an item used on a block use minecraft_activate_block; on a mob, minecraft_interact_entity. Reports what the inventory gained and used, and follows whatever the use sent flying until it lands or leaves sight: which way it went (bearing in degrees clockwise from north, and compass), how far and how high, where it came down, stopped or was last seen, what it hit, and any item lying where it ended.",
+      promptSnippet: "minecraft_use_item: right-click with an item in the air (throw, drink, bow); says where a thrown thing went and came down.",
       parameters: Type.Object({
         item: Type.Optional(Type.String({ description: "Item to use. Default: the held item." })),
         lookAt: Type.Optional(Type.Object({ x: Type.Number(), y: Type.Number(), z: Type.Number() }, { description: "Point to aim at." })),

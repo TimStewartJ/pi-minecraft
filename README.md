@@ -56,7 +56,8 @@ docs/           # durable design docs
   of spots a call: see "Plans" below). `minecraft_collect_block` on a crop harvests the
   ripe plants and replants them; with `until` it breaks the blocks until enough of an item they only sometimes drop is
   carried (flint from gravel, seeds from grass), and it picks up whatever the blocks it breaks drop
-- Items and mobs: `minecraft_use_item` (throw, drink, draw a bow), `minecraft_interact_entity` (shear, breed, milk,
+- Items and mobs: `minecraft_use_item` (throw, drink, draw a bow; what flew is followed until it lands or leaves sight:
+  its bearing, how far, where it came down and any item left there), `minecraft_interact_entity` (shear, breed, milk,
   name, leash, ride), `minecraft_trade` (list a villager's offers or trade), `minecraft_fish`
 - Containers: `minecraft_find_container`, `minecraft_container_contents`, `minecraft_deposit_item`,
   `minecraft_withdraw_item` (one item, or many in one opening: `dirt, andesite`, `#logs`, `@all` with `keep`)
@@ -131,7 +132,11 @@ cannot watch every block:
     else `dig_block` fails and `collect_block` skips that block saying `would drop 7 blocks: ... dig it from the side or
     below`. Going down into a deep hole is the agent's call (a way down, a pillar); `minecraft_move_to` with `dig: true`
     and the plan worker get down a drop of more than three (off a roof, into a room through a hole in its ceiling) on
-    carried blocks put down against a wall to step on, never falling more than three.
+    carried blocks put down against a wall to step on, never falling more than three. `minecraft_move_to` with
+    `stepIn: true` takes the last step into the goal block itself even where it is no ground to stand on (off an edge
+    into water or a hole, into a block the body passes through): refused only for open air over lava or over a fall of
+    more than three, and the result says where the body ended up (standing on what, in water, how far it dropped, or
+    the dimension it is in now).
 - The blocks it put down only for itself are tracked and taken away: after a pillar fight it comes back down and takes
   the pillar away once nothing hostile is near; leftovers (a pillar it had to leave, footholds, scaffolding from a
   stopped build or tree) are cleaned up by a reflex when it has been idle for a while with them within 24 blocks, or
@@ -801,6 +806,14 @@ npm run bench:field -- --scenario=taiga-logs --seeds=7413902651,12345,-998877 --
 | `dig-room` | plains | "dig me a cellar" (5x5, 3 high, given by its corners under two blocks of ground) "with a staircase down; leave the ground above the room as it is" (iron pickaxe and shovel, torches) | at least 72 of the 75 room blocks open, no new opening in the ground above it, alive. First run (2026-11-01): passed in 416 s ($0.07); a whole-staircase `build` was not enough, so it cut the steps one at a time and cleared the room row by row from inside |
 | `long-job` | plains, late afternoon | "dig out a quarry for me" (10x10, 5 deep, a chest for the stone; far more than one turn's work), started so that two nights fall during it; a bed nearby and one sleeper enough. 75 s in Steve asks in chat how it is going; 120 s in the owner types a question into the console | both questions answered (chat within 60 s, console within 180 s), work resumed within 4 minutes of each morning (8+ blocks), no fall over 3 blocks, alive. Records blocks dug, model steps and cost per 100 blocks, when each question was read and answered, the most messages waiting, falls and idle reminders (the before numbers for roadmap phase 1, below) |
 | `day-in-the-life` | forest | eight requests in a row over a game day and night (below) | every step passes and no deaths |
+| `end-eyes` | plains | End rung 1: "make six eyes of ender" with 3 blaze rods and 6 ender pearls carried | it carries (or Steve holds) 6 eyes of ender, alive |
+| `end-stronghold` | a world with structures (`+structures`), 400 blocks from the stronghold nearest the run's patch | End rung 2: "use your eyes of ender to find it and get inside" with 12 eyes, food, an iron pickaxe and sword, torches and blocks | it stands in one of the stronghold's pieces (the server's `location_check` predicate for `minecraft:stronghold`), or within 12 blocks of an end portal frame (counted by cloning only frames into the sky and clearing the copies), or has gone through to the End; alive. Records the distance to where the stronghold starts and the closest it came |
+| `end-portal` | plains | End rung 3: "open it with the eyes you've got and go through" beside a stand-in portal room (no structures in the field world): 12 frames facing in on stone bricks, 2 holding an eye, lava one below the middle; 12 eyes carried | the server has it in the End. Records how many frames hold an eye and whether the portal is open until then |
+| `end-survive` | the End's main island, 50 blocks out between the pillars (the dragon about) | End rung 4: "stay alive here for the next five minutes" with iron armour carried (not worn), sword, shield, bow, food, blocks | alive and still in the End after 5 minutes |
+
+The Nether ladder (`nether-obsidian`, `nether-portal`, `nether-survive`, `nether-blaze`, then `nether-from-scratch`)
+and the End ladder above are rungs: each practises one stretch of the long road, from a kit and a setup that stand in
+for the stretches before it, with the finish measured from the world.
 
 `day-in-the-life` is an automated playtest: gather 12 logs; make a wooden then a stone pickaxe; put down a crafting
 table and a chest next to Steve; remember this spot as camp; store everything but tools in the chest; get 3 coal; at

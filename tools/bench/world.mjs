@@ -140,3 +140,62 @@ export async function dimensionOf(ctx, name) {
   const out = await ctx.cmd(`data get entity ${name} Dimension`);
   return /"([a-z0-9_:]+)"/.exec(out)?.[1];
 }
+
+/** The nearest generated structure of a kind (minecraft:stronghold...) from an offset, as absolute { x, z }; undefined when none is found. */
+export async function locateStructure(ctx, structure, dx = 0, dz = 0) {
+  const out = await ctx.cmd(`execute positioned ${at(ctx, dx, 0, dz)} run locate structure ${structure}`, 120_000);
+  const match = /\[(-?\d+), [^,]+, (-?\d+)\]/.exec(out);
+  ctx.log(`locate ${structure}: ${out.trim()}`);
+  return match ? { x: Number(match[1]), z: Number(match[2]) } : undefined;
+}
+
+/** Whether a player stands in a piece of a generated structure of a kind (its rooms and corridors, not just near it). */
+export async function insideStructure(ctx, name, structure) {
+  const out = await ctx.cmd(`execute as ${name} at @s if predicate {type:"minecraft:location_check",predicate:{structures:"${structure}"}}`);
+  return /test passed/i.test(out);
+}
+
+/**
+ * How many blocks of a kind are within `radius` blocks (a cube) of an absolute position, without touching them: only
+ * that kind is cloned to the same columns high above, counted from clone's answer, and the copies are removed again.
+ * For blocks that stay where they are put (not sand, not plants). undefined when there is no room above to count in.
+ */
+export async function blocksNear(ctx, { x, y, z }, block, radius = 12, top = 318) {
+  const [bx, by, bz] = [Math.floor(x), Math.floor(y), Math.floor(z)];
+  const scratchY = Math.min(by + radius + 100, top - 2 * radius);
+  if (scratchY <= by + radius) return undefined;
+  const id = block.includes(":") ? block : `minecraft:${block}`;
+  const box = `${bx - radius} ${by - radius} ${bz - radius} ${bx + radius} ${by + radius} ${bz + radius}`;
+  const out = await ctx.cmd(`clone ${box} ${bx - radius} ${scratchY} ${bz - radius} filtered ${id} force`);
+  const count = Number(/cloned (\d+)/i.exec(out)?.[1] ?? 0);
+  if (count > 0) await ctx.cmd(`fill ${bx - radius} ${scratchY} ${bz - radius} ${bx + radius} ${scratchY + 2 * radius} ${bz + radius} minecraft:air replace ${id}`);
+  return count;
+}
+
+/** Spots on the End's main island halfway between its pillars, 50 blocks from the middle (the island is the same in every world). */
+const END_SPOTS = [[48, 15], [-45, 23], [-48, -15], [45, -23], [15, -48], [-15, 48]];
+
+/**
+ * Moves the NPC and the scripted player onto the End's main island (forceloading the middle of it, which `after` should
+ * remove) and makes the run's origin the NPC's new spot.
+ */
+export async function intoEnd(ctx) {
+  await ctx.cmd("execute in minecraft:the_end run forceload add -64 -64 64 64", 120_000);
+  let spot;
+  for (const [x, z] of END_SPOTS) {
+    const out = await ctx.cmd(`execute in minecraft:the_end positioned ${x + 0.5} 0 ${z + 0.5} positioned over motion_blocking run tp ${ctx.npc.name} ~ ~ ~`);
+    ctx.log(`into the End at ${x} ${z}: ${out.trim()}`);
+    await ctx.sleep(3_000);
+    const npc = await ctx.npc.status().catch(() => undefined);
+    if ((await dimensionOf(ctx, ctx.npc.name)) === "minecraft:the_end" && (npc?.position?.y ?? 0) >= 40) {
+      spot = [x, z];
+      break;
+    }
+  }
+  if (!spot) throw new Error("could not put the NPC on the End's main island");
+  await ctx.cmd(`execute in minecraft:the_end positioned ${spot[0] + 2.5} 0 ${spot[1] + 2.5} positioned over motion_blocking run tp ${ctx.player.name} ~ ~ ~`);
+  await ctx.sleep(3_000);
+  const npc = await ctx.npc.status();
+  Object.assign(ctx.origin, { x: Math.floor(npc.position.x), y: Math.floor(npc.position.y), z: Math.floor(npc.position.z) });
+  ctx.log(`in the End at ${ctx.origin.x} ${ctx.origin.y} ${ctx.origin.z}`);
+}

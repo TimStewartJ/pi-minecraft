@@ -14,6 +14,9 @@
 			"dev.timstewart.piagent.clientgametest.PiAgentClientGameTests"
 		]
 	},
+	"mixins": [
+		"pi_agent_client_gametest.mixins.json"
+	],
 	"depends": {
 		"fabricloader": ">=0.19.5",
 		"pi_agent": "*",

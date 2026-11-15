@@ -49,6 +49,10 @@ final class ActivateTask implements Task {
 	/** Once asleep, how long to wait for the server's word on how many must sleep (it never comes in single player). */
 	private static final int SLEEP_NOTICE_TICKS = 10;
 	private int asleepTicks;
+	/** Used as the use key (the click did nothing with the block): what that sent flying, watched until the deadline. */
+	private Flights flights;
+	private boolean flightsDone;
+	private final long watchDeadlineMs;
 
 	ActivateTask(ActionRunner runner, AgentAction.ActivateBlock action) {
 		this.runner = runner;
@@ -58,6 +62,7 @@ final class ActivateTask implements Task {
 		Minecraft mc = Minecraft.getInstance();
 		boolean bed = mc.level != null && mc.level.getBlockState(target).getBlock() instanceof net.minecraft.world.level.block.BedBlock;
 		this.reach = bed ? new Reach(runner, target, BED_FEET_RANGE) : new Reach(runner, target);
+		this.watchDeadlineMs = System.currentTimeMillis() + Math.max(0, action.timeoutMs() - 2_000);
 	}
 
 	private static final double BED_FEET_RANGE = 2;
@@ -129,6 +134,7 @@ final class ActivateTask implements Task {
 					result = pourAim != null ? BlockUse.use(mc, player, target, face, pourAim) : BlockUse.use(mc, player, target, face);
 					if (result instanceof InteractionResult.Pass && usedItem != null) {
 						// nothing happened with the block: use the item where the player looks (a bucket on water)
+						flights = Flights.watch(mc.level, player, watchDeadlineMs);
 						result = mc.gameMode.useItem(player, InteractionHand.MAIN_HAND);
 						usedInAir = true;
 					}
@@ -136,7 +142,11 @@ final class ActivateTask implements Task {
 				}
 			}
 		}
-		if (++settleTicks < SETTLE_TICKS) {
+		boolean nothingDone = result instanceof InteractionResult.Fail || result instanceof InteractionResult.Pass;
+		if (flights != null && !flightsDone && !nothingDone) {
+			flightsDone = flights.tick(mc.level, player);
+		}
+		if (++settleTicks < SETTLE_TICKS || (flights != null && !flightsDone && !nothingDone)) {
 			return null;
 		}
 		// a bed: the answer is whether the server put the player in it, or what it said instead
@@ -206,6 +216,15 @@ final class ActivateTask implements Task {
 		if (pour != null && !player.getMainHandItem().is(pourBucket)) {
 			// the bucket was emptied: where the liquid went, and whether its spread can reach the body
 			message += "; " + pour.report(mc.level, player, data);
+		}
+		if (data.get("stateChanged").getAsBoolean()) {
+			String state = Changes.stateString(mc.level.getBlockState(target));
+			data.addProperty("state", state);
+			message += "; it is now " + state;
+		}
+		if (flights != null && flights.any()) {
+			data.add("flew", flights.json());
+			message += "; " + flights.describe();
 		}
 		return ActionResult.ok(action.type(), message, data);
 	}

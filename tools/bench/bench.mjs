@@ -660,7 +660,8 @@ async function runOnce(job, area, sessionDir, stack, model, prefix) {
       } finally {
         await stack.rcon.command(`forceload remove ${cx - 16} ${cz - 16} ${cx + 16} ${cz + 16}`).catch(() => {});
       }
-      await stack.rcon.command(`execute positioned ${spot.x}.5 0 ${spot.z}.5 positioned over motion_blocking_no_leaves run tp ${name} ~ ~ ~`);
+      // the middle of the column that was checked (x.5 of a negative x is the next column over)
+      await stack.rcon.command(`execute positioned ${spot.x + 0.5} 0 ${spot.z + 0.5} positioned over motion_blocking_no_leaves run tp ${name} ~ ~ ~`);
       return spot;
     },
     /** Stops Pi and starts a fresh session, as a restart of the runner would (the notebook stays). */

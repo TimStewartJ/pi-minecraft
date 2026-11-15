@@ -1025,9 +1025,13 @@ function toModAction(action: MinecraftAction): Record<string, JsonValue> {
       return { type: "chat", message: action.message };
     case "move_to":
       return withOptional(
-        withOptional({ type: "move_to", position: { ...action.position }, timeoutMs: actionTimeout(action) }, "dig", action.dig ? true : undefined),
-        "range",
-        action.range === undefined ? undefined : Math.max(MIN_RANGE, action.range),
+        withOptional(
+          withOptional({ type: "move_to", position: { ...action.position }, timeoutMs: actionTimeout(action) }, "dig", action.dig ? true : undefined),
+          "range",
+          action.range === undefined ? undefined : Math.max(MIN_RANGE, action.range),
+        ),
+        "stepIn",
+        action.stepIn ? true : undefined,
       );
     case "go_to_player":
       return withOptional(

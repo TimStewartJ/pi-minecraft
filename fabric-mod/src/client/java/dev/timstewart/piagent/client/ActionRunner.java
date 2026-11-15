@@ -356,6 +356,7 @@ public final class ActionRunner {
 			case AgentAction.AttackEntity attack -> startTask(action, result, player, new AttackTask(this, attack));
 			case AgentAction.Retreat retreat -> startTask(action, result, player, new RetreatTask(this, retreat));
 			case AgentAction.UseItem use -> startTask(action, result, player, new UseItemTask(this, use));
+			case AgentAction.MoveTo move when move.stepIn() -> startTask(action, result, player, new StepInTask(this, move));
 			case AgentAction.InteractEntity interact -> startTask(action, result, player, new InteractTask(this, interact));
 			case AgentAction.Trade trade -> startTask(action, result, player, new InteractTask(this, trade));
 			case AgentAction.Fish fish -> startTask(action, result, player, new FishTask(fish));

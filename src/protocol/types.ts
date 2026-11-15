@@ -345,8 +345,11 @@ export type MinecraftAction =
       username?: string | undefined;
       entityId?: number | undefined;
     }
-  /** Walk there; with dig, dig through what is in the way when there is no walkable path (never through protected areas). */
-  | { type: "move_to"; position: Vec3Like; range?: number | undefined; timeoutMs?: number | undefined; dig?: boolean | undefined }
+  /**
+   * Walk there; with dig, dig through what is in the way when there is no walkable path (never through protected areas);
+   * with stepIn, walk beside the block and take the last step into it even where it is no ground to stand on.
+   */
+  | { type: "move_to"; position: Vec3Like; range?: number | undefined; timeoutMs?: number | undefined; dig?: boolean | undefined; stepIn?: boolean | undefined }
   | { type: "go_to_player"; username: string; range?: number | undefined; timeoutMs?: number | undefined; dig?: boolean | undefined }
   | { type: "follow_player"; username: string; range?: number | undefined }
   /** Nearest blocks of a kind; exposed: only ones with a side open to the air (not buried); source: fluid sources only. */

@@ -141,6 +141,7 @@ describe("FabricBackend", () => {
     const backend = backendFor(mod);
     expect(await backend.act({ type: "dig_block", position: { x: 3, y: 64, z: 4 }, timeoutMs: 5_000 })).toEqual({ ok: true, action: "dig_block", message: "done" });
     await backend.act({ type: "move_to", position: { x: 5, y: 64, z: 5 }, range: 0 });
+    await backend.act({ type: "move_to", position: { x: 6, y: 64, z: 5 }, stepIn: true });
     await backend.act({ type: "chat", message: "hello" });
     await backend.act({ type: "go_to_player", username: "Alex", range: 3 });
     await backend.act({ type: "follow_player", username: "Alex" });
@@ -149,6 +150,7 @@ describe("FabricBackend", () => {
     expect(mod.acts).toEqual([
       { type: "dig_block", position: { x: 3, y: 64, z: 4 }, timeoutMs: 5_000 },
       { type: "move_to", position: { x: 5, y: 64, z: 5 }, timeoutMs: 60_000, range: 0.5 },
+      { type: "move_to", position: { x: 6, y: 64, z: 5 }, timeoutMs: 60_000, stepIn: true },
       { type: "chat", message: "hello" },
       { type: "go_to_player", username: "Alex", timeoutMs: 60_000, range: 3 },
       { type: "follow_player", username: "Alex" },

@@ -17,7 +17,8 @@ import net.minecraft.world.phys.Vec3;
 /**
  * use_item: the use key with the item in hand (or the named item), aimed first at exact coordinates, a block (walking
  * into reach) or a visible entity: throwing, drinking, filling a bucket from water in front, emptying it onto the
- * block looked at, blowing a horn. {@code holdTicks} keeps the key down (drawing a bow) and then lets go.
+ * block looked at, blowing a horn. {@code holdTicks} keeps the key down (drawing a bow) and then lets go. Whatever the use
+ * sends flying is watched until it lands or goes out of sight ({@link Flights}).
  */
 final class UseItemTask implements Task {
 	private static final int SETTLE_TICKS = 6;
@@ -36,12 +37,17 @@ final class UseItemTask implements Task {
 	private InventorySnapshot before;
 	private InteractionResult result;
 	private String used;
+	/** Ends the watch on what flew in time for the result, well before the action's own time limit. */
+	private final long watchDeadlineMs;
+	private Flights flights;
+	private boolean flightsDone;
 
 	UseItemTask(ActionRunner runner, AgentAction.UseItem action) {
 		this.runner = runner;
 		this.action = action;
 		this.block = action.block() == null ? null : new BlockPos(action.block().x(), action.block().y(), action.block().z());
 		this.reach = block == null ? null : new Reach(runner, block);
+		this.watchDeadlineMs = System.currentTimeMillis() + Math.max(0, action.timeoutMs() - 2_000);
 	}
 
 	@Override
@@ -108,6 +114,7 @@ final class UseItemTask implements Task {
 				if (pour != null) {
 					pour.beforeClick(mc.level, player);
 				}
+				flights = Flights.watch(mc.level, player, watchDeadlineMs);
 				result = mc.gameMode.useItem(player, InteractionHand.MAIN_HAND);
 				if (action.holdTicks() > 0 && player.isUsingItem()) {
 					mc.options.keyUse.setDown(true);
@@ -126,11 +133,16 @@ final class UseItemTask implements Task {
 					if (player.isUsingItem()) {
 						mc.gameMode.releaseUsingItem(player);
 					}
+					flights.launched(player);
 					next(Phase.SETTLE);
 				}
 			}
 			case SETTLE -> {
-				if (phaseTicks < SETTLE_TICKS) {
+				boolean refused = result instanceof InteractionResult.Fail || result instanceof InteractionResult.Pass;
+				if (!refused && !flightsDone) {
+					flightsDone = flights.tick(mc.level, player);
+				}
+				if (phaseTicks < SETTLE_TICKS || (!refused && !flightsDone)) {
 					return null;
 				}
 				JsonObject data = before.diff(InventorySnapshot.of(player));
@@ -138,11 +150,15 @@ final class UseItemTask implements Task {
 				data.addProperty("result", BlockUse.describe(result));
 				data.addProperty("nowHolding", player.getMainHandItem().isEmpty() ? "nothing" : Inventories.id(player.getMainHandItem().getItem()));
 				String message = "used " + used + ": " + InventorySnapshot.describe(data);
-				if (result instanceof InteractionResult.Fail || result instanceof InteractionResult.Pass) {
+				if (refused) {
 					return ActionResult.fail(action.type(), "using " + used + " did nothing here (" + BlockUse.describe(result) + ")", data);
 				}
 				if (pour != null && !player.getMainHandItem().is(pourBucket)) {
 					message += "; " + pour.report(mc.level, player, data);
+				}
+				if (flights.any()) {
+					data.add("flew", flights.json());
+					message += "; " + flights.describe();
 				}
 				return ActionResult.ok(action.type(), message, data);
 			}

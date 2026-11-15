@@ -37,6 +37,19 @@ public final class Footing {
 	private Footing() {
 	}
 
+	/** A step off an edge the agent asked for (move_to with stepIn): the edge holding lets go while it is set. */
+	private static volatile boolean lettingGo;
+
+	static void letGo(boolean on) {
+		lettingGo = on;
+	}
+
+	/** How far a body in this box would fall before it stands on something: 0 when it would land in water. */
+	static double fallDepth(ClientLevel level, AABB box) {
+		Landing landing = landing(level, box, Set.of());
+		return landing.water() ? 0 : box.minY - landing.top();
+	}
+
 	/** Where a fall onto these columns would end: the top of what it lands on, and whether that is water. */
 	private record Landing(double top, boolean water) {
 	}
@@ -225,7 +238,7 @@ public final class Footing {
 	 */
 	public static boolean holdAtEdge(LocalPlayer player) {
 		Minecraft mc = Minecraft.getInstance();
-		if (mc.level == null || player != mc.player || !player.onGround() || player.isInWater() || player.getAbilities().flying) {
+		if (lettingGo || mc.level == null || player != mc.player || !player.onGround() || player.isInWater() || player.getAbilities().flying) {
 			return false;
 		}
 		Vec3 motion = player.getDeltaMovement();
