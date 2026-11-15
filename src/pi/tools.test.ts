@@ -1,3 +1,4 @@
+import { Value } from "typebox/value";
 import { describe, expect, it, vi } from "vitest";
 import type { MinecraftActionType, MinecraftBackend } from "../backend/types.js";
 import { createMinecraftTools, dropEmptyOptional, serpentine, toolActionType, YIELD_AFTER_MS } from "./tools.js";
@@ -71,6 +72,9 @@ describe("createMinecraftTools", () => {
     );
     const moveTo = createMinecraftTools(fakeBackend()).find((tool) => tool.name === "minecraft_move_to");
     expect(moveTo?.description).toContain("pathfinding");
+    // benches: 255 tool equips before breaking, which the body does itself
+    const equip = createMinecraftTools(fakeBackend()).find((tool) => tool.name === "minecraft_equip_item");
+    expect(equip?.description).toContain("Whenever the body breaks a block it already holds the best carried tool for it.");
     for (const tool of createMinecraftTools(fakeBackend())) {
       expect(`${tool.description} ${tool.promptSnippet ?? ""}`).not.toMatch(/mineflayer/i);
     }
@@ -145,6 +149,23 @@ describe("createMinecraftTools", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("waits the ms given with until: time even while it is light, so a filled-in until is not forced to light", async () => {
+    const sent: unknown[] = [];
+    const tools = createMinecraftTools(
+      fakeBackend({
+        status: () => ({ connected: true, spawned: true, host: "", port: 0, health: 20, time: { day: 12_064, dark: false }, guardian: { state: "idle" } }) as never,
+        act: async (action) => (sent.push(action), { ok: true, action: "wait", message: "waited 30000 ms" }),
+      }),
+    );
+    const wait = tools.find((tool) => tool.name === "minecraft_wait")!;
+    // Pi checks the arguments against the schema first: until was "light" or left out, so a filled-in until meant light
+    const args = { until: "time", ms: 30_000, ticks: 0, maxMs: 0 } as const;
+    expect(Value.Check(wait.parameters, args)).toBe(true);
+    const timed = (await wait.execute("call", args, undefined, undefined, undefined as never)) as { content: Array<{ text: string }> };
+    expect(sent).toEqual([{ type: "wait", ms: 30_000, ticks: 0 }]);
+    expect(timed.content[0]!.text).toBe("waited 30000 ms");
   });
 
   it("where there is no day or night, a wait until light says so, and waits the ms given instead", async () => {
@@ -269,6 +290,25 @@ describe("createMinecraftTools", () => {
     await expect(build?.execute("call", { job: true, boxes: [room] }, undefined, undefined, undefined as never)).rejects.toThrow(/leave out boxes/);
     await expect(build?.execute("call", { boxes: [ground], onlyEmpty: true }, undefined, undefined, undefined as never)).rejects.toThrow(/onlyEmpty/);
     await expect(job?.execute("call", { mode: "review", plan: { boxes: [room] } }, undefined, undefined, undefined as never)).rejects.toThrow(/when the job begins/);
+    expect(sent).toHaveLength(3);
+  });
+
+  it("reads a filled-in limit or an only of air and water beside onlyEmpty as what onlyEmpty asks, not a conflict", async () => {
+    const sent: Record<string, unknown>[] = [];
+    const tools = createMinecraftTools(fakeBackend({ act: async (action) => (sent.push(action as unknown as Record<string, unknown>), { ok: true, action: action.type, message: "built" }) }));
+    const build = tools.find((tool) => tool.name === "minecraft_build")!;
+    // as the model sent them (bench 11-13/14: 106 errors): every optional field filled
+    const ring = { from: { x: 0, y: 64, z: 0 }, to: { x: 2, y: 64, z: 2 }, block: "cobblestone", fill: "walls", only: "", keep: false };
+    for (const limit of [0, 64]) {
+      await build.execute("call", { boxes: [ring], blocks: [], job: false, limit, onlyEmpty: true, followGround: false, preview: false }, undefined, undefined, undefined as never);
+      expect(sent.at(-1)).toMatchObject({ type: "build", onlyEmpty: true });
+      expect(sent.at(-1)!.blocks).toHaveLength(8);
+    }
+    const bed = { x: 5, y: 64, z: 5, block: "white_bed[facing=east]", only: "air", keep: false };
+    await build.execute("call", { boxes: [], blocks: [bed], limit: 64, onlyEmpty: true }, undefined, undefined, undefined as never);
+    expect(sent.at(-1)).toMatchObject({ type: "build", parts: [{ x: 5, y: 64, z: 5, block: "white_bed[facing=east]", only: "air" }], limit: 64 });
+    await expect(build.execute("call", { boxes: [ring], limit: 4, onlyEmpty: true }, undefined, undefined, undefined as never)).rejects.toThrow(/onlyEmpty/);
+    await expect(build.execute("call", { blocks: [{ ...bed, only: "dirt" }], onlyEmpty: true }, undefined, undefined, undefined as never)).rejects.toThrow(/onlyEmpty/);
     expect(sent).toHaveLength(3);
   });
   it("shows the map as an image beside its facts, without the picture in the text", async () => {

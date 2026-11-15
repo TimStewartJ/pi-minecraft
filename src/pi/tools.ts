@@ -3,7 +3,7 @@ import { defineTool } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import type { MinecraftActionType, MinecraftBackend } from "../backend/types.js";
 import type { ActionResult, BuildBlock, MinecraftAction } from "../protocol/types.js";
-import { materials, needsPlan, planBuild, planParts } from "./build-plan.js";
+import { materials, needsPlan, onlyWhereNothingIs, planBuild, planParts, planSpots } from "./build-plan.js";
 import { AreaStore, describeAreas } from "./areas.js";
 import { type CrossingStore, dimensionFacts } from "./dimensions.js";
 import { describePolicy, InventoryPolicyStore } from "./inventory-policy.js";
@@ -342,7 +342,12 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
       parameters: Type.Object({
         ms: Type.Optional(Type.Number({ description: "Milliseconds to wait." })),
         ticks: Type.Optional(Type.Number({ description: "Minecraft ticks to wait. 20 ticks is about one second." })),
-        until: Type.Optional(Type.Literal("light", { description: "Wait until it is light outside (the overworld's day, or a storm passing). Where there is no day or night, or it is light already, ms or ticks given are waited instead." })),
+        until: Type.Optional(
+          Type.Union([Type.Literal("time"), Type.Literal("light")], {
+            description:
+              "time (default): wait the ms or ticks given. light: wait until it is light outside (the overworld's day, or a storm passing); where there is no day or night, or it is light already, ms or ticks given are waited instead (without them it ends at once).",
+          }),
+        ),
         maxMs: Type.Optional(Type.Number({ description: "With until: the longest to wait. Default 900000 (15 minutes)." })),
       }),
       async execute(_toolCallId, params, signal) {
@@ -682,8 +687,8 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
     defineTool({
       name: "minecraft_container_contents",
       label: "Minecraft Container Contents",
-      description: "Open a storage container at coordinates, list its contents, and close it.",
-      promptSnippet: "minecraft_container_contents: inspect a chest/barrel/shulker/dispenser/dropper/hopper by coordinates.",
+      description: "Open a storage container at coordinates, list its contents, and close it. A furnace, smoker or blast furnace lists its input, fuel and output.",
+      promptSnippet: "minecraft_container_contents: inspect a chest/barrel/shulker/dispenser/dropper/hopper or a furnace by coordinates.",
       parameters: Type.Object({
         x: Type.Number(),
         y: Type.Number(),
@@ -766,7 +771,8 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
     defineTool({
       name: "minecraft_equip_item",
       label: "Minecraft Equip Item",
-      description: "Equip an inventory item by name to hand, off-hand, head, torso, legs, or feet.",
+      description:
+        "Equip an inventory item by name to hand, off-hand, head, torso, legs, or feet. Whenever the body breaks a block it already holds the best carried tool for it.",
       promptSnippet: "minecraft_equip_item: hold or wear a named item.",
       parameters: Type.Object({
         item: Type.String({ description: "Minecraft item registry name or display name." }),
@@ -969,9 +975,15 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
           return yielded ? yieldResult("minecraft_build with job: true carries on from here") : actionResult(result, "Built");
         }
         const parts = planParts(boxes, blocks);
-        if (params.limit !== undefined || needsPlan(boxes, blocks)) {
-          if (params.onlyEmpty || params.followGround) {
-            throw new Error("onlyEmpty and followGround work on a plain build (up to 512 blocks, no only, keep or limit); only: \"air,water\" places only where nothing is.");
+        const worker = needsPlan(boxes, blocks);
+        // models fill every field: a limit of 0, or one the whole plan fits in, limits nothing
+        const limited = params.limit !== undefined && params.limit > 0 && params.limit < planSpots(boxes, blocks);
+        const plainOnly = (params.onlyEmpty || params.followGround) && !worker && !limited;
+        if (!plainOnly && (params.limit !== undefined || worker)) {
+          // only: air or water on every part already places only where nothing is, breaking nothing
+          const onlyEmpty = params.onlyEmpty && !onlyWhereNothingIs(boxes, blocks);
+          if (onlyEmpty || params.followGround) {
+            throw new Error("onlyEmpty and followGround work on a plain build (up to 512 blocks, no only or keep, no limit below the plan's size); only: \"air,water\" places only where nothing is.");
           }
           const { result, yielded } = await yieldingAct({ type: "build", parts, limit: params.limit, timeoutMs: params.timeoutMs, preview: params.preview }, signal, !params.preview);
           return yielded ? yieldResult("the same plan carries on from here (spots already as planned are skipped)") : actionResult(result, "Built");

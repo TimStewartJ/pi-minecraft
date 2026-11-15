@@ -95,6 +95,33 @@ final class Using {
 		s.setBlocks(Blocks.AIR, rack.above());
 	}
 
+	/**
+	 * An empty bucket on a lava and a water source level with the feet, three blocks off, clicked on face up as the model
+	 * does: a source is not a full block, so a look at the top of its block passes over it (bench 11-13/14 Nether runs:
+	 * 68 "used minecraft:bucket on minecraft:lava/water: nothing happened (fail)").
+	 */
+	static void bucketFromLevelPool(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.BUCKET, 2));
+		BlockPos lava = s.area.offset(3, 0, 0);
+		BlockPos water = s.area.offset(0, 0, 3);
+		for (BlockPos pool : new BlockPos[] {lava, water}) {
+			s.setBlocks(Blocks.STONE, pool.east(), pool.west(), pool.north(), pool.south());
+		}
+		s.setBlocks(Blocks.LAVA, lava);
+		s.setBlocks(Blocks.WATER, water);
+		Api.Response scooped = s.api.act("{\"type\":\"activate_block\",\"position\":{\"x\":%d,\"y\":%d,\"z\":%d},\"item\":\"bucket\",\"face\":\"up\"}", lava.getX(), lava.getY(), lava.getZ());
+		Check.that(scooped.ok(), "scoop the lava level with the feet: %s", scooped.json());
+		Check.equal("lava buckets", s.serverCount(Items.LAVA_BUCKET), 1);
+		Api.Response filled = s.api.act("{\"type\":\"activate_block\",\"position\":{\"x\":%d,\"y\":%d,\"z\":%d},\"item\":\"bucket\",\"face\":\"up\"}", water.getX(), water.getY(), water.getZ());
+		Check.that(filled.ok(), "fill from the water level with the feet: %s", filled.json());
+		Check.equal("water buckets", s.serverCount(Items.WATER_BUCKET), 1);
+		s.giveOnly();
+		for (BlockPos pool : new BlockPos[] {lava, water}) {
+			s.setBlocks(Blocks.AIR, pool, pool.east(), pool.west(), pool.north(), pool.south());
+		}
+	}
+
 	/** Till grass with a hoe, plant seeds, grow them with bone meal and harvest the wheat. */
 	static void farm(PiAgentClientGameTests.Scenarios s) {
 		s.goToArea();

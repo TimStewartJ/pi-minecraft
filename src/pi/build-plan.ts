@@ -33,6 +33,26 @@ export function needsPlan(boxes: readonly BuildBox[] = [], blocks: readonly Buil
   return spots > MAX_BUILD_BLOCKS;
 }
 
+/** How many spots the boxes and single blocks cover, counting a spot once per part. */
+export function planSpots(boxes: readonly BuildBox[] = [], blocks: readonly BuildSpot[] = []): number {
+  return boxes.reduce((spots, box) => spots + shapeSize(box), blocks.length);
+}
+
+const NOTHING_THERE = new Set(["air", "cave_air", "void_air", "water"]);
+
+/**
+ * Whether every part is limited by `only` to spots where nothing is (air, water) or is a keep part: such a plan places
+ * only where nothing is and breaks nothing, which is what onlyEmpty asks. A plan of keep parts only places nothing.
+ */
+export function onlyWhereNothingIs(boxes: readonly BuildBox[] = [], blocks: readonly BuildSpot[] = []): boolean {
+  const parts = [...boxes, ...blocks];
+  return parts.some((part) => part.keep !== true) && parts.every((part) => {
+    if (part.keep === true) return true;
+    const names = (part.only ?? "").split(",").map((name) => name.trim().toLowerCase().replace(/^minecraft:/, "")).filter(Boolean);
+    return names.length > 0 && names.every((name) => NOTHING_THERE.has(name));
+  });
+}
+
 /**
  * Boxes then single spots as plan parts for the mod, in order (later ones win per spot), checked but not expanded: a
  * plan may hold many thousand spots, which the mod works out itself.

@@ -133,7 +133,12 @@ final class ActivateTask implements Task {
 					}
 					result = pourAim != null ? BlockUse.use(mc, player, target, face, pourAim) : BlockUse.use(mc, player, target, face);
 					if (result instanceof InteractionResult.Pass && usedItem != null) {
-						// nothing happened with the block: use the item where the player looks (a bucket on water)
+						// nothing happened with the block: use the item where the player looks (a bucket on water), on a
+						// source at its surface, since the look at the block's face can pass over it
+						Vec3 surface = BlockUse.sourceAim(mc.level, player, target);
+						if (surface != null) {
+							player.lookAt(net.minecraft.commands.arguments.EntityAnchorArgument.Anchor.EYES, surface);
+						}
 						flights = Flights.watch(mc.level, player, watchDeadlineMs);
 						result = mc.gameMode.useItem(player, InteractionHand.MAIN_HAND);
 						usedInAir = true;
@@ -178,13 +183,13 @@ final class ActivateTask implements Task {
 			if (refused == null && settleTicks < BED_TICKS) {
 				return null;
 			}
+			refused = refused == null ? "the game gave no reason" : refused + notDarkYet(mc);
 			if (GameEvents.spawnSetSince(clickedAt)) {
 				// lying down sets the respawn point even when the game will not let it sleep (by day)
 				SpawnBed.set(mc.level, bedHead, false);
-				return ActionResult.fail(action.type(), "did not lie down in the " + bedName + ": " + (refused == null ? "the game gave no reason" : refused)
-					+ "; the game set your respawn point at this bed");
+				return ActionResult.fail(action.type(), "did not lie down in the " + bedName + ": " + refused + "; the game set your respawn point at this bed");
 			}
-			return ActionResult.fail(action.type(), "did not lie down in the " + bedName + ": " + (refused == null ? "the game gave no reason" : refused));
+			return ActionResult.fail(action.type(), "did not lie down in the " + bedName + ": " + refused);
 		}
 		JsonObject data = new JsonObject();
 		data.add("activated", Observer.block(mc.level, target));
@@ -227,6 +232,18 @@ final class ActivateTask implements Task {
 			message += "; " + flights.describe();
 		}
 		return ActionResult.ok(action.type(), message, data);
+	}
+
+	/** Clear weather: the time of day from which it is dark enough for a bed (the overworld). */
+	private static final long DARK_FROM = 12_542;
+
+	/** Refused while it is not dark outside where there is a day: the time, and when it gets dark in clear weather. */
+	private static String notDarkYet(Minecraft mc) {
+		if (mc.level == null || mc.level.dimensionType().hasFixedTime() || mc.level.isDarkOutside()) {
+			return "";
+		}
+		return " (it is not dark yet: time " + Math.floorMod(mc.level.getDefaultClockTime(), 24_000L) + " of 24000; in clear weather it gets dark at "
+			+ DARK_FROM + ")";
 	}
 
 	@Override

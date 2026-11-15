@@ -767,6 +767,58 @@ final class Building {
 		});
 		Check.equal("furnaces left standing", furnaces, 0);
 	}
+
+	/**
+	 * At the bottom of a 1x1 shaft (as collect_block leaves it after digging down to ore), with no crafting table or
+	 * furnace near, the carried ones go over the head against the shaft's walls, as a player puts them, and are taken back
+	 * (benches 11-14: 23 "no free spot with ground beside the NPC" / "no room to place the one carried"). Before, a spot
+	 * two blocks off behind the shaft's wall was taken, out of sight: the table was put and dug up through the wall and
+	 * its drop left lying outside.
+	 */
+	static void craftAndSmeltInShaft(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		List<BlockPos> walls = new java.util.ArrayList<>();
+		for (BlockPos pos : BlockPos.betweenClosed(s.area.offset(-1, 0, -1), s.area.offset(1, 3, 1))) {
+			if (pos.getX() != s.area.getX() || pos.getZ() != s.area.getZ()) {
+				walls.add(pos.immutable());
+			}
+		}
+		s.setBlocks(Blocks.STONE, walls.toArray(BlockPos[]::new));
+		s.giveOnly(new ItemStack(Items.CRAFTING_TABLE), new ItemStack(Items.OAK_PLANKS, 3), new ItemStack(Items.STICK, 2), new ItemStack(Items.FURNACE),
+			new ItemStack(Items.RAW_IRON, 1), new ItemStack(Items.COAL, 1));
+		Api.Response crafted = s.api.act("{\"type\":\"craft_item\",\"item\":\"wooden_pickaxe\",\"count\":1,\"timeoutMs\":60000}");
+		Check.that(crafted.ok(), "craft at the bottom of a shaft: %s", crafted.json());
+		Check.equal("wooden pickaxes", s.serverCount(Items.WOODEN_PICKAXE), 1);
+		Check.that(s.serverCount(Items.CRAFTING_TABLE) == 1, "crafting table taken back: %s", crafted.json());
+		Api.Response smelted = s.api.act("{\"type\":\"smelt\",\"item\":\"raw_iron\",\"count\":1,\"timeoutMs\":60000}");
+		Check.that(smelted.ok() && smelted.data().has("placedFurnace"), "smelt at the bottom of a shaft: %s", smelted.json());
+		Check.equal("iron ingots", s.serverCount(Items.IRON_INGOT), 1);
+		Check.equal("furnace taken back", s.serverCount(Items.FURNACE), 1);
+		s.setBlocks(Blocks.AIR, walls.toArray(BlockPos[]::new));
+		s.giveOnly();
+	}
+	/**
+	 * container_contents on a furnace lists its input, fuel and output, as a player opening it sees them (benches: 21
+	 * "furnace ... is not a storage container", the agent looking whether its smelting was done).
+	 */
+	static void furnaceContents(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		BlockPos at = s.area.offset(2, 0, 1);
+		s.setBlocks(Blocks.FURNACE, at);
+		s.server.runOnServer(srv -> {
+			if (srv.overworld().getBlockEntity(at) instanceof net.minecraft.world.level.block.entity.AbstractFurnaceBlockEntity furnace) {
+				furnace.setItem(0, new ItemStack(Items.RAW_IRON, 2));
+				furnace.setItem(2, new ItemStack(Items.IRON_INGOT, 3));
+			}
+		});
+		Api.Response listed = s.api.act("{\"type\":\"container_contents\",\"position\":{\"x\":%d,\"y\":%d,\"z\":%d}}", at.getX(), at.getY(), at.getZ());
+		Check.that(listed.ok(), "list the furnace: %s", listed.json());
+		String items = listed.data().getAsJsonObject("container").getAsJsonArray("items").toString();
+		Check.that(items.contains("\"name\":\"minecraft:raw_iron\"") && items.contains("\"role\":\"input\"") && items.contains("\"name\":\"minecraft:iron_ingot\"")
+			&& items.contains("\"role\":\"output\"") && !items.contains("\"role\":\"fuel\""), "furnace items: %s", items);
+		s.setBlocks(Blocks.AIR, at);
+	}
+
 	/** Smelting at a spot where there is no furnace yet, carrying one: it is put down there and stays (the agent chose the spot). */
 	static void smeltAtSpot(PiAgentClientGameTests.Scenarios s) {
 		s.goToArea();

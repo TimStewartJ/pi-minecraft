@@ -778,6 +778,10 @@ public final class ActionRunner {
 				end(mc, attack.stopped(player, "timed out after " + run.action.timeoutMs() + " ms"));
 				return;
 			}
+			if (run.action instanceof AgentAction.DigBlock dig) {
+				end(mc, ActionResult.fail(dig.type(), "timed out after " + dig.timeoutMs() + " ms" + digSoFar(mc, player, run, dig)));
+				return;
+			}
 			Vec3 goal = run.task == null ? walkGoal(mc, run) : null;
 			if (goal != null) {
 				end(mc, walkFailed(mc, player, run, run.action.type(), goal, "timed out after " + run.action.timeoutMs() + " ms"));
@@ -1326,6 +1330,33 @@ public final class ActionRunner {
 		return fromBlockToEye.z > 0 ? Direction.SOUTH : Direction.NORTH;
 	}
 
+	/**
+	 * Where a dig that ran out of time had got to: still getting to the block, or breaking it, with how long breaking it
+	 * takes at the speed it is going (the tool held, and a head under water or no ground underfoot, which slow it).
+	 */
+	private static String digSoFar(Minecraft mc, LocalPlayer player, Running run, AgentAction.DigBlock dig) {
+		BlockPos pos = toBlockPos(dig.position());
+		BlockState state = mc.level.getBlockState(pos);
+		String name = BuiltInRegistries.BLOCK.getKey(state.getBlock()).getPath();
+		if (run.pickupData != null || state.isAir()) {
+			return " picking up what it dropped";
+		}
+		if (!run.digStarted) {
+			return " before it began breaking " + name + " at " + pos.toShortString() + " (" + Math.round(Math.sqrt(player.blockPosition().distSqr(pos))) + " blocks away)";
+		}
+		float perTick = state.getDestroyProgress(player, mc.level, pos);
+		List<String> slowed = new java.util.ArrayList<>();
+		if (player.isEyeInFluid(net.minecraft.tags.FluidTags.WATER)) {
+			slowed.add("its head under water");
+		}
+		if (!player.onGround()) {
+			slowed.add("no ground under its feet");
+		}
+		String held = player.getMainHandItem().isEmpty() ? "a bare hand" : BuiltInRegistries.ITEM.getKey(player.getMainHandItem().getItem()).getPath();
+		return " breaking " + name + " at " + pos.toShortString() + ": with " + held + (slowed.isEmpty() ? "" : " and " + String.join(" and ", slowed))
+			+ " it takes about " + (perTick <= 0 ? "forever" : Math.round(1 / (perTick * 20)) + " s");
+	}
+
 	private void end(Minecraft mc, ActionResult result) {
 		Running run = current;
 		// a respawn bed this action broke is news for its result: looked for before it is no longer the running action
@@ -1347,8 +1378,25 @@ public final class ActionRunner {
 					PiAgentClient.LOG.warn("pi-agent: cleaning up {} failed", run.action.type(), e);
 				}
 			}
-			run.result.complete(withSpawnBed(withHurts(mc, run, result)));
+			run.result.complete(withSpawnBed(withHurts(mc, run, withHandBreaking(mc, run, result))));
 		}
+	}
+
+	/** dig_block and collect_block took this long a call breaking by hand before it is worth a mention (a log is 3 s, dirt under 1). */
+	private static final double BY_HAND_MENTION_SECONDS = 2;
+
+	/** The blocks a dig or a collection broke by hand that a tool kind not carried breaks faster, added to its result. */
+	private static ActionResult withHandBreaking(Minecraft mc, Running run, ActionResult result) {
+		if (!(run.action instanceof AgentAction.DigBlock || run.action instanceof AgentAction.CollectBlock) || mc.level == null || mc.player == null) {
+			return result;
+		}
+		JsonObject byHand = HandBreaking.of(mc.player, HandBreaking.dugSince(mc.level, run.startedMs, run.action.type()), BY_HAND_MENTION_SECONDS);
+		if (byHand == null) {
+			return result;
+		}
+		JsonObject data = result.data() == null ? new JsonObject() : result.data();
+		data.add("brokenByHand", byHand);
+		return new ActionResult(result.ok(), result.action(), (result.message() == null ? "" : result.message()) + "; " + HandBreaking.describe(byHand), data);
 	}
 
 	/** The respawn bed this action broke, added to its result. */
