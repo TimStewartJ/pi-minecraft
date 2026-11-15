@@ -6,8 +6,16 @@ import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.particles.ParticleTypes;
+import net.minecraft.core.particles.PowerParticleOption;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.effect.MobEffectInstance;
+import net.minecraft.world.effect.MobEffects;
+import net.minecraft.world.entity.AreaEffectCloud;
 import net.minecraft.world.entity.EntitySpawnReason;
+import net.minecraft.world.entity.projectile.throwableitemprojectile.ThrownLingeringPotion;
+import net.minecraft.world.item.alchemy.PotionContents;
+import net.minecraft.world.item.alchemy.Potions;
 import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.monster.zombie.Zombie;
@@ -232,6 +240,135 @@ final class Hazards {
 		Check.equal("deaths", s.deaths(), deaths);
 		s.setBlocks(Blocks.AIR, flames.toArray(BlockPos[]::new));
 		s.setBlocks(Blocks.GRASS_BLOCK, ground.toArray(BlockPos[]::new));
+	}
+
+	/**
+	 * A cloud of instant damage put down where it stands, as a dragon's fireball leaves one (radius 3 growing to 7 over
+	 * 30 s, 6 damage a second to whatever stands in it, harmless for its first second): it steps out before the cloud has
+	 * hurt it more than once, stays out as the cloud grows, and the report says it got out of a harmful cloud.
+	 */
+	static void escapeHarmfulCloud(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly();
+		s.combatNight();
+		int deaths = s.deaths();
+		s.atNormalSpeed(() -> {
+			long after = s.lastEventSeq();
+			UUID cloud = breathCloud(s);
+			watchCloud(s, cloud, after, 300, 14);
+		});
+		Check.equal("deaths", s.deaths(), deaths);
+	}
+
+	/** A cloud as a dragon's fireball leaves one, at the NPC's feet wherever it stands; its id. */
+	static UUID breathCloud(PiAgentClientGameTests.Scenarios s) {
+		return s.server.computeOnServer(srv -> {
+			ServerPlayer npc = PiAgentClientGameTests.Scenarios.npc(srv);
+			AreaEffectCloud breath = new AreaEffectCloud(srv.overworld(), npc.getX(), npc.getY(), npc.getZ());
+			breath.setCustomParticle(PowerParticleOption.create(ParticleTypes.DRAGON_BREATH, 1.0f));
+			breath.setRadius(3.0f);
+			breath.setDuration(600);
+			breath.setRadiusPerTick((7.0f - 3.0f) / 600);
+			breath.setPotionDurationScale(0.25f);
+			breath.addEffect(new MobEffectInstance(MobEffects.INSTANT_DAMAGE, 1, 1));
+			srv.overworld().addFreshEntity(breath);
+			return breath.getUUID();
+		});
+	}
+
+	/**
+	 * A lingering potion of strong harming thrown (by a player or a dispenser) breaks beside it: a cloud of radius 3 that
+	 * hurts 6 a second once it has settled for half a second. It steps out before the cloud has hurt it more than once.
+	 */
+	static void escapeLingeringCloud(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly();
+		s.combatNight();
+		int deaths = s.deaths();
+		s.atNormalSpeed(() -> {
+			long after = s.lastEventSeq();
+			s.server.runOnServer(srv -> {
+				ServerPlayer npc = PiAgentClientGameTests.Scenarios.npc(srv);
+				ItemStack potion = PotionContents.createItemStack(Items.LINGERING_POTION, Potions.STRONG_HARMING);
+				ThrownLingeringPotion thrown = new ThrownLingeringPotion(srv.overworld(), npc.getX() + 1.0, npc.getY() + 0.6, npc.getZ(), potion);
+				thrown.setDeltaMovement(0, -0.3, 0);
+				srv.overworld().addFreshEntity(thrown);
+			});
+			UUID[] cloud = new UUID[1];
+			for (int waited = 0; waited < 100 && cloud[0] == null; waited++) {
+				s.ctx.waitTick();
+				cloud[0] = s.server.computeOnServer(srv -> {
+					for (var entity : srv.overworld().getAllEntities()) {
+						if (entity instanceof AreaEffectCloud found && found.distanceTo(PiAgentClientGameTests.Scenarios.npc(srv)) < 4) {
+							return found.getUUID();
+						}
+					}
+					return null;
+				});
+			}
+			Check.notNull(cloud[0], "the thrown potion left no cloud");
+			watchCloud(s, cloud[0], after, 300, 14);
+		});
+		Check.equal("deaths", s.deaths(), deaths);
+	}
+
+	/**
+	 * Watches the NPC and a harmful cloud for {@code ticks}: out of it within 3 s and not back in, health never below
+	 * {@code minHealth}, and a guardian report says it got out of a harmful cloud. Removes the cloud.
+	 */
+	static void watchCloud(PiAgentClientGameTests.Scenarios s, UUID cloud, long after, int ticks, float minHealth) {
+		// out: 10 ticks in a row out of it (in the air over it, mid-jump, its disc does not touch the body, and does again when it lands)
+		int out = -1;
+		int run = 0;
+		int backIn = 0;
+		float lowest = 20;
+		try {
+			for (int t = 0; t < ticks; t++) {
+				s.ctx.waitTick();
+				boolean in = s.server.computeOnServer(srv -> {
+					ServerPlayer npc = PiAgentClientGameTests.Scenarios.npc(srv);
+					if (!(srv.overworld().getEntity(cloud) instanceof AreaEffectCloud found)) {
+						return false;
+					}
+					double dx = npc.getX() - found.getX();
+					double dz = npc.getZ() - found.getZ();
+					return npc.getBoundingBox().intersects(found.getBoundingBox()) && dx * dx + dz * dz <= found.getRadius() * found.getRadius();
+				});
+				lowest = Math.min(lowest, s.npcHealth());
+				if (!in) {
+					if (++run == 10 && out < 0) {
+						out = t - 9;
+					}
+				} else {
+					if (out >= 0 && run > 0) {
+						backIn++;
+					}
+					run = 0;
+				}
+				if (t % 20 == 0) {
+					PiAgentClientGameTests.LOG.info("cloud {}: in {}, health {}, guardian {}", t, in, s.npcHealth(), s.guardianState());
+				}
+			}
+		} finally {
+			s.server.runOnServer(srv -> {
+				if (srv.overworld().getEntity(cloud) instanceof AreaEffectCloud found) {
+					found.discard();
+				}
+			});
+		}
+		java.util.List<String> summaries = new ArrayList<>();
+		for (int waited = 0; waited < 600 && !s.guardianState().equals("idle"); waited += 10) {
+			s.ctx.waitTicks(10);
+		}
+		for (var e : s.api.get("/events?after=" + after + "&waitMs=0").json().getAsJsonArray("events")) {
+			if (e.getAsJsonObject().get("type").getAsString().equals("guardian_ended")) {
+				summaries.add(e.getAsJsonObject().get("summary").getAsString());
+			}
+		}
+		Check.that(out >= 0 && out <= 60, "still in the cloud (out after %d ticks, back in %d times); health %.1f; %s", out, backIn, s.npcHealth(), summaries);
+		Check.equal("times back in the cloud", backIn, 0);
+		Check.that(lowest >= minHealth, "down to health %.1f; %s", lowest, summaries);
+		Check.that(summaries.stream().anyMatch(summary -> summary.contains("had to get out of a harmful cloud")), "no report says it got out of a harmful cloud: %s", summaries);
 	}
 
 	/**
