@@ -43,10 +43,13 @@ import net.minecraft.world.phys.Vec3;
  * up there it goes on to the others it can see within reach, stepping off onto what is walkable at that height (the
  * blocks it would walk back over to the pillar last), and picks up what lies up there before it comes down.</li>
  * <li>Blocks are placed bottom up, nearest first, each once it has something to be placed against. A block with
- * nothing under or beside it gets a temporary column of scaffold blocks (dirt or cobblestone carried) from the ground.
- * A block too high to reach from the ground is placed from a pillar the player builds under itself; one far below where
- * it stands that it cannot walk down to (up on a roof, a wall top) it steps down to on carried blocks ({@link StepDown}),
- * which stay as scaffolding.</li>
+ * nothing under or beside it gets a temporary column of scaffold blocks (of what is carried, the kind that breaks
+ * fastest with the tools carried) from the ground. A block too high to reach from the ground is placed from a pillar
+ * the player builds under itself; up there it steps off onto a floor (at that height or a few blocks higher, climbing
+ * on) from which more of the build is in reach, works from there and holds back the blocks that would cut off its
+ * walkable way back onto the pillar until it is on it again. A spot for a bottom slab or the like is stood in until it
+ * gets its block. One far below where it stands that it cannot walk down to (up on a roof, a wall top) it steps down
+ * to on carried blocks ({@link StepDown}), which stay as scaffolding.</li>
  * <li>Natural terrain or plants in the way of a block are dug out; anything else in the way is reported.</li>
  * <li>Afterwards scaffolding and pillars are taken down again and the drops around the build are picked up.</li>
  * </ul>
@@ -473,13 +476,42 @@ final class BuildTask implements Task {
 		candidates.sort(order);
 		if (!pillar.isEmpty()) {
 			boolean onPillar = onPillar(player);
+			if (onPillar && !perched) {
+				// up here for the first time: onto a floor at this height from which more of the build is in reach than from
+				// the pillar (the old roof inside new walls), before the blocks round it close the way, and work from there
+				perched = true;
+				BlockPos perch = perch(level, player, candidates, !perchClimbed);
+				if (perch != null && perch.getY() > player.getBlockY()) {
+					// on up the pillar to that floor's height first
+					current = candidates.stream().filter(target -> !target.clear()).min(Comparator.comparingDouble(target -> target.pos().distSqr(perch))).orElse(candidates.get(0));
+					PiAgentClient.LOG.info("pi-agent build: up at {}: on up to {} to work from there", player.blockPosition().toShortString(), perch.toShortString());
+					perchClimbY = perch.getY();
+					perchClimbed = true;
+					climbs++;
+					climbStall = 0;
+					return go(Step.CLIMB);
+				}
+				if (perch != null) {
+					current = candidates.stream().filter(target -> !target.clear()).min(Comparator.comparingDouble(target -> target.pos().distSqr(perch))).orElse(candidates.get(0));
+					climbSpot = perch;
+					climbAfter = false;
+					climbNav = false;
+					fromPillar = true;
+					toPerch = true;
+					PiAgentClient.LOG.info("pi-agent build: up at {}: onto {} to work from there", player.blockPosition().toShortString(), perch.toShortString());
+					return go(Step.GO_CLIMB);
+				}
+			}
 			Target reachable = candidates.stream().filter(target -> Reach.inReach(player, target.pos()) && (target.clear()
-					? breakableFromHere(level, player, target.pos()) && (onPillar || !wayBack(target.pos())) : supported(level, target.pos())))
+					? breakableFromHere(level, player, target.pos()) && (onPillar || !wayBack(target.pos()))
+					: supported(level, target.pos()) && (onPillar || !cutsWayBack(level, player, target.pos()))))
 				.findFirst().orElse(null);
 			if (reachable == null) {
-				// the next block is just above: climb on rather than coming down and going up again
+				// the next block is above and near (in reach once higher): climb on rather than coming down and going up again
+				double near = onPillar ? Reach.reach(player) - 0.8 : 2.5;
 				Target above = candidates.stream().filter(target -> !target.clear() && supported(level, target.pos()) && target.pos().getY() > player.getY()
-					&& Math.hypot(target.pos().getX() + 0.5 - player.getX(), target.pos().getZ() + 0.5 - player.getZ()) <= 2.5).findFirst().orElse(null);
+					&& Math.hypot(target.pos().getX() + 0.5 - player.getX(), target.pos().getZ() + 0.5 - player.getZ()) <= near
+					&& (onPillar || !cutsWayBack(level, player, target.pos()))).findFirst().orElse(null);
 				if (above == null && onPillar) {
 					// blocks to break up as high as the feet or higher, near: on up to their height, to step off onto what is around them
 					above = candidates.stream().filter(target -> target.clear() && target.pos().getY() >= player.getBlockY() && !climbedOnFor.contains(target.pos())
@@ -488,14 +520,14 @@ final class BuildTask implements Task {
 						climbedOnFor.add(above.pos());
 					}
 				}
-				if (above != null && pillar.size() < MAX_PILLAR && scaffoldItem(player) != null && (!above.clear() || free(level, player.blockPosition().above(2)))) {
+				if (above != null && pillar.size() < MAX_PILLAR && scaffoldItem(player) != null && free(level, player.blockPosition().above(2))) {
 					current = above;
 					return startClimb(player);
 				}
 				// up here already: step off onto what is walkable at this height (a roof, the build's own top) and go on
 				// from there, as a player does, rather than coming down and climbing again for each block
 				for (Target target : candidates.subList(0, Math.min(24, candidates.size()))) {
-					if (!target.clear() && !supported(level, target.pos()) || target.clear() && wayBack(target.pos())) {
+					if (!target.clear() && (!supported(level, target.pos()) || !onPillar && cutsWayBack(level, player, target.pos())) || target.clear() && wayBack(target.pos())) {
 						continue;
 					}
 					BlockPos spot = levelSpot(level, player, target.pos());
@@ -688,7 +720,7 @@ final class BuildTask implements Task {
 		BlockPos feet = player.blockPosition();
 		for (Direction direction : Direction.Plane.HORIZONTAL) {
 			BlockPos to = feet.relative(direction);
-			if (!targetSpots.contains(to) && free(level, to) && free(level, to.above()) && !free(level, to.below())) {
+			if ((!targetSpots.contains(to) || lowAt(level, to)) && !to.equals(spot) && standable(level, to)) {
 				stepAwayTo = Vec3.atBottomCenterOf(to);
 				return go(Step.STEP_AWAY);
 			}
@@ -703,7 +735,7 @@ final class BuildTask implements Task {
 					}
 					for (int dy = 1; dy >= -2; dy--) {
 						BlockPos to = feet.offset(dx, dy, dz);
-						if (!targetSpots.contains(to) && !targetSpots.contains(to.above()) && free(level, to) && free(level, to.above()) && !free(level, to.below())
+						if ((!targetSpots.contains(to) || lowAt(level, to)) && !to.equals(spot) && !targetSpots.contains(to.above()) && standable(level, to)
 							&& (far == null || to.distSqr(feet) < far.distSqr(feet))) {
 							far = to;
 						}
@@ -760,6 +792,9 @@ final class BuildTask implements Task {
 	}
 
 	private static final int RISE_LIMIT_TICKS = 60;
+	/** How far from the middle of its pillar, and how fast, it may be when it breaks the block underfoot. */
+	private static final double CENTERED = 0.2;
+	private static final double STILL = 0.03;
 
 	private ActionResult tickStepAway(Minecraft mc, LocalPlayer player) {
 		if (stepAwayNav) {
@@ -919,11 +954,14 @@ final class BuildTask implements Task {
 
 	/** Walk to the spot chosen for the current block, then place it (or climb first); if the walk fails, place the ordinary way. */
 	private ActionResult tickGoClimb(Minecraft mc, LocalPlayer player) {
-		if ((player.blockPosition().equals(climbSpot) && player.onGround()) || (!climbAfter && Reach.inReach(player, current.pos()))) {
+		if ((player.blockPosition().equals(climbSpot) && player.onGround()) || (!climbAfter && !toPerch && Reach.inReach(player, current.pos()))) {
 			fromPillar = false;
 			ActionRunner.releaseMovement(mc);
 			if (runner.navigator() != null) {
 				runner.navigator().cancel();
+			}
+			if (toPerch) {
+				return go(Step.NEXT);
 			}
 			if (climbAfter && !Reach.inReach(player, current.pos())) {
 				return startClimb(player);
@@ -1055,8 +1093,9 @@ final class BuildTask implements Task {
 		for (int dx = -5; dx <= 5; dx++) {
 			for (int dz = -5; dz <= 5; dz++) {
 				BlockPos stand = feet.offset(dx, 0, dz);
-				if ((dx == 0 && dz == 0) || !free(level, stand) || !free(level, stand.above()) || free(level, stand.below()) || pillar.contains(stand.below())
-					|| unreachable(stand, player) || stand.equals(pos) || stand.above().equals(pos) || placingAt(stand) || placingAt(stand.above()) || clearingAt(stand.below())) {
+				if ((dx == 0 && dz == 0) || !standable(level, stand) || pillar.contains(stand.below())
+					|| unreachable(stand, player) || stand.equals(pos) || stand.above().equals(pos) || placingAt(stand) && !lowAt(level, stand) || placingAt(stand.above())
+					|| clearingAt(stand) || clearingAt(stand.below())) {
 					continue;
 				}
 				Vec3 eye = new Vec3(stand.getX() + 0.5, stand.getY() + player.getEyeHeight(), stand.getZ() + 0.5);
@@ -1074,10 +1113,149 @@ final class BuildTask implements Task {
 	/** Spots to stand on that walking could not get to in this build, with the height (feet y) it was tried from. */
 	private final java.util.Map<BlockPos, Integer> unreachableFrom = new java.util.HashMap<>();
 
+	/** Looked for a floor to step off onto from the top of the current pillar (once a pillar), and climbed on up it for one. */
+	private boolean perched;
+	private boolean perchClimbed;
+	/** Walking to such a floor (not stopping on the way when the block it is for comes into reach). */
+	private boolean toPerch;
+
+	/**
+	 * A spot at the player's height up on its pillar, walkable from it (not on the pillar, not a spot of the build), from
+	 * which at least twice as many of the blocks still to place are in reach as from the pillar, and at least
+	 * {@link #PERCH_MIN}: the most such, the nearest of equals; null if none.
+	 */
+	private BlockPos perch(ClientLevel level, LocalPlayer player, List<Target> candidates, boolean higher) {
+		List<Target> placing = candidates.stream().filter(target -> !target.clear()).toList();
+		if (placing.size() < PERCH_MIN) {
+			return null;
+		}
+		double reach = Reach.reach(player) - 0.3;
+		int here = inReachFrom(level, player, player.getEyePosition(), placing, reach);
+		BlockPos feet = player.blockPosition();
+		BlockPos best = null;
+		int bestCount = Math.max(PERCH_MIN - 1, 2 * here - 1);
+		// up to a few blocks higher too (on up the pillar first): the top of a roof from a pillar that only reached its eaves
+		int up = 0;
+		while (higher && up < PERCH_CLIMB && pillar.size() + up < MAX_PILLAR && free(level, feet.above(up + 2)) && !targetSpots.contains(feet.above(up + 1))) {
+			up++;
+		}
+		for (int dy = 0; dy <= up; dy++) {
+			for (int dx = -4; dx <= 4; dx++) {
+				for (int dz = -4; dz <= 4; dz++) {
+					BlockPos stand = feet.offset(dx, dy, dz);
+					if ((dx == 0 && dz == 0) || !standable(level, stand) || pillar.contains(stand.below())
+						|| unreachable(stand, player) || placingAt(stand) && !lowAt(level, stand) || placingAt(stand.above()) || clearingAt(stand) || clearingAt(stand.below())) {
+						continue;
+					}
+					int count = inReachFrom(level, player, new Vec3(stand.getX() + 0.5, stand.getY() + player.getEyeHeight(), stand.getZ() + 0.5), placing, reach);
+					if (count > bestCount || (count == bestCount && best != null && stand.distSqr(feet) < best.distSqr(feet))) {
+						best = stand;
+						bestCount = count;
+					}
+				}
+			}
+		}
+		return best;
+	}
+
+	private static final int PERCH_MIN = 8;
+	/** How much higher up its pillar it looks for a floor to work from. */
+	private static final int PERCH_CLIMB = 5;
+	/** Climbing on up the pillar to this height (feet) to step off onto a floor there; MIN_VALUE when not. */
+	private int perchClimbY = Integer.MIN_VALUE;
+
+	/** How many of the spots are within reach of eyes at {@code eye}, and in sight from there. */
+	private static int inReachFrom(ClientLevel level, LocalPlayer player, Vec3 eye, List<Target> targets, double reach) {
+		int count = 0;
+		for (Target target : targets) {
+			if (eye.distanceTo(Vec3.atCenterOf(target.pos())) <= reach && Reach.blockingSight(level, player, eye, target.pos()) == null) {
+				count++;
+			}
+		}
+		return count;
+	}
+
+	/**
+	 * Off its pillar on a floor at the height of the pillar's top: placing this block (at the height of the feet or the
+	 * head up there) would leave no walkable way back onto the pillar, so it is held back and placed from the pillar on
+	 * the way down.
+	 */
+	private boolean cutsWayBack(ClientLevel level, LocalPlayer player, BlockPos pos) {
+		if (pillar.isEmpty()) {
+			return false;
+		}
+		BlockPos top = pillar.get(pillar.size() - 1).above();
+		int y = top.getY();
+		if ((pos.getY() != y && pos.getY() != y + 1) || player.getBlockY() != y) {
+			return false;
+		}
+		BlockPos from = player.blockPosition();
+		if (!wayTo(level, from, top, null)) {
+			// no way back as it is: nothing to keep open
+			return false;
+		}
+		boolean cuts = !wayTo(level, from, top, new BlockPos(pos.getX(), y, pos.getZ()));
+		if (cuts) {
+			heldForWayBack.add(pos);
+		}
+		return cuts;
+	}
+
+	/** Spots held back so as not to cut off the way back onto the pillar: placed from it on the way down. */
+	private final Set<BlockPos> heldForWayBack = new HashSet<>();
+
+	/** A walk on one level from {@code from} to {@code to} over spots one can stand on, not through {@code blocked}. */
+	private boolean wayTo(ClientLevel level, BlockPos from, BlockPos to, BlockPos blocked) {
+		Set<BlockPos> seen = new HashSet<>();
+		java.util.ArrayDeque<BlockPos> queue = new java.util.ArrayDeque<>();
+		queue.add(from);
+		seen.add(from);
+		while (!queue.isEmpty()) {
+			BlockPos at = queue.poll();
+			if (at.equals(to)) {
+				return true;
+			}
+			for (Direction direction : Direction.Plane.HORIZONTAL) {
+				BlockPos next = at.relative(direction);
+				if (Math.abs(next.getX() - from.getX()) > WAY_BACK_RANGE || Math.abs(next.getZ() - from.getZ()) > WAY_BACK_RANGE || next.equals(blocked)
+					|| !seen.add(next) || !(next.equals(to) || standable(level, next))) {
+					continue;
+				}
+				queue.add(next);
+			}
+		}
+		return false;
+	}
+
+	private static final int WAY_BACK_RANGE = 16;
+
 	/** A spot of the build that gets a block (or the second half of one): not one to stand in. A spot cleared already is. */
 	private boolean placingAt(BlockPos pos) {
 		Target target = planned.get(pos);
 		return targetSpots.contains(pos) && (target == null || !target.clear());
+	}
+
+	/**
+	 * A spot of the build for a block no more than half a block high (a bottom slab, a carpet): stood in until it is
+	 * placed, as on a roof getting a layer of slabs, and stood on afterwards.
+	 */
+	private boolean lowAt(ClientLevel level, BlockPos pos) {
+		Target target = planned.get(pos);
+		if (target == null || target.clear() || companions.contains(pos)) {
+			return false;
+		}
+		BlockState state = target.wanted() != null ? target.wanted().state() : target.block().defaultBlockState();
+		net.minecraft.world.phys.shapes.VoxelShape shape = state.getCollisionShape(level, pos);
+		return !shape.isEmpty() && shape.max(Direction.Axis.Y) <= 0.5;
+	}
+
+	/** Feet fit here: nothing there with something under it, or a block no more than half high to stand on top of; room for the head. */
+	private static boolean standable(ClientLevel level, BlockPos pos) {
+		net.minecraft.world.phys.shapes.VoxelShape shape = level.getBlockState(pos).getCollisionShape(level, pos);
+		if (shape.isEmpty()) {
+			return free(level, pos.above()) && !free(level, pos.below());
+		}
+		return shape.max(Direction.Axis.Y) <= 0.5 && free(level, pos.above()) && free(level, pos.above(2));
 	}
 
 	/** A block still to be cleared: not one to stand on. */
@@ -1287,25 +1465,38 @@ final class BuildTask implements Task {
 		climbs++;
 		climbStall = 0;
 		climbBase = player.blockPosition();
+		if (pillar.isEmpty()) {
+			perched = false;
+			perchClimbed = false;
+		}
+		PiAgentClient.LOG.info("pi-agent build: climbing at {} for {}", climbBase.toShortString(), current.pos().toShortString());
 		return go(Step.CLIMB);
 	}
 
 	/** Jump and place a scaffold block underfoot until the current target is in reach. */
 	private ActionResult tickClimb(Minecraft mc, LocalPlayer player) {
 		ClientLevel level = mc.level;
-		// a block to break: once it is in sight too (up to above it), so it can step off from up there
-		if (Reach.inReach(player, current.pos()) && player.onGround()
+		BlockPos feet = player.blockPosition();
+		if (perchClimbY != Integer.MIN_VALUE) {
+			if (player.onGround() && feet.getY() >= perchClimbY) {
+				// as high as the floor to step off onto: look again from here
+				mc.options.keyJump.setDown(false);
+				perchClimbY = Integer.MIN_VALUE;
+				perched = false;
+				return go(Step.NEXT);
+			}
+		} else if (Reach.inReach(player, current.pos()) && player.onGround()
 			&& (!current.clear() || breakableFromHere(level, player, current.pos()) || player.getBlockY() > current.pos().getY())) {
+			// a block to break: once it is in sight too (up to above it), so it can step off from up there
 			mc.options.keyJump.setDown(false);
 			return work();
 		}
-		BlockPos feet = player.blockPosition();
-		if (current.clear() && player.onGround() && !pillar.isEmpty() && feet.getY() > current.pos().getY() + 1) {
+		if (perchClimbY == Integer.MIN_VALUE && current.clear() && player.onGround() && !pillar.isEmpty() && feet.getY() > current.pos().getY() + 1) {
 			// above it and still not in reach: no higher; what is around is looked at again from here
 			mc.options.keyJump.setDown(false);
 			return go(Step.NEXT);
 		}
-		if (player.onGround() && feet.getY() >= current.pos().getY() && !pillar.isEmpty()) {
+		if (perchClimbY == Integer.MIN_VALUE && player.onGround() && feet.getY() >= current.pos().getY() && !pillar.isEmpty()) {
 			// as high as the block and still not in reach: step off onto what is walkable up here
 			BlockPos spot = levelSpot(level, player, current.pos());
 			if (lastStepOffY != feet.getY()) {
@@ -1325,6 +1516,11 @@ final class BuildTask implements Task {
 			mc.options.keyJump.setDown(false);
 			PiAgentClient.LOG.info("pi-agent build: no climb to {}: feet {}, head room {}, pillar {}, stall {}, level spot {}", current.pos().toShortString(),
 				feet.toShortString(), free(level, feet.above(2)), pillar.size(), climbStall, levelSpot(level, player, current.pos()));
+			if (perchClimbY != Integer.MIN_VALUE) {
+				// only on up to a floor to work from: from here instead
+				perchClimbY = Integer.MIN_VALUE;
+				return go(Step.NEXT);
+			}
 			skip(current, "too high to reach, and no room to climb");
 			pending.remove(current);
 			return go(Step.NEXT);
@@ -1332,6 +1528,10 @@ final class BuildTask implements Task {
 		Item item = scaffoldItem(player);
 		if (item == null) {
 			mc.options.keyJump.setDown(false);
+			if (perchClimbY != Integer.MIN_VALUE) {
+				perchClimbY = Integer.MIN_VALUE;
+				return go(Step.NEXT);
+			}
 			skip(current, "too high to reach, and no dirt or cobblestone to climb on");
 			pending.remove(current);
 			return go(Step.NEXT);
@@ -1375,10 +1575,16 @@ final class BuildTask implements Task {
 		}
 		if (pillar.isEmpty()) {
 			// the last block is gone on the client a moment before the fall: settle on the ground first
-			return player.onGround() && ++landedTicks >= LANDED_TICKS ? go(Step.NEXT) : null;
+			if (player.onGround() && ++landedTicks >= LANDED_TICKS) {
+				PiAgentClient.LOG.info("pi-agent build: down a pillar of {} to {} in {} ticks", descendHeight, player.blockPosition().toShortString(), ticks - descendFrom);
+				return go(Step.NEXT);
+			}
+			return null;
 		}
 		landedTicks = 0;
 		if (stepTicks > DIG_LIMIT_TICKS) {
+			PiAgentClient.LOG.info("pi-agent build: pillar of {} left at {} (standing at {})", pillar.size(), pillar.get(pillar.size() - 1).toShortString(),
+				player.blockPosition().toShortString());
 			scaffold.addAll(pillar);
 			pillar.clear();
 			return go(Step.NEXT);
@@ -1387,12 +1593,14 @@ final class BuildTask implements Task {
 			return null;
 		}
 		BlockPos top = pillar.get(pillar.size() - 1);
-		if (!player.blockPosition().equals(top.above()) && !player.blockPosition().equals(top)) {
+		boolean overPillar = player.getBlockX() == top.getX() && player.getBlockZ() == top.getZ() && player.getY() >= top.getY();
+		if (!overPillar) {
 			// stepped off it onto a roof: back onto the pillar first, then down
 			Navigator nav = runner.navigator();
 			if (nav != null && stepTicks < GO_CLIMB_LIMIT_TICKS) {
 				if (!descendNav) {
 					descendNav = true;
+					PiAgentClient.LOG.info("pi-agent build: back from {} onto the pillar at {}", player.blockPosition().toShortString(), top.toShortString());
 					nav.allowGapJumps(true);
 					nav.goTo(top.above(), 0);
 				} else if (nav.poll().phase() == Navigator.Phase.DONE) {
@@ -1400,10 +1608,28 @@ final class BuildTask implements Task {
 				}
 				return null;
 			}
+		} else if (!digStarted) {
+			// over the middle of the pillar and still before breaking the block underfoot, so it drops onto the next one
+			// rather than staying held up by the edge of a block beside it (a wall, the build's rim)
+			if (descendNav && runner.navigator() != null) {
+				runner.navigator().cancel();
+			}
+			double off = Math.hypot(top.getX() + 0.5 - player.getX(), top.getZ() + 0.5 - player.getZ());
+			if (off > CENTERED || player.getY() > top.getY() + 1.5) {
+				ActionRunner.walkToward(mc, player, Vec3.atBottomCenterOf(top.above()), CENTERED / 2);
+				return null;
+			}
+			ActionRunner.releaseMovement(mc);
+			if (player.getDeltaMovement().horizontalDistance() > STILL) {
+				return null;
+			}
 		}
 		descendNav = false;
-		if (!digStarted && pending.stream().anyMatch(target -> target.clear() && Reach.inReach(player, target.pos()) && breakableFromHere(level, player, target.pos()))) {
-			// back on the pillar: what is still to break from here (the way back over to it) first
+		if (!digStarted && pending.stream().anyMatch(target -> target.clear() ? Reach.inReach(player, target.pos()) && breakableFromHere(level, player, target.pos())
+			: heldForWayBack.contains(target.pos()) && Reach.inReach(player, target.pos()) && supported(level, target.pos())
+				&& !player.getBoundingBox().intersects(new AABB(target.pos())))) {
+			// back on the pillar: what is still to break from here (the way back over to it), and the blocks left open for
+			// the way back, first
 			return go(Step.NEXT);
 		}
 		dig(mc, player, top, !digStarted || !top.equals(digging));
@@ -1634,11 +1860,25 @@ final class BuildTask implements Task {
 		if (next != step) {
 			descendNav = false;
 			footingNav = false;
+			if (next == Step.DESCEND) {
+				descendFrom = ticks;
+				descendHeight = pillar.size();
+			}
+		}
+		if (next != Step.GO_CLIMB) {
+			toPerch = false;
+		}
+		if (next != Step.CLIMB) {
+			perchClimbY = Integer.MIN_VALUE;
 		}
 		step = next;
 		stepTicks = 0;
 		return null;
 	}
+
+	/** When the way down the current pillar began, and its height then (for the log). */
+	private int descendFrom;
+	private int descendHeight;
 
 	private static boolean free(ClientLevel level, BlockPos pos) {
 		return level.getBlockState(pos).getCollisionShape(level, pos).isEmpty();

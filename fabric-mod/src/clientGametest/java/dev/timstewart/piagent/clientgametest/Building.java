@@ -350,24 +350,48 @@ final class Building {
 		box.accept(new int[] {13, 8, 4, 13, 8, 4}, "\"block\":\"spruce_stairs[facing=west,half=bottom]\"");
 		plan.setLength(plan.length() - 1);
 		plan.append(']');
+		long[] ticks = storeyJob(s, o, plan.toString());
+		// placing the storey once the old roof is off (233 blocks: walls, windows, a roof rimmed with stairs and capped with
+		// slabs) took 7100-7200 ticks while each pillar served one spot or two of the roof's top (pillars of up to 9 planks
+		// broken by hand); from a pillar up onto the roof it works across it
+		Check.that(ticks[1] <= 6000, "placing took %d ticks", ticks[1]);
+		List<BlockPos> ladders = between(o.offset(9, 0, 2), o.offset(9, 4, 2));
+		Check.equal("ladders missing", missing(s, ladders, Blocks.LADDER), List.of());
+		Check.that(s.api.act("{\"type\":\"job\",\"mode\":\"finish\"}").ok(), "finish the job");
+		s.clearAround(16);
+	}
+
+	/**
+	 * Works an open-for-a-storey job (a plan of boxes) by build job: true calls of 64 spots until it is done: never a fall
+	 * of more than three blocks, not hurt, all done. The game ticks it took, all of it and the calls that only placed.
+	 */
+	private static long[] storeyJob(PiAgentClientGameTests.Scenarios s, BlockPos o, String plan) {
 		Api.Response begin = s.api.act("{\"type\":\"job\",\"mode\":\"begin\",\"name\":\"storey\",\"plan\":%s}", plan);
 		Check.that(begin.ok(), "begin the job: %s", begin.json());
 		long after = s.lastEventSeq();
 		double fallen = 0;
 		long startTick = s.server.computeOnServer(srv -> srv.overworld().getGameTime());
 		long started = System.nanoTime();
+		long placing = 0;
 		Api.Response built = null;
 		List<String> calls = new ArrayList<>();
 		for (int call = 0; call < 8; call++) {
 			long callStart = System.nanoTime();
+			long callTick = s.server.computeOnServer(srv -> srv.overworld().getGameTime());
 			java.util.concurrent.CompletableFuture<java.net.http.HttpResponse<String>> pending = s.api.actLater("{\"type\":\"build\",\"job\":true,\"limit\":64,\"timeoutMs\":300000}");
 			while (!pending.isDone()) {
 				fallen = Math.max(fallen, s.server.computeOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).fallDistance));
 				s.ctx.waitTick();
 			}
 			built = s.api.await(pending);
+			long callTicks = s.server.computeOnServer(srv -> srv.overworld().getGameTime()) - callTick;
+			java.util.regex.Matcher removed = java.util.regex.Pattern.compile("^removed (\\d+)").matcher(built.message());
+			if (removed.find() && Integer.parseInt(removed.group(1)) <= 1) {
+				placing += callTicks;
+			}
 			BlockPos at = s.server.computeOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).blockPosition());
-			String line = "call %d: %d s, ends at %s: %s".formatted(call + 1, Math.round((System.nanoTime() - callStart) / 1e9), at.subtract(o).toShortString(), built.message());
+			String line = "call %d: %d s, %d ticks, ends at %s: %s".formatted(call + 1, Math.round((System.nanoTime() - callStart) / 1e9), callTicks, at.subtract(o).toShortString(),
+				built.message());
 			calls.add(line);
 			PiAgentClientGameTests.LOG.info("storey-job-on-house {}", line);
 			if (built.data().has("progress") && built.data().getAsJsonObject("progress").get("left").getAsInt() == 0) {
@@ -375,13 +399,61 @@ final class Building {
 			}
 		}
 		long ticks = s.server.computeOnServer(srv -> srv.overworld().getGameTime()) - startTick;
-		PiAgentClientGameTests.LOG.info("storey-job-on-house: {} ticks, {} s: {}", ticks, Math.round((System.nanoTime() - started) / 1e9), String.join(" | ", calls));
+		PiAgentClientGameTests.LOG.info("storey-job-on-house: {} ticks ({} in the calls that only placed), {} s: {}", ticks, placing, Math.round((System.nanoTime() - started) / 1e9),
+			String.join(" | ", calls));
 		Check.that(fallen <= 3.5, "fell %.1f blocks: %s", fallen, calls);
 		JsonObject hurt = s.findEvent(after, "hurt");
 		Check.that(hurt == null, "hurt: %s; %s", hurt, calls);
 		Check.that(built != null && built.data().getAsJsonObject("progress").get("left").getAsInt() == 0, "the job is not done: %s", calls);
-		List<BlockPos> ladders = between(o.offset(9, 0, 2), o.offset(9, 4, 2));
-		Check.equal("ladders missing", missing(s, ladders, Blocks.LADDER), List.of());
+		return new long[] {ticks, placing};
+	}
+
+	/**
+	 * The plan another add-floor run made (bench 20261114-125557 add-floor-4: walls four high, the ladder against the east
+	 * wall, the old roof's stairs and slabs off) with a stone axe carried, as that agent crafted one: the job gets done
+	 * without the time going into putting pillars up and taking them down again.
+	 */
+	static void storeyJobWithAxe(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.clearAround(16);
+		BlockPos o = s.area;
+		benchHouse(s, o);
+		// that agent put planks in the window its ladder goes against
+		s.command("setblock %d %d %d minecraft:oak_planks", o.getX() + 12, GROUND + 2, o.getZ() + 1);
+		s.giveOnly(new ItemStack(Items.OAK_PLANKS, 64), new ItemStack(Items.OAK_PLANKS, 64), new ItemStack(Items.OAK_PLANKS, 64), new ItemStack(Items.COBBLESTONE, 32),
+			new ItemStack(Items.OAK_LOG, 16), new ItemStack(Items.SPRUCE_PLANKS, 64), new ItemStack(Items.SPRUCE_STAIRS, 48), new ItemStack(Items.SPRUCE_SLAB, 54),
+			new ItemStack(Items.GLASS_PANE, 8), new ItemStack(Items.LADDER, 8), new ItemStack(Items.OAK_STAIRS, 8), new ItemStack(Items.STONE_AXE));
+		StringBuilder plan = new StringBuilder("[");
+		java.util.function.BiConsumer<int[], String> box = (b, rest) -> plan.append(box(o.offset(b[0], b[1], b[2]), o.offset(b[3], b[4], b[5]), rest)).append(',');
+		box.accept(new int[] {6, 5, -3, 12, 5, 3}, "\"block\":\"air\",\"only\":\"spruce_slab\"");
+		box.accept(new int[] {5, 4, -4, 13, 4, -4}, "\"block\":\"air\",\"only\":\"spruce_stairs\"");
+		box.accept(new int[] {5, 4, 4, 13, 4, 4}, "\"block\":\"air\",\"only\":\"spruce_stairs\"");
+		box.accept(new int[] {5, 4, -3, 5, 4, 3}, "\"block\":\"air\",\"only\":\"spruce_stairs\"");
+		box.accept(new int[] {13, 4, -3, 13, 4, 3}, "\"block\":\"air\",\"only\":\"spruce_stairs\"");
+		box.accept(new int[] {6, 5, -3, 12, 8, 3}, "\"block\":\"oak_planks\",\"fill\":\"walls\"");
+		for (int[] corner : new int[][] {{6, -3}, {12, -3}, {6, 3}, {12, 3}}) {
+			box.accept(new int[] {corner[0], 5, corner[1], corner[0], 8, corner[1]}, "\"block\":\"oak_log[axis=y]\"");
+		}
+		box.accept(new int[] {6, 9, -3, 12, 9, 3}, "\"block\":\"spruce_planks\"");
+		box.accept(new int[] {6, 10, -3, 12, 10, 3}, "\"block\":\"spruce_slab[type=bottom]\"");
+		box.accept(new int[] {6, 9, -4, 12, 9, -4}, "\"block\":\"spruce_stairs[facing=south,half=bottom]\"");
+		box.accept(new int[] {6, 9, 4, 12, 9, 4}, "\"block\":\"spruce_stairs[facing=north,half=bottom]\"");
+		box.accept(new int[] {5, 9, -3, 5, 9, 3}, "\"block\":\"spruce_stairs[facing=east,half=bottom]\"");
+		box.accept(new int[] {13, 9, -3, 13, 9, 3}, "\"block\":\"spruce_stairs[facing=west,half=bottom]\"");
+		box.accept(new int[] {11, 0, 1, 11, 5, 1}, "\"block\":\"ladder[facing=west]\"");
+		for (int[] corner : new int[][] {{5, -4, 'e'}, {13, -4, 'w'}, {5, 4, 'e'}, {13, 4, 'w'}}) {
+			box.accept(new int[] {corner[0], 9, corner[1], corner[0], 9, corner[1]},
+				"\"block\":\"spruce_stairs[facing=%s,half=bottom]\"".formatted(corner[2] == 'e' ? "east" : "west"));
+		}
+		for (int[] pane : new int[][] {{8, -3}, {10, -3}, {8, 3}, {10, 3}, {6, -1}, {6, 1}, {12, -1}, {12, 1}}) {
+			box.accept(new int[] {pane[0], 6, pane[1], pane[0], 6, pane[1]}, "\"block\":\"glass_pane\"");
+		}
+		plan.setLength(plan.length() - 1);
+		plan.append(']');
+		long[] ticks = storeyJob(s, o, plan.toString());
+		PiAgentClientGameTests.LOG.info("storey-job-with-axe: {} ticks, {} placing", ticks[0], ticks[1]);
+		// placing took 8300-8500 ticks with a pillar from the ground for each spot or two of the roof's rim and top
+		Check.that(ticks[1] <= 6800, "placing took %d ticks", ticks[1]);
 		Check.that(s.api.act("{\"type\":\"job\",\"mode\":\"finish\"}").ok(), "finish the job");
 		s.clearAround(16);
 	}
@@ -610,7 +682,42 @@ final class Building {
 		Check.that(Math.abs(y - GROUND) < 0.6, "not back on the ground: y %.2f", y);
 	}
 
-	/** find_block and collect_block by block tag and by list. */
+	/**
+	 * A glass tower 8 high with planks and cobblestone to climb on and a stone pickaxe: the pillar is of the block that
+	 * comes down fastest with what is carried (cobblestone with the pickaxe, a quarter of the time planks take by hand).
+	 */
+	static void buildTowerFastScaffold(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.clearAround(10);
+		s.giveOnly(new ItemStack(Items.GLASS, 8), new ItemStack(Items.OAK_PLANKS, 16), new ItemStack(Items.COBBLESTONE, 16), new ItemStack(Items.STONE_PICKAXE));
+		List<BlockPos> tower = between(s.area.offset(4, 0, 0), s.area.offset(4, 7, 0));
+		StringBuilder json = new StringBuilder("{\"type\":\"build\",\"timeoutMs\":120000,\"blocks\":[");
+		for (BlockPos pos : tower) {
+			json.append(entry(pos, "glass")).append(',');
+		}
+		json.setLength(json.length() - 1);
+		json.append("]}");
+		BlockPos a = s.area.offset(-4, 0, -6);
+		BlockPos b = s.area.offset(10, 12, 6);
+		long startTick = s.server.computeOnServer(srv -> srv.overworld().getGameTime());
+		var pending = s.api.actLater(json.toString().replace("%", "%%"));
+		long planksSeen = 0;
+		while (!pending.isDone()) {
+			planksSeen = Math.max(planksSeen, s.server.computeOnServer(srv -> BlockPos.betweenClosedStream(a, b).filter(pos -> srv.overworld().getBlockState(pos).is(Blocks.OAK_PLANKS)).count()));
+			s.ctx.waitTick();
+		}
+		Api.Response built = s.api.await(pending);
+		long ticks = s.server.computeOnServer(srv -> srv.overworld().getGameTime()) - startTick;
+		PiAgentClientGameTests.LOG.info("build-tower-fast-scaffold: {} ticks: {}", ticks, built.json());
+		Check.that(built.ok() && built.data().get("placed").getAsInt() == 8, "build the tower: %s", built.json());
+		Check.equal("tower blocks placed", missing(s, tower, Blocks.GLASS), List.of());
+		Check.equal("planks put up to climb on", planksSeen, 0L);
+		long left = s.server.computeOnServer(srv -> BlockPos.betweenClosedStream(a, b).filter(pos -> srv.overworld().getBlockState(pos).is(Blocks.COBBLESTONE)).count());
+		Check.equal("pillar blocks left standing", left, 0L);
+		Check.equal("cobblestone carried again", s.serverCount(Items.COBBLESTONE), 16);
+		double y = s.server.computeOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).getY());
+		Check.that(Math.abs(y - GROUND) < 0.6, "not back on the ground: y %.2f", y);
+	}
 	static void findByTag(PiAgentClientGameTests.Scenarios s) {
 		s.goToArea();
 		BlockPos oak = s.area.offset(3, 0, 0);
