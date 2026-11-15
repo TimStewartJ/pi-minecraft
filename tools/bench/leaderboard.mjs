@@ -17,6 +17,9 @@
 // folder's name (heldout-...) or the current scenario files, tier and category from the scenario files, the model from
 // the run's result.json or the other runs of its session (one session runs one model), else "unknown". Lines from
 // before the bench had --tick-rate ran at normal speed.
+//
+// corrections.jsonl beside history.jsonl re-scores runs a pass check was later found to have got wrong
+// (applyCorrections); the board says how many and why, and history.jsonl stays as the bench wrote it.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -64,6 +67,29 @@ export function readHistory(file) {
     }
   }
   return { lines, unreadable };
+}
+
+/**
+ * Corrections (corrections.jsonl beside history.jsonl): a run whose recorded result a pass check got wrong, found out
+ * afterwards. One line each: {session, scenario, run, seed?, pass, why}. The history stays as the bench wrote it; the
+ * board scores the run by the correction and shows why. A correction that matches no run is returned as unmatched.
+ */
+export function applyCorrections(lines, corrections) {
+  const key = (line) => [line.session, line.scenario, line.run, line.seed ?? ""].map(String).join("|");
+  const byKey = new Map();
+  for (const correction of corrections) {
+    if (!isText(correction.session) || !isText(correction.scenario) || typeof correction.pass !== "boolean" || !isText(correction.why)) continue;
+    byKey.set(key(correction), correction);
+  }
+  const used = new Set();
+  const out = lines.map((line) => {
+    const correction = byKey.get(key(line));
+    if (!correction) return line;
+    used.add(key(line));
+    return { ...line, pass: correction.pass, reason: correction.pass ? "passed" : "failed", corrected: correction.why };
+  });
+  const unmatched = [...byKey.keys()].filter((k) => !used.has(k)).length;
+  return { lines: out, unmatched };
 }
 
 /** The scenario files' facts by name: suite, tier, category and place in the suite's order. */
@@ -156,6 +182,7 @@ export function normalizeRuns(lines, { info = new Map(), benchDir, exists = exis
       seed: line.seed ?? null,
       pass: line.pass === true,
       reason: String(line.reason ?? ""),
+      corrected: isText(line.corrected) ? line.corrected : null,
       seconds: isNumber(line.seconds) ? line.seconds : null,
       steps: isNumber(line.steps) ? line.steps : null,
       cost: isNumber(line.cost) ? line.cost : null,
@@ -346,7 +373,7 @@ function tierCategoryTable(rows) {
 }
 
 function runChip(run) {
-  const label = `${run.pass ? "PASS" : "FAIL"} ${run.date} #${run.run ?? "?"}${run.seed ? ` seed ${run.seed}` : ""}: ${run.reason}${isNumber(run.seconds) ? `, ${clock(run.seconds)}` : ""}`;
+  const label = `${run.pass ? "PASS" : "FAIL"} ${run.date} #${run.run ?? "?"}${run.seed ? ` seed ${run.seed}` : ""}: ${run.reason}${run.corrected ? ` (corrected: ${run.corrected})` : ""}${isNumber(run.seconds) ? `, ${clock(run.seconds)}` : ""}`;
   const mark = run.pass ? "✓" : "✗";
   const cls = `chip ${run.pass ? "pass" : "fail"}`;
   return run.replay
@@ -408,6 +435,8 @@ function notes(runs, unreadable) {
   if (runs.some((run) => run.thinking === "default")) items.push(`Thinking "default" is the Pi profile's reasoning effort when the run did not record one (medium for the current profile).`);
   items.push(`Cells marked <sup>*</sup> average only the runs that recorded the number (older lines lack steps and deaths).`);
   if (unreadable) items.push(`${unreadable} line${unreadable === 1 ? "" : "s"} of history.jsonl could not be read.`);
+  const corrected = runs.filter((run) => run.corrected).length;
+  if (corrected) items.push(`${corrected} run${corrected === 1 ? "" : "s"} scored by corrections.jsonl instead of the result the bench recorded (a check found wrong afterwards; the reason is on the run).`);
   return items;
 }
 
@@ -515,7 +544,15 @@ export async function buildLeaderboard(benchDir = DEFAULT_BENCH_DIR, { info, per
   const dir = path.resolve(benchDir);
   const historyFile = path.join(dir, "history.jsonl");
   if (!existsSync(historyFile)) throw new Error(`no history.jsonl in ${dir}`);
-  const { lines, unreadable } = readHistory(historyFile);
+  const history = readHistory(historyFile);
+  let { lines } = history;
+  let { unreadable } = history;
+  const correctionsFile = path.join(dir, "corrections.jsonl");
+  if (existsSync(correctionsFile)) {
+    const corrections = readHistory(correctionsFile);
+    unreadable += corrections.unreadable;
+    lines = applyCorrections(lines, corrections.lines).lines;
+  }
   if (heldoutHistory && existsSync(heldoutHistory)) {
     const heldout = readHistory(heldoutHistory);
     lines.push(...heldout.lines);

@@ -1,8 +1,9 @@
-import { cpSync, readFileSync, rmSync } from "node:fs";
+import { cpSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
 import {
+  applyCorrections,
   buildLeaderboard,
   headlineRows,
   heldoutRows,
@@ -146,5 +147,21 @@ describe("leaderboard page", () => {
     expect(page).toMatch(/^<!doctype html>/);
     expect(page).not.toMatch(/<(script|link)[^>]+(src|href)="https?:/);
     expect(page).not.toContain("secret-alpha");
+  });
+
+  it("scores a run by corrections.jsonl when a pass check was found wrong afterwards, and says why", async () => {
+    const pass = lines.find((line) => line.pass === true && !String(line.session).startsWith("heldout-") && (line.tickRate ?? 20) === 20)!;
+    const correction = { session: pass.session, scenario: pass.scenario, run: pass.run, ...(pass.seed != null ? { seed: pass.seed } : {}), pass: false, why: "died in the Nether, respawned in the overworld" };
+    const applied = applyCorrections(lines, [correction, { session: "x", scenario: "y", run: 1, pass: false, why: "no such run" }, { session: "bad" }]);
+    expect(applied.unmatched).toBe(1);
+    const changed = applied.lines.filter((line, i) => line !== lines[i]);
+    expect(changed).toEqual([{ ...pass, pass: false, reason: "failed", corrected: correction.why }]);
+    const dir = `${scratch}-corrections`;
+    cpSync(fixtures, dir, { recursive: true });
+    writeFileSync(path.join(dir, "corrections.jsonl"), `${JSON.stringify(correction)}\n`);
+    const page = readFileSync(await buildLeaderboard(dir, { info }), "utf8");
+    rmSync(dir, { recursive: true, force: true });
+    expect(page).toContain("corrected: died in the Nether, respawned in the overworld");
+    expect(page).toContain("1 run scored by corrections.jsonl");
   });
 });
