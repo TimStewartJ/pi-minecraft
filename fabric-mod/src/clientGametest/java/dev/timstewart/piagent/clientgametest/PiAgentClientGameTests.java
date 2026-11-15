@@ -890,6 +890,17 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 		static void eat(Scenarios s) {
 			s.goToArea();
 			s.giveOnly(new ItemStack(Items.ROTTEN_FLESH, 3), new ItemStack(Items.BREAD, 3));
+			// not peaceful: there the food bar fills by one every 10 ticks, and a level set to 8 could read 9 before the
+			// client heard of it (the wait below timed out in full suites, 2026-11-14/15, depending on tick timing)
+			s.command("difficulty easy");
+			try {
+				eatOn(s);
+			} finally {
+				s.command("difficulty peaceful");
+			}
+		}
+
+		private static void eatOn(Scenarios s) {
 			// starving: the guardian eats on its own (below 7 a player cannot sprint away from anything)
 			long after = s.lastEventSeq();
 			s.server.runOnServer(srv -> npc(srv).getFoodData().setFoodLevel(3));
