@@ -116,6 +116,9 @@ final class SmeltTask implements Task {
 					List<BlockPos> found = Observer.nearest(mc.level, player, state -> state.getBlock() instanceof AbstractFurnaceBlock, action.radius(), 1);
 					if (found.isEmpty()) {
 						Item carried = FURNACE_ITEMS.stream().filter(kind -> Inventories.count(player, kind) > 0).findFirst().orElse(null);
+						if (carried != null && PlaceTask.airborne(player) && phaseTicks <= PlaceTask.LAND_LIMIT_TICKS) {
+							return null;
+						}
 						BlockPos spot = carried == null ? null : PlaceTask.spotBeside(mc, player);
 						if (spot == null) {
 							return ActionResult.fail(action.type(), "no furnace within " + action.radius() + " blocks"

@@ -254,6 +254,18 @@ final class PlaceTask implements Task {
 		return null;
 	}
 
+	/** Ticks a caller of {@link #spotBeside} waits for the body to land before looking for the spot anyway. */
+	static final int LAND_LIMIT_TICKS = 40;
+
+	/**
+	 * Whether the body is in the air (mid-jump or falling): {@link #spotBeside} judges from where it stands, and mid-jump its
+	 * head is in the spot over it, so a player lands before putting a block down beside itself.
+	 */
+	static boolean airborne(LocalPlayer player) {
+		return !player.onGround() && !player.isInWater() && !player.isInLava() && !player.onClimbable() && !player.getAbilities().flying
+			&& !player.isPassenger() && !player.isFallFlying();
+	}
+
 	/** Whether nothing stands between the eyes and the middle of {@code pos} (a player puts a block only where it can see). */
 	private static boolean inSight(Minecraft mc, LocalPlayer player, BlockPos pos) {
 		return mc.level.clip(new net.minecraft.world.level.ClipContext(player.getEyePosition(), Vec3.atCenterOf(pos), net.minecraft.world.level.ClipContext.Block.COLLIDER,

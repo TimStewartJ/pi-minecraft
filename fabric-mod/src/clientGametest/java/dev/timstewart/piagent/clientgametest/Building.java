@@ -1112,10 +1112,17 @@ final class Building {
 		s.setBlocks(Blocks.STONE, walls.toArray(BlockPos[]::new));
 		s.giveOnly(new ItemStack(Items.CRAFTING_TABLE), new ItemStack(Items.OAK_PLANKS, 3), new ItemStack(Items.STICK, 2), new ItemStack(Items.FURNACE),
 			new ItemStack(Items.RAW_IRON, 1), new ItemStack(Items.COAL, 1));
+		// put to work mid-jump (as after walking into the shaft's wall to pick something up): it lands before choosing the spot
+		s.ctx.waitFor(mc -> mc.player.onGround(), 100);
+		s.ctx.runOnClient(mc -> mc.player.jumpFromGround());
 		Api.Response crafted = s.api.act("{\"type\":\"craft_item\",\"item\":\"wooden_pickaxe\",\"count\":1,\"timeoutMs\":60000}");
 		Check.that(crafted.ok(), "craft at the bottom of a shaft: %s", crafted.json());
 		Check.equal("wooden pickaxes", s.serverCount(Items.WOODEN_PICKAXE), 1);
 		Check.that(s.serverCount(Items.CRAFTING_TABLE) == 1, "crafting table taken back: %s", crafted.json());
+		// picking up the table's drop it can walk into the shaft's wall and jump, so it may still be in the air here (it was
+		// in 3 of 8 runs; once the smelt began before it landed and found no room)
+		s.ctx.waitFor(mc -> mc.player.onGround(), 100);
+		s.ctx.runOnClient(mc -> mc.player.jumpFromGround());
 		Api.Response smelted = s.api.act("{\"type\":\"smelt\",\"item\":\"raw_iron\",\"count\":1,\"timeoutMs\":60000}");
 		Check.that(smelted.ok() && smelted.data().has("placedFurnace"), "smelt at the bottom of a shaft: %s", smelted.json());
 		Check.equal("iron ingots", s.serverCount(Items.IRON_INGOT), 1);
