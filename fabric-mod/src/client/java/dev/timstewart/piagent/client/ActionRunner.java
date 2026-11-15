@@ -93,6 +93,9 @@ public final class ActionRunner {
 		boolean footingTried;
 		boolean footingNav;
 		/** move_to with dig: getting down a drop deeper than is safe on carried blocks, before digging a way. */
+		/** move_to: swimming down to a goal under water, or up to the air first (null: walking); checked once at the start. */
+		Dive dive;
+		boolean diveChecked;
 		StepDown stepDown;
 		boolean steppingDown;
 		boolean stepFirst;
@@ -852,6 +855,37 @@ public final class ActionRunner {
 			tickStepDown(mc, player, run, target);
 			return;
 		}
+		if (!run.diveChecked) {
+			// pathfinding only swims along the top of water: under it, swimming is a motor skill of its own
+			run.diveChecked = true;
+			if (Dive.underWater(mc.level, target, move.range())) {
+				run.dive = Dive.down(this, mc.level, target, move.range(), move.dig());
+			} else if (player.isUnderWater()) {
+				run.dive = Dive.up(this, mc.level, target);
+			}
+		}
+		if (run.dive != null) {
+			// the walk to the water is the dive's: navigation is cancelled when the action ends
+			run.navStarted = true;
+			switch (run.dive.tick(mc, player)) {
+				case ARRIVED -> {
+					JsonObject data = arrival(player, run);
+					run.dive.arrival().entrySet().forEach(entry -> data.add(entry.getKey(), entry.getValue()));
+					String note = data.remove("note").getAsString();
+					end(mc, ActionResult.ok(move.type(), "arrived; " + note, data));
+				}
+				case FAILED -> end(mc, walkFailed(mc, player, run, move.type(), Vec3.atBottomCenterOf(target), run.dive.failure()
+					+ (player.isUnderWater() ? String.format(java.util.Locale.ROOT, "; under water, air %.0f of %.0f s", Math.max(0, player.getAirSupply()) / 20.0,
+						player.getMaxAirSupply() / 20.0) : "")));
+				case SURFACED -> {
+					run.dive = null;
+					run.navStarted = false;
+				}
+				case RUNNING -> {
+				}
+			}
+			return;
+		}
 		if (!run.navStarted) {
 			run.navStarted = true;
 			if (move.dig() && run.stepDowns == 0 && StepDown.wanted(player, target, stepItem(player))) {
@@ -1370,6 +1404,9 @@ public final class ActionRunner {
 			stopDigging(mc, run);
 			if (run.stepDown != null) {
 				run.stepDown.stop(mc);
+			}
+			if (run.dive != null) {
+				run.dive.stop(mc);
 			}
 			if ((run.navStarted || run.pickupNav) && navigator != null) {
 				navigator.cancel();
