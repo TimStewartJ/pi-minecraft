@@ -128,7 +128,12 @@ final class ActivateTask implements Task {
 					}
 					result = pourAim != null ? BlockUse.use(mc, player, target, face, pourAim) : BlockUse.use(mc, player, target, face);
 					if (result instanceof InteractionResult.Pass && usedItem != null) {
-						// nothing happened with the block: use the item where the player looks (a bucket on water)
+						// nothing happened with the block: use the item where the player looks (a bucket on water), on a
+						// source at its surface, since the look at the block's face can pass over it
+						Vec3 surface = BlockUse.sourceAim(mc.level, player, target);
+						if (surface != null) {
+							player.lookAt(net.minecraft.commands.arguments.EntityAnchorArgument.Anchor.EYES, surface);
+						}
 						result = mc.gameMode.useItem(player, InteractionHand.MAIN_HAND);
 						usedInAir = true;
 					}

@@ -42,11 +42,11 @@ const NOTHING_THERE = new Set(["air", "cave_air", "void_air", "water"]);
 
 /**
  * Whether every part is limited by `only` to spots where nothing is (air, water) or is a keep part: such a plan places
- * only where nothing is and breaks nothing, which is what onlyEmpty asks.
+ * only where nothing is and breaks nothing, which is what onlyEmpty asks. A plan of keep parts only places nothing.
  */
 export function onlyWhereNothingIs(boxes: readonly BuildBox[] = [], blocks: readonly BuildSpot[] = []): boolean {
   const parts = [...boxes, ...blocks];
-  return parts.length > 0 && parts.every((part) => {
+  return parts.some((part) => part.keep !== true) && parts.every((part) => {
     if (part.keep === true) return true;
     const names = (part.only ?? "").split(",").map((name) => name.trim().toLowerCase().replace(/^minecraft:/, "")).filter(Boolean);
     return names.length > 0 && names.every((name) => NOTHING_THERE.has(name));

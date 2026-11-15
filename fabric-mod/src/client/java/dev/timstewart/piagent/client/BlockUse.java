@@ -55,6 +55,30 @@ final class BlockUse {
 		return best != null ? best : faceToward(player, pos);
 	}
 
+	/**
+	 * Where to look so an item's own ray that stops at a source (a bucket's, a bottle's) meets the source at {@code pos}:
+	 * a point on its surface, which lies below the top of its block (a look at the block's top passes over a pool level
+	 * with the feet). Null when {@code pos} holds no source or no point of its surface is in sight and reach.
+	 */
+	static Vec3 sourceAim(ClientLevel level, LocalPlayer player, BlockPos pos) {
+		net.minecraft.world.level.material.FluidState fluid = level.getFluidState(pos);
+		if (fluid.isEmpty() || !fluid.isSource()) {
+			return null;
+		}
+		Vec3 eye = player.getEyePosition();
+		double surface = pos.getY() + fluid.getHeight(level, pos) - 0.05;
+		double range = player.blockInteractionRange();
+		for (double[] spot : new double[][] {{0.5, 0.5}, {0.2, 0.5}, {0.8, 0.5}, {0.5, 0.2}, {0.5, 0.8}, {0.2, 0.2}, {0.8, 0.2}, {0.2, 0.8}, {0.8, 0.8}}) {
+			Vec3 aim = new Vec3(pos.getX() + spot[0], surface, pos.getZ() + spot[1]);
+			Vec3 end = eye.add(aim.subtract(eye).normalize().scale(range));
+			BlockHitResult hit = level.clip(new ClipContext(eye, end, ClipContext.Block.OUTLINE, ClipContext.Fluid.SOURCE_ONLY, player));
+			if (hit.getType() == HitResult.Type.BLOCK && hit.getBlockPos().equals(pos)) {
+				return aim;
+			}
+		}
+		return null;
+	}
+
 	static InteractionResult use(Minecraft mc, LocalPlayer player, BlockPos pos, Direction face) {
 		return use(mc, player, pos, face, faceCenter(pos, face));
 	}

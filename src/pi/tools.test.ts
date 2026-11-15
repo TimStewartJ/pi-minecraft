@@ -1,3 +1,4 @@
+import { Value } from "typebox/value";
 import { describe, expect, it, vi } from "vitest";
 import type { MinecraftActionType, MinecraftBackend } from "../backend/types.js";
 import { createMinecraftTools, dropEmptyOptional, serpentine, toolActionType, YIELD_AFTER_MS } from "./tools.js";
@@ -156,7 +157,10 @@ describe("createMinecraftTools", () => {
       }),
     );
     const wait = tools.find((tool) => tool.name === "minecraft_wait")!;
-    const timed = (await wait.execute("call", { until: "time", ms: 30_000, ticks: 0, maxMs: 0 }, undefined, undefined, undefined as never)) as { content: Array<{ text: string }> };
+    // Pi checks the arguments against the schema first: until was "light" or left out, so a filled-in until meant light
+    const args = { until: "time", ms: 30_000, ticks: 0, maxMs: 0 } as const;
+    expect(Value.Check(wait.parameters, args)).toBe(true);
+    const timed = (await wait.execute("call", args, undefined, undefined, undefined as never)) as { content: Array<{ text: string }> };
     expect(sent).toEqual([{ type: "wait", ms: 30_000, ticks: 0 }]);
     expect(timed.content[0]!.text).toBe("waited 30000 ms");
   });
