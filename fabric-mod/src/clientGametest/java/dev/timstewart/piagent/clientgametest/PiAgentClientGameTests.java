@@ -737,24 +737,54 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 
 		/**
 		 * What hurt it is told, by name: a hit outside a fight goes on the result of the action running then, and one that
-		 * brings health to the agent's limit (stopWhenHurtAtHealth, 8 by default) stops the action, saying why.
+		 * brings health to the agent's limit (stopWhenHurtAtHealth, 8 by default) stops the action, saying why. Each hit is
+		 * told by its own amount, also when the client takes it in one tick with a later hit and the regeneration between.
 		 */
 		static void hurtReport(Scenarios s) {
 			s.goToArea();
 			s.giveOnly();
-			s.server.runOnServer(srv -> npc(srv).setHealth(20f));
+			s.server.runOnServer(srv -> {
+				npc(srv).setHealth(20f);
+				npc(srv).getFoodData().setFoodLevel(20);
+				npc(srv).getFoodData().setSaturation(20f);
+			});
 			s.ctx.waitFor(mc -> mc.player.getHealth() >= 20f, 40);
 			BlockPos far = s.area.offset(30, 0, 0);
 			s.atNormalSpeed(() -> {
+				// a client behind the server, as under load: its connection reads nothing while the server deals two hits 15
+				// ticks apart (past the 10 after a hit in which a smaller one does not count) and regenerates after each, then
+				// it takes all of it in one tick
+				s.server.runOnServer(srv -> npc(srv).setHealth(14f));
+				s.ctx.waitTicks(5);
+				long behind = s.lastEventSeq();
+				s.ctx.runOnClient(mc -> reading(mc, false));
+				try {
+					s.command("damage @p 3 minecraft:cactus");
+					s.ctx.waitTicks(15);
+					s.command("damage @p 4 minecraft:fall");
+					s.ctx.waitTicks(15);
+				} finally {
+					s.ctx.runOnClient(mc -> reading(mc, true));
+				}
+				s.ctx.waitTicks(5);
+				List<String> hits = new ArrayList<>();
+				for (JsonElement e : s.api.get("/events?after=" + behind + "&waitMs=0").json().getAsJsonArray("events")) {
+					JsonObject event = e.getAsJsonObject();
+					if (event.get("type").getAsString().equals("hurt")) {
+						hits.add(event.get("cause").getAsString() + " " + event.get("amount").getAsDouble());
+					}
+				}
+				Check.equal("hits taken in one tick with the regeneration between them", hits, List.of("cactus 3.0", "fall 4.0"));
+				s.server.runOnServer(srv -> npc(srv).setHealth(20f));
+				s.ctx.waitFor(mc -> mc.player.getHealth() >= 20f, 40);
+
 				long after = s.lastEventSeq();
 				CompletableFuture<HttpResponse<String>> walk = s.api.actLater("{\"type\":\"move_to\",\"position\":{\"x\":%d,\"y\":%d,\"z\":%d},\"timeoutMs\":60000}",
 					far.getX(), far.getY(), far.getZ());
 				s.ctx.waitTicks(10);
 				s.command("damage @p 3 minecraft:cactus");
 				Api.Response walked = s.api.await(walk);
-				// the client sees health, not the damage: under load a regeneration tick can fall in the same update (-2.0 seen
-				// for a 3-point hit in a full suite beside four benches, 2026-11-14), so the net loss is 2 or 3
-				Check.that(walked.ok() && walked.message().matches("(?s).*\\[hurt during this: cactus \\(-[23]\\.0\\); health .*"), "a hit on the way: %s", walked.json());
+				Check.that(walked.ok() && walked.message().matches("(?s).*\\[hurt during this: cactus \\(-3\\.0\\); health .*"), "a hit on the way: %s", walked.json());
 				JsonObject hurt = s.findEvent(after, "hurt");
 				Check.that(hurt != null && hurt.get("cause").getAsString().equals("cactus") && !hurt.get("inFight").getAsBoolean(), "hurt event: %s", hurt);
 
@@ -1025,6 +1055,23 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 
 		static ServerPlayer npc(MinecraftServer server) {
 			return Check.notNull(server.getPlayerList().getPlayerByName(NPC), "%s is not on the server", NPC);
+		}
+
+		/** Stops or resumes the client reading its connection (what the server sends waits, then comes all at once). */
+		static void reading(Minecraft mc, boolean on) {
+			net.minecraft.network.Connection connection = mc.getConnection().getConnection();
+			try {
+				for (java.lang.reflect.Field field : net.minecraft.network.Connection.class.getDeclaredFields()) {
+					if (io.netty.channel.Channel.class.isAssignableFrom(field.getType())) {
+						field.setAccessible(true);
+						((io.netty.channel.Channel)field.get(connection)).config().setAutoRead(on);
+						return;
+					}
+				}
+			} catch (IllegalAccessException e) {
+				throw new AssertionError("the connection's channel", e);
+			}
+			throw new AssertionError("no channel on the connection");
 		}
 
 		/** Teleports the NPC to this scenario's area and waits until the client has it and the terrain around it. */

@@ -38,9 +38,13 @@ final class Flights {
 	/** Staying within this many blocks of one spot for this many ticks, touching a block or a liquid: it has come to rest. */
 	private static final double REST_BOX = 0.5;
 	private static final int REST_TICKS = 30;
-	/** After it vanished: an item that appears this close to where it ended within this many ticks is what it left. */
+	/**
+	 * After it vanished: an item that appears this close to where it ended within this many ticks is what it left. It is
+	 * followed until it lies still on the ground, out of any block, within the longer window.
+	 */
 	private static final double ITEM_RADIUS = 2.5;
 	private static final int ITEM_WINDOW_TICKS = 30;
+	private static final int ITEM_FOLLOW_TICKS = 100;
 	/** Gone this close to the edge of what the server sends the client: out of sight, not necessarily landed. */
 	private static final double SIGHT_MARGIN = 8;
 	/** The longest watch after the launch (15 s at the normal tick rate), and how many things at once. */
@@ -92,7 +96,7 @@ final class Flights {
 		}
 
 		boolean watchingForItem(int tick) {
-			return end == End.VANISHED && !itemSettled && tick - endedAt <= ITEM_WINDOW_TICKS;
+			return end == End.VANISHED && !itemSettled && tick - endedAt <= (itemEntity >= 0 ? ITEM_FOLLOW_TICKS : ITEM_WINDOW_TICKS);
 		}
 	}
 
@@ -230,8 +234,12 @@ final class Flights {
 			if (item == null || item.isRemoved()) {
 				flight.itemSettled = true;
 			} else {
-				flight.itemAt = item.position();
-				flight.itemSettled = item.onGround();
+				// lying: on the ground, still, and out of any block (one dropped inside the ground is moved out by the
+				// server, and the client has it where it was dropped until then)
+				Vec3 now = item.position();
+				flight.itemSettled = item.onGround() && flight.itemAt != null && now.distanceToSqr(flight.itemAt) < 1e-4
+					&& level.noCollision(item, item.getBoundingBox().deflate(1.0E-7));
+				flight.itemAt = now;
 			}
 		}
 	}
@@ -320,6 +328,9 @@ final class Flights {
 					JsonObject item = new JsonObject();
 					item.addProperty("item", flight.itemLeft);
 					item.addProperty("at", short3(flight.itemAt == null ? to : flight.itemAt));
+					if (!flight.itemSettled) {
+						item.addProperty("stillMoving", true);
+					}
 					json.add("itemLeft", item);
 				} else {
 					json.addProperty("itemLeft", "none");
@@ -355,7 +366,8 @@ final class Flights {
 						}
 					}
 					text.append(flight.itemLeft == null ? "; no item lies there"
-						: "; " + flight.itemLeft.replace("minecraft:", "") + " lies as an item at " + short3(flight.itemAt == null ? to : flight.itemAt));
+						: "; " + flight.itemLeft.replace("minecraft:", "") + (flight.itemSettled ? " lies as an item at " : " came down as an item, still moving at ")
+							+ short3(flight.itemAt == null ? to : flight.itemAt));
 				}
 				case CAME_TO_REST -> text.append(" and came to rest at ").append(short3(to));
 				case OUT_OF_SIGHT -> text.append(" and went out of sight, last seen at ").append(short3(to));

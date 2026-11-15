@@ -60,7 +60,8 @@ final class Launching {
 
 	/**
 	 * A thrown eye flies towards the structure the game leads it to and comes down as an item or breaks: the report's
-	 * bearing is the server's direction to that structure, and an item is reported where the server has it. The test
+	 * bearing is the server's direction to that structure, and an item is reported where the server has it, on the ground
+	 * (near the spot the eye goes down into the ground and drops inside it; the server moves the item out). The test
 	 * world generates no structures, so the server is given a stand-in spot (StructureStandIn): far off to the
 	 * north-west, then a few blocks away.
 	 */
@@ -107,8 +108,8 @@ final class Launching {
 			Check.that(left != null && left.get("item").getAsString().equals("minecraft:ender_eye"), "the eye lies on the ground but the report says %s", flight);
 			String[] at = left.get("at").getAsString().split(" ");
 			ItemEntity item = lying.get(0);
-			Check.that(Math.hypot(Double.parseDouble(at[0]) - item.getX(), Double.parseDouble(at[2]) - item.getZ()) < 1.5,
-				"the eye lies at %s, the report says %s", item.position(), left);
+			Check.that(Math.hypot(Double.parseDouble(at[0]) - item.getX(), Double.parseDouble(at[2]) - item.getZ()) < 1.5
+				&& Math.abs(Double.parseDouble(at[1]) - item.getY()) < 1, "the eye lies at %s, the report says %s", item.position(), left);
 		}
 		Check.that(thrown.message().contains("eye_of_ender flew"), "the message tells the flight: %s", thrown.message());
 	}
