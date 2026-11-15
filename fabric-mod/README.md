@@ -179,7 +179,11 @@ player's hands do, and the agent plans around it (`Guardian.java`).
   the column. Knocked off the column while building, it starts again
   where it landed, or with room as above, once it has landed (three pillars an engagement, then it runs); knocked off the finished pillar (by a hit from something
   flying, say), it decides afresh where it landed (a new pillar, by the limits); either way the summary says where and
-  by what (`knocked off its pillar at x y z by ...`). What it is getting away from still
+  by what (`knocked off its pillar at x y z by ...`). Knocked off (either way) by something flying (nothing to stand
+  on within 2 blocks under it), with `escape` "either", it does not pillar up again while that flier is alive and within
+  64 blocks (for a minute): a pillar keeps off what walks, not what flies. It runs instead, toward a spot the flier
+  cannot see (under something solid) when there is one, and the summary says so (`did not pillar up: a phantom that flies
+  knocked it off a pillar 2 s before; ran for cover instead`); with `escape` "pillar" it pillars as before. What it is getting away from still
   counts toward the pack while alive until it has got away, so it does not turn back to fight the one still in range (a
   shooter aiming from afar, or the faster chasers once a jumping sprint left the rest behind) with the rest of the pack
   about (counted while within 64 blocks, a member at that edge turned it between fight and flight every second). Getting away from shooters with a
@@ -208,7 +212,14 @@ player's hands do, and the agent plans around it (`Guardian.java`).
   and stands there until the fire goes out; only then is it `safe`, and the summary says which (`onFire` in the report). Fire resistance makes burning harmless, so then it does not wait.
   Knocked in mid-fight, it strikes the mob it is fighting whenever that is in reach and its swing is charged, on the way out too: the mob waiting at the edge where it climbs out would otherwise knock it straight back in.
   Out of lava or fire (an escape, not mid-fight: there the fight goes on at once and the edge guard keeps it off the edge) with lava or fire still in or right beside a cell its body is in (at the feet, head or floor), where a knock, a slip or the lava spreading a block puts it back in, it goes on, sneaking and never through lava or fire, to the nearest spot within 10 blocks with none in or beside it; with no such spot it can get to (or none reached within 10 s) it ends `not_clear`, the summary and `heatBeside` saying where the lava or fire is.
-  The edge guard also holds it at the edge of lava, as at a deep drop. With its head under water it first swims the way the water goes to the nearest air (a search through the
+  The edge guard also holds it at the edge of lava, as at a deep drop. A lingering cloud that harms (`Clouds.java`: told
+  by its particles, as a player tells it: a lingering potion's colour that only potions with a harmful effect have, or
+  dragon's breath, which does instant damage) is a hazard like fire: with its disc (the cloud's radius across, to the
+  body's middle, half a block high) within 0.3 blocks of the body it gets out (`in a harmful cloud (instant damage)`;
+  off a pillar whose top it lies on, if need be) to a spot whose whole block is at least 1.7 blocks past the cloud's
+  edge plus 10 s of its growth, and the summary says `had to get out of a harmful cloud (...)` (`hazard` cloud;
+  mid-fight `had to get out of a harmful cloud mid-fight`). Every way the guardian steps, runs or picks a spot to stand
+  keeps out of such cells, and it does not pillar up through one. With its head under water it first swims the way the water goes to the nearest air (a search through the
   connected water, up first), so the shaft it fell down beats a dry pocket behind rock. With no water way to air it digs the block over its head (standing on the bottom when it can reach it from there: five times faster than afloat); a block that would take over 10 s with what it carries (stone by hand) only once drowning hurts.
   Short of air with no dry ground it can get to, it does not swim at dry ground behind rock: head out (afloat, or in a gap of air under a flooded tunnel's roof) it keeps still and, its breath back for a second, ends `safe`; under water with nothing to swim to or dig, not hurt, it hands back after 3 s with outcome `no_way_out`. Both say where the nearest dry ground (`nearestDry`) and, for `no_way_out`, the nearest air (`nearestAir`) are, and an air escape still going after 20 s with no drowning damage for 5 s hands back the same way. After such a hand-back the next air escape waits 30 s for the air to fall below 15% (with no way out: to run out) or for a hurt, so the agent's next action can run.
 - **Armor:** while no action runs and no screen is open, it puts on the best armor carried for each slot (by armor points
@@ -228,7 +239,7 @@ player's hands do, and the agent plans around it (`Guardian.java`).
   it went.
 - **Reports:** `guardian_started` (`kind` fight, eat or escape, `reason`, `interrupted`) and `guardian_ended` (`outcome`: won,
   clear, lost_sight, escaped, sheltered, took_cover, left_alone, ate, safe, not_clear, no_way_out, died, gave_up; `summary` such as "killed 1 zombie; health 16/20, food 20/20" or
-  "shot 2 arrows at a ghast; killed 1 ghast; ..."; `killed`, `shots`, `tookCoverFrom`, `leftAlone`, `hazardsMidFight`, `hazard` (an escape's lava, fire or water), `heatBeside`, `health`, `food`, `seconds`) events, and `guardian` in `/status` (`state`: idle, fight, creeper, pillar, flee, cover,
+  "shot 2 arrows at a ghast; killed 1 ghast; ..."; `killed`, `shots`, `tookCoverFrom`, `leftAlone`, `hazardsMidFight`, `hazard` (an escape's lava, fire, water or cloud), `heatBeside`, `health`, `food`, `seconds`) events, and `guardian` in `/status` (`state`: idle, fight, creeper, pillar, flee, cover,
   loot, eat, escape; `doing`, `last`).
 - Gives up after 90 s of real time (what it was fighting is then given up on, as above). `"guardian": false` in the config (or `-Dpiagent.guardian=false`) turns it off.
 ## Inventory (housekeeping reflex)

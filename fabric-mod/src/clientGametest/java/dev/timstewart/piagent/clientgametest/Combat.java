@@ -1123,6 +1123,80 @@ final class Combat {
 			"no report says it was knocked off its pillar, and by what: %s", ended);
 	}
 
+	/**
+	 * Three zombies, no weapon, iron armour and dirt: up on its pillar, a dragon's fireball leaves its cloud of instant
+	 * damage on the top of the pillar (where the bench's NPC died, pillaring and re-pillaring in it). It gets out of the
+	 * cloud within 3 s (off the pillar if need be), stays out, lives through the zombies, and the report says it.
+	 */
+	static void pillarInHarmfulCloud(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.DIRT, 32), new ItemStack(Items.IRON_CHESTPLATE), new ItemStack(Items.IRON_HELMET), new ItemStack(Items.IRON_LEGGINGS),
+			new ItemStack(Items.IRON_BOOTS));
+		s.server.waitFor(srv -> PiAgentClientGameTests.Scenarios.npc(srv).getItemBySlot(net.minecraft.world.entity.EquipmentSlot.FEET).is(Items.IRON_BOOTS), 400);
+		s.combatNight();
+		int deaths = s.deaths();
+		long after = s.lastEventSeq();
+		s.atNormalSpeed(() -> {
+			s.spawn(EntityTypes.ZOMBIE, 6, 0, null);
+			s.spawn(EntityTypes.ZOMBIE, -5, 4, null);
+			s.spawn(EntityTypes.ZOMBIE, 0, -6, null);
+			s.server.waitFor(srv -> PiAgentClientGameTests.Scenarios.npc(srv).getY() >= GROUND + 2.9 && PiAgentClientGameTests.Scenarios.npc(srv).onGround(), 600);
+			UUID cloud = Hazards.breathCloud(s);
+			Hazards.watchCloud(s, cloud, after, 400, 15);
+		});
+		Check.equal("deaths", s.deaths(), deaths);
+	}
+
+	/**
+	 * Three zombies, no weapon, iron armour, dirt, and a phantom overhead: up on its pillar, a blow from the phantom knocks
+	 * it off. A pillar keeps off what walks, not what flies: with the escape left to it ("either") it does not pillar up
+	 * again into the same flier but runs, and the report says it was knocked off by the phantom and ran instead.
+	 */
+	static void pillarKnockedOffByFlier(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.DIRT, 32), new ItemStack(Items.IRON_CHESTPLATE), new ItemStack(Items.IRON_HELMET), new ItemStack(Items.IRON_LEGGINGS),
+			new ItemStack(Items.IRON_BOOTS));
+		s.server.waitFor(srv -> PiAgentClientGameTests.Scenarios.npc(srv).getItemBySlot(net.minecraft.world.entity.EquipmentSlot.FEET).is(Items.IRON_BOOTS), 400);
+		s.combatNight();
+		int deaths = s.deaths();
+		long after = s.lastEventSeq();
+		s.spawn(EntityTypes.ZOMBIE, 6, 0, null);
+		s.spawn(EntityTypes.ZOMBIE, -5, 4, null);
+		s.spawn(EntityTypes.ZOMBIE, 0, -6, null);
+		s.server.waitFor(srv -> PiAgentClientGameTests.Scenarios.npc(srv).getY() >= GROUND + 2.9 && PiAgentClientGameTests.Scenarios.npc(srv).onGround(), 600);
+		UUID phantom = s.spawn(EntityTypes.PHANTOM, 2, 2, null);
+		s.server.runOnServer(srv -> {
+			var by = srv.overworld().getEntity(phantom);
+			by.teleportTo(by.getX(), GROUND + 7, by.getZ());
+		});
+		s.ctx.waitTicks(10);
+		s.server.runOnServer(srv -> {
+			var npc = PiAgentClientGameTests.Scenarios.npc(srv);
+			var by = srv.overworld().getEntity(phantom);
+			npc.hurtServer(srv.overworld(), srv.overworld().damageSources().mobAttack((net.minecraft.world.entity.LivingEntity)by), 2);
+			npc.setDeltaMovement(0.6, 0.3, 0.2);
+			npc.connection.send(new net.minecraft.network.protocol.game.ClientboundSetEntityMotionPacket(npc));
+		});
+		s.server.waitFor(srv -> PiAgentClientGameTests.Scenarios.npc(srv).getY() < GROUND + 0.5, 100);
+		boolean upAgain = false;
+		boolean ran = false;
+		for (int t = 0; t < 300 && !upAgain && s.deaths() == deaths; t += 5) {
+			s.ctx.waitTicks(5);
+			ran |= s.guardianState().equals("flee");
+			upAgain = s.server.computeOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).getY() >= GROUND + 2.9 && PiAgentClientGameTests.Scenarios.npc(srv).onGround());
+		}
+		s.command("kill @e[type=minecraft:phantom]");
+		for (int waited = 0; waited < 600 && !s.guardianState().equals("idle"); waited += 10) {
+			s.ctx.waitTicks(10);
+		}
+		java.util.List<JsonObject> ended = guardianEnds(s, after);
+		Check.equal("deaths", s.deaths(), deaths);
+		Check.that(!upAgain, "pillared up again into the phantom that knocked it off: %s", ended);
+		Check.that(ran, "did not run after the phantom knocked it off its pillar: %s", ended);
+		Check.that(ended.stream().anyMatch(end -> end.get("summary").getAsString().contains("knocked off its pillar") && end.get("summary").getAsString().contains("by a phantom")
+			&& end.get("summary").getAsString().contains("did not pillar up")), "no report says the phantom knocked it off and it ran instead: %s", ended);
+	}
+
 	/** For the log: where an enderman is from the NPC, whether it is after it, and how far the NPC's look is from its eyes. */
 	private static String endermanState(PiAgentClientGameTests.Scenarios s, UUID id) {
 		return s.server.computeOnServer(srv -> {

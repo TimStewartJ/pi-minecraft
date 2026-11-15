@@ -64,8 +64,9 @@ import net.minecraft.world.phys.Vec3;
  * (melee mobs cannot reach up), or run.</li>
  * <li><b>Out of reach</b> (flying, up on a pillar or across lava or a drop): never chased; shot with a bow or crossbow
  * carried with arrows, else a shooter is run from to cover and the body handed back.</li>
- * <li><b>Hazards</b> (lava, fire, drowning, a knock out over lava) come first, mid-fight too: out along a way it can
- * swim or climb, standing still once on dry ground. Short of air with no dry ground it can get to: its breath back
+ * <li><b>Hazards</b> (lava, fire, drowning, a knock out over lava, a lingering cloud that harms) come first, mid-fight
+ * too: out along a way it can swim or climb, standing still once on dry ground (past a cloud's edge by the room its
+ * growth needs). Short of air with no dry ground it can get to: its breath back
  * where it is, or no way out, it hands back and says where the nearest air and dry ground are.</li>
  * <li>Afterwards <b>eat</b> to heal, and report: {@code guardian_started} / {@code guardian_ended} events, and
  * {@code guardian} in the status.</li>
@@ -347,6 +348,14 @@ final class Guardian {
 	private int struckAt;
 	/** This engagement: where it was knocked off its pillar and by what, for the report. */
 	private final List<String> knockedOff = new ArrayList<>();
+	/**
+	 * The flier (entity id) that last knocked it off a pillar, or -1, and the clock tick of that. A pillar keeps off what
+	 * walks, not what flies: while it is about (for {@link #FLIER_MEMORY_TICKS}), the escape (by the agent's "either") is
+	 * to run for cover rather than up another pillar.
+	 */
+	private int knockedOffByFlier = -1;
+	private int knockedOffByFlierAt;
+	private static final int FLIER_MEMORY_TICKS = 1200;
 	/** Pillars begun this engagement. */
 	private int pillarTries;
 	/** Running to get room for a pillar (see {@link #pillarWithRoom}), since this tick. */
@@ -437,6 +446,7 @@ final class Guardian {
 		shots.clear();
 		tookCoverFrom.clear();
 		hazardsMidFight.clear();
+		knockedOffByFlier = -1;
 		outOfReachUntil.clear();
 		attackers.clear();
 		aimers.clear();
@@ -500,7 +510,7 @@ final class Guardian {
 					eat.stop(mc);
 					eat = null;
 				}
-				hazardsMidFight.merge(hazard.equals("running out of air") ? "water" : hazard.contains("fire") ? "fire" : "lava", 1, Integer::sum);
+				hazardsMidFight.merge(hazard.equals("running out of air") ? "water" : hazard.contains("harmful cloud") ? "a harmful cloud" : hazard.contains("fire") ? "fire" : "lava", 1, Integer::sum);
 				PiAgentClient.LOG.info("pi-agent guardian: {} mid-fight, getting out first", hazard);
 			}
 			mode = Mode.ESCAPE;
@@ -1068,7 +1078,10 @@ final class Guardian {
 		if (outmatched) {
 			engaging.forEach(threat -> fledFrom.add(threat.mob().getId()));
 			boolean pillar = !Policy.escape.equals("run") && !shotAt && canPillar(mc.level, player);
-			if (mode != Mode.FLEE && (pillar || Policy.escape.equals("pillar") && canPillar(mc.level, player))) {
+			Entity flier = pillar ? pillarFlier(mc.level, player) : null;
+			if (mode != Mode.FLEE && flier != null) {
+				fleeFromFlier(flier);
+			} else if (mode != Mode.FLEE && (pillar || Policy.escape.equals("pillar") && canPillar(mc.level, player))) {
 				pillarWithRoom(mc, player, engaging);
 			} else if (mode != Mode.FLEE) {
 				startFlee();
@@ -1598,6 +1611,12 @@ final class Guardian {
 				return false;
 			}
 		}
+		// up through a harmful cloud (one left on the ground, or up where a pillar's top would be) is into it
+		for (int dy = 0; dy <= PILLAR_HEIGHT + 1; dy++) {
+			if (Clouds.inCell(level, feet.above(dy))) {
+				return false;
+			}
+		}
 		return true;
 	}
 
@@ -1705,6 +1724,12 @@ final class Guardian {
 			}
 			if (displaced) {
 				knockedOff(player, "while pillaring up");
+				Entity flier = pillarFlier(level, player);
+				if (flier != null) {
+					lowerShield(mc, player);
+					fleeFromFlier(flier);
+					return;
+				}
 				if (pillarTries < PILLAR_TRIES && canPillar(level, player)) {
 					// start again where it landed (or a few steps on, out of their reach): running gets nowhere against what
 					// knocked it there
@@ -1771,7 +1796,34 @@ final class Guardian {
 		String note = (by != null ? "knocked off " : "came off ") + when + " at " + pillarBase.getX() + " " + (pillarTop + 1) + " " + pillarBase.getZ()
 			+ (by != null ? " by " + aMob(name(by)) : "");
 		knockedOff.add(note);
+		if (by != null && hovering((ClientLevel)player.level(), by)) {
+			knockedOffByFlier = by.getId();
+			knockedOffByFlierAt = clock;
+		}
 		PiAgentClient.LOG.info("pi-agent guardian: {}", note);
+	}
+
+	/**
+	 * The flier that knocked it off a pillar within {@link #FLIER_MEMORY_TICKS}, while alive and about, when the agent's
+	 * escape setting leaves the choice to the reflex ("either"): another pillar would be as open to it. Null otherwise.
+	 */
+	private Entity pillarFlier(ClientLevel level, LocalPlayer player) {
+		if (knockedOffByFlier < 0 || clock - knockedOffByFlierAt > FLIER_MEMORY_TICKS || !Policy.escape.equals("either")) {
+			return null;
+		}
+		Entity flier = level.getEntity(knockedOffByFlier);
+		return flier != null && flier.isAlive() && flier.distanceTo(player) <= ATTACKER_RADIUS ? flier : null;
+	}
+
+	/** Runs for cover instead of pillaring again, because of a flier that knocked it off one; says so once in the report. */
+	private void fleeFromFlier(Entity flier) {
+		String note = "did not pillar up: " + aMob(name(flier)) + " that flies knocked it off a pillar " + Math.max(1, Math.round((clock - knockedOffByFlierAt) / 20.0))
+			+ " s before; ran for cover instead";
+		if (knockedOff.stream().noneMatch(line -> line.startsWith("did not pillar up"))) {
+			knockedOff.add(note);
+			PiAgentClient.LOG.info("pi-agent guardian: {}", note);
+		}
+		startFlee();
 	}
 
 	/** Standing on top of an escape pillar the bot built (the block under the feet is one of its own). */
@@ -1897,21 +1949,26 @@ final class Guardian {
 		Vec3 toThreats = center.subtract(player.position()).multiply(1, 0, 1);
 		// shooters that can see it: run where something solid comes between them soonest, not straight across the open
 		List<Mob> shooters = new ArrayList<>();
+		List<Mob> hideFrom = new ArrayList<>();
 		for (Threat threat : engaging) {
 			if (threat.ranged() && threat.mob().hasLineOfSight(player)) {
 				shooters.add(threat.mob());
+				hideFrom.add(threat.mob());
+			} else if (threat.mob().getId() == knockedOffByFlier && threat.mob().hasLineOfSight(player)) {
+				// and a flier that knocked it off its pillar: cover is somewhere it cannot see it (under something solid)
+				hideFrom.add(threat.mob());
 			}
 		}
-		if (!shooters.isEmpty() && toThreats.lengthSqr() > 1e-6) {
+		if (!hideFrom.isEmpty() && toThreats.lengthSqr() > 1e-6) {
 			if (coverDir == null || ticks - coverAt >= 10) {
 				Vec3 away = toThreats.scale(-1);
-				coverDir = coverDirection(mc.level, player, shooters, away);
+				coverDir = coverDirection(mc.level, player, hideFrom, away);
 				coverAt = ticks;
 				double turned = Math.toDegrees(Math.atan2(away.x * coverDir.z - away.z * coverDir.x, away.x * coverDir.x + away.z * coverDir.z));
 				String decision = Math.abs(turned) < 1 ? "straight away (no cover near)" : "turned " + Math.round(turned) + " degrees for cover";
 				if (!decision.equals(coverLogged)) {
 					coverLogged = decision;
-					PiAgentClient.LOG.info("pi-agent guardian: running from {} shooter(s), {}", shooters.size(), decision);
+					PiAgentClient.LOG.info("pi-agent guardian: running from {} shooter(s), {}", hideFrom.size(), decision);
 				}
 			}
 			toThreats = coverDir.scale(-toThreats.length());
@@ -2347,6 +2404,11 @@ final class Guardian {
 		if (inFire(player)) {
 			return "standing in fire";
 		}
+		// a lingering cloud that harms hurts again every second it is stood in: out of it, like out of fire
+		Clouds.Cloud cloud = Clouds.touching((ClientLevel)player.level(), player.getBoundingBox(), Clouds.NEAR);
+		if (cloud != null) {
+			return "in " + cloud.describe();
+		}
 		if (player.isUnderWater() && player.getAirSupply() < player.getMaxAirSupply() * airHazard) {
 			return "running out of air";
 		}
@@ -2376,7 +2438,10 @@ final class Guardian {
 		boolean lava = player.isInLava() || inFire(player);
 		boolean wet = player.isInWater();
 		boolean overLava = !player.onGround() && Footing.overLava(mc.level, player.getBoundingBox());
-		boolean safe = !lava && !overLava && (!wet || (!player.isUnderWater() && player.getAirSupply() >= player.getMaxAirSupply()));
+		// out of a harmful cloud counts only where a spot to stand on would: clear of its edge by the room its growth needs
+		boolean clouded = Clouds.touching(mc.level, player.getBoundingBox(), Clouds.NEAR) != null || Clouds.inCell(mc.level, player.blockPosition())
+			|| Clouds.inCell(mc.level, player.blockPosition().above());
+		boolean safe = !lava && !overLava && !clouded && (!wet || (!player.isUnderWater() && player.getAirSupply() >= player.getMaxAirSupply()));
 		// out of lava or fire only counts standing on the ground: in the air (a jump out, a hop) it can come down in it again
 		if (safe && (player.onGround() || !wet && !escapeHot)) {
 			// out of it but still alight: a player runs for water, or at least away from the heat, until the fire is out
@@ -3182,7 +3247,7 @@ final class Guardian {
 			json.add("hazardsMidFight", hazards);
 		}
 		if (kind.equals("escape")) {
-			json.addProperty("hazard", !escapeHot ? "water" : reason.contains("fire") ? "fire" : "lava");
+			json.addProperty("hazard", !escapeHot ? "water" : reason.contains("harmful cloud") ? "cloud" : reason.contains("fire") ? "fire" : "lava");
 		}
 		if (!leftAlone.isEmpty()) {
 			JsonArray left = new JsonArray();
@@ -3237,7 +3302,9 @@ final class Guardian {
 			case "lost_sight" -> parts.add("not over: lost sight of " + hidden);
 			case "gave_up" -> parts.add("stopped defending after 90 s without an end to the fight");
 			case "ate" -> parts.add("ate because it was hungry");
-			case "safe", "not_clear" -> parts.add(escapeNote != null ? escapeNote : reason.contains("knocked") ? "kept out of the lava it was knocked over" : reason.contains("lava") ? "got out of the lava"
+			case "safe", "not_clear" -> parts.add(escapeNote != null ? escapeNote
+				: reason.contains("harmful cloud") ? "had to get out of " + reason.substring("in ".length()) + (player != null ? ", stood clear at " + at(player.blockPosition()) : "")
+				: reason.contains("knocked") ? "kept out of the lava it was knocked over" : reason.contains("lava") ? "got out of the lava"
 				: reason.contains("fire") ? "got out of the fire" : "got out of the water for air");
 			case "no_way_out" -> parts.add(escapeNote);
 			case "sheltered" -> parts.add(shelterNote(player, remaining));
@@ -3471,6 +3538,6 @@ final class Guardian {
 
 	private static boolean hazard(ClientLevel level, BlockPos pos) {
 		BlockState state = level.getBlockState(pos);
-		return state.getFluidState().is(FluidTags.LAVA) || HAZARDS.contains(BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString());
+		return state.getFluidState().is(FluidTags.LAVA) || HAZARDS.contains(BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString()) || Clouds.inCell(level, pos);
 	}
 }
