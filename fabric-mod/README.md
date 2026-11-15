@@ -131,7 +131,10 @@ player's hands do, and the agent plans around it (`Guardian.java`).
   cannot reach it and is ignored (an angry enderman within a sword's reach excepted: see Endermen).
 - **Fight:** best weapon in hand (a pickaxe or shovel when that is all there is: better than a fist, though only an axe or better counts as armed when deciding to flee) and a shield in the off-hand if carried; full-strength hits only, raising the shield and
   stepping back while the swing recharges (a zombie's reach is shorter than a sword's), sprinting in on archers (behind
-  the shield while one draws or holds a loaded crossbow from afar). Melee mobs it cannot get closer to are left alone for a while.
+  the shield while one draws or holds a loaded crossbow from afar, and near it through the last half second before its
+  shot: an archer backs off as it draws, so the sprint seldom gets there first). With a shield, a shot due within half a
+  second or one in the air heading for it keeps the shield up until 8 ticks after (the arrow loosed is still in the air
+  when the bow comes down): no swing or sprint lowers it meanwhile. Melee mobs it cannot get closer to are left alone for a while.
 - **Endermen:** with a shield, it stands its ground behind the shield toward the enderman (its blow, about 4 through iron
   every second, is blocked and pushes it back) and lowers it for a full-strength hit only within 12 ticks after the blow
   of every enderman within 6 blocks, so the shield is up again before the next can land (it is effective a quarter of a
@@ -171,8 +174,10 @@ player's hands do, and the agent plans around it (`Guardian.java`).
   keep going until every chaser is 20 blocks behind.
   Up there it is beyond the reach of a blow from the ground around (an enderman, the tallest, stands 2.9 high); the
   summary says so as a fact (`out of reach of blows from the ground around it`), or that some near can still strike
-  it, or that the ground right beside it is higher in places. Knocked off the column while building, it starts again
-  where it landed (three pillars an engagement, then it runs); knocked off the finished pillar (by a hit from something
+  it, or that the ground right beside it is higher in places. Without a shield and with a melee mob within 4 blocks, it
+  first sprints away until they are 4 blocks behind (2 s at most) and pillars there: a blow while it builds knocks it off
+  the column. Knocked off the column while building, it starts again
+  where it landed, or with room as above, once it has landed (three pillars an engagement, then it runs); knocked off the finished pillar (by a hit from something
   flying, say), it decides afresh where it landed (a new pillar, by the limits); either way the summary says where and
   by what (`knocked off its pillar at x y z by ...`). What it is getting away from still
   counts toward the pack while alive until it has got away, so it does not turn back to fight the one still in range (a
@@ -201,6 +206,7 @@ player's hands do, and the agent plans around it (`Guardian.java`).
   `safe`); out of lava or fire that means standing still on the ground, not in the air of a jump, so it does not hop on over the far edge.
   Still burning once out (lava sets a body alight for 15 s), it goes on: into water it can walk to within 5 blocks, which puts the fire out, else (an escape, not a fight) to a spot at least 2 blocks clear of lava and fire,
   and stands there until the fire goes out; only then is it `safe`, and the summary says which (`onFire` in the report). Fire resistance makes burning harmless, so then it does not wait.
+  Knocked in mid-fight, it strikes the mob it is fighting whenever that is in reach and its swing is charged, on the way out too: the mob waiting at the edge where it climbs out would otherwise knock it straight back in.
   Out of lava or fire (an escape, not mid-fight: there the fight goes on at once and the edge guard keeps it off the edge) with lava or fire still in or right beside a cell its body is in (at the feet, head or floor), where a knock, a slip or the lava spreading a block puts it back in, it goes on, sneaking and never through lava or fire, to the nearest spot within 10 blocks with none in or beside it; with no such spot it can get to (or none reached within 10 s) it ends `not_clear`, the summary and `heatBeside` saying where the lava or fire is.
   The edge guard also holds it at the edge of lava, as at a deep drop. With its head under water it first swims the way the water goes to the nearest air (a search through the
   connected water, up first), so the shaft it fell down beats a dry pocket behind rock. With no water way to air it digs the block over its head (standing on the bottom when it can reach it from there: five times faster than afloat); a block that would take over 10 s with what it carries (stone by hand) only once drowning hurts.
