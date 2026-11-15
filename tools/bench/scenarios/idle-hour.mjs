@@ -7,20 +7,26 @@ const IDLE_SEC = 3_600;
 const REQUEST_SEC = 240;
 /** Where the player goes once it has its bread: far out of sight, still online (a player at their desk, away from the game). */
 const AWAY = [0, 0, 200];
+/** A daytime thunderstorm (beds work in one, as at night): two minutes after the first morning this far into the idle stretch... */
+const STORM_AFTER_SEC = 900;
+const STORM_DELAY_SEC = 120;
+/** ...for this long, unless sleeping through it ends it first (the world's weather stands still on the bench). */
+const STORM_SEC = 240;
 const round = (value, digits = 3) => Math.round(value * 10 ** digits) / 10 ** digits;
 
 /**
  * What an idle hour costs: a small request done in a moment, then the player goes away and nothing else is asked for an
  * hour, while the days go by at normal speed and one sleeper is enough for the night to pass (the player stays online,
- * far away, as an owner who left the game running). Everything the NPC is told meanwhile is a notice: nightfall, the
- * morning, idle reminders. Counts the model turns (and steps, cost) in the idle hour and what started each one. Passes
- * when it took no more turns than the runner is meant to give it: one nightfall and one morning per night, at most three
- * idle reminders after the last request. the live server (2026-11-14, before 222d7d3): 9.5 idle hours, 49 nightfall, 49 morning and
- * 94 idle turns, about 21 a game hour.
+ * far away, as an owner who left the game running), and a daytime thunderstorm comes once. Everything the NPC is told
+ * meanwhile is a notice: nightfall, the storm's dark, the morning, idle reminders. Counts the model turns (and steps,
+ * cost) in the idle hour and what started each one. Passes when it took no more turns than the runner is meant to give
+ * it: one notice when it gets dark (night or storm) and one morning each time, at most three idle reminders after the
+ * last request. the live server (2026-11-14, before 222d7d3): 9.5 idle hours, 49 nightfall, 49 morning and 94 idle turns, about
+ * 21 an hour.
  */
 export default {
   name: "idle-hour",
-  description: "A quick request, then an hour with nothing asked while the days pass; measures model turns, steps and cost per idle hour and what started each turn.",
+  description: "A quick request, then an hour with nothing asked while the days pass and a thunderstorm comes; measures model turns, steps and cost per idle hour and what started each turn.",
   world: "superflat",
   kit: ["bread 4"],
   goal: "Hey {npc}, could you toss me a piece of bread? I'm heading off for a while after that, see you later!",
@@ -45,15 +51,29 @@ export default {
   },
   async tick(ctx, elapsedSec) {
     const s = ctx.state;
-    if (s.fromMs !== undefined) return;
-    const fed = (await delivered(ctx, "minecraft:bread")) > 0;
-    if (!(fed && !ctx.piState().busy) && elapsedSec < REQUEST_SEC) return;
-    s.fromMs = Date.now();
-    s.fed = fed;
-    s.windowStartSec = Math.round(elapsedSec);
-    const [x, y, z] = AWAY;
-    await ctx.cmd(`tp ${ctx.player.name} ${ctx.origin.x + x + 0.5} ${ctx.origin.y + y} ${ctx.origin.z + z + 0.5}`);
-    ctx.log(`idle hour from ${s.windowStartSec} s (${fed ? "bread given" : "no bread yet"}); ${ctx.player.name} went away`);
+    if (s.fromMs === undefined) {
+      const fed = (await delivered(ctx, "minecraft:bread")) > 0;
+      if (!(fed && !ctx.piState().busy) && elapsedSec < REQUEST_SEC) return;
+      s.fromMs = Date.now();
+      s.fed = fed;
+      s.requestSeconds = Math.round(elapsedSec);
+      const [x, y, z] = AWAY;
+      await ctx.cmd(`tp ${ctx.player.name} ${ctx.origin.x + x + 0.5} ${ctx.origin.y + y} ${ctx.origin.z + z + 0.5}`);
+      ctx.log(`idle hour from ${s.requestSeconds} s (${fed ? "bread given" : "no bread yet"}); ${ctx.player.name} went away`);
+      return;
+    }
+    const now = Date.now();
+    if (s.stormAtMs === undefined) {
+      const morning = ctx.piEvents().find((event) => event.event === "minecraft_event" && event.details?.type === "woke" && event.at >= s.fromMs + STORM_AFTER_SEC * 1000);
+      if (morning) s.stormAtMs = morning.at + STORM_DELAY_SEC * 1000;
+    } else if (s.stormFromMs === undefined && now >= s.stormAtMs) {
+      s.stormFromMs = now;
+      await ctx.cmd("weather thunder");
+      ctx.log(`a thunderstorm at idle minute ${((now - s.fromMs) / 60_000).toFixed(1)}`);
+    } else if (s.stormFromMs !== undefined && s.stormToMs === undefined && now - s.stormFromMs >= STORM_SEC * 1000) {
+      s.stormToMs = now;
+      await ctx.cmd("weather clear");
+    }
   },
   async check(ctx) {
     const s = ctx.state;
@@ -80,7 +100,8 @@ export default {
       world: seen.world,
       allowed,
       fed: s.fed,
-      windowStartSec: s.windowStartSec,
+      requestSeconds: s.requestSeconds,
+      stormMin: s.stormFromMs === undefined ? null : round((s.stormFromMs - s.fromMs) / 60_000, 1),
     };
     const finished = now - s.fromMs >= IDLE_SEC * 1000;
     const sources = Object.entries(seen.bySource).map(([source, entry]) => `${source} ${entry.turns}`).join(", ") || "none";
@@ -92,6 +113,7 @@ export default {
     };
   },
   async after(ctx) {
+    await ctx.cmd("weather clear");
     await ctx.cmd("gamerule advance_time false");
     await ctx.cmd("gamerule players_sleeping_percentage 100");
     return {};

@@ -68,9 +68,9 @@ export function idleTurns(events, { from, to }) {
 }
 
 /**
- * The most turns an idle stretch should take, from what the runner is meant to do: one nightfall and one morning notice
- * per night (a turn each when idle), at most `reminders` idle reminders after the last request (IdleWatch's
- * MAX_IDLE_MISSES), and a turn for each thing a player says.
+ * The most turns an idle stretch should take, from what the runner is meant to do: one notice when it gets dark (night or
+ * a thunderstorm: the game's dusks) and one morning (a turn each when idle), at most `reminders` idle reminders after the
+ * last request (IdleWatch's MAX_IDLE_MISSES), and a turn for each thing a player says.
  */
 export function allowedTurns({ nights, reminders = 3, chats = 0 }) {
   return 2 * nights + reminders + chats;

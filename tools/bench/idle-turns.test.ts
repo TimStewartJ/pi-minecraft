@@ -59,7 +59,7 @@ describe("idle-hour check", () => {
     const now = Date.now();
     const from = now - idleMs;
     const shifted = events.map((event) => ({ ...event, at: from + event.at }));
-    const ctx = { state: { fromMs: from, fed: true, windowStartSec: 30 }, piEvents: () => shifted };
+    const ctx = { state: { fromMs: from, fed: true, requestSeconds: 30 }, piEvents: () => shifted };
     return await scenario.check(ctx as never);
   }
 
@@ -73,5 +73,23 @@ describe("idle-hour check", () => {
   it("fails an hour with more turns than the nights and three reminders allow", async () => {
     const reminders = Array.from({ length: 6 }, (_, i) => turn(10_000 + i * 60_000, { text: "[idle] Your last turn ended 60 s ago" }, { steps: i + 1, cost: 0 })).flat();
     expect(await check(reminders, 3_600_000)).toMatchObject({ pass: false, done: true, metric: { turns: 6, allowed: 3, bySource: { idle: { turns: 6 } } } });
+  });
+
+  it("brings a thunderstorm two minutes after the first morning 15 idle minutes in, and ends it four minutes later", async () => {
+    const from = Date.now() - 20 * 60_000;
+    const commands: string[] = [];
+    const events: Event[] = [world(from + 10 * 60_000, "woke")];
+    const ctx = { state: { fromMs: from } as Record<string, unknown>, piEvents: () => events, cmd: async (command: string) => commands.push(command), log() {} };
+    const tick = async () => await scenario.tick!(ctx as never, 0);
+    await tick();
+    expect(ctx.state.stormAtMs).toBeUndefined();
+    events.push(world(Date.now() - 3 * 60_000, "woke"));
+    await tick();
+    await tick();
+    expect(commands).toEqual(["weather thunder"]);
+    (ctx.state as { stormFromMs: number }).stormFromMs -= 4 * 60_000;
+    await tick();
+    await tick();
+    expect(commands).toEqual(["weather thunder", "weather clear"]);
   });
 });
