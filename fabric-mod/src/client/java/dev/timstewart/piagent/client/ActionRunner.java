@@ -1167,7 +1167,7 @@ public final class ActionRunner {
 					run.triedNear = true;
 					nav.goTo(pos, 4);
 				} else if (navState.phase() == Navigator.Phase.FAILED) {
-					end(mc, ActionResult.fail(dig.type(), "could not reach the block: " + navState.message()));
+					end(mc, ActionResult.fail(dig.type(), "could not reach the block " + Reach.shortBy(player, pos) + ": " + navState.message()));
 				} else if (navState.phase() == Navigator.Phase.DONE) {
 					// arrived but still out of reach (the goal allows standing next to it): get closer on foot, but not off a ledge
 					double range = Math.sqrt(Math.max(0, reach * reach - Math.pow(center.y - eye.y, 2)));

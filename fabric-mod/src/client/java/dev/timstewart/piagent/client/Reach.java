@@ -82,6 +82,18 @@ final class Reach {
 		return player.getEyePosition().distanceTo(Vec3.atCenterOf(pos)) <= reach(player);
 	}
 
+	/**
+	 * Where a walk to within reach of {@code pos} left the body, for a failure: "from 12 64 -3, the block 6 above the feet
+	 * and 6.2 from the eyes (reach 4.3)".
+	 */
+	static String shortBy(LocalPlayer player, BlockPos pos) {
+		BlockPos feet = player.blockPosition();
+		int dy = pos.getY() - feet.getY();
+		String level = dy == 0 ? "level with the feet" : Math.abs(dy) + (dy > 0 ? " above" : " below") + " the feet";
+		return String.format(java.util.Locale.ROOT, "from %d %d %d, the block %s and %.1f from the eyes (reach %.1f)", feet.getX(), feet.getY(), feet.getZ(), level,
+			player.getEyePosition().distanceTo(Vec3.atCenterOf(pos)), reach(player));
+	}
+
 	/** Within the game's own interaction range (no margin): a break already going on can go on from here. */
 	static boolean withinRange(LocalPlayer player, BlockPos pos) {
 		return player.getEyePosition().distanceTo(Vec3.atCenterOf(pos)) <= player.blockInteractionRange();
@@ -115,7 +127,7 @@ final class Reach {
 					nav.goTo(target, NEAR_RANGE);
 					return Status.RUNNING;
 				}
-				failure = "could not reach " + target.toShortString() + ": " + state.message();
+				failure = "could not reach " + target.toShortString() + " " + shortBy(player, target) + ": " + state.message();
 				navStarted = false;
 				return Status.FAILED;
 			}
