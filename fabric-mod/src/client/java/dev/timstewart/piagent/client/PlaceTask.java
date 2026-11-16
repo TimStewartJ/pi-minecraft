@@ -45,6 +45,14 @@ final class PlaceTask implements Task {
 	private Placement placement;
 	private int phaseTicks;
 	private int stayedTicks;
+	/** Ticks in a row the target has been empty since the click. */
+	private int emptyTicks;
+	/** Before the click: how many of the item were carried, the entities near the target and the blocks of its kind there. */
+	private int countBefore = -1;
+	private final java.util.Set<Integer> entitiesBefore = new java.util.HashSet<>();
+	private final java.util.Set<BlockPos> sameBefore = new java.util.HashSet<>();
+	/** The item was used up but nothing stayed at the target this many ticks after: the block went somewhere, or became something. */
+	private static final int GONE_TICKS = 10;
 
 	PlaceTask(ActionRunner runner, AgentAction.PlaceBlock action) {
 		this(runner, action, null, true);
@@ -165,6 +173,7 @@ final class PlaceTask implements Task {
 			return ActionResult.fail(action.type(), "no " + Inventories.id(item) + " left to place");
 		}
 		InteractionResult result;
+		remember(mc, player);
 		if (wanted != null) {
 			// planned from where the player stands now: some blocks (doors, beds) look at their surroundings
 			placement = Placement.plan(mc.level, player, target, (BlockItem)item, wanted);
@@ -186,11 +195,15 @@ final class PlaceTask implements Task {
 		BlockState state = mc.level.getBlockState(target);
 		if (state.canBeReplaced()) {
 			stayedTicks = 0;
+			if (++emptyTicks >= GONE_TICKS && countBefore >= 0 && Inventories.count(player, item) < countBefore) {
+				return didNotStay(mc, state);
+			}
 			if (phaseTicks > CONFIRM_LIMIT_TICKS) {
 				return ActionResult.fail(action.type(), "the server did not place the block at " + target.toShortString());
 			}
 			return null;
 		}
+		emptyTicks = 0;
 		if (++stayedTicks < ActionRunner.CONFIRM_TICKS) {
 			return null;
 		}
@@ -202,6 +215,63 @@ final class PlaceTask implements Task {
 			data.addProperty("asWanted", wanted.matches(state));
 		}
 		return ActionResult.ok(action.type(), "placed " + name(state) + " at " + target.toShortString(), data);
+	}
+
+	/** What is around the target just before the click, to tell afterwards where a block that did not stay went. */
+	private void remember(Minecraft mc, LocalPlayer player) {
+		countBefore = Inventories.count(player, item);
+		entitiesBefore.clear();
+		for (net.minecraft.world.entity.Entity entity : mc.level.getEntities((net.minecraft.world.entity.Entity)null, around(), entity -> true)) {
+			entitiesBefore.add(entity.getId());
+		}
+		sameBefore.clear();
+		if (item instanceof BlockItem blockItem) {
+			for (BlockPos pos : BlockPos.betweenClosed(target.offset(-2, -8, -2), target.offset(2, 2, 2))) {
+				if (mc.level.getBlockState(pos).is(blockItem.getBlock())) {
+					sameBefore.add(pos.immutable());
+				}
+			}
+		}
+	}
+
+	private AABB around() {
+		return new AABB(target).inflate(2, 3, 2);
+	}
+
+	/**
+	 * The item was used up and the target stayed empty (snow-golem 2026-11-16: the pumpkin that completed a snow golem
+	 * was reported as "the server did not place the block", 2 runs of 2): what became of it, as a player would see.
+	 */
+	private ActionResult didNotStay(Minecraft mc, BlockState now) {
+		String id = Inventories.id(item);
+		String at = target.toShortString();
+		JsonObject data = new JsonObject();
+		data.addProperty("item", id);
+		for (net.minecraft.world.entity.Entity entity : mc.level.getEntities((net.minecraft.world.entity.Entity)null, around(),
+			entity -> !entitiesBefore.contains(entity.getId()) && entity instanceof net.minecraft.world.entity.LivingEntity && !(entity instanceof net.minecraft.world.entity.player.Player))) {
+			String kind = BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType()).toString();
+			data.addProperty("became", kind);
+			data.addProperty("entityId", entity.getId());
+			return ActionResult.ok(action.type(), "placed " + id + " at " + at + "; it did not stay a block: together with the blocks it completed, it became a " + kind
+				+ " (entity " + entity.getId() + ", at " + entity.blockPosition().toShortString() + ")", data);
+		}
+		boolean falling = !mc.level.getEntitiesOfClass(net.minecraft.world.entity.item.FallingBlockEntity.class, around().expandTowards(0, -8, 0),
+			entity -> !entitiesBefore.contains(entity.getId())).isEmpty();
+		if (item instanceof BlockItem blockItem) {
+			for (BlockPos pos : BlockPos.betweenClosed(target.offset(-2, -8, -2), target.offset(2, 2, 2))) {
+				if (mc.level.getBlockState(pos).is(blockItem.getBlock()) && !sameBefore.contains(pos)) {
+					BlockPos went = pos.immutable();
+					data.add("placed", Observer.block(mc.level, went));
+					boolean fell = blockItem.getBlock() instanceof net.minecraft.world.level.block.FallingBlock && went.getX() == target.getX() && went.getZ() == target.getZ() && went.getY() < target.getY();
+					return ActionResult.fail(action.type(), fell ? "placed " + id + " at " + at + ", but nothing held it up: it fell to " + went.toShortString()
+						: "the " + id + " went to " + went.toShortString() + ", not " + at, data);
+				}
+			}
+		}
+		if (falling) {
+			return ActionResult.fail(action.type(), "placed " + id + " at " + at + ", but nothing held it up: it is falling", data);
+		}
+		return ActionResult.fail(action.type(), "one " + id + " was used, but " + at + " holds " + name(now) + " now", data);
 	}
 
 	/**

@@ -41,6 +41,28 @@ final class Building {
 		Check.that(!none.ok() && none.message().contains("no minecraft:raw_gold"), "smelting what it does not carry: %s", none.json());
 	}
 
+	/**
+	 * A placed block that does not stay is reported as what became of it (snow-golem 2026-11-16, 2 runs of 2: "the server
+	 * did not place the block" for the pumpkin that made the golem): a pumpkin on two snow blocks became a snow golem; a
+	 * gravel block put against a wall over a gap fell.
+	 */
+	static void placeDidNotStay(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.CARVED_PUMPKIN), new ItemStack(Items.GRAVEL));
+		BlockPos snow = s.area.offset(3, 0, 0);
+		s.setBlocks(Blocks.SNOW_BLOCK, snow, snow.above());
+		Api.Response golem = s.place(snow.above(2), "carved_pumpkin");
+		Check.that(golem.ok() && golem.message().contains("became a minecraft:snow_golem"), "pumpkin on snow: %s", golem.json());
+		s.command("kill @e[type=minecraft:snow_golem]");
+		BlockPos wall = s.area.offset(4, 2, 3);
+		s.setBlocks(Blocks.STONE, wall.below(2), wall.below(), wall);
+		BlockPos gap = wall.west();
+		Api.Response fell = s.place(gap, "gravel");
+		Check.that(!fell.ok() && fell.message().contains("nothing held it up"), "gravel over a gap: %s", fell.json());
+		s.clearAround(6);
+		s.giveOnly();
+	}
+
 	/** A hut in one action: plank walls with a doorway, a roof, a dirt block in a wall's spot replaced, all from the ground. */
 	/**
 	 * A room too wide to roof from outside (9 by 9), its floor part of the same build, a doorway in one wall: the middle
