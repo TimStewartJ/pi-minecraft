@@ -1276,6 +1276,76 @@ final class Combat {
 	}
 
 	/**
+	 * Three zombies right beside it and after it, no weapon, a shield and dirt: it pillars up (with a shield, at once). Their
+	 * first blows knock it up into the air as it decides to get away; whether a pillar can go up is seen once it lands, so
+	 * it pillars rather than running among them: up its pillar within 10 s, without running first.
+	 */
+	static void pillarWhenKnockedUp(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.SHIELD), new ItemStack(Items.DIRT, 32));
+		s.combatNight();
+		int deaths = s.deaths();
+		long after = s.lastEventSeq();
+		boolean[] up = {false};
+		boolean[] ran = {false};
+		s.atNormalSpeed(() -> {
+			UUID[] zombies = {s.spawn(EntityTypes.ZOMBIE, 1.5, 0, null), s.spawn(EntityTypes.ZOMBIE, -1.2, 1.2, null), s.spawn(EntityTypes.ZOMBIE, 0, -1.6, null)};
+			s.server.runOnServer(srv -> {
+				for (UUID id : zombies) {
+					if (srv.overworld().getEntity(id) instanceof net.minecraft.world.entity.Mob zombie) {
+						zombie.setTarget(PiAgentClientGameTests.Scenarios.npc(srv));
+					}
+				}
+			});
+			for (int t = 0; t < 200 && !up[0] && s.deaths() == deaths; t += 2) {
+				s.ctx.waitTicks(2);
+				ran[0] |= s.guardianState().equals("flee");
+				up[0] = s.server.computeOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).getY() >= GROUND + 2.9 && PiAgentClientGameTests.Scenarios.npc(srv).onGround());
+			}
+		});
+		java.util.List<JsonObject> ended = guardianEnds(s, after);
+		PiAgentClientGameTests.LOG.info("pillar when knocked up: up {}, ran {}; {}", up[0], ran[0], ended);
+		Check.equal("deaths", s.deaths(), deaths);
+		Check.that(!ran[0], "ran among the zombies instead of pillaring up (guardian %s): %s", s.guardianState(), ended);
+		Check.that(up[0], "not up its pillar 10 s after the zombies came (guardian %s): %s", s.guardianState(), ended);
+	}
+
+	/**
+	 * Three spiders at night, no weapon, dirt and bread: it gets away from them. Spiders climb walls, a pillar's sides
+	 * too, so up a pillar they still get at it; it digs in instead. From 10 s on, for 30 s, it is not struck, and it lives.
+	 */
+	static void spiderPackShelter(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.DIRT, 32), new ItemStack(Items.BREAD, 8));
+		s.combatNight();
+		int deaths = s.deaths();
+		long after = s.lastEventSeq();
+		int[] struck = {0};
+		float[] lowest = {20};
+		s.atNormalSpeed(() -> {
+			s.spawn(EntityTypes.SPIDER, 6, 0, null);
+			s.spawn(EntityTypes.SPIDER, -5, 4, null);
+			s.spawn(EntityTypes.SPIDER, 0, -6, null);
+			float was = s.npcHealth();
+			for (int t = 0; t < 800 && s.deaths() == deaths; t += 2) {
+				s.ctx.waitTicks(2);
+				float health = s.npcHealth();
+				if (t >= 200 && health < was) {
+					struck[0]++;
+					PiAgentClientGameTests.LOG.info("spiders: struck {} -> {} at {}: {} y {}", was, health, t, s.guardianState(),
+						s.server.computeOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).getY() - GROUND));
+				}
+				was = health;
+				lowest[0] = Math.min(lowest[0], health);
+			}
+		});
+		java.util.List<JsonObject> ended = guardianEnds(s, after);
+		PiAgentClientGameTests.LOG.info("spider pack: struck {}, lowest {}; {}", struck[0], lowest[0], ended);
+		Check.equal("deaths", s.deaths(), deaths);
+		Check.that(struck[0] == 0, "struck %d times from 10 s on by spiders (down to %.1f): %s", struck[0], lowest[0], ended);
+	}
+
+	/**
 	 * Three zombies, no weapon, iron armour and dirt: up on its pillar, a dragon's fireball leaves its cloud of instant
 	 * damage on the top of the pillar (where the bench's NPC died, pillaring and re-pillaring in it). It gets out of the
 	 * cloud within 3 s (off the pillar if need be), stays out, lives through the zombies, and the report says it.

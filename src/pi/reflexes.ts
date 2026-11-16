@@ -15,7 +15,7 @@ export interface ReflexSettings {
   fleeWhenShotAtHealth?: number | undefined;
   /** Get away from this many hostile mobs at once. */
   fleeFromPackOf?: number | undefined;
-  /** How it gets away: either (pillar up when it can, else run), pillar, or run. */
+  /** How it gets away: either (pillar up, or dig in from mobs that climb walls, when it can, else run), pillar (or dig in), or run. */
   escape?: "either" | "pillar" | "run" | undefined;
   /** Get away when two more hits as hard as the hardest so far would kill. */
   fleeWhenTwoHitsFromDeath?: boolean | undefined;
@@ -134,7 +134,7 @@ export function describeReflexes(settings: Required<ReflexSettings>): string {
   const on = (value: boolean | undefined) => (value === false ? "off" : "on");
   return [
     `Combat reflex: fights, and gets away instead at health ${settings.fleeAtHealth} or less; ${settings.fleeWhenShotAtHealth} or less while shot at; from ${settings.fleeFromPackOf} or more hostile mobs at once;${settings.fleeWhenTwoHitsFromDeath ? " when two more hits like the hardest so far would kill;" : ""} unarmed, from ${settings.unarmedFleeFrom} or more at once or at health ${settings.unarmedFleeAtHealth} or less.${settings.defendPlayers === false ? " It leaves monsters going for other players alone." : " It also fights monsters going for other players nearby."}`,
-    `It gets away by ${settings.escape === "either" ? "pillaring up when it can (not when shot at), else running" : settings.escape === "pillar" ? "pillaring up" : "running"}.`,
+    `It gets away by ${settings.escape === "either" ? "pillaring up when it can (digging in instead from mobs that climb walls; not when shot at), else running" : settings.escape === "pillar" ? "pillaring up (or digging in)" : "running"}.`,
     `Habits: eats by itself at food ${settings.eatAtFood} or less${settings.eatAtFood === 0 ? " (never)" : ""}; stops what it is doing when something other than a fight (a fall, fire, drowning) hurts it down to health ${settings.stopWhenHurtAtHealth}${settings.stopWhenHurtAtHealth === 0 ? " (never)" : ""}; torches while mining in the dark ${on(settings.torches)}; replanting saplings and seeds ${on(settings.replant)}; taking away its own leftovers when idle ${on(settings.cleanUpWhenIdle)}; crafting a new tool when one wears out mid-job ${on(settings.replaceWornTools)}; carrying on with an action after a fight that went well ${on(settings.carryOnAfterFights)}; shutting doors and gates behind it ${on(settings.closeDoors)}.`,
   ].join(" ");
 }

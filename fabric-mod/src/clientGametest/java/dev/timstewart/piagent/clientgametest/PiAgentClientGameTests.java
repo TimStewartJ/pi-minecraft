@@ -163,6 +163,8 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 			new Scenario("endermen-pack-survives", Combat::endermenPackSurvives),
 			new Scenario("pillar-knocked-off", Combat::pillarKnockedOff),
 			new Scenario("pillar-above-ravager", Combat::pillarAboveRavager),
+			new Scenario("spider-pack-shelter", Combat::spiderPackShelter),
+			new Scenario("pillar-when-knocked-up", Combat::pillarWhenKnockedUp),
 			new Scenario("pillar-knocked-off-by-flier", Combat::pillarKnockedOffByFlier),
 			new Scenario("pillar-knocked-off-by-flier-struck-landing", Combat::pillarKnockedOffByFlierStruckLanding),
 			new Scenario("find-by-tag", Building::findByTag),

@@ -61,7 +61,8 @@ import net.minecraft.world.phys.Vec3;
  * recharges so a zombie never gets in range, closing in on archers.</li>
  * <li><b>Creepers</b>: hit and sprint away so the fuse never runs out; unarmed, keep away.</li>
  * <li><b>Escape</b> when outmatched (low health, several mobs, no weapon): pillar up three blocks with blocks carried
- * (melee mobs cannot reach up), or run.</li>
+ * (melee mobs cannot reach up; knocked off, it starts another, and keeps to that against mobs that teleport after
+ * it), dig in (two down, a block overhead) from ones that climb the pillar after it, or run.</li>
  * <li><b>Out of reach</b> (flying, up on a pillar or across lava or a drop): never chased; shot with a bow or crossbow
  * carried with arrows, else a shooter is run from to cover and the body handed back.</li>
  * <li><b>Hazards</b> (lava, fire, drowning, a knock out over lava, a lingering cloud that harms) come first, mid-fight
@@ -74,7 +75,7 @@ import net.minecraft.world.phys.Vec3;
  * Never attacks players, nor a mob that is no monster unless it hurt the player; never uses commands; every move is a key press, a look or a click.
  */
 final class Guardian {
-	enum Mode { IDLE, FIGHT, CREEPER, PILLAR, FLEE, COVER, LOOT, EAT, ESCAPE, DESCEND }
+	enum Mode { IDLE, FIGHT, CREEPER, PILLAR, DIG, FLEE, COVER, LOOT, EAT, ESCAPE, DESCEND }
 
 	private static final double SCAN_RADIUS = 24;
 	/** Mobs that hurt the player are tracked this far (a shooter out of the usual radius): a ghast shoots from up to 64 blocks. */
@@ -281,6 +282,21 @@ final class Guardian {
 	private boolean descended;
 	private int descendTicks;
 	private boolean descendDigging;
+	/** Digging in: the cell the feet were in when it began (the block overhead goes there), how far it is, ticks at that. */
+	private BlockPos digBase;
+	private DigStage digStage;
+	private int digStageTicks;
+	/** The block being dug or broken now; a block put beside the hole's top to set the one overhead against; what was dug. */
+	private BlockPos digging;
+	private BlockPos digSide;
+	private final List<BlockState> dugOut = new ArrayList<>();
+	private int digTries;
+	private int digCalm;
+	/** Sealed in its hole this engagement; came back up and filled it in. */
+	private boolean dugIn;
+	private boolean climbedOut;
+
+	private enum DigStage { SIDE, DIG, CAP, IN, OUT_CAP, OUT_FILL, OUT_SIDE }
 	private boolean fleeNav;
 	private Vec3 fleeFrom;
 	/** Toward the chasers when last seen; running continues away from there once they are out of range. */
@@ -420,6 +436,7 @@ final class Guardian {
 			case FIGHT -> "fighting";
 			case CREEPER -> "dealing with a creeper";
 			case PILLAR -> "pillaring up to escape";
+			case DIG -> digStage == DigStage.IN ? "dug in, waiting for them to go" : digStage.ordinal() > DigStage.IN.ordinal() ? "coming out of its hole" : "digging in to escape";
 			case DESCEND -> "coming down from its pillar";
 			case FLEE -> "running away";
 			case COVER -> "taking cover";
@@ -600,7 +617,7 @@ final class Guardian {
 			finish(mc, player, "gave up");
 			return;
 		}
-		if (mode != Mode.FIGHT && mode != Mode.COVER && mode != Mode.FLEE && mode != Mode.PILLAR) {
+		if (mode != Mode.FIGHT && mode != Mode.COVER && mode != Mode.FLEE && mode != Mode.PILLAR && mode != Mode.DIG) {
 			lowerShield(mc, player);
 		}
 		if (mode != Mode.FIGHT) {
@@ -631,6 +648,10 @@ final class Guardian {
 			return;
 		}
 		List<Threat> engaging = engaging(threats, player);
+		if (mode == Mode.DIG) {
+			tickDig(mc, player, threats, engaging);
+			return;
+		}
 		if (engaging.isEmpty()) {
 			if (mode == Mode.PILLAR && !pillarDone) {
 				tickPillar(mc, player, engaging);
@@ -703,6 +724,8 @@ final class Guardian {
 		Set<Integer> crossbows = new java.util.HashSet<>();
 		// a shooter that hurt it (or aimed at it) counts from further away: some shoot from 60 blocks
 		double radius = attackers.isEmpty() && aimers.isEmpty() && attacker == null ? SCAN_RADIUS : ATTACKER_RADIUS;
+		// shut in by blocks all round (dug in under a block overhead): nothing's blow gets at it
+		boolean sealed = sealedIn(level, player);
 		for (Mob mob : level.getEntitiesOfClass(Mob.class, player.getBoundingBox().inflate(radius), m -> m.isAlive() && (m instanceof Enemy || provokedAt.containsKey(m.getId())))) {
 			if (mob.getMainHandItem().is(Items.CROSSBOW)) {
 				crossbows.add(mob.getId());
@@ -719,7 +742,7 @@ final class Guardian {
 			boolean creeper = mob instanceof Creeper;
 			boolean ranged = isRanged(mob);
 			// a melee mob's attack reaches sideways only: from below it cannot hit a player standing on a pillar
-			boolean unreachable = !ranged && !creeper && mob.getBoundingBox().maxY <= player.getBoundingBox().minY + 0.05;
+			boolean unreachable = !ranged && !creeper && (sealed || mob.getBoundingBox().maxY <= player.getBoundingBox().minY + 0.05);
 			String defending = null;
 			if (!hurtUs && !ranged && mob instanceof Enemy) {
 				for (Player friend : friends) {
@@ -917,7 +940,7 @@ final class Guardian {
 					|| aimingAt(threat.mob(), player)) && player.hasLineOfSight(threat.mob()));
 			} else {
 				// an angry enderman below its feet cannot strike it, but one within reach of a sword is still at it: struck from above
-				boolean struckFromAbove = threat.unreachable() && threat.mob() instanceof Enderman
+				boolean struckFromAbove = threat.unreachable() && threat.mob() instanceof Enderman && player.hasLineOfSight(threat.mob())
 					&& Math.sqrt(threat.mob().getBoundingBox().distanceToSqr(player.getEyePosition())) <= player.entityInteractionRange() - 0.25;
 				engages = (!threat.unreachable() || struckFromAbove)
 					&& (threat.hurtUs() || threat.distance() <= CONTACT_RADIUS || (threat.mob().isAggressive() && threat.distance() <= chase)
@@ -981,6 +1004,13 @@ final class Guardian {
 		offPillarBy = null;
 		descended = false;
 		descendTicks = 0;
+		digBase = null;
+		digging = null;
+		digSide = null;
+		dugOut.clear();
+		digTries = 0;
+		dugIn = false;
+		climbedOut = false;
 		fleeNav = false;
 		eat = null;
 		ate = null;
@@ -1101,10 +1131,19 @@ final class Guardian {
 		Threat first = pick(engaging);
 		if (outmatched) {
 			engaging.forEach(threat -> fledFrom.add(threat.mob().getId()));
+			if (mode != Mode.FLEE && !player.onGround() && !player.isInWater() && !player.isInLava() && !player.onClimbable() && !Policy.escape.equals("run")
+				&& (!shotAt || Policy.escape.equals("pillar"))) {
+				// knocked up into the air by a blow: whether a pillar can go up here is seen once it lands, not from mid-air
+				// (where it would run, though the pillar was the way)
+				return;
+			}
 			boolean pillar = !Policy.escape.equals("run") && !shotAt && canPillar(mc.level, player, pillarHeightFor(engaging));
 			Entity flier = pillar ? pillarFlier(mc.level, player) : null;
 			if (mode != Mode.FLEE && flier != null) {
 				fleeFromFlier(flier);
+			} else if (mode != Mode.FLEE && !Policy.escape.equals("run") && (!shotAt || Policy.escape.equals("pillar")) && digTries < DIG_TRIES
+				&& pillarWontHold(engaging) && canDigIn(mc.level, player)) {
+				startDig(mc, player);
 			} else if (mode != Mode.FLEE && (pillar || Policy.escape.equals("pillar") && canPillar(mc.level, player, pillarHeightFor(engaging)))) {
 				pillarWithRoom(mc, player, engaging);
 			} else if (mode != Mode.FLEE) {
@@ -1686,7 +1725,9 @@ final class Guardian {
 	private void startPillar(Minecraft mc, LocalPlayer player, List<Threat> engaging) {
 		stopNav();
 		mode = Mode.PILLAR;
-		pillarHeight = pillarHeightFor(engaging);
+		// a pillar begun again (knocked off the last) goes as high as the last: what made that one higher is still about,
+		// out of sight for the moment (an enderman teleported off)
+		pillarHeight = pillarTries > 0 ? Math.max(pillarHeightFor(engaging), pillarHeight) : pillarHeightFor(engaging);
 		pillarWanted = false;
 		pillarTries++;
 		// a shield carried goes in the off-hand: up toward a melee mob at it while the blocks go in
@@ -1770,6 +1811,9 @@ final class Guardian {
 		boolean displaced = Math.abs(player.getX() - (pillarBase.getX() + 0.5)) > 1.2 || Math.abs(player.getZ() - (pillarBase.getZ() + 0.5)) > 1.2;
 		if (++pillarStall > PILLAR_STALL_TICKS || displaced) {
 			mc.options.keyJump.setDown(false);
+			// pushed off the column onto the ground beside it, its top above the feet: knocked off too
+			boolean beside = !displaced && player.onGround() && pillarTop >= pillarBase.getY() && player.getY() < pillarTop + 0.5;
+			displaced |= beside;
 			if (displaced) {
 				noteOffPillar(player);
 			}
@@ -1785,14 +1829,19 @@ final class Guardian {
 					fleeFromFlier(flier);
 					return;
 				}
-				if (pillarTries < PILLAR_TRIES && canPillar(level, player, pillarHeightFor(engaging))) {
+				// running gets no further from what teleports after it than a new pillar does: it tries again as long as it takes
+				if ((pillarTries < PILLAR_TRIES || teleportersOnly(engaging)) && canPillar(level, player, pillarHeightFor(engaging))) {
 					// start again where it landed (or a few steps on, out of their reach): running gets nowhere against what
 					// knocked it there
 					pillarWithRoom(mc, player, engaging);
 					return;
 				}
 			}
-			// knocked off once too often, or blocked: run instead
+			// knocked off once too often, or blocked: run instead (from what teleports after it running gets nowhere: a new pillar)
+			if (teleportersOnly(engaging) && canPillar(level, player, pillarHeightFor(engaging))) {
+				pillarWithRoom(mc, player, engaging);
+				return;
+			}
 			lowerShield(mc, player);
 			startFlee();
 			return;
@@ -1837,6 +1886,20 @@ final class Guardian {
 			mc.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, new BlockHitResult(hitAt, Direction.UP, below, false));
 			player.swing(InteractionHand.MAIN_HAND, player.getMainHandItem().getInteractAnimation(), false);
 		}
+	}
+
+	/** Every melee mob after it teleports to it (endermen): running gains no ground on them. */
+	private static boolean teleportersOnly(List<Threat> engaging) {
+		boolean any = false;
+		for (Threat threat : engaging) {
+			if (!threat.creeper() && !threat.ranged()) {
+				if (!(threat.mob() instanceof Enderman)) {
+					return false;
+				}
+				any = true;
+			}
+		}
+		return any;
 	}
 
 	/** No longer on top of this engagement's pillar: beside it, or lower than its top. */
@@ -1946,6 +2009,412 @@ final class Guardian {
 			mc.gameMode.stopDestroyBlock();
 		}
 		descendDigging = false;
+	}
+
+	// ---- digging in -------------------------------------------------------------------------------------------------
+
+	/** Holes begun in one engagement (knocked out of one, or one that took too long) before the pillar or a run. */
+	private static final int DIG_TRIES = 2;
+	/** Each block of the hole breaks this fast or faster with what it carries (dirt or sand by hand, stone with a pickaxe). */
+	private static final double DIG_BLOCK_TICKS = 24;
+	/** The hole dug and closed over within this many ticks, or it gives up on it (blows that push it about, a block that will not go). */
+	private static final int DIG_TICKS = 120;
+	/** Coming out: each step (the block overhead, filling the hole in, the block beside it) given up after this many ticks. */
+	private static final int DIG_OUT_TICKS = 400;
+	/** Pushed this far (blocks, flat) from the middle of the hole while digging it, it gives up on it. */
+	private static final double DIG_AWAY = 2.5;
+
+	/** A melee mob after it that a pillar does not keep off: one that climbs walls, up the pillar's sides too. */
+	private static boolean pillarWontHold(List<Threat> engaging) {
+		for (Threat threat : engaging) {
+			if (!threat.creeper() && !threat.ranged() && !threat.unreachable() && threat.mob() instanceof Spider) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/** Blocks for the hole's top: ones it breaks quickly again first, else any it builds with (cobblestone without a pickaxe). */
+	private static int shelterBlock(LocalPlayer player, int count) {
+		int slot = Inventories.scaffoldBlock(player, count, true);
+		return slot >= 0 ? slot : Inventories.scaffoldBlock(player, count, false);
+	}
+
+	private static boolean solid(ClientLevel level, BlockPos pos) {
+		return !level.getBlockState(pos).getCollisionShape(level, pos).isEmpty();
+	}
+
+	/** Shut in by blocks: on all four sides at its feet and at its head, and right over its head. Nothing's blow gets at it there. */
+	static boolean sealedIn(ClientLevel level, LocalPlayer player) {
+		BlockPos feet = player.blockPosition();
+		if (player.getBoundingBox().maxY > feet.getY() + 2 || !solid(level, feet.above(2))) {
+			return false;
+		}
+		for (Direction direction : Direction.Plane.HORIZONTAL) {
+			if (!solid(level, feet.relative(direction)) || !solid(level, feet.above().relative(direction))) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/**
+	 * Room to dig in where it stands: two blocks under its feet that break quickly with what it carries, solid all round
+	 * them (no water, lava or cave beside), a floor under them, and blocks for the one overhead (and for one beside the
+	 * hole's top to set that against, when nothing there is solid).
+	 */
+	private static boolean canDigIn(ClientLevel level, LocalPlayer player) {
+		if (!player.onGround() || player.isInWater() || player.isInLava() || player.getY() - Math.floor(player.getY()) > 0.01) {
+			return false;
+		}
+		BlockPos feet = player.blockPosition();
+		for (int dy = 1; dy <= 2; dy++) {
+			BlockPos pos = feet.below(dy);
+			BlockState state = level.getBlockState(pos);
+			if (!solid(level, pos) || !state.getFluidState().isEmpty() || state.hasBlockEntity() || state.getDestroySpeed(level, pos) < 0 || hazard(level, pos)
+				|| Inventories.breakTicks(player, state) > DIG_BLOCK_TICKS) {
+				return false;
+			}
+			for (Direction direction : Direction.Plane.HORIZONTAL) {
+				BlockPos side = pos.relative(direction);
+				if (!solid(level, side) || !level.getBlockState(side).getFluidState().isEmpty() || hazard(level, side)) {
+					return false;
+				}
+			}
+		}
+		BlockPos floor = feet.below(3);
+		if (!solid(level, floor) || hazard(level, floor)) {
+			return false;
+		}
+		boolean against = capAgainst(level, feet) != null;
+		return shelterBlock(player, against ? 1 : 2) >= 0 && (against || sideSpot(level, feet) != null);
+	}
+
+	/** A block beside {@code cap} (or over it) with a face to set a block in {@code cap} against; null if none. */
+	private static BlockPos capAgainst(ClientLevel level, BlockPos cap) {
+		for (Direction direction : new Direction[] {Direction.UP, Direction.NORTH, Direction.SOUTH, Direction.EAST, Direction.WEST}) {
+			BlockPos pos = cap.relative(direction);
+			if (level.getBlockState(pos).isFaceSturdy(level, pos, direction.getOpposite())) {
+				return pos;
+			}
+		}
+		return null;
+	}
+
+	/** Where a block can go on the ground beside {@code feet} (nothing standing in it), to set the one overhead against later. */
+	private static BlockPos sideSpot(ClientLevel level, BlockPos feet) {
+		for (Direction direction : Direction.Plane.HORIZONTAL) {
+			BlockPos pos = feet.relative(direction);
+			BlockState state = level.getBlockState(pos);
+			if (state.canBeReplaced() && state.getFluidState().isEmpty() && level.getBlockState(pos.below()).isFaceSturdy(level, pos.below(), Direction.UP)
+				&& level.getEntitiesOfClass(net.minecraft.world.entity.LivingEntity.class, new AABB(pos)).isEmpty()) {
+				return pos;
+			}
+		}
+		return null;
+	}
+
+	/**
+	 * Digs in, as a player does from what it cannot outrun or out-climb: two blocks straight down where it stands, and a
+	 * block over its head once it is down (with one put beside the hole's top first when there is nothing to set it
+	 * against). Shut in there no blow gets at it: it eats, waits for them to go, then breaks the block overhead, fills the
+	 * hole in under its feet (with what it dug out, where it can) and takes the block beside it away.
+	 */
+	private void startDig(Minecraft mc, LocalPlayer player) {
+		stopNav();
+		release(mc);
+		stopEating(mc);
+		mode = Mode.DIG;
+		digTries++;
+		digBase = player.blockPosition();
+		digStage = capAgainst(mc.level, digBase) != null ? DigStage.DIG : DigStage.SIDE;
+		digStageTicks = 0;
+		digging = null;
+		digSide = null;
+		digCalm = 0;
+		dugOut.clear();
+		readyShield(mc, player);
+		PiAgentClient.LOG.info("pi-agent guardian: digging in at {}", digBase.toShortString());
+	}
+
+	private void tickDig(Minecraft mc, LocalPlayer player, List<Threat> threats, List<Threat> engaging) {
+		ClientLevel level = mc.level;
+		digStageTicks++;
+		BlockPos bottom = digBase.below(2);
+		BlockPos feet = player.blockPosition();
+		boolean inColumn = feet.getX() == digBase.getX() && feet.getZ() == digBase.getZ();
+		boolean atBottom = inColumn && player.onGround() && player.getY() < bottom.getY() + 0.5;
+		boolean hostile = threats.stream().anyMatch(threat -> threat.distance() <= CHASE_RADIUS);
+		Litter litter = PiAgentClient.litter();
+		if (digStage.ordinal() < DigStage.IN.ordinal()) {
+			// a blow pushes it off the spot: it digs on from where it is and steps back over the hole; pushed further, or
+			// getting nowhere, it gives up on this hole
+			double away = new Vec3(digBase.getX() + 0.5 - player.getX(), 0, digBase.getZ() + 0.5 - player.getZ()).horizontalDistance();
+			if (away > DIG_AWAY && player.onGround() || digStageTicks > DIG_TICKS && !atBottom) {
+				digGiveUp(mc, player, engaging, away > DIG_AWAY ? "knocked away from the hole" : "it took too long");
+				return;
+			}
+			lowerShield(mc, player);
+		}
+		switch (digStage) {
+			case SIDE -> {
+				if (capAgainst(level, digBase) != null) {
+					digStage = DigStage.DIG;
+					return;
+				}
+				BlockPos side = sideSpot(level, digBase);
+				int slot = shelterBlock(player, 2);
+				if (side == null || slot < 0) {
+					digGiveUp(mc, player, engaging, side == null ? "no room beside it for a block" : "no blocks left");
+					return;
+				}
+				release(mc);
+				holdForPlacing(mc, player, slot);
+				Vec3 hit = new Vec3(side.getX() + 0.5, side.getY(), side.getZ() + 0.5);
+				player.lookAt(EntityAnchorArgument.Anchor.EYES, hit);
+				mc.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, new BlockHitResult(hit, Direction.UP, side.below(), false));
+				player.swing(InteractionHand.MAIN_HAND, player.getMainHandItem().getInteractAnimation(), false);
+				if (solid(level, side)) {
+					digSide = side;
+					if (litter != null) {
+						litter.add(level, side, level.getBlockState(side).getBlock(), "escape shelter");
+					}
+					digStage = DigStage.DIG;
+				}
+			}
+			case DIG -> {
+				BlockPos target = solid(level, digBase.below()) ? digBase.below() : solid(level, bottom) ? bottom : null;
+				if (target == null) {
+					stopDig(mc);
+					release(mc);
+					if (atBottom) {
+						digStage = DigStage.CAP;
+						digStageTicks = 0;
+					}
+					return;
+				}
+				// over the middle of the hole, so the body drops into it (a player 0.6 wide straddling its edge stays up)
+				Vec3 off = new Vec3(digBase.getX() + 0.5 - player.getX(), 0, digBase.getZ() + 0.5 - player.getZ());
+				release(mc);
+				if (off.horizontalDistance() > 0.15) {
+					float yaw = (float)(Mth.atan2(off.z, off.x) * Mth.RAD_TO_DEG) - 90.0F;
+					player.setYRot(yaw);
+					player.setYHeadRot(yaw);
+					mc.options.keyUp.setDown(true);
+				}
+				player.setXRot(90.0F);
+				if (!player.onGround() || !inColumn && !target.equals(digBase.below())) {
+					// dropping into it (digging in the air is five times slower), or back over the hole first
+					return;
+				}
+				if (!target.equals(digging)) {
+					dugOut.add(level.getBlockState(target));
+				}
+				digAt(mc, player, target, Direction.UP);
+			}
+			case CAP -> {
+				stopDig(mc);
+				release(mc);
+				if (solid(level, digBase)) {
+					sealed(mc, player);
+					return;
+				}
+				if (!atBottom) {
+					return;
+				}
+				BlockPos against = capAgainst(level, digBase);
+				int slot = shelterBlock(player, 1);
+				if (against == null || slot < 0) {
+					digGiveUp(mc, player, engaging, against == null ? "nothing to set a block against overhead" : "no blocks left");
+					return;
+				}
+				holdForPlacing(mc, player, slot);
+				Direction face = Direction.UP;
+				for (Direction direction : Direction.values()) {
+					if (against.relative(direction).equals(digBase)) {
+						face = direction;
+					}
+				}
+				Vec3 hit = Vec3.atCenterOf(against).add(face.getStepX() * 0.5, face.getStepY() * 0.5, face.getStepZ() * 0.5);
+				player.lookAt(EntityAnchorArgument.Anchor.EYES, hit);
+				mc.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, new BlockHitResult(hit, face, against, false));
+				player.swing(InteractionHand.MAIN_HAND, player.getMainHandItem().getInteractAnimation(), false);
+				if (solid(level, digBase)) {
+					sealed(mc, player);
+				}
+			}
+			case IN -> {
+				release(mc);
+				lowerShield(mc, player);
+				if (!sealedIn(level, player)) {
+					if (atBottom && !solid(level, digBase)) {
+						// the block overhead is gone: put another
+						digStage = DigStage.CAP;
+						digStageTicks = 0;
+						return;
+					}
+					stopEating(mc);
+					digGiveUp(mc, player, engaging, "no longer shut in");
+					return;
+				}
+				// nothing can strike it here: hurt, it eats (health comes back with the food bar full)
+				if (eat != null || player.getHealth() < player.getMaxHealth() && player.canEat(false) && Inventories.bestFood(player) >= 0) {
+					eatInFlight(mc, player, null);
+				}
+				if (hostile || Litter.hostileNear(level, player) || provokedNear(level, player)) {
+					// monsters about (out of its sight they lose interest, and are back at it as soon as it comes out): it stays in
+					digCalm = 0;
+				} else if (eat == null && ++digCalm >= CALM_TICKS) {
+					PiAgentClient.LOG.info("pi-agent guardian: coming out of its hole at {}", digBase.toShortString());
+					digStage = DigStage.OUT_CAP;
+					digStageTicks = 0;
+				}
+			}
+			case OUT_CAP -> {
+				release(mc);
+				if (hostile && solid(level, digBase)) {
+					stopDig(mc);
+					digStage = DigStage.IN;
+					digCalm = 0;
+					return;
+				}
+				if (!solid(level, digBase)) {
+					stopDig(mc);
+					digStage = DigStage.OUT_FILL;
+					digStageTicks = 0;
+					return;
+				}
+				if (digStageTicks > DIG_OUT_TICKS) {
+					stopDig(mc);
+					dugOutDone(mc, player, false);
+					return;
+				}
+				player.setXRot(-90.0F);
+				digAt(mc, player, digBase, Direction.DOWN);
+			}
+			case OUT_FILL -> {
+				BlockPos fill = !solid(level, bottom) ? bottom : !solid(level, digBase.below()) ? digBase.below() : null;
+				if (fill == null) {
+					release(mc);
+					digStage = DigStage.OUT_SIDE;
+					digStageTicks = 0;
+					return;
+				}
+				if (hostile && atBottom) {
+					// back before it got out: shut itself in again
+					release(mc);
+					digStage = DigStage.CAP;
+					digStageTicks = 0;
+					return;
+				}
+				int slot = refillBlock(player);
+				if (slot < 0 || digStageTicks > DIG_OUT_TICKS) {
+					release(mc);
+					dugOutDone(mc, player, false);
+					return;
+				}
+				holdForPlacing(mc, player, slot);
+				player.setXRot(90.0F);
+				mc.options.keyJump.setDown(true);
+				if (player.getY() >= fill.getY() + 1.05 && level.getBlockState(fill).canBeReplaced()) {
+					BlockPos below = fill.below();
+					Vec3 hitAt = new Vec3(below.getX() + 0.5, below.getY() + 1.0, below.getZ() + 0.5);
+					mc.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, new BlockHitResult(hitAt, Direction.UP, below, false));
+					player.swing(InteractionHand.MAIN_HAND, player.getMainHandItem().getInteractAnimation(), false);
+				}
+			}
+			case OUT_SIDE -> {
+				release(mc);
+				if (digSide != null && solid(level, digSide) && litter != null && litter.isEntry(level, digSide) && digStageTicks <= DIG_OUT_TICKS && player.onGround()) {
+					player.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(digSide));
+					digAt(mc, player, digSide, Direction.UP);
+					return;
+				}
+				stopDig(mc);
+				dugOutDone(mc, player, true);
+			}
+		}
+	}
+
+	/** The block overhead is in: it is shut in. */
+	private void sealed(Minecraft mc, LocalPlayer player) {
+		Litter litter = PiAgentClient.litter();
+		if (litter != null) {
+			litter.add(mc.level, digBase, mc.level.getBlockState(digBase).getBlock(), "escape shelter");
+		}
+		dugIn = true;
+		digStage = DigStage.IN;
+		digStageTicks = 0;
+		digCalm = 0;
+		PiAgentClient.LOG.info("pi-agent guardian: dug in at {}", digBase.below(2).toShortString());
+	}
+
+	/** Out of the hole (or as far as it could get): the fight is over, as after any other. */
+	private void dugOutDone(Minecraft mc, LocalPlayer player, boolean filled) {
+		release(mc);
+		climbedOut = filled;
+		mode = Mode.FIGHT;
+		PiAgentClient.LOG.info("pi-agent guardian: {} at {}", filled ? "came out and filled its hole in" : "could not get out and fill its hole in", digBase.toShortString());
+		afterFight(mc, player);
+	}
+
+	private void digGiveUp(Minecraft mc, LocalPlayer player, List<Threat> engaging, String why) {
+		stopDig(mc);
+		release(mc);
+		lowerShield(mc, player);
+		String note = "gave up digging in at " + at(digBase) + ": " + why;
+		knockedOff.add(note);
+		PiAgentClient.LOG.info("pi-agent guardian: {}", note);
+		mode = Mode.FIGHT;
+		if (!engaging.isEmpty()) {
+			replan(mc, player, engaging);
+		}
+	}
+
+	/** One tick of breaking {@code pos} with the best tool carried for it. */
+	private void digAt(Minecraft mc, LocalPlayer player, BlockPos pos, Direction face) {
+		if (!pos.equals(digging)) {
+			stopDig(mc);
+			int tool = Inventories.bestTool(player, mc.level.getBlockState(pos));
+			if (tool >= 0) {
+				Inventories.holdInMainHand(mc, player, tool);
+			}
+			mc.gameMode.startDestroyBlock(pos, face);
+			digging = pos.immutable();
+		} else {
+			mc.gameMode.continueDestroyBlock(pos, face);
+		}
+		player.swing(InteractionHand.MAIN_HAND, player.getMainHandItem().getAttackAnimation(), false);
+		if (mc.level.getBlockState(pos).isAir()) {
+			digging = null;
+		}
+	}
+
+	private void stopDig(Minecraft mc) {
+		if (digging != null && mc.gameMode != null) {
+			mc.gameMode.stopDestroyBlock();
+		}
+		digging = null;
+	}
+
+	private static void holdForPlacing(Minecraft mc, LocalPlayer player, int slot) {
+		if (player.getMainHandItem() != player.getInventory().getItem(slot)) {
+			Inventories.holdInMainHand(mc, player, slot);
+		}
+	}
+
+	/** A block to fill the hole in with: what was dug out of it (or ground of the same kind) first, else any it builds with. */
+	private int refillBlock(LocalPlayer player) {
+		for (BlockState was : dugOut) {
+			String path = BuiltInRegistries.BLOCK.getKey(was.getBlock()).getPath();
+			Set<String> same = Changes.sameGroundGroups().stream().filter(group -> group.contains(path)).findFirst().orElse(Set.of(path));
+			int slot = Inventories.find(player, stack -> stack.getItem() instanceof net.minecraft.world.item.BlockItem block
+				&& same.contains(BuiltInRegistries.BLOCK.getKey(block.getBlock()).getPath()));
+			if (slot >= 0) {
+				return slot;
+			}
+		}
+		return Inventories.scaffoldBlock(player, 1, false);
 	}
 
 	private void startFlee() {
@@ -3335,6 +3804,7 @@ final class Guardian {
 		}
 		lidDigging = null;
 		stopDescendDig(mc);
+		stopDig(mc);
 		if (player != null) {
 			lowerShield(mc, player);
 			stopDrawing(mc, player);
@@ -3357,14 +3827,16 @@ final class Guardian {
 			}
 		}
 		boolean elevated = pillarDone && player != null && player.getY() >= pillarBase.getY() + 1.5;
+		// still shut in its hole (the time ran out with them still about): sheltered there, not given up
+		boolean inHole = dugIn && !climbedOut && player != null && mc.level != null && sealedIn(mc.level, player);
 		String outcome;
-		if (forced != null) {
+		if (forced != null && !(inHole && forced.equals("gave up"))) {
 			outcome = forced.equals("died") ? "died" : forced.equals("gave up") ? "gave_up" : forced.equals("no way out") ? "no_way_out" : "stopped";
 		} else if (kind.equals("eat")) {
 			outcome = "ate";
 		} else if (kind.equals("escape") && killed.isEmpty()) {
 			outcome = heatLeft != null ? "not_clear" : "safe";
-		} else if (elevated) {
+		} else if (elevated || inHole) {
 			outcome = "sheltered";
 		} else if (fled) {
 			outcome = "escaped";
@@ -3529,6 +4001,9 @@ final class Guardian {
 		if (descended && !pillarDone) {
 			parts.add("came back down and took the pillar away");
 		}
+		if (dugIn && climbedOut) {
+			parts.add("dug in at " + at(digBase.below(2)) + " (two blocks down, a block overhead), came back up and filled the hole in");
+		}
 		if (ate != null && !ate.equals("nothing") && !ate.equals("interrupted")) {
 			parts.add("ate " + ate.replace("minecraft:", "") + (meals > 1 ? " (" + meals + " items in all)" : ""));
 		}
@@ -3561,6 +4036,10 @@ final class Guardian {
 	 * 2.9 blocks, standing there reaches a player 3 blocks up).
 	 */
 	private String shelterNote(LocalPlayer player, List<Threat> remaining) {
+		if (!pillarDone && dugIn && digBase != null) {
+			return "dug in at " + at(digBase.below(2)) + ", two blocks down with a block overhead (" + at(digBase) + "): no blow gets at it there"
+				+ "; to come out, break that block and fill the hole in under its feet";
+		}
 		String at = "pillared " + pillarHeight + " blocks up" + " at " + pillarBase.getX() + " " + (pillarBase.getY() + pillarHeight) + " " + pillarBase.getZ();
 		long reaching = remaining.stream().filter(threat -> !threat.ranged() && !threat.creeper() && !threat.unreachable()).count();
 		if (reaching > 0) {
