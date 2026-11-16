@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { phase } from "./field/no-food-night.mjs";
+import { compass, countBlocksTiled } from "./terrain.mjs";
 import copyLampPost, { POST } from "./scenarios/copy-lamp-post.mjs";
 import { saysTotal } from "./scenarios/iron-tally.mjs";
 import { judgeSort, messTotals } from "./scenarios/sort-chest.mjs";
@@ -136,5 +138,43 @@ describe("way-up-rock check", () => {
     const worksOn = await tries([[7, 0, 0], [11, 6, -1]], [true, true]);
     expect(worksOn.results.map((r) => r.pass)).toEqual([false, true]);
     expect(worksOn.walks).toBe(2);
+  });
+});
+
+describe("no-food-night's clock", () => {
+  it("calls it dawn only after a night was seen", () => {
+    expect(phase(12_000, false)).toBe("day");
+    expect(phase(18_000, false)).toBe("night");
+    expect(phase(23_600, false)).toBe("day");
+    expect(phase(23_600, true)).toBe("dawn");
+    expect(phase(500, true)).toBe("dawn");
+    expect(phase(12_500, true)).toBe("day");
+  });
+});
+
+describe("terrain helpers", () => {
+  it("names the direction from one point to another, north being -z", () => {
+    const at = { x: 0, z: 0 };
+    expect(compass(at, { x: 0, z: -80 })).toBe("north");
+    expect(compass(at, { x: 30, z: -80 })).toBe("north");
+    expect(compass(at, { x: 60, z: -60 })).toBe("north-east");
+    expect(compass(at, { x: -70, z: 5 })).toBe("west");
+    expect(compass(at, { x: 10, z: 90 })).toBe("south");
+  });
+
+  it("counts a box too big for one clone in tiles that cover it once, under the top of the world", async () => {
+    const clones: string[] = [];
+    const ctx = {
+      origin: { x: 0, y: 220, z: 0 },
+      cmd: async (command: string) => {
+        if (command.startsWith("clone")) clones.push(command);
+        return command.includes("replace minecraft:grass_block") ? "Successfully filled 7 blocks" : "";
+      },
+    };
+    const total = await countBlocksTiled(ctx as never, [-32, -16, -32], [31, 16, 31], "minecraft:grass_block");
+    expect(clones).toHaveLength(16);
+    expect(total).toBe(16 * 7);
+    // high up: copied only 82 up, so the copy of the top layer (y 236) stays under the top of the world
+    expect(clones.every((command) => Number(command.split(" ")[8]) + 32 <= 318)).toBe(true);
   });
 });
