@@ -234,6 +234,11 @@ final class Guardian {
 	private static final int PROVOKED_TICKS = 600;
 	private static final Set<String> HAZARDS = Set.of("minecraft:fire", "minecraft:soul_fire", "minecraft:magma_block", "minecraft:cactus",
 		"minecraft:sweet_berry_bush", "minecraft:powder_snow", "minecraft:campfire", "minecraft:soul_campfire", "minecraft:wither_rose");
+	/** Stepping away from a cactus or magma block that hurt it: at most this many ticks at a time, within this long of the hurt. */
+	private static final int PRICK_STEP_TICKS = 30;
+	private static final long PRICKED_MS = 1500;
+	private int prickSteps;
+	private boolean stepping;
 	private final ActionRunner runner;
 	private final EventLog events;
 	private final boolean enabled;
@@ -556,7 +561,10 @@ final class Guardian {
 			}
 			List<Threat> engaging = engaging(threats, player);
 			if (!engaging.isEmpty()) {
+				stopStepping(mc);
 				begin(mc, player, "fight", describeThreat(engaging.get(0)), engaging);
+			} else if (stepOffPricks(mc, player)) {
+				return;
 			} else if (player.getFoodData().getFoodLevel() <= Habits.eatAtFood && Inventories.bestFood(player) >= 0 && nearest(threats) > CHASE_RADIUS) {
 				begin(mc, player, "eat", "hungry (food " + player.getFoodData().getFoodLevel() + "/20)", List.of());
 				startEating(mc);
@@ -2472,6 +2480,79 @@ final class Guardian {
 
 	// ---- hazards and armor ------------------------------------------------------------------------------------------
 
+	/**
+	 * Standing pressed against a cactus, or on one or on a magma block, hurts every half second for as long as it stands
+	 * there (benches: green-dye, left against a cactus after digging the one above it, was pricked to death in 15 s while
+	 * it crafted). With nothing running and just hurt by one, it steps away from it as a player would: only where the step
+	 * is safe, and for at most {@link #PRICK_STEP_TICKS}.
+	 */
+	private boolean stepOffPricks(Minecraft mc, LocalPlayer player) {
+		BlockPos spike = runner.currentType() == null && pricked() ? pricking(mc.level, player) : null;
+		if (spike == null) {
+			stopStepping(mc);
+			prickSteps = 0;
+			return false;
+		}
+		if (prickSteps >= PRICK_STEP_TICKS) {
+			stopStepping(mc);
+			return false;
+		}
+		Vec3 away = player.position().subtract(Vec3.atBottomCenterOf(spike)).multiply(1, 0, 1);
+		Vec3 base = away.lengthSqr() < 1.0e-4 ? new Vec3(1, 0, 0) : away.normalize();
+		Vec3 way = null;
+		for (int i = 0; i < 8 && way == null; i++) {
+			// straight away from it first, then turning further and further either side
+			Vec3 dir = base.yRot((float)(Math.PI / 4 * ((i + 1) / 2) * (i % 2 == 0 ? 1 : -1)));
+			if (safeToward(mc.level, player, dir)) {
+				way = dir;
+			}
+		}
+		if (way == null) {
+			PiAgentClient.LOG.info("pi-agent guardian: hurt by {} at {} and no safe step away from it", BuiltInRegistries.BLOCK.getKey(mc.level.getBlockState(spike).getBlock()), spike.toShortString());
+			prickSteps = PRICK_STEP_TICKS;
+			stopStepping(mc);
+			return false;
+		}
+		if (prickSteps++ == 0) {
+			PiAgentClient.LOG.info("pi-agent guardian: hurt by {} at {}, stepping away from it", BuiltInRegistries.BLOCK.getKey(mc.level.getBlockState(spike).getBlock()), spike.toShortString());
+		}
+		float yaw = (float)(Mth.atan2(way.z, way.x) * Mth.RAD_TO_DEG) - 90.0F;
+		player.setYRot(yaw);
+		player.setYHeadRot(yaw);
+		mc.options.keySprint.setDown(false);
+		mc.options.keyUp.setDown(true);
+		stepping = true;
+		return true;
+	}
+
+	private void stopStepping(Minecraft mc) {
+		if (stepping) {
+			mc.options.keyUp.setDown(false);
+			stepping = false;
+		}
+	}
+
+	/** Hurt by a cactus or a magma block within the last {@link #PRICKED_MS}. */
+	private static boolean pricked() {
+		for (Hurts.Hurt hurt : Hurts.since(System.currentTimeMillis() - PRICKED_MS)) {
+			if (hurt.cause().equals("cactus") || hurt.cause().equals("hot_floor")) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/** A cactus its body touches (pressed against its side, or standing on it), or a magma block it stands on; null if none. */
+	private static BlockPos pricking(ClientLevel level, LocalPlayer player) {
+		AABB box = player.getBoundingBox().inflate(0.01, 0, 0.01).expandTowards(0, -0.01, 0);
+		for (BlockPos pos : BlockPos.betweenClosed(BlockPos.containing(box.minX, box.minY, box.minZ), BlockPos.containing(box.maxX, box.maxY, box.maxZ))) {
+			BlockState state = level.getBlockState(pos);
+			if (state.is(Blocks.CACTUS) || state.is(Blocks.MAGMA_BLOCK) && pos.getY() < player.getY() && !player.isSteppingCarefully()) {
+				return pos.immutable();
+			}
+		}
+		return null;
+	}
 	/**
 	 * "in lava", "standing in fire", "knocked over lava" or "running out of air", or null. Knocked over lava: in the air
 	 * with lava under it and no ground nearer, after a hit or in a fight; steering back starts before it lands in it.

@@ -243,6 +243,39 @@ final class Hazards {
 	}
 
 	/**
+	 * Left pressed against a cactus with nothing to do (benches: green-dye, after digging the one above it, was pricked to
+	 * death in 15 s while it crafted): it steps away from it after a prick or two and is not pricked again.
+	 */
+	static void stepOffCactus(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly();
+		BlockPos cactus = s.area.offset(2, 0, 0);
+		s.setBlocks(Blocks.SAND, cactus.below());
+		s.setBlocks(Blocks.CACTUS, cactus);
+		s.atNormalSpeed(() -> {
+			s.server.runOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).setHealth(20f));
+			long after = s.lastEventSeq();
+			// its box against the cactus's side (1/16 in from its block's), as walking into it leaves it
+			double x = cactus.getX() + 0.0625 - 0.3;
+			double z = cactus.getZ() + 0.5;
+			s.server.runOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).teleportTo(srv.overworld(), x, GROUND, z, Set.of(), 90, 0, true));
+			s.ctx.waitTicks(100);
+			int pricks = 0;
+			for (com.google.gson.JsonElement e : s.api.get("/events?after=" + after + "&waitMs=0").json().getAsJsonArray("events")) {
+				JsonObject event = e.getAsJsonObject();
+				if (event.get("type").getAsString().equals("hurt") && event.get("cause").getAsString().equals("cactus")) {
+					pricks++;
+				}
+			}
+			double maxX = s.server.computeOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).getBoundingBox().maxX);
+			Check.that(pricks >= 1 && pricks <= 3 && maxX < cactus.getX(), "pricked %d times in 5 s, its side at x %.3f (the cactus's block starts at %d)", pricks, maxX, cactus.getX());
+		});
+		s.server.runOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).setHealth(20f));
+		s.setBlocks(Blocks.AIR, cactus);
+		s.setBlocks(Blocks.GRASS_BLOCK, cactus.below());
+	}
+
+	/**
 	 * A cloud of instant damage put down where it stands, as a dragon's fireball leaves one (radius 3 growing to 7 over
 	 * 30 s, 6 damage a second to whatever stands in it, harmless for its first second): it steps out before the cloud has
 	 * hurt it more than once, stays out as the cloud grows, and the report says it got out of a harmful cloud.
