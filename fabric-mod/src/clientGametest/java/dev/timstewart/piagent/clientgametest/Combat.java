@@ -1243,6 +1243,39 @@ final class Combat {
 	}
 
 	/**
+	 * A ravager (2.2 tall), no weapon, dirt and bread, health 6: it pillars up out of its reach. Beside the pillar the
+	 * ravager jumps at it; a pillar only a block higher than its head is within reach at the top of each jump. For 30 s
+	 * up there it is not struck.
+	 */
+	static void pillarAboveRavager(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.DIRT, 32), new ItemStack(Items.BREAD, 8));
+		s.combatNight();
+		int deaths = s.deaths();
+		long after = s.lastEventSeq();
+		UUID ravager = s.spawn(EntityTypes.RAVAGER, 12, 0, null);
+		s.server.runOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).setHealth(6));
+		s.server.waitFor(srv -> PiAgentClientGameTests.Scenarios.npc(srv).getY() >= GROUND + 2.9 && PiAgentClientGameTests.Scenarios.npc(srv).onGround(), 600);
+		float lowest = s.npcHealth();
+		float[] was = {lowest};
+		int struck = 0;
+		for (int t = 0; t < 600 && s.deaths() == deaths; t += 2) {
+			s.ctx.waitTicks(2);
+			float health = s.npcHealth();
+			if (health < was[0]) {
+				struck++;
+			}
+			was[0] = health;
+			lowest = Math.min(lowest, health);
+		}
+		double height = s.server.computeOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).getY() - GROUND);
+		java.util.List<JsonObject> ended = guardianEnds(s, after);
+		Check.equal("deaths", s.deaths(), deaths);
+		Check.that(s.alive(ravager), "the ravager is gone: nothing tested the pillar");
+		Check.that(struck == 0, "struck %d times on its pillar %.1f up beside a ravager (down to %.1f): %s", struck, height, lowest, ended);
+	}
+
+	/**
 	 * Three zombies, no weapon, iron armour and dirt: up on its pillar, a dragon's fireball leaves its cloud of instant
 	 * damage on the top of the pillar (where the bench's NPC died, pillaring and re-pillaring in it). It gets out of the
 	 * cloud within 3 s (off the pillar if need be), stays out, lives through the zombies, and the report says it.
@@ -1368,9 +1401,9 @@ final class Combat {
 			}
 			var to = new net.minecraft.world.phys.Vec3(enderman.getX() - npc.getX(), enderman.getEyeY() - npc.getEyeY(), enderman.getZ() - npc.getZ());
 			double off = Math.toDegrees(Math.acos(Math.max(-1, Math.min(1, npc.getViewVector(1).dot(to.normalize())))));
-			return String.format(java.util.Locale.ROOT, "%.1f away, %.1f up, target %s, aggressive %s, health %.0f, look %.0f deg off its eyes; NPC using %s, blocking %s, yaw %.0f, at %.1f %.1f %.1f",
+			return String.format(java.util.Locale.ROOT, "%.1f away, %.1f up, target %s, aggressive %s, swinging %s, health %.0f, look %.0f deg off its eyes; NPC using %s, blocking %s, yaw %.0f, at %.1f %.1f %.1f",
 				enderman.distanceTo(npc), enderman.getY() - npc.getY(), enderman.getTarget() == null ? "none" : enderman.getTarget().getName().getString(),
-				enderman.isAggressive(), enderman.getHealth(), off, npc.getUseItem().getItem(), npc.isBlocking(), npc.getYHeadRot(), npc.getX(), npc.getY(), npc.getZ());
+				enderman.isAggressive(), enderman.isSwinging(), enderman.getHealth(), off, npc.getUseItem().getItem(), npc.isBlocking(), npc.getYHeadRot(), npc.getX(), npc.getY(), npc.getZ());
 		});
 	}
 
@@ -1396,15 +1429,27 @@ final class Combat {
 		float[] lowest = {20};
 		s.atNormalSpeed(() -> {
 			java.util.List<UUID> endermen = java.util.List.of(angryEnderman(s, 6, 0), angryEnderman(s, -5, 4));
-			for (int t = 0; t < 1200 && s.deaths() == deaths; t += 10) {
-				lowest[0] = Math.min(lowest[0], s.npcHealth());
-				if (t % 40 == 0) {
-					PiAgentClientGameTests.LOG.info("endermen {}: {} health {}", t, s.guardianState(), s.npcHealth());
+			float last = s.npcHealth();
+			long lastServerTick = s.server.computeOnServer(srv -> srv.overworld().getGameTime());
+			for (int t = 0; t < 1200 && s.deaths() == deaths; t += 2) {
+				float health = s.npcHealth();
+				lowest[0] = Math.min(lowest[0], health);
+				long serverTick = s.server.computeOnServer(srv -> srv.overworld().getGameTime());
+				if (health < last) {
+					PiAgentClientGameTests.LOG.info("endermen HURT {} -> {} at client {} server +{} (over 2 client ticks): {}", last, health, t, serverTick - lastServerTick, s.guardianState());
 					for (UUID id : endermen) {
 						PiAgentClientGameTests.LOG.info("  {}", endermanState(s, id));
 					}
 				}
-				s.ctx.waitTicks(10);
+				last = health;
+				lastServerTick = serverTick;
+				if (t % 40 == 0) {
+					PiAgentClientGameTests.LOG.info("endermen {}: {} health {}", t, s.guardianState(), health);
+					for (UUID id : endermen) {
+						PiAgentClientGameTests.LOG.info("  {}", endermanState(s, id));
+					}
+				}
+				s.ctx.waitTicks(2);
 			}
 		});
 		java.util.List<JsonObject> ended = guardianEnds(s, after);

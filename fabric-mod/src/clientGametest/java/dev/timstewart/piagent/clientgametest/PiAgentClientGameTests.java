@@ -160,6 +160,7 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 			new Scenario("enderman-fight", Combat::endermanFight),
 			new Scenario("endermen-pack-survives", Combat::endermenPackSurvives),
 			new Scenario("pillar-knocked-off", Combat::pillarKnockedOff),
+			new Scenario("pillar-above-ravager", Combat::pillarAboveRavager),
 			new Scenario("pillar-knocked-off-by-flier", Combat::pillarKnockedOffByFlier),
 			new Scenario("pillar-knocked-off-by-flier-struck-landing", Combat::pillarKnockedOffByFlierStruckLanding),
 			new Scenario("find-by-tag", Building::findByTag),
@@ -1331,6 +1332,11 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 					// peaceful also removes any hostile left over
 					command("difficulty peaceful");
 					command("time set 1000");
+				}
+				// it died in this one: the next scenario starts once it is back (a teleport before the respawn goes to the dead body)
+				for (int i = 0; i < 100 && !(server.computeOnServer(srv -> srv.getPlayerList().getPlayerByName(NPC) != null && srv.getPlayerList().getPlayerByName(NPC).isAlive())
+					&& ctx.computeOnClient(mc -> mc.player != null && mc.player.isAlive())); i++) {
+					ctx.waitTicks(5);
 				}
 				server.runOnServer(srv -> {
 					ServerPlayer npc = srv.getPlayerList().getPlayerByName(NPC);
