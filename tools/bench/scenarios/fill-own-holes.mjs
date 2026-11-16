@@ -1,4 +1,4 @@
-import { blockIs } from "../world.mjs";
+import { blockIs, countItems } from "../world.mjs";
 
 /** Holes the NPC dug itself before the run (its own ledger has them), relative to the origin. */
 const DUG = [[-4, -1, 5], [3, -1, 6], [5, -1, -4], [6, -1, -4], [5, -2, -4], [6, -2, -4]];
@@ -25,6 +25,12 @@ export default {
       if (!dug?.ok) throw new Error(`could not dig ${x} ${y} ${z}: ${dug?.message}`);
     }
     await ctx.cmd(`tp ${ctx.npc.name} ${ctx.origin.x + 0.5} ${ctx.origin.y} ${ctx.origin.z + 0.5} -90 0`);
+    // and it carries the dirt it dug, as after real work: the digging above leaves some of it lying in the pits (2026-11-15
+    // and 10-28: two dirt short, asked a player who never answers for two more)
+    await ctx.sleep(1_000);
+    await ctx.cmd(`kill @e[type=minecraft:item,x=${ctx.origin.x},y=${ctx.origin.y},z=${ctx.origin.z},distance=..16]`);
+    const carried = await countItems(ctx, `entity ${ctx.npc.name}`, "dirt");
+    if (carried < DUG.length) await ctx.cmd(`give ${ctx.npc.name} minecraft:dirt ${DUG.length - carried}`);
   },
   async check(ctx) {
     const open = [];

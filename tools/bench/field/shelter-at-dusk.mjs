@@ -28,7 +28,9 @@ export default {
   time: 10_500,
   timeLimitSec: 900,
   costLimit: 1,
-  playerAt: [3, 0, 3],
+  // a few steps off the NPC's spot, where the shelter usually goes: at [3, 0, 3] he stood in its wall or doorway and runs
+  // asked him to step aside (5 runs, 2026-10-27 to 11-15; one failed for it)
+  playerAt: [-6, 0, 6],
   async start(ctx) {
     ctx.state.deaths = await ctx.deaths();
     await ctx.player.say(ctx.goal);

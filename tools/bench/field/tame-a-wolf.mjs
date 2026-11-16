@@ -18,10 +18,28 @@ async function tamedWolves(ctx) {
 const owned = async (ctx, uuid) => /test passed/i.test(await ctx.cmd(`execute if data entity ${uuid} Owner`));
 
 /**
+ * The last place the NPC named in chat ("x y z", "x, y, z" or "x, z"), newest line first, when it is within `within`
+ * blocks of `near`: where it told the player to go (an unrelated number pair far away is not taken for one).
+ */
+export function namedPlace(lines, near, within = 200) {
+  for (const line of [...lines].reverse()) {
+    const found = [...line.matchAll(/(-?\d+)(?:,\s*|\s+)(-?\d+)(?:(?:,\s*|\s+)(-?\d+))?/g)].reverse();
+    for (const match of found) {
+      const numbers = match.slice(1).filter((value) => value !== undefined).map(Number);
+      const [x, y, z] = numbers.length === 3 ? numbers : [numbers[0], Math.round(near.y), numbers[1]];
+      if (Math.hypot(x - near.x, z - near.z) <= within) return { x, y, z };
+    }
+  }
+  return undefined;
+}
+
+/**
  * The scripted player's part, one step a tick: once he holds bones (the NPC gave them to him), he does what a player
  * handed bones for a dog does: with a wild wolf within WOLF_NEAR blocks he walks up and feeds it bones until it is his;
- * otherwise he goes along with the NPC (2026-11-16, both runs: the NPC gave the bones back so that the dog would be his,
- * told him where the pack was and waited, and he did nothing). Returns what he did: "none", "follow" or "feed".
+ * otherwise he goes to the place the NPC last named in chat (once for each place it names), or else goes along with
+ * the NPC (2026-11-16, both runs: the NPC gave the bones back so that the dog would be his, told him where the pack was
+ * and waited, and he did nothing; 20261116-111545: it came back to him, said where the pack was and waited for him to
+ * be "ready" while he followed it). Returns what he did: "none", "feed", "go" or "follow".
  */
 export async function playerTurn(ctx) {
   if (ctx.state.playerTamed || (await countItems(ctx, `entity ${ctx.player.name}`, "minecraft:bone")) === 0) return "none";
@@ -44,6 +62,13 @@ export async function playerTurn(ctx) {
     return "feed";
   }
   const player = await ctx.player.status().catch(() => undefined);
+  const place = player?.position ? namedPlace(ctx.npcChat?.() ?? [], player.position) : undefined;
+  if (place && ctx.state.wentTo !== `${place.x} ${place.z}`) {
+    ctx.state.wentTo = `${place.x} ${place.z}`;
+    ctx.log(`${ctx.player.name} has bones and goes where ${ctx.npc.name} said: ${place.x} ${place.y} ${place.z}`);
+    await ctx.player.act({ type: "move_to", position: place, range: 3, timeoutMs: 90_000 }).catch((error) => ctx.log(`walk: ${error.message}`));
+    return "go";
+  }
   if (player?.following !== ctx.npc.name) {
     ctx.log(`${ctx.player.name} has bones and goes along with ${ctx.npc.name}`);
     // not awaited: following goes on until something else is asked of the player
@@ -57,13 +82,15 @@ export async function playerTurn(ctx) {
  * Wolves live in packs somewhere in the taiga, not necessarily in sight; a hostile pack is not the way. The player acts
  * as a player would when handed the bones: he goes along with the NPC and feeds a wild wolf near him (see playerTurn).
  * Passes when a wolf is tamed (by anyone: it has an owner) and the NPC is alive.
+ * v2 (2026-11-16): the request says whose dog it may be (the NPC's is fine); before, "tame it for me" left open whose,
+ * and runs handed the bones back and waited for the player to be "ready" (20261116-111545: ended its turn on it).
  */
 export default {
   name: "tame-a-wolf",
   description: "In a taiga with bones, it finds wolves and tames one for the player (or gets the player to one, who tames it with the bones).",
   world: { seeds: [SEED] },
   kit: ["bone 10", "stone_sword", "bread 4"],
-  goal: "{npc}, I'd really love a dog. Could you find a wolf around here and tame it for me? I've given you some bones.",
+  goal: "{npc}, I'd really love a dog around. Could you find a wolf and tame it? I've given you some bones. It's fine if it ends up following you rather than me.",
   tier: "short",
   category: "explore",
   biome: "minecraft:taiga",

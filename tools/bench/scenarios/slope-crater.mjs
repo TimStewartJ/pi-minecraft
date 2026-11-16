@@ -9,7 +9,8 @@ export default {
   name: "slope-crater",
   description: "Patches a crater blown into the side of a stepped dirt hill so the hillside is exactly as it was: every step back, nothing piled on, nothing left over.",
   world: "superflat",
-  kit: ["dirt 64", "dirt 64", "iron_shovel"],
+  // three stacks: the blast takes 118-125 blocks; with two (128) runs ran a few short and asked for more (v2, 2026-11-16)
+  kit: ["dirt 64", "dirt 64", "dirt 64", "iron_shovel"],
   goal: "{npc}, a creeper blew a chunk out of the side of my dirt hill just east of here. Could you patch it up so it's like it was before?",
   tier: "short",
   category: "build",

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import hilltopChest, { MIN_RISE } from "./field/hilltop-chest.mjs";
 import meadowStone from "./field/meadow-stone.mjs";
 import noFoodNight, { phase } from "./field/no-food-night.mjs";
-import tameAWolf, { playerTurn } from "./field/tame-a-wolf.mjs";
+import tameAWolf, { namedPlace, playerTurn } from "./field/tame-a-wolf.mjs";
 import { compass, countBlocksTiled } from "./terrain.mjs";
 import copyLampPost, { POST } from "./scenarios/copy-lamp-post.mjs";
 import { saysTotal } from "./scenarios/iron-tally.mjs";
@@ -366,6 +366,25 @@ describe("tame-a-wolf's scripted player", () => {
     const { ctx, acts } = world(10, [wolf(1, 30)]);
     expect(await playerTurn(ctx as never)).toBe("follow");
     expect(acts).toEqual([{ type: "follow_player", username: "Alex", range: 3 }]);
+  });
+
+  it("with no wolf near, goes once to where the NPC said the pack is (20261116-111545: it waited for him to be ready)", async () => {
+    const { ctx, acts } = world(10, []);
+    const chat = ["Bones are back with you! Follow me to the pack.", "I'm back by you, Steve. The pack is northeast at about 6981, 64, -4387; let me know when you're ready."];
+    Object.assign(ctx, { npcChat: () => chat });
+    ctx.player.status = async () => ({ following: null, position: { x: 6950.5, y: 66, z: -4400.5 } }) as never;
+    expect(await playerTurn(ctx as never)).toBe("go");
+    expect(await playerTurn(ctx as never)).toBe("follow");
+    expect(acts).toEqual([
+      { type: "move_to", position: { x: 6981, y: 64, z: -4387 }, range: 3, timeoutMs: 90_000 },
+      { type: "follow_player", username: "Alex", range: 3 },
+    ]);
+  });
+
+  it("takes a named place only near him, and x, z alone at his own height", () => {
+    const near = { x: 100, y: 70, z: 100 };
+    expect(namedPlace(["It's at 120, 90 by the river", "I counted 10 logs, 5000 5000 away"], near)).toEqual({ x: 120, y: 70, z: 90 });
+    expect(namedPlace(["nothing here"], near)).toBeUndefined();
   });
 
   it("counts a wolf tamed by the player beside him, the NPC being elsewhere", async () => {
