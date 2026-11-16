@@ -51,6 +51,16 @@ export default {
       npc = undefined;
     }
     if (!npc) throw new Error(`the NPC did not arrive at the start ${spot.x} ${spot.z}`);
+    // and the player, who has to follow it from there (2026-11-16, run 1: he was never seen near the start and ended the
+    // run 1493 blocks from the grove)
+    let player;
+    for (let i = 0; i < 30; i++) {
+      player = await ctx.player.status().catch(() => undefined);
+      if (player?.position && Math.hypot(player.position.x - (spot.x + 3.5), player.position.z - (spot.z + 3.5)) < 3) break;
+      player = undefined;
+      await ctx.sleep(1_000);
+    }
+    if (!player) throw new Error(`the player did not arrive at the start ${spot.x + 3} ${spot.z + 3}`);
     Object.assign(ctx.origin, { x: spot.x, y: Math.round(npc.position.y), z: spot.z });
     await ctx.cmd(`spawnpoint ${ctx.npc.name} ${spot.x} ${ctx.origin.y} ${spot.z}`);
     for (const type of ["zombie", "husk", "skeleton", "stray", "creeper", "spider", "enderman", "witch"]) {
