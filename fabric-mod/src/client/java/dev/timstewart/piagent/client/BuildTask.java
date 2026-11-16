@@ -141,6 +141,8 @@ final class BuildTask implements Task {
 	private final List<BlockPos> dug = new ArrayList<>();
 	/** Every target of the plan by spot. */
 	private final Map<BlockPos, Target> planned = new HashMap<>();
+	/** Spots to clear it found no way to yet, put after the other clearing until that opens a way (then tried again). */
+	private final Set<BlockPos> deferred = new HashSet<>();
 	/** Where to stand to place the current block (then climb, with {@link #climbAfter}, when it is too high from there). */
 	private BlockPos climbSpot;
 	private boolean climbNav;
@@ -490,6 +492,7 @@ final class BuildTask implements Task {
 		// clear first (top down), then build (bottom up), nearest first; on a pillar only what is in reach from it
 		Vec3 eye = player.getEyePosition();
 		Comparator<Target> order = Comparator.<Target, Boolean>comparing(target -> !target.clear())
+			.thenComparing(target -> deferred.contains(target.pos()))
 			.thenComparingInt(target -> target.clear() ? -target.pos().getY() : waiting.getOrDefault(target.pos(), target.pos().getY()))
 			.thenComparing(target -> waiting.containsKey(target.pos()))
 			.thenComparingDouble(target -> Vec3.atCenterOf(target.pos()).distanceToSqr(eye));
@@ -902,6 +905,8 @@ final class BuildTask implements Task {
 			stopDigging(mc);
 			if (current != null && current.clear() && current.pos().equals(digging)) {
 				cleared++;
+				// a way opened: spots it could not get to before may be in reach along it now
+				deferred.clear();
 				pending.remove(current);
 			}
 			return go(step == Step.DIG && exiting ? Step.EXIT : Step.NEXT);
@@ -933,6 +938,13 @@ final class BuildTask implements Task {
 				case FAILED -> {
 					stopDigging(mc);
 					if (current != null && current.pos().equals(digging)) {
+						if (current.clear() && pending.stream().anyMatch(target -> target.clear() && target != current && !deferred.contains(target.pos()))) {
+							// no way to it yet: other spots to clear first (the floor of a way two high, dug a column at a time
+							// as a player digs a corridor), then this one again once one of them has opened the way
+							deferred.add(current.pos());
+							attempts.merge(current.pos(), -1, Integer::sum);
+							return go(step == Step.DIG && exiting ? Step.EXIT : Step.NEXT);
+						}
 						String noClimb = current.clear() ? climbToClear(mc, player) : "";
 						if (noClimb == null) {
 							return null;
@@ -1546,6 +1558,17 @@ final class BuildTask implements Task {
 	/** A block still to be cleared: not one to stand on. */
 	private boolean clearingAt(BlockPos pos) {
 		return pending.stream().anyMatch(target -> target.clear() && target.pos().equals(pos));
+	}
+
+	/**
+	 * Whether something may be left at {@code pos} (a torch at the feet) without getting in the build's way: no block of
+	 * the plan still to go there or to be cleared from it, and the build not climbing (its pillar goes where the feet are).
+	 */
+	boolean leavesFree(BlockPos pos) {
+		if (!pillar.isEmpty() || step == Step.RISE || step == Step.GO_CLIMB || step == Step.CLIMB || step == Step.DESCEND || pos.equals(climbBase)) {
+			return false;
+		}
+		return pending.stream().noneMatch(target -> target.pos().equals(pos)) && !companions.contains(pos);
 	}
 
 	/** In sight from where it stands, and breaking it leaves firm footing (not the block it stands on over a drop). */

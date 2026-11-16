@@ -825,8 +825,12 @@ public final class ActionRunner {
 				return;
 			}
 		}
-		if (Habits.torches && run.action instanceof AgentAction.CollectBlock && (run.task == null || run.task instanceof AreaMineTask) && run.tick % 10 == 5) {
-			Torches.lightUnderground(mc, player);
+		if (Habits.torches && run.tick % 10 == 5 && !(run.task instanceof BuildTask build && !build.leavesFree(player.blockPosition()))) {
+			// mining, or standing where it dug the way itself (whichever action dug it: a dig, a build's clearing, a path dug through)
+			boolean mining = run.action instanceof AgentAction.CollectBlock && (run.task == null || run.task instanceof AreaMineTask);
+			if (mining || Changes.dugOut(mc.level, player.blockPosition())) {
+				Torches.lightUnderground(mc, player);
+			}
 		}
 		if (run.task != null) {
 			ActionResult done = run.task.tick(mc, player);

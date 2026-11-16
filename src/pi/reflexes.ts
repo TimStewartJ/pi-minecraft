@@ -23,7 +23,7 @@ export interface ReflexSettings {
   unarmedFleeFrom?: number | undefined;
   /** Without a weapon: get away at this health or less. */
   unarmedFleeAtHealth?: number | undefined;
-  /** Put down carried torches while mining in the dark. */
+  /** Put down carried torches in the dark while mining or where it dug its own way. */
   torches?: boolean | undefined;
   /** Plant a sapling or seed back where a tree was felled or a crop harvested. */
   replant?: boolean | undefined;
@@ -135,6 +135,6 @@ export function describeReflexes(settings: Required<ReflexSettings>): string {
   return [
     `Combat reflex: fights, and gets away instead at health ${settings.fleeAtHealth} or less; ${settings.fleeWhenShotAtHealth} or less while shot at; from ${settings.fleeFromPackOf} or more hostile mobs at once;${settings.fleeWhenTwoHitsFromDeath ? " when two more hits like the hardest so far would kill;" : ""} unarmed, from ${settings.unarmedFleeFrom} or more at once or at health ${settings.unarmedFleeAtHealth} or less.${settings.defendPlayers === false ? " It leaves monsters going for other players alone." : " It also fights monsters going for other players nearby."}`,
     `It gets away by ${settings.escape === "either" ? "pillaring up when it can (digging in instead from mobs that climb walls; not when shot at), else running" : settings.escape === "pillar" ? "pillaring up (or digging in)" : "running"}.`,
-    `Habits: eats by itself at food ${settings.eatAtFood} or less${settings.eatAtFood === 0 ? " (never)" : ""}; stops what it is doing when something other than a fight (a fall, fire, drowning) hurts it down to health ${settings.stopWhenHurtAtHealth}${settings.stopWhenHurtAtHealth === 0 ? " (never)" : ""}; torches while mining in the dark ${on(settings.torches)}; replanting saplings and seeds ${on(settings.replant)}; taking away its own leftovers when idle ${on(settings.cleanUpWhenIdle)}; crafting a new tool when one wears out mid-job ${on(settings.replaceWornTools)}; carrying on with an action after a fight that went well ${on(settings.carryOnAfterFights)}; shutting doors and gates behind it ${on(settings.closeDoors)}.`,
+    `Habits: eats by itself at food ${settings.eatAtFood} or less${settings.eatAtFood === 0 ? " (never)" : ""}; stops what it is doing when something other than a fight (a fall, fire, drowning) hurts it down to health ${settings.stopWhenHurtAtHealth}${settings.stopWhenHurtAtHealth === 0 ? " (never)" : ""}; torches in the dark while mining or where it dug its own way ${on(settings.torches)}; replanting saplings and seeds ${on(settings.replant)}; taking away its own leftovers when idle ${on(settings.cleanUpWhenIdle)}; crafting a new tool when one wears out mid-job ${on(settings.replaceWornTools)}; carrying on with an action after a fight that went well ${on(settings.carryOnAfterFights)}; shutting doors and gates behind it ${on(settings.closeDoors)}.`,
   ].join(" ");
 }

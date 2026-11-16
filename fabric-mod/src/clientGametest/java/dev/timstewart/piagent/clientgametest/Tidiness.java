@@ -187,14 +187,111 @@ final class Tidiness {
 
 	/** In a dark stone room (no sky, no light), mining with torches carried puts torches down. */
 	static void torchWhileMining(PiAgentClientGameTests.Scenarios s) {
-		s.goToArea();
-		BlockPos c = s.area;
-		// a closed stone room: no sky light, no block light
-		s.command("fill %d %d %d %d %d %d minecraft:stone hollow", c.getX() - 4, GROUND - 1, c.getZ() - 4, c.getX() + 4, GROUND + 3, c.getZ() + 4);
-		s.ctx.waitFor(mc -> mc.level.getBlockState(c.offset(4, 3, 4)).is(Blocks.STONE), 1200);
-		s.goToArea();
+		BlockPos c = darkStoneRoom(s);
 		s.giveOnly(new ItemStack(Items.STONE_PICKAXE), new ItemStack(Items.TORCH, 8));
 		s.setBlocks(Blocks.COAL_ORE, c.offset(3, 0, 3), c.offset(-3, 0, 3), c.offset(-3, 0, -3));
+		Api.Response got = s.api.act("{\"type\":\"collect_block\",\"block\":\"coal_ore\",\"count\":3,\"radius\":8,\"timeoutMs\":60000}");
+		Check.that(got.ok(), "mine coal in the dark: %s", got.json());
+		int torches = s.serverCount(Items.TORCH);
+		Check.that(torches < 8, "no torch was put down (still %d)", torches);
+		long placed = s.server.computeOnServer(srv -> BlockPos.betweenClosedStream(c.offset(-3, 0, -3), c.offset(3, 2, 3))
+			.filter(pos -> srv.overworld().getBlockState(pos).is(Blocks.TORCH)).count());
+		Check.that(placed >= 1, "no torch in the room");
+		clearDarkStoneRoom(s, c);
+	}
+
+	/**
+	 * A way dug through rock by a build's clearing (not mining), deeper than it reaches from where it starts: the build
+	 * digs on along the way it opens, and where the dug way is dark the torch habit puts carried torches down in it.
+	 */
+	static void torchWhileDiggingAWay(PiAgentClientGameTests.Scenarios s) {
+		BlockPos c = darkStoneRoom(s);
+		s.giveOnly(new ItemStack(Items.STONE_PICKAXE), new ItemStack(Items.TORCH, 8));
+		Api.Response built = s.api.act("{\"type\":\"build\",\"timeoutMs\":120000,\"blocks\":[%s]}", tunnel(c));
+		Check.that(built.ok() && built.data().get("cleared").getAsInt() >= 2 * TUNNEL, "dig the way: %s", built.json());
+		long lit = s.server.computeOnServer(srv -> BlockPos.betweenClosedStream(c.offset(4, 0, 0), c.offset(4 + TUNNEL - 1, 1, 0))
+			.filter(pos -> srv.overworld().getBlockState(pos).is(Blocks.TORCH)).count());
+		Check.that(lit >= 1, "no torch in the dug way (torches carried: %d)", s.serverCount(Items.TORCH));
+		long solid = s.server.computeOnServer(srv -> BlockPos.betweenClosedStream(c.offset(4, 0, 0), c.offset(4 + TUNNEL - 1, 1, 0))
+			.filter(pos -> !srv.overworld().getBlockState(pos).isAir() && !srv.overworld().getBlockState(pos).is(Blocks.TORCH)).count());
+		Check.equal("spots of the way still not clear", solid, 0L);
+		clearDarkStoneRoom(s, c);
+	}
+
+	/**
+	 * The survey's dark floor: the closed room and a way dug out of it (habit off, so it stays dark) are counted with no
+	 * sky above, the dug part as where it dug; a closed plank shed outside counts its dark floor inside and on its roof.
+	 */
+	static void surveyDarkFloor(PiAgentClientGameTests.Scenarios s) {
+		// the shed first, so the room's light refresh covers its roof too
+		s.goToArea();
+		BlockPos a = s.area.offset(-12, 0, -2);
+		BlockPos b = s.area.offset(-8, 3, 2);
+		s.command("fill %d %d %d %d %d %d minecraft:oak_planks hollow", a.getX(), a.getY(), a.getZ(), b.getX(), b.getY(), b.getZ());
+		s.waitForBlock(b, Blocks.OAK_PLANKS);
+		BlockPos c = darkStoneRoom(s);
+		s.giveOnly(new ItemStack(Items.STONE_PICKAXE), new ItemStack(Items.TORCH, 8));
+		Check.that(s.api.act("{\"type\":\"reflex_policy\",\"torches\":false}").ok(), "habit off");
+		try {
+			Api.Response built = s.api.act("{\"type\":\"build\",\"timeoutMs\":120000,\"blocks\":[%s]}", tunnel(c));
+			Check.that(built.ok(), "dig the way: %s", built.json());
+			Check.equal("torches carried", s.serverCount(Items.TORCH), 8);
+			// back in the room, so the shed is well within the survey
+			s.goToArea();
+			s.ctx.waitTicks(20);
+			Api.Response survey = s.api.act("{\"type\":\"survey_area\",\"radius\":20,\"height\":6}");
+			Check.that(survey.ok(), "survey: %s", survey.json());
+			JsonObject dark = survey.data().getAsJsonObject("darkness");
+			// the room's 7x7 floor and the way's floor (the habit is off: nothing lights them)
+			Check.that(dark.get("noSkyAbove").getAsInt() >= 49 + TUNNEL - 2, "dark floor with no sky: %s", dark);
+			Check.that(dark.get("noSkyAboveWhereYouDug").getAsInt() >= TUNNEL - 1, "dark floor where it dug: %s", dark);
+			Check.that(!dark.getAsJsonArray("noSkyAboveAround").isEmpty(), "groups: %s", dark);
+			Check.that(survey.message().contains("dark floor spots with no sky above") && survey.message().contains("where you dug"), "summary: %s", survey.message());
+			JsonObject shed = null;
+			for (var element : survey.data().getAsJsonArray("structures")) {
+				if (element.getAsJsonObject().getAsJsonObject("from").get("x").getAsInt() == a.getX()) {
+					shed = element.getAsJsonObject();
+				}
+			}
+			Check.notNull(shed, "no structure where the shed is: %s", survey.json());
+			JsonObject floor = shed.getAsJsonObject("darkFloorSpots");
+			// inside a 3x3 floor and on the roof 5x5; which of them the client sees under the sky can lag for a roof put up
+			// by command, so the split is only checked one way
+			Check.that(floor != null && floor.get("noSkyAbove").getAsInt() + floor.get("openToSky").getAsInt() == 9 + 25
+				&& floor.get("openToSky").getAsInt() >= 25, "the shed's dark floor: %s", shed);
+			s.command("fill %d %d %d %d %d %d minecraft:air", a.getX(), a.getY(), a.getZ(), b.getX(), b.getY(), b.getZ());
+		} finally {
+			s.api.act("{\"type\":\"reflex_policy\",\"torches\":true}");
+		}
+		clearDarkStoneRoom(s, c);
+	}
+
+	/** Deeper than it reaches from the room: the build digs on along the way it opens. */
+	private static final int TUNNEL = 9;
+
+	/** A way two high east out of the room: through its wall and on into solid rock beyond it. */
+	private static String tunnel(BlockPos c) {
+		List<String> blocks = new ArrayList<>();
+		for (int i = 0; i < TUNNEL; i++) {
+			for (int y = 0; y < 2; y++) {
+				blocks.add("{\"x\":%d,\"y\":%d,\"z\":%d,\"block\":\"air\"}".formatted(c.getX() + 4 + i, GROUND + y, c.getZ()));
+			}
+		}
+		return String.join(",", blocks);
+	}
+
+	/**
+	 * A closed stone room around the test area (no sky light, no block light) with solid rock east of it, the bot inside
+	 * on a floor the client sees as dark. Returns the room's middle.
+	 */
+	private static BlockPos darkStoneRoom(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		BlockPos c = s.area;
+		// a closed stone room: no sky light, no block light; and rock to dig into east of it
+		s.command("fill %d %d %d %d %d %d minecraft:stone", c.getX() + 5, GROUND - 1, c.getZ() - 2, c.getX() + 4 + TUNNEL + 2, GROUND + 3, c.getZ() + 2);
+		s.command("fill %d %d %d %d %d %d minecraft:stone hollow", c.getX() - 4, GROUND - 1, c.getZ() - 4, c.getX() + 4, GROUND + 3, c.getZ() + 4);
+		s.ctx.waitFor(mc -> mc.level.getBlockState(c.offset(4, 3, 4)).is(Blocks.STONE) && mc.level.getBlockState(c.offset(4 + TUNNEL + 2, 3, 2)).is(Blocks.STONE), 1200);
+		s.goToArea();
 		// the client's light engine catches up with the new roof over a few ticks
 		java.util.function.Predicate<net.minecraft.client.Minecraft> dark = mc -> mc.level.getBrightness(net.minecraft.world.level.LightLayer.SKY, mc.player.blockPosition()) == 0;
 		try {
@@ -219,15 +316,12 @@ final class Tidiness {
 			});
 			throw new AssertionError("the room is not dark on the client: client " + client + "; server " + server, e);
 		}
-		Api.Response got = s.api.act("{\"type\":\"collect_block\",\"block\":\"coal_ore\",\"count\":3,\"radius\":8,\"timeoutMs\":60000}");
-		Check.that(got.ok(), "mine coal in the dark: %s", got.json());
-		int torches = s.serverCount(Items.TORCH);
-		Check.that(torches < 8, "no torch was put down (still %d)", torches);
-		long placed = s.server.computeOnServer(srv -> BlockPos.betweenClosedStream(c.offset(-3, 0, -3), c.offset(3, 2, 3))
-			.filter(pos -> srv.overworld().getBlockState(pos).is(Blocks.TORCH)).count());
-		Check.that(placed >= 1, "no torch in the room");
-		s.command("fill %d %d %d %d %d %d minecraft:air", c.getX() - 4, GROUND, c.getZ() - 4, c.getX() + 4, GROUND + 3, c.getZ() + 4);
-		s.command("fill %d %d %d %d %d %d minecraft:grass_block", c.getX() - 4, GROUND - 1, c.getZ() - 4, c.getX() + 4, GROUND - 1, c.getZ() + 4);
+		return c;
+	}
+
+	private static void clearDarkStoneRoom(PiAgentClientGameTests.Scenarios s, BlockPos c) {
+		s.command("fill %d %d %d %d %d %d minecraft:air", c.getX() - 4, GROUND, c.getZ() - 4, c.getX() + 4 + TUNNEL + 2, GROUND + 3, c.getZ() + 4);
+		s.command("fill %d %d %d %d %d %d minecraft:grass_block", c.getX() - 4, GROUND - 1, c.getZ() - 4, c.getX() + 4 + TUNNEL + 2, GROUND - 1, c.getZ() + 4);
 	}
 
 	/**
