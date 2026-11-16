@@ -249,6 +249,7 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 			new Scenario("schematic-hut-turned", Schematics::hutTurned),
 			new Scenario("schematic-formats-agree", Schematics::formatsAgree),
 			new Scenario("plan-both-halves-named", Schematics::bothHalvesNamed),
+			new Scenario("schematic-over-protected-area", Schematics::overProtectedArea),
 			new Scenario("climb-out-of-own-shaft", Mess::climbOutOfOwnShaft),
 			new Scenario("drowning-in-flooded-cave", Hazards::drowningInFloodedCave),
 			new Scenario("drowning-under-ice", Hazards::drowningUnderIce),
