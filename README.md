@@ -617,7 +617,8 @@ server, the NPC (Alex) and a scripted player (Steve, a second headless client th
 through its own mod API). Every run gets a fresh area of the world, a fresh Pi session and an NPC client that has
 forgotten the earlier runs (the mod's `forget`: last fight, sightings, respawn bed, change ledger, litter). The player makes a request
 in chat, and the scenario's check (asked of the server: inventories, blocks, distances) is polled until it passes, Pi
-ends its turn without finishing, or time runs out.
+stops working (idle after the idle reminders a live server would give it: 2 by default, docs/benchmark-method.md), or
+time runs out. The scripted player never answers questions.
 
 ```powershell
 npm run bench                                  # every scenario once (~8 min)
@@ -632,6 +633,7 @@ npm run bench -- --cost-limit=2                # every run's cost limit in USD (
 npm run bench -- --runs=3 --parallel=3         # 3 stacks at once: every scenario 3 times in about one pass
 npm run bench -- --keep                        # leave the stacks up; the next run reuses them (--stop stops them)
 npm run bench -- --frames=off                  # no frames in the run records (default: a view every 10 s, a map every 30 s)
+npm run bench -- --reminders=0                 # the old idle rule: end after 60 s idle (default 2 idle reminders, as live)
 node tools/bench/replay.mjs .headless\bench\<timestamp>   # (re)build the replays and index.html of a session
 node tools/bench/leaderboard.mjs                         # (re)build .headless\bench\leaderboard.html from history.jsonl
 ```
@@ -652,7 +654,7 @@ export declares, checked when the scenarios load (a malformed one fails `--list`
 | `tier` | yes | `short` (minutes), `long` (hours) or `open` (days) |
 | `category` | yes | `gather`, `build`, `help` (a player), `survive`, `explore`, `long-goal` or `chat` |
 | `setup`, `start`, `tick`, `after` | no | world building before Pi starts; anything else at the start; every check; a report at the end |
-| `playerAt`, `workArea`, `idleFailSec`, `biome`, `time` | no | where Steve stands; where the job may change things (mess); how long an idle Pi may sit before the run fails (`null`: never); the field suite's biome and time of day |
+| `playerAt`, `workArea`, `idleFailSec`, `biome`, `time` | no | where Steve stands; where the job may change things (mess); how long an idle Pi may sit before the run fails, once the idle reminders have come (`null`: never); the field suite's biome and time of day |
 
 | Scenario | The request | Passes when |
 | --- | --- | --- |

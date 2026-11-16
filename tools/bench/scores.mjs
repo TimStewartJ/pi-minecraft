@@ -68,6 +68,10 @@ export function scoreScenario(runs) {
     avgChanged: mess((m) => m.changed),
     avgOutside: mess((m) => m.outside),
     avgLeftForItself: mess((m) => m.leftForItself),
+    // the live idle rule (idle-end.mjs): questions asked in chat, seconds idle, idle reminders received (null: older runs)
+    avgQuestions: avg(runs.map((run) => run.questionsAsked ?? null)),
+    avgIdleWaitSec: avg(runs.map((run) => run.idleWaitSec ?? null)),
+    avgIdleReminders: avg(runs.map((run) => run.idleReminders ?? null)),
     timings: timings(runs),
   };
 }

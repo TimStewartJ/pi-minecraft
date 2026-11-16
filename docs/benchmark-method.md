@@ -62,8 +62,31 @@ Each scenario (format v1, `tools/bench/format.mjs`) declares its world(s), the k
 player says it, a time limit, a cost limit, a tier (short: minutes; long: hours; open: days) and a category. The finish
 check asks the server, never the agent: inventories and containers (`execute if items`), blocks (counted in place),
 positions, dimensions, deaths (a scoreboard). A run ends when the check passes, when it says the run cannot pass
-(e.g. a death), at the time or cost limit, or when the agent stops with the job undone (idle for 60 s, unless the
+(e.g. a death), at the time or cost limit, or when the agent stops working with the job undone (below; unless the
 scenario expects waiting).
+
+### When a run ends as "stopped working"
+
+The bench ends a run the way live play would see an agent that stopped. A live NPC that ends its turn with requests
+behind it gets idle reminders from its runner (`IdleWatch`, `src/pi/idle.ts`): the first after 60 s idle, each next one
+4x later when the last led to no work (60 s, 240 s, 960 s), and none after 3 that led to no work until someone asks
+something new. Until 2026-11-16 the bench ended a run after 60 s idle, just before the first reminder a live server
+gives, so it was harsher than real play. Now (`tools/bench/idle-end.mjs`) a run ends as `stopped working: idle after N
+reminders` when the agent is not busy, has been quiet for 60 s (or the scenario's own `idleFailSec`; `null`: never)
+since its last activity or reminder, and has had N reminders since it last did work. Work is a tool call that does more
+than look, think or talk (the runner's own list of passive tools: status, inventory, observe, view, map, survey,
+say, wait, ...), or a guardian action. It also ends when the runner's reminders have given up (3 with no work), and
+when a reminder was due over 60 s ago and none came (the runner reminds only an agent with a request behind it), since
+live play would leave the agent idle for good then. No reminder comes, and the run waits, while the body is asleep,
+dead or the guardian is at work. N is `--reminders=N`, 2 by default; `--reminders=0` is the old rule (end after 60 s
+idle), to compare with scores made before. Scores under the two rules are kept apart: the run records `reminders`, and
+the leaderboard shows live-rule runs as their own agent (`model · thinking · live-idle`).
+
+The scripted player never answers questions, by design: requests are complete, so a question is the agent's choice,
+and an agent that asks and waits is reminded as it would be live, then the run ends. Every run records
+`questionsAsked` (its chat lines with a "?" ending a sentence: all its chat is to the players around it),
+`idleWaitSec` (seconds it was not busy, sampled every 3 s) and `idleReminders` (reminders it got); the summary
+averages them per scenario.
 
 ## Scores
 
@@ -104,8 +127,8 @@ much of the development score is fitting.
 - The NPC's pathfinder (Baritone) keeps its own cache of the terrain it has seen, per server, on disk; `forget` does not
   clear it, so a long walk through terrain seen in an earlier run on the same stack may be planned better. The model
   never sees it.
-- The scripted player never answers questions or sleeps; scenarios say so ("use your own judgement") where it matters,
-  and scenarios with nights let one sleeper pass them.
+- The scripted player never answers questions (by design: see "stopped working" above) or sleeps; scenarios say so
+  ("use your own judgement") where it matters, and scenarios with nights let one sleeper pass them.
 - Cost depends on provider prices on the day; USD figures are as charged then.
 - Field worlds have no structures unless a scenario asks (`structures: true`); older scenarios needing one build a
   stand-in (stated in the scenario). Rungs that practise one stretch of a long goal (the Nether and End ladders in

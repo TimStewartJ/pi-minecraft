@@ -21,12 +21,23 @@
 //   npm run bench -- --list                        list the scenarios: tier, category, time and cost limits, world
 //   npm run bench -- --cost-limit=2                every run's cost limit in USD instead of each scenario's own
 //   npm run bench -- --frames=5                    a view every 5 s and a map every 15 s in the run record (off: none)
+//   npm run bench -- --reminders=0                 the old idle rule (end after 60 s idle), to compare with older scores
 //   npm run bench -- --keep                        leave server and clients running; the next --keep run reuses them
 //   npm run bench -- --stop                        stop a kept stack
 //
 // Scenarios are in format v1 (tools/bench/format.mjs: world, kit, goal, check, time and cost limits, tier, category),
-// checked when they are loaded. A run stops when its check passes or gives up, Pi ends its turn without finishing, time
-// runs out, or its model use costs more than the scenario's cost limit.
+// checked when they are loaded. A run stops when its check passes or gives up, Pi stops working, time runs out, or its
+// model use costs more than the scenario's cost limit.
+//
+// Stopped working (tools/bench/idle-end.mjs), as live play would see it: a live NPC idle with requests behind it gets
+// idle reminders from its runner (the first after 60 s, then 4x longer each time, none after 3 that led to no work). A
+// run ends as "stopped working" when Pi is not busy, has been quiet for 60 s (or the scenario's idleFailSec; null:
+// never) since its last activity or reminder, and has had N reminders since it last did work (a tool call that is not
+// only looking or talking, or a guardian action), or the reminders gave up. --reminders=N, default 2; 0 is the old
+// rule (end after 60 s idle, just before the first reminder a live server would give), and its scores stay apart on
+// the leaderboard (agents "· live-idle"). The scripted player never answers questions, by design: requests are complete,
+// and an agent that asks and waits is reminded as it would be live, then the run ends. Every run records reminders (N),
+// questionsAsked (its chat lines with a "?" ending a sentence), idleWaitSec and idleReminders.
 //
 // Field suite (npm run bench:field, or --suite=field): the same harness on a natural world (normal difficulty, day and
 // night, mobs) with scenarios in tools/bench/field: felling real trees, crossing rough terrain, mining, nights in the
@@ -71,6 +82,7 @@ import { FIELD_SEED, isNatural, kitCommands, loadScenarios, planJobs, renderGoal
 import { createRecorder, parseFramesOption } from "./record.mjs";
 import { fieldSpot, solidGround } from "./field-spot.mjs";
 import { forgetClientMemory } from "./forget.mjs";
+import { countQuestions, createIdleTracker, heldBody, idleEnding, parseRemindersOption, trackIdleEvent } from "./idle-end.mjs";
 import { buildLeaderboard, HELDOUT_HISTORY } from "./leaderboard.mjs";
 import { buildIndex, buildReplay } from "./replay.mjs";
 import { formatRate, scoreScenario, scoreSuite } from "./scores.mjs";
@@ -112,6 +124,8 @@ const CHECK_INTERVAL_MS = 3_000;
 /** A pause of the bench's own clock longer than this (the computer slept) voids the run. */
 const HOST_PAUSE_MS = 60_000;
 const DEFAULT_IDLE_FAIL_SEC = 60;
+/** Idle reminders a run waits for before it ends as stopped working (--reminders=N; 0: the old rule, idle-end.mjs). */
+const REMINDERS = parseRemindersOption(option("reminders"));
 const SUITE = option("suite") ?? "flat";
 if (!["flat", "field", "heldout"].includes(SUITE)) throw new Error(`unknown --suite=${SUITE} (flat, field or heldout)`);
 const HELDOUT = SUITE === "heldout";
@@ -443,7 +457,7 @@ function startPi(runDir, model, stack, onEvent) {
     detached: true,
     windowsHide: true,
   });
-  const pi = { runner, ready: false, exited: false, busy: false, lastActivity: Date.now(), events: [], stats: undefined, model: undefined };
+  const pi = { runner, ready: false, exited: false, busy: false, lastActivity: Date.now(), events: [], stats: undefined, model: undefined, idle: createIdleTracker() };
   runner.on("exit", () => {
     pi.exited = true;
   });
@@ -460,6 +474,7 @@ function startPi(runDir, model, stack, onEvent) {
     }
     const now = Date.now();
     pi.events.push({ at: now, event, details });
+    trackIdleEvent(pi.idle, now, event, details);
     onEvent?.(now, event, details, level);
     if (event === "control_server_listening") pi.ready = true;
     if (event === "chat_prompt_sent" || event === "tool_start" || event === "guardian_started") pi.busy = true;
@@ -602,7 +617,7 @@ async function runOnce(job, area, sessionDir, stack, model, prefix) {
   const base = {
     scenario: scenario.name, run, pass: false, reason: "", detail: "", seconds: 0, origin, stack: stack.index,
     seed, ...(job.structures ? { structures: true } : {}), tier: scenario.tier, category: scenario.category, costLimit,
-    wiki: WIKI, wikiSnapshot,
+    wiki: WIKI, wikiSnapshot, reminders: REMINDERS,
   };
   const status = async (configFile) => {
     const status = await agentStatus(configFile);
@@ -758,12 +773,16 @@ async function runOnce(job, area, sessionDir, stack, model, prefix) {
     // the middle of two 3-hour runs): such a run measured nothing and is voided, not scored
     let lastLoop = Date.now();
     let pausedSec = 0;
+    // time Pi spent idle (not busy), sampled at each check
+    let idleWaitMs = 0;
     for (;;) {
       await sleep(CHECK_INTERVAL_MS);
       const gap = Date.now() - lastLoop - CHECK_INTERVAL_MS;
       if (gap > HOST_PAUSE_MS) {
         pausedSec += gap / 1000;
         log(`${prefix}${scenario.name} #${run}: the computer was paused for ${Math.round(gap / 1000)} s; this run will be void`);
+      } else if (!pi.busy) {
+        idleWaitMs += Date.now() - lastLoop;
       }
       lastLoop = Date.now();
       const elapsed = (Date.now() - started) / 1000;
@@ -811,8 +830,17 @@ async function runOnce(job, area, sessionDir, stack, model, prefix) {
         result.seconds = elapsed;
         break;
       }
-      if (idleFailSec !== null && !pi.busy && Date.now() - pi.lastActivity > idleFailSec * 1000) {
-        result.reason = `Pi ended its turn without finishing (idle ${idleFailSec} s)`;
+      const stopped = idleEnding({
+        now: Date.now(),
+        lastActivity: pi.lastActivity,
+        busy: pi.busy,
+        idleFailSec,
+        reminders: REMINDERS,
+        tracker: pi.idle,
+        held: heldBody(state?.body),
+      });
+      if (stopped) {
+        result.reason = stopped;
         result.seconds = elapsed;
         break;
       }
@@ -822,6 +850,10 @@ async function runOnce(job, area, sessionDir, stack, model, prefix) {
       await waitFor("Pi to finish its turn", 120_000, () => !pi.busy || pi.exited, 250).catch(() => {});
     }
     Object.assign(result, metrics([...finished, pi], started, started + result.seconds * 1000), { npcChat: ctx.npcChat() });
+    // how the run looked against the live idle rule (idle-end.mjs): questions the NPC asked in chat (the scripted player
+    // never answers, by design), seconds it sat idle, and the idle reminders it got
+    result.questionsAsked = countQuestions(result.npcChat);
+    result.idleWaitSec = Math.round(idleWaitMs / 1000);
     // the NPC's deaths during the run, whatever the scenario checks (the server's deaths scoreboard)
     const deathsAfter = await ctx.deaths().catch(() => null);
     result.deaths = deathsBefore === null || deathsAfter === null ? null : deathsAfter - deathsBefore;
@@ -932,6 +964,7 @@ function metrics(pis, from, to) {
     chatTriage: triage,
     interrupts,
     hurts: world.filter((event) => event.type === "hurt").length,
+    idleReminders: events.filter((event) => event.event === "idle_notice").length,
     falls: falls.map((event) => event.fell ?? null),
     nightsSlept: world.filter((event) => event.type === "slept").length,
     steps: steps || null,
@@ -983,6 +1016,7 @@ function summarize(allResults, sessionDir, model, scenarios) {
     ...(HELDOUT ? ["Held-out suite (bench-heldout/): not seen while developing; report apart from the flat and field suites.", ""] : []),
     `Model: ${results.find((r) => r.model)?.model ?? model ?? "profile default"}, thinking ${results.find((r) => r.thinking)?.thinking ?? "default"}${option("disable-tools") ? `, without ${option("disable-tools")}` : ""}`,
     `Book: ${WIKI ? `open-book: the agent could read the Minecraft wiki (minecraft_wiki, ${wikiSnapshot ? `snapshot ${wikiSnapshot}` : "live wiki"}); report apart from closed-book scores` : "closed-book (no wiki)"}`,
+    `Idle rule: ${REMINDERS > 0 ? `live (a run ends as stopped working when idle after ${REMINDERS} idle reminder${REMINDERS === 1 ? "" : "s"} since its last work, as a live server reminds it); report apart from the old rule` : "old (a run ends after 60 s idle, before any idle reminder; --reminders=0)"}`,
     `World: ${FIELD ? `natural, seed${seeds.length > 1 ? "s" : ""} ${seeds.join(", ") || "-"}${results.some((result) => result.structures) ? " (structures generated where a scenario asks)" : ""}` : "superflat"}`,
     "",
     `Suite: ${suite.passed}/${suite.runs} passed, ${formatRate(suite)} (95% Wilson interval); cost ${usd(suite.totalCost)}; deaths ${suite.deaths}`,
@@ -1005,6 +1039,12 @@ function summarize(allResults, sessionDir, model, scenarios) {
     ...rows.map((row) =>
       `| ${row.scenario} | ${row.deaths} | ${fmt(row.avgHurts, 1)} | ${row.falls} | ${fmt(row.avgChanged, 1)} | ${fmt(row.avgOutside, 1)} | ${fmt(row.avgLeftForItself, 1)} | ${fmt(row.maxLongestToolSec)} | ${row.maxWaiting} | ${row.totalTokens || "-"} |`,
     ),
+    "",
+    "Idle and questions (questions: its chat lines with a \"?\" ending a sentence; the scripted player never answers):",
+    "",
+    "| Scenario | Questions asked (avg) | Idle s (avg) | Idle reminders (avg) |",
+    "| --- | --- | --- | --- |",
+    ...rows.map((row) => `| ${row.scenario} | ${fmt(row.avgQuestions, 1)} | ${fmt(row.avgIdleWaitSec)} | ${fmt(row.avgIdleReminders, 1)} |`),
     ...(bySeed.length
       ? ["", "By seed:", "", ...bySeed.map((row) => `- ${row.scenario}: ${Object.entries(row.bySeed).map(([seed, scored]) => `seed ${seed} ${scored.passed}/${scored.runs} ${formatRate(scored)}`).join("; ")}`)]
       : []),
@@ -1012,7 +1052,7 @@ function summarize(allResults, sessionDir, model, scenarios) {
     ...rows.flatMap((row) => row.failures.map((failure) => `- ${row.scenario} ${failure}`)),
   ];
   writeFileSync(path.join(sessionDir, "summary.md"), `${lines.join("\n")}\n`);
-  writeFileSync(path.join(sessionDir, "summary.json"), JSON.stringify({ suiteName: SUITE, world: WORLD, wiki: WIKI, wikiSnapshot, suite, rows, results }, null, 2));
+  writeFileSync(path.join(sessionDir, "summary.json"), JSON.stringify({ suiteName: SUITE, world: WORLD, wiki: WIKI, wikiSnapshot, reminders: REMINDERS, suite, rows, results }, null, 2));
   try {
     buildIndex(sessionDir);
   } catch (error) {
@@ -1109,7 +1149,7 @@ async function main() {
   pinRunner(sessionDir);
   if (HELDOUT) consoleLog(`${selected.length} held-out scenario(s) x ${runs} run(s) on ${parallel} stack(s); the details go to bench-heldout/results/ (not for the agent developing the NPC)`);
   const worlds = FIELD ? `, seed${bySeed.size > 1 ? "s" : ""} ${[...bySeed.keys()].join(", ")}` : "";
-  log(`${selected.length} scenario(s) x ${runs} run(s)${worlds} on ${parallel} stack(s), tick rate ${tickRate}, model ${model ?? "from the Pi profile"}, thinking ${option("thinking") ?? "default"}${WIKI ? `, open-book (wiki ${wikiSnapshot ? `snapshot ${wikiSnapshot}` : "live"})` : ""}; output ${sessionDir}`);
+  log(`${selected.length} scenario(s) x ${runs} run(s)${worlds} on ${parallel} stack(s), tick rate ${tickRate}, model ${model ?? "from the Pi profile"}, thinking ${option("thinking") ?? "default"}, idle rule ${REMINDERS > 0 ? `live (${REMINDERS} reminders)` : "old (60 s)"}${WIKI ? `, open-book (wiki ${wikiSnapshot ? `snapshot ${wikiSnapshot}` : "live"})` : ""}; output ${sessionDir}`);
 
   const commit = harnessCommit();
   const results = [];

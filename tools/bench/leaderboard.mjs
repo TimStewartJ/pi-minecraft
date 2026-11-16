@@ -11,7 +11,10 @@
 // development scenarios one by one, their latest runs linked to their replays. Held-out results appear only as totals:
 // no scenario names, details or links, because the agent developing the NPC must not read them. Open-book runs
 // (history lines with wiki: true, the bench's --wiki) are their own agent ("model · thinking · wiki"), with the wiki
-// snapshot in their version, so they are never pooled with closed-book runs.
+// snapshot in their version, so they are never pooled with closed-book runs. Runs under the live idle rule (history lines
+// with reminders N > 0, the bench's default since it waits for idle reminders: tools/bench/idle-end.mjs) are their own
+// agent too ("model · thinking · live-idle", "· live-idle N" for another N, also in their version), apart from runs under
+// the old 60 s rule (reminders 0 or not recorded), so scores made under the two endings are never pooled.
 //
 // Older history lines lack fields (suite, tier, category, model, thinking, tickRate): the suite comes from the session
 // folder's name (heldout-...) or the current scenario files, tier and category from the scenario files, the model from
@@ -24,6 +27,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadScenarios } from "./format.mjs";
+import { DEFAULT_REMINDERS } from "./idle-end.mjs";
 import { avg, median, rate } from "./scores.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -169,6 +173,9 @@ export function normalizeRuns(lines, { info = new Map(), benchDir, exists = exis
     const wiki = line.wiki === true;
     const book = wiki ? " · wiki" : "";
     const snapshot = wiki ? ` · wiki ${isText(line.wikiSnapshot) ? `snapshot ${line.wikiSnapshot}` : "live"}` : "";
+    // the live idle rule (the bench waits for N idle reminders) is another agent too, apart from the old 60 s rule
+    const reminders = isNumber(line.reminders) && line.reminders > 0 ? line.reminders : 0;
+    const idleRule = reminders ? ` · live-idle${reminders === DEFAULT_REMINDERS ? "" : ` ${reminders}`}` : "";
     const commit = isText(line.commit) ? line.commit : null;
     const scenarioInfo = info.get(line.scenario);
     return {
@@ -195,10 +202,11 @@ export function normalizeRuns(lines, { info = new Map(), benchDir, exists = exis
       thinking,
       wiki,
       wikiSnapshot: wiki && isText(line.wikiSnapshot) ? line.wikiSnapshot : null,
-      agent: `${model} · ${thinking}${book}`,
+      reminders,
+      agent: `${model} · ${thinking}${book}${idleRule}`,
       commit,
-      versionKey: `${commit ? `commit:${commit}` : `date:${date}`}${tools}${snapshot}`,
-      version: `${commit ?? date}${tools}${snapshot}`,
+      versionKey: `${commit ? `commit:${commit}` : `date:${date}`}${tools}${snapshot}${idleRule}`,
+      version: `${commit ?? date}${tools}${snapshot}${idleRule}`,
       tickRate,
       excluded: tickRate !== NORMAL_TICK_RATE
         ? `tick rate ${tickRate}`
@@ -508,7 +516,7 @@ sup { line-height: 0; }
 <header>
 <h1>Bench leaderboard</h1>
 <div class="facts">${facts}</div>
-<p class="read"><b>How to read this:</b> every rate is a pass rate over several runs, because the model does not act the same way twice; the range after it is the 95% Wilson interval, where the true rate plausibly lies (wide when runs are few, so rows whose ranges overlap a lot are not clearly different). Development suites are what the harness is improved against; the held-out suite is never seen by the developing agent, so the gap between the development and held-out rates is the honest measure of how much of the development score is fitting. Agents marked “· wiki” ran open-book (they could read the Minecraft wiki) and are scored on their own, never pooled with the closed-book default. Only runs at normal speed (${NORMAL_TICK_RATE} ticks/s) count.</p>
+<p class="read"><b>How to read this:</b> every rate is a pass rate over several runs, because the model does not act the same way twice; the range after it is the 95% Wilson interval, where the true rate plausibly lies (wide when runs are few, so rows whose ranges overlap a lot are not clearly different). Development suites are what the harness is improved against; the held-out suite is never seen by the developing agent, so the gap between the development and held-out rates is the honest measure of how much of the development score is fitting. Agents marked “· wiki” ran open-book (they could read the Minecraft wiki) and are scored on their own, never pooled with the closed-book default. Agents marked “· live-idle” ran under the live idle rule (a run ends when the agent stays idle after the idle reminders a live server gives it, not after 60 s idle) and are scored apart from runs under the older rule. Only runs at normal speed (${NORMAL_TICK_RATE} ticks/s) count.</p>
 <nav aria-label="sections"><a href="#headline">Headline</a><a href="#tiers">By tier and category</a><a href="#scenarios">Development scenarios</a><a href="#heldout">Held-out (aggregate only)</a><a href="#notes">Notes</a></nav>
 </header>
 <main>

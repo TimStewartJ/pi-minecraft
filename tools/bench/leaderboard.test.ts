@@ -93,6 +93,28 @@ describe("leaderboard runs", () => {
     expect(renderLeaderboard(mixed, { now: new Date("2026-11-15T00:00:00Z"), unreadable: 0 })).toContain("m · low · wiki");
   });
 
+  it("scores runs under the live idle rule (reminders) as their own agent, apart from the old 60 s rule", () => {
+    const base = { session: "20261116-100000", suite: "flat", scenario: "dock", model: "m", thinking: "low", tickRate: 20, commit: "abc1234" };
+    const lines = [
+      { ...base, run: 1, pass: false },
+      { ...base, run: 2, pass: false, reminders: 0 },
+      { ...base, run: 3, pass: true, reminders: 2 },
+      { ...base, run: 4, pass: true, reminders: 2 },
+      { ...base, run: 5, pass: true, reminders: 3 },
+    ];
+    const mixed = normalizeRuns(lines, { info, benchDir: fixtures });
+    expect(headlineRows(mixed, "flat").map((row) => [row.agent, row.version, row.passed, row.runs]).sort()).toEqual([
+      ["m · low · live-idle 3", "abc1234 · live-idle 3", 1, 1],
+      ["m · low · live-idle", "abc1234 · live-idle", 2, 2],
+      ["m · low", "abc1234", 0, 2],
+    ]);
+    expect(scenarioRows(mixed, "flat").map((row) => [row.agent, row.passed, row.runs]).sort()).toEqual([
+      ["m · low · live-idle 3", 1, 1],
+      ["m · low · live-idle", 2, 2],
+      ["m · low", 0, 2],
+    ]);
+  });
+
   it("scores each model, thinking and harness version with a Wilson interval", () => {
     const flat = headlineRows(runs, "flat");
     expect(flat.map((row) => [row.agent, row.version, row.passed, row.runs])).toEqual([
