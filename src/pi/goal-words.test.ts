@@ -58,6 +58,8 @@ interface Hit {
 interface Allowed {
   file: string;
   word: string;
+  /** How many lines of the file may name the word: one more (a new use) fails until it is reviewed and counted. */
+  count: number;
   reason: string;
 }
 
@@ -156,18 +158,24 @@ describe("generalization guard: no goal-specific words in what the model sees or
     expect(found("a portable enderman with an end_rod")).toEqual([]);
   });
 
-  it("finds nothing outside the allowlist", () => {
+  it("finds nothing outside the allowlist, and no more uses in an allowed file than the entry counts", () => {
     const { hits, toolStrings } = modelFacingHits();
     expect(toolStrings).toBeGreaterThan(200);
-    const allowedKeys = new Set(allowed.map(key));
-    const violations = [...hits, ...sourceHits()].filter((hit) => !allowedKeys.has(key(hit)));
+    const allowedByKey = new Map(allowed.map((entry) => [key(entry), entry]));
+    const all = [...hits, ...sourceHits()];
+    const violations = all.filter((hit) => !allowedByKey.has(key(hit)));
     expect(violations.map((hit) => `${hit.word} in ${hit.where}: ${hit.text}`)).toEqual([]);
+    const over = allowed
+      .map((entry) => ({ entry, found: all.filter((hit) => key(hit) === key(entry)) }))
+      .filter(({ entry, found }) => found.length > entry.count)
+      .map(({ entry, found }) => `${key(entry)}: ${found.length} uses, ${entry.count} allowed: ${found.map((hit) => `${hit.where}: ${hit.text}`).join(" | ")}`);
+    expect(over).toEqual([]);
   });
 
-  it("keeps the allowlist current: every entry still matches, names a listed word and gives a reason", () => {
-    const hitKeys = new Set([...modelFacingHits().hits, ...sourceHits()].map(key));
-    expect(allowed.filter((entry) => !hitKeys.has(key(entry))).map(key)).toEqual([]);
-    expect(allowed.filter((entry) => !GOAL_WORDS.includes(entry.word) || !entry.reason?.trim()).map(key)).toEqual([]);
+  it("keeps the allowlist current: every entry still matches as often as it counts, names a listed word and gives a reason", () => {
+    const all = [...modelFacingHits().hits, ...sourceHits()];
+    expect(allowed.filter((entry) => all.filter((hit) => key(hit) === key(entry)).length !== entry.count).map(key)).toEqual([]);
+    expect(allowed.filter((entry) => !GOAL_WORDS.includes(entry.word) || !entry.reason?.trim() || !Number.isInteger(entry.count)).map(key)).toEqual([]);
     expect(allowed.length).toBe(new Set(allowed.map(key)).size);
   });
 });

@@ -1,14 +1,74 @@
 [
-  { "file": "src/pi/tools.ts", "word": "ender pearl", "reason": "minecraft_use_item lists it among throwables (egg, snowball) as a neutral example of using an item in the air." },
-  { "file": "fabric-mod/src/client/java/dev/timstewart/piagent/client/Guardian.java", "word": "blaze", "reason": "Combat reflex fact: blazes attack from range, so the guardian treats them like witches and ghasts." },
-  { "file": "fabric-mod/src/client/java/dev/timstewart/piagent/client/Guardian.java", "word": "wither", "reason": "wither_rose is a block that hurts on contact, in the guardian's hazard list with berry bushes and campfires." },
-  { "file": "fabric-mod/src/client/java/dev/timstewart/piagent/client/Clouds.java", "word": "dragon", "reason": "Hazard fact: a lingering cloud showing dragon_breath particles does instant damage (the game makes every such cloud with it), told apart like a harming potion's cloud by its colour." },
-  { "file": "fabric-mod/src/client/java/dev/timstewart/piagent/client/Housekeeping.java", "word": "ender pearl", "reason": "Built-in keep rule: a hard-to-get item no player throws away while tidying, like totems, compasses and name tags." },
-  { "file": "fabric-mod/src/client/java/dev/timstewart/piagent/client/Hurts.java", "word": "wither", "reason": "wither_skull is a damage cause named in what hurt the bot, like arrows and fireballs." },
-  { "file": "fabric-mod/src/client/java/dev/timstewart/piagent/client/Inventories.java", "word": "chorus fruit", "reason": "Food fact: a player does not eat chorus fruit by accident (it teleports), like rotten flesh." },
-  { "file": "fabric-mod/src/client/java/dev/timstewart/piagent/client/Inventories.java", "word": "netherite", "reason": "Tool and armour tier ordering (netherite above diamond) for picking the best tool." },
-  { "file": "fabric-mod/src/client/java/dev/timstewart/piagent/client/SmeltTask.java", "word": "blaze", "reason": "Furnace fuel table: blaze rods burn for 2400 ticks, a general game fact." },
-  { "file": "fabric-mod/src/client/java/dev/timstewart/piagent/client/Survey.java", "word": "obsidian", "reason": "Natural-block list: obsidian generates by itself (lava meeting water), used to tell natural ground from builds." },
-  { "file": "fabric-mod/src/client/java/dev/timstewart/piagent/client/Survey.java", "word": "ancient debris", "reason": "Natural-block list: an ore the world generates, used to tell natural ground from builds." },
-  { "file": "fabric-mod/src/client/java/dev/timstewart/piagent/client/Survey.java", "word": "stronghold", "reason": "Comment explaining where infested stone generates; not seen by the model and decides nothing." }
+  {
+    "file": "src/pi/tools.ts",
+    "word": "ender pearl",
+    "count": 2,
+    "reason": "minecraft_use_item lists it among throwables (egg, snowball) as a neutral example of using an item in the air."
+  },
+  {
+    "file": "fabric-mod/src/client/java/dev/timstewart/piagent/client/Guardian.java",
+    "word": "blaze",
+    "count": 1,
+    "reason": "Combat reflex fact: blazes attack from range, so the guardian treats them like witches and ghasts."
+  },
+  {
+    "file": "fabric-mod/src/client/java/dev/timstewart/piagent/client/Guardian.java",
+    "word": "wither",
+    "count": 1,
+    "reason": "wither_rose is a block that hurts on contact, in the guardian's hazard list with berry bushes and campfires."
+  },
+  {
+    "file": "fabric-mod/src/client/java/dev/timstewart/piagent/client/Clouds.java",
+    "word": "dragon",
+    "count": 2,
+    "reason": "Hazard fact: a lingering cloud showing dragon_breath particles does instant damage (the game makes every such cloud with it), told apart like a harming potion's cloud by its colour."
+  },
+  {
+    "file": "fabric-mod/src/client/java/dev/timstewart/piagent/client/Housekeeping.java",
+    "word": "ender pearl",
+    "count": 1,
+    "reason": "Built-in keep rule: a hard-to-get item no player throws away while tidying, like totems, compasses and name tags."
+  },
+  {
+    "file": "fabric-mod/src/client/java/dev/timstewart/piagent/client/Hurts.java",
+    "word": "wither",
+    "count": 1,
+    "reason": "wither_skull is a damage cause named in what hurt the bot, like arrows and fireballs."
+  },
+  {
+    "file": "fabric-mod/src/client/java/dev/timstewart/piagent/client/Inventories.java",
+    "word": "chorus fruit",
+    "count": 1,
+    "reason": "Food fact: a player does not eat chorus fruit by accident (it teleports), like rotten flesh."
+  },
+  {
+    "file": "fabric-mod/src/client/java/dev/timstewart/piagent/client/Inventories.java",
+    "word": "netherite",
+    "count": 1,
+    "reason": "Tool and armour tier ordering (netherite above diamond) for picking the best tool."
+  },
+  {
+    "file": "fabric-mod/src/client/java/dev/timstewart/piagent/client/SmeltTask.java",
+    "word": "blaze",
+    "count": 1,
+    "reason": "Furnace fuel table: blaze rods burn for 2400 ticks, a general game fact."
+  },
+  {
+    "file": "fabric-mod/src/client/java/dev/timstewart/piagent/client/Survey.java",
+    "word": "obsidian",
+    "count": 1,
+    "reason": "Natural-block list: obsidian generates by itself (lava meeting water), used to tell natural ground from builds."
+  },
+  {
+    "file": "fabric-mod/src/client/java/dev/timstewart/piagent/client/Survey.java",
+    "word": "ancient debris",
+    "count": 1,
+    "reason": "Natural-block list: an ore the world generates, used to tell natural ground from builds."
+  },
+  {
+    "file": "fabric-mod/src/client/java/dev/timstewart/piagent/client/Survey.java",
+    "word": "stronghold",
+    "count": 1,
+    "reason": "Comment explaining where infested stone generates; not seen by the model and decides nothing."
+  }
 ]
