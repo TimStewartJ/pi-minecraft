@@ -90,16 +90,19 @@ import {
   agentAct,
   agentObserve,
   agentStatus,
+  CLIENT_JVM,
   createLog,
   DEFAULT_NPC_NAME,
   headless,
   installServer,
   isAlive,
   killTree,
+  LIGHT_LAUNCHER_JVM,
   portInUse,
   prepareClient,
   prepareExtraClient,
   root,
+  SCRIPTED_PLAYER_JVM,
   sleep,
   startClient,
   startServer,
@@ -301,13 +304,16 @@ async function reuseStacks(count, tickRate, seed, structures) {
 }
 
 /**
- * Memory a stack takes once its games have grown (measured 2026-11-15 over 7 stacks a few hours in: server about 1.0 GB,
- * NPC client about 2.5 GB, scripted player client about 2.5 GB, their two launchers 0.4 GB; 2026-11-14's 4.5 GB was
- * measured early, before the clients grew) and what the machine keeps free besides; stacks wait for room rather than
- * push the machine into swapping, which slows every running game and changes what the bench measures. Stacks started
- * moments ago have not grown yet, so the free memory seen then overstates the room.
+ * Memory a stack takes once its games have grown and what the machine keeps free besides; stacks wait for room rather
+ * than push the machine into swapping, which slows every running game and changes what the bench measures. Stacks
+ * started moments ago have not grown yet, so the free memory seen then overstates the room. Measured 2026-11-15 over 7
+ * stacks a few hours in: server about 1.0 GB (field up to 1.3), NPC client about 2.5 GB, scripted player client about
+ * 2.5 GB, their two launchers 0.4 GB (6.5 GB). The player client then got its own light JVM options and the launchers
+ * a small heap (SCRIPTED_PLAYER_JVM, LIGHT_LAUNCHER_JVM in stack.mjs); 2026-11-16, superflat fetch-logs, 5 minutes in:
+ * server 0.68, NPC client 2.51, player client 1.10 (its heap may grow to 1 GB: 1.45 at most), launchers 0.31, Pi 0.13,
+ * 4.7 GB; a field server and a grown player client make it about 5.3.
  */
-const STACK_MEMORY_GB = 6.5;
+const STACK_MEMORY_GB = 5.5;
 const MEMORY_HEADROOM_GB = 6;
 
 async function waitForMemory(count) {
@@ -412,6 +418,9 @@ async function startStacks(count, tickRate, seed, structures = false) {
         name,
         logFile: path.join(stack.dir, `${role.toLowerCase()}-client.log`),
         mcRoot: client.mcRoot,
+        // the NPC's client is the one measured and keeps every setting; the scripted player's only needs to act
+        jvm: role === "NPC" ? CLIENT_JVM : SCRIPTED_PLAYER_JVM,
+        launcherJvm: LIGHT_LAUNCHER_JVM,
       });
       stack.entry[pidKey] = launched.pid;
       writeFileSync(stateFile, JSON.stringify(state));

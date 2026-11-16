@@ -26,6 +26,31 @@ export const MC_VERSION = "26.3";
 export const DEFAULT_NPC_NAME = process.env.PI_NPC_NAME?.trim() || "Alex";
 /** Heap for the headless client; it uses well under 1 GB of it on a small world. */
 export const CLIENT_HEAP = "2G";
+/**
+ * JVM options of the NPC's client (and of every client a person or a test plays). They come after the version's own
+ * defaults (26.3: -Xms2G -Xmx4G -XX:+AlwaysPreTouch, G1 with 32 MB regions), so the whole 2 GB heap is committed and
+ * touched at start: about 2.5 GB resident from the first minute.
+ */
+export const CLIENT_JVM = `-Xmx${CLIENT_HEAP} -XX:StackShadowPages=32`;
+/**
+ * JVM options of a scripted player's client (the bench's Steve), which only chats, walks and acts through the mod's API.
+ * Same collector and pause goal as the NPC's, same mods, view distance and options; only the heap is smaller and grows
+ * as it needs instead of being committed and touched up front (on a superflat bench world Steve keeps about 350 MB live,
+ * with 700 MB committed). The server does not see a client's heap: what it loads and simulates around Steve, and so what
+ * the NPC meets, is unchanged.
+ */
+export const SCRIPTED_PLAYER_JVM = [
+  "-Xms256M",
+  "-Xmx1G",
+  "-XX:-AlwaysPreTouch",
+  "-XX:StackShadowPages=32",
+].join(" ");
+/**
+ * JVM options of the HeadlessMC launcher process itself (`--jvm` sets the game's): once the game runs, it only waits
+ * for it and passes its output on (its heap peaks near 40 MB while launching). Without them Java sizes it for this
+ * machine and it keeps about 200 MB resident beside each client; with them about 155 MB.
+ */
+export const LIGHT_LAUNCHER_JVM = ["-Xmx128M", "-Xss512K", "-XX:+UseSerialGC", "-XX:TieredStopAtLevel=1"];
 
 export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -96,7 +121,11 @@ function hmcArgs(...rest) {
 }
 
 function hmcArgsFor(mcRoot, ...rest) {
-  return [`-Dhmc.files.mc=${mcRoot}`, "-Dhmc.jline.enabled=false", "-Dhmc.assets.dummy=true", "-jar", path.join(headless, "bin", "headlessmc.jar"), ...rest];
+  return hmcArgsWith([], mcRoot, ...rest);
+}
+
+function hmcArgsWith(launcherJvm, mcRoot, ...rest) {
+  return [...launcherJvm, `-Dhmc.files.mc=${mcRoot}`, "-Dhmc.jline.enabled=false", "-Dhmc.assets.dummy=true", "-jar", path.join(headless, "bin", "headlessmc.jar"), ...rest];
 }
 
 function hmc(...rest) {
@@ -231,18 +260,21 @@ export function muteClient(game) {
 /**
  * Starts the headless client as an offline player that joins `address` (`mcRoot`: see {@link prepareExtraClient}).
  * `account: true` logs in with the Microsoft account HeadlessMC has signed in instead (`name` is then ignored).
+ * `jvm`: the game's JVM options ({@link CLIENT_JVM} or {@link SCRIPTED_PLAYER_JVM}); `launcherJvm`: the launcher's
+ * ({@link LIGHT_LAUNCHER_JVM}, or none: Java's defaults).
  */
-export function startClient({ address, name, logFile, mcRoot = mcDir, account = false }) {
+export function startClient({ address, name, logFile, mcRoot = mcDir, account = false, jvm = CLIENT_JVM, launcherJvm = [] }) {
   muteClient(path.join(mcRoot, path.basename(gameDir)));
   const out = openSync(logFile, "w");
   const login = account ? [] : ["--offline"];
   const game = account ? [] : ["--game", `--username ${name}`];
   const client = spawn(
     java,
-    hmcArgsFor(
+    hmcArgsWith(
+      launcherJvm,
       mcRoot,
       "launch", "fabric", MC_VERSION, "--headless", ...login, "-eula", "--server", address,
-      ...game, "--jvm", `-Xmx${CLIENT_HEAP} -XX:StackShadowPages=32`,
+      ...game, "--jvm", jvm,
     ),
     { env: hmcEnv(), stdio: ["ignore", out, out], detached: true, windowsHide: true },
   );
