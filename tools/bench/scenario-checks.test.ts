@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import hilltopChest, { MIN_RISE } from "./field/hilltop-chest.mjs";
 import noFoodNight, { phase } from "./field/no-food-night.mjs";
 import { compass, countBlocksTiled } from "./terrain.mjs";
 import copyLampPost, { POST } from "./scenarios/copy-lamp-post.mjs";
@@ -192,5 +193,69 @@ describe("terrain helpers", () => {
     expect(total).toBe(16 * 7);
     // high up: copied only 82 up, so the copy of the top layer (y 236) stays under the top of the world
     expect(clones.every((command) => Number(command.split(" ")[8]) + 32 <= 318)).toBe(true);
+  });
+});
+
+describe("hilltop-chest setup", () => {
+  /** A fake field world whose ground (the y one stands at) is `height(x, z)`: the setup's commands and the players' moves. */
+  function hillWorld(height: (x: number, z: number) => number) {
+    const origin = { x: 0, y: height(0, 0), z: 0 };
+    let probe: [number, number] | undefined;
+    const chests: string[] = [];
+    const npc = { x: 0.5, y: origin.y, z: 0.5 };
+    const player = { x: 3.5, y: origin.y, z: 3.5 };
+    const ctx = {
+      origin: { ...origin },
+      state: {} as Record<string, unknown>,
+      log() {},
+      sleep: async () => {},
+      cmd: async (command: string) => {
+        if (command.startsWith("execute if loaded")) return "Test passed";
+        let match = /^execute positioned (-?\d+) 0 (-?\d+) positioned over motion_blocking_no_leaves run summon/.exec(command);
+        if (match) {
+          probe = [Number(match[1]), Number(match[2])];
+          return "Summoned new Marker";
+        }
+        if (command.startsWith("data get entity") && probe) return `Marker has the following entity data: ${height(...probe)}.0d`;
+        if (/ if biome /.test(command)) return "Test passed";
+        match = /^setblock (-?\d+) (-?\d+) (-?\d+) minecraft:chest/.exec(command);
+        if (match) chests.push(`${match[1]} ${match[2]} ${match[3]}`);
+        match = /^execute if block (-?\d+) (-?\d+) (-?\d+) minecraft:chest$/.exec(command);
+        if (match) return chests.includes(`${match[1]} ${match[2]} ${match[3]}`) ? "Test passed" : "Test failed";
+        // dry ground everywhere
+        return command.includes(" if block ") ? "Test failed" : "";
+      },
+      placeOnGround: async (name: string, x: number, z: number) => {
+        Object.assign(name === "Alex" ? npc : player, { x: x + 0.5, y: height(x, z), z: z + 0.5 });
+        return { x, z };
+      },
+      npc: { name: "Alex", status: async () => ({ position: { ...npc } }) },
+      player: { name: "Steve", status: async () => ({ position: { ...player } }) },
+    };
+    return { ctx, chests };
+  }
+  const setup = (ctx: unknown) => hilltopChest.setup(ctx as never);
+
+  it("puts the chest on the top of the hill near the start, clearly above it", async () => {
+    const { ctx, chests } = hillWorld((x, z) => 64 + Math.max(0, 30 - Math.round(Math.hypot(x - 8, z + 82) / 2)));
+    await setup(ctx);
+    expect(chests).toEqual(["8 94 -82"]);
+    expect(ctx.state).toMatchObject({ rise: 30, dir: "north", dist: 80 });
+    expect(ctx.origin).toMatchObject({ x: 0, z: 0 });
+  });
+
+  it("starts from lower ground when the start is the highest ground around (2026-11-16: the chest was 20 and 8 blocks below the start)", async () => {
+    const { ctx, chests } = hillWorld((x, z) => 100 - Math.round(Math.hypot(x, z) / 4));
+    await setup(ctx);
+    expect(chests).toEqual(["0 100 0"]);
+    expect(Math.hypot(ctx.origin.x, ctx.origin.z)).toBeGreaterThanOrEqual(100);
+    expect(ctx.state.rise).toBeGreaterThanOrEqual(MIN_RISE);
+    expect(ctx.state.rise).toBe(100 - ctx.origin.y);
+  });
+
+  it("fails setup when there is no hill to put the chest on", async () => {
+    const { ctx, chests } = hillWorld(() => 64);
+    await expect(setup(ctx)).rejects.toThrow(/no hill/);
+    expect(chests).toEqual([]);
   });
 });
