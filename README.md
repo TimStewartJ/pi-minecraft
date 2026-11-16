@@ -109,7 +109,7 @@ cannot watch every block:
   storage, workstations, crops, lights, fences, signs, rails, a bell, a spawner, only logs lying on their side), whether
   sky light reaches above them and which of the agent's areas covers them; scattered single such blocks; villagers,
   golems and animals with a name, owner or lead; players; natural resources; dark floor (block light 0 with room for a
-  monster to stand) on each structure and, with no sky above (caves, tunnels, roofed rooms), in groups with how much of
+  monster to stand) on each structure (under cover and open above) and, where daylight hardly reaches (caves, tunnels, closed rooms), in groups with how much of
   it is where the bot dug. What any of it is, and whether to light it, is the agent's reading.
 - `minecraft_areas` keeps the agent's decisions about places, remembered beside the notebook (`<name>.areas.json`):
   **protect** and **mine**, each a box or a center and radius with a note, plus `onlyMineInMineAreas`; and named

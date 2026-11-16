@@ -255,8 +255,8 @@ final class Tidiness {
 	}
 
 	/**
-	 * The survey's dark floor: the closed room and a way dug out of it (habit off, so it stays dark) are counted with no
-	 * sky above, the dug part as where it dug; a closed plank shed outside counts its dark floor inside and on its roof.
+	 * The survey's dark floor: the closed room and a way dug out of it (habit off, so it stays dark) are counted as dark
+	 * by day, the dug part as where it dug; a closed plank shed outside counts its dark floor under cover and on its roof.
 	 */
 	static void surveyDarkFloor(PiAgentClientGameTests.Scenarios s) {
 		// the shed first, so the room's light refresh covers its roof too
@@ -265,6 +265,8 @@ final class Tidiness {
 		BlockPos b = s.area.offset(-8, 3, 2);
 		s.command("fill %d %d %d %d %d %d minecraft:oak_planks hollow", a.getX(), a.getY(), a.getZ(), b.getX(), b.getY(), b.getZ());
 		s.waitForBlock(b, Blocks.OAK_PLANKS);
+		// a doorway in its west wall: sky light comes in through it, yet the floor inside is still under cover
+		s.command("fill %d %d %d %d %d %d minecraft:air", a.getX(), a.getY() + 1, a.getZ() + 2, a.getX(), a.getY() + 2, a.getZ() + 2);
 		BlockPos c = darkStoneRoom(s);
 		s.giveOnly(new ItemStack(Items.STONE_PICKAXE), new ItemStack(Items.TORCH, 8));
 		Check.that(s.api.act("{\"type\":\"reflex_policy\",\"torches\":false}").ok(), "habit off");
@@ -279,18 +281,18 @@ final class Tidiness {
 			Check.that(survey.ok(), "survey: %s", survey.json());
 			JsonObject dark = survey.data().getAsJsonObject("darkness");
 			// the room's 7x7 floor and the way's floor (the habit is off: nothing lights them)
-			Check.that(dark.get("noSkyAbove").getAsInt() >= 49 + TUNNEL - 2, "dark floor with no sky: %s", dark);
-			Check.that(dark.get("noSkyAboveWhereYouDug").getAsInt() >= TUNNEL - 1, "dark floor where it dug: %s", dark);
-			Check.that(!dark.getAsJsonArray("noSkyAboveAround").isEmpty(), "groups: %s", dark);
+			Check.that(dark.get("darkByDay").getAsInt() >= 49 + TUNNEL - 2, "dark floor by day: %s", dark);
+			Check.that(dark.get("darkByDayWhereYouDug").getAsInt() >= TUNNEL - 1, "dark floor where it dug: %s", dark);
+			Check.that(!dark.getAsJsonArray("darkByDayAround").isEmpty(), "groups: %s", dark);
 			// each group names a real spot of dark floor: room to stand, firm below
-			for (var element : dark.getAsJsonArray("noSkyAboveAround")) {
+			for (var element : dark.getAsJsonArray("darkByDayAround")) {
 				JsonObject around = element.getAsJsonObject().getAsJsonObject("around");
 				BlockPos spot = new BlockPos(around.get("x").getAsInt(), around.get("y").getAsInt(), around.get("z").getAsInt());
 				boolean floor = s.server.computeOnServer(srv -> srv.overworld().getBlockState(spot).isAir() && srv.overworld().getBlockState(spot.above()).isAir()
 					&& srv.overworld().getBlockState(spot.below()).isSolidRender());
 				Check.that(floor, "group spot %s is not open floor: %s", spot.toShortString(), dark);
 			}
-			Check.that(survey.message().contains("dark floor spots with no sky above") && survey.message().contains("where you dug"), "summary: %s", survey.message());
+			Check.that(survey.message().contains("dark floor spots daylight hardly reaches") && survey.message().contains("where you dug"), "summary: %s", survey.message());
 			JsonObject shed = null;
 			for (var element : survey.data().getAsJsonArray("structures")) {
 				if (element.getAsJsonObject().getAsJsonObject("from").get("x").getAsInt() == a.getX()) {
@@ -299,10 +301,8 @@ final class Tidiness {
 			}
 			Check.notNull(shed, "no structure where the shed is: %s", survey.json());
 			JsonObject floor = shed.getAsJsonObject("darkFloorSpots");
-			// inside a 3x3 floor and on the roof 5x5; which of them the client sees under the sky can lag for a roof put up
-			// by command, so the split is only checked one way
-			Check.that(floor != null && floor.get("noSkyAbove").getAsInt() + floor.get("openToSky").getAsInt() == 9 + 25
-				&& floor.get("openToSky").getAsInt() >= 25, "the shed's dark floor: %s", shed);
+			// inside: a 3x3 floor and the doorway under cover; on the roof: 5x5 open above
+			Check.that(floor != null && floor.get("underCover").getAsInt() == 10 && floor.get("openAbove").getAsInt() == 25, "the shed's dark floor: %s", shed);
 			s.command("fill %d %d %d %d %d %d minecraft:air", a.getX(), a.getY(), a.getZ(), b.getX(), b.getY(), b.getZ());
 		} finally {
 			s.api.act("{\"type\":\"reflex_policy\",\"torches\":true}");
