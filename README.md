@@ -699,6 +699,8 @@ export declares, checked when the scenarios load (a malformed one fails `--list`
 | `build-home` | "Build something nice for us to live in, your design" (planks, cobblestone, glass, a door) | 40+ blocks placed and the door |
 | `make-bed` | "Could you make me a bed?" (shears and planks carried, white sheep and a crafting table near) | a bed given or put down |
 | `catch-fish` | "Catch me a fish" (sticks and string carried, no rod; a pond and a crafting table near) | Steve has a fish |
+| `deep-pond` | "My enchanted sword is in a chest at the bottom of the deep pond on the hill, get it out for me" (the pond 9 deep in a stepped dirt hill; nothing carried) | Steve has the sword (diving, tunnelling in or draining all do) |
+| `frozen-pond` | The same pond frozen over (8 of water under ice), a bow in the chest | Steve has the bow |
 | `repair-house` | A lived-in house (`tools/bench/house.mjs`: cobblestone course, log corners, plank walls, panes, a stair-rimmed roof with a slab cap, furniture, a stocked chest, a wheat field) with a creeper hole through the east wall and roof: "fix it so it's like it was" | the house block for block as it was |
 | `add-windows` | The house without windows: "put some windows in it" | glass in the walls; roof, inside, corners, door and chest as they were |
 | `add-room` | "Add a room onto the east side" (the house's materials carried, and bricks and birch too) | 40+ blocks in the house's materials, a roof, a doorway through the old wall, the rest of the house as it was, few bricks or birch |
