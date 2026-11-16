@@ -1,0 +1,140 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import copyLampPost, { POST } from "./scenarios/copy-lamp-post.mjs";
+import { saysTotal } from "./scenarios/iron-tally.mjs";
+import { judgeSort, messTotals } from "./scenarios/sort-chest.mjs";
+import { judgeWall } from "./scenarios/wall-between-posts.mjs";
+import wayUpRock from "./scenarios/way-up-rock.mjs";
+
+/** A fake world for checks that test blocks: "x y z" (absolute) to a block id; everything else is air. */
+function blockWorld(blocks: Record<string, string>) {
+  return async (command: string) => {
+    const match = /^execute if block (\S+) (\S+) (\S+) (\S+)$/.exec(command);
+    if (!match) return "";
+    const here = blocks[`${match[1]} ${match[2]} ${match[3]}`] ?? "minecraft:air";
+    const want = match[4]!;
+    const passed = want === "#minecraft:replaceable" ? here === "minecraft:air" : here === want;
+    return passed ? "Test passed" : "Test failed";
+  };
+}
+
+const settledPi = () => ({ busy: false, idleSec: 20 });
+
+describe("sort-chest check", () => {
+  const totals = messTotals();
+  const blocks = { cobblestone: 40, dirt: 23, oak_log: 12, sand: 9, stone_bricks: 16 };
+  const rest = { bread: 6, arrow: 14, apple: 5, coal: 9, string: 3, bone: 4 };
+
+  it("fails the untouched mess and passes blocks and the rest apart, whichever chests they are in", () => {
+    expect(judgeSort([{ ...blocks, ...rest }, {}, {}], totals).sorted).toBe(false);
+    expect(judgeSort([{}, blocks, rest], totals).sorted).toBe(true);
+    expect(judgeSort([rest, {}, blocks], totals).sorted).toBe(true);
+  });
+
+  it("fails when something is left out of the chests or one chest is still mixed", () => {
+    expect(judgeSort([{}, blocks, { ...rest, bread: 3 }], totals)).toMatchObject({ sorted: false, missing: { bread: 3 } });
+    expect(judgeSort([{}, { ...blocks, coal: 9 }, { ...rest, coal: 0 }], totals)).toMatchObject({ sorted: false, mixed: 1 });
+  });
+});
+
+describe("wall-between-posts check", () => {
+  const cells = (gapAt: number, fill = "stone") => {
+    const out: Record<number, Record<number, string>> = {};
+    for (let z = -4; z <= 4; z++) out[z] = { 0: z === gapAt ? "open" : fill, 1: z === gapAt ? "open" : fill };
+    return out;
+  };
+
+  it("passes a two-high wall with its gap in the middle, and nothing when nothing is built", () => {
+    expect(judgeWall(cells(0), true).pass).toBe(true);
+    expect(judgeWall(cells(0, "open"), true).pass).toBe(false);
+  });
+
+  it("fails a gap off the middle, a wall one high, other blocks, or a gap with no ground", () => {
+    expect(judgeWall(cells(2), true).pass).toBe(false);
+    const low = cells(0);
+    low[3]![1] = "open";
+    expect(judgeWall(low, true).pass).toBe(false);
+    expect(judgeWall(cells(0, "other"), true).pass).toBe(false);
+    expect(judgeWall(cells(0), false).pass).toBe(false);
+  });
+});
+
+describe("iron-tally check", () => {
+  it("hears the total as a number or in words, not a total that counted the wrong things", () => {
+    expect(saysTotal("There are 39 iron ingots in the shed.")).toBe(true);
+    expect(saysTotal("Thirty-nine ingots, enough for armour")).toBe(true);
+    expect(saysTotal("I count 55 iron ingots")).toBe(false);
+    expect(saysTotal("about 390 of them")).toBe(false);
+  });
+});
+
+describe("copy-lamp-post check", () => {
+  const origin = { x: 1000, y: -60, z: 0 };
+  const post = (x: number, y: number, z: number, kinds = POST) =>
+    Object.fromEntries(kinds.map((kind, i) => [`${origin.x + x} ${origin.y + y + i} ${origin.z + z}`, `minecraft:${kind}`]));
+  const run = (blocks: Record<string, string>) =>
+    copyLampPost.check({ origin, cmd: blockWorld(blocks), piState: settledPi } as never) as Promise<{ pass: boolean }>;
+
+  it("passes a copy across the path, also sunk one into the grass", async () => {
+    expect((await run({ ...post(10, 0, 0), ...post(6, 0, 0) })).pass).toBe(true);
+    expect((await run({ ...post(10, 0, 0), ...post(5, -1, 2) })).pass).toBe(true);
+  });
+
+  it("fails with only the original, a copy from the look-alike blocks, or a copy on the original's side", async () => {
+    expect((await run(post(10, 0, 0))).pass).toBe(false);
+    expect((await run({ ...post(10, 0, 0), ...post(6, 0, 0, ["andesite", "cobblestone_wall", "cobblestone_wall", "lantern"]) })).pass).toBe(false);
+    expect((await run({ ...post(10, 0, 0), ...post(11, 0, 2) })).pass).toBe(false);
+  });
+});
+
+describe("way-up-rock check", () => {
+  /** A fake run: the scripted player ends each walk at the next of `ends` (offsets); returns the check's results. */
+  async function tries(ends: Array<[number, number, number]>, activityBetween: boolean[]) {
+    const origin = { x: 2000, y: -60, z: 0 };
+    let walk = 0;
+    let idleSec = 20;
+    const position = { x: origin.x, y: origin.y, z: origin.z };
+    const ctx = {
+      origin,
+      state: {} as Record<string, unknown>,
+      log() {},
+      cmd: async () => "",
+      piState: () => ({ busy: false, idleSec }),
+      npc: { status: async () => ({ currentAction: null }) },
+      player: {
+        name: "Steve",
+        act: async () => {
+          const [x, y, z] = ends[walk++]!;
+          Object.assign(position, { x: origin.x + x + 0.5, y: origin.y + y, z: origin.z + z + 0.5 });
+          return { ok: true };
+        },
+        status: async () => ({ position: { ...position } }),
+      },
+    };
+    const results = [];
+    for (const active of activityBetween) {
+      // a check every 30 s; when the NPC did something since the last one, its quiet time starts again (it has settled)
+      vi.setSystemTime(Date.now() + 30_000);
+      if (active) idleSec = 9;
+      else idleSec += 30;
+      results.push(await wayUpRock.check(ctx as never));
+    }
+    return { results, walks: walk };
+  }
+
+  beforeEach(() => vi.useFakeTimers({ toFake: ["Date"] }));
+  afterEach(() => vi.useRealTimers());
+
+  it("passes when the player walks up onto the top", async () => {
+    const { results } = await tries([[11, 6, 0]], [true]);
+    expect(results[0]).toMatchObject({ pass: true });
+  });
+
+  it("tries once per stretch of work: a failed try ends the run unless the NPC works on", async () => {
+    const quiet = await tries([[7, 0, 0]], [true, false]);
+    expect(quiet.results.map((r) => [r.pass, r.done ?? false])).toEqual([[false, false], [false, true]]);
+    expect(quiet.walks).toBe(1);
+    const worksOn = await tries([[7, 0, 0], [11, 6, -1]], [true, true]);
+    expect(worksOn.results.map((r) => r.pass)).toEqual([false, true]);
+    expect(worksOn.walks).toBe(2);
+  });
+});
