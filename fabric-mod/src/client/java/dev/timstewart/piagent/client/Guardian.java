@@ -1744,6 +1744,15 @@ final class Guardian {
 	/** Jump and place a block under the feet at the top of each jump, three times: melee mobs then cannot reach. */
 	private void tickPillar(Minecraft mc, LocalPlayer player, List<Threat> engaging) {
 		ClientLevel level = mc.level;
+		// a block that did not stay (the server refused it: a mob's body was in the way after all) is not part of the column:
+		// the next one goes in there again, rather than above a gap where nothing holds it
+		while (pillarTop >= pillarBase.getY()) {
+			BlockPos top = new BlockPos(pillarBase.getX(), pillarTop, pillarBase.getZ());
+			if (!level.getBlockState(top).getCollisionShape(level, top).isEmpty()) {
+				break;
+			}
+			pillarTop--;
+		}
 		BlockPos column = new BlockPos(pillarBase.getX(), pillarTop + 1, pillarBase.getZ());
 		while (!level.getBlockState(column).getCollisionShape(level, column).isEmpty() && column.getY() < pillarBase.getY() + pillarHeight) {
 			pillarTop = column.getY();
@@ -1761,6 +1770,13 @@ final class Guardian {
 			release(mc);
 			pillarBase = player.blockPosition();
 			return;
+		}
+		if (!high && pillarTop < pillarBase.getY() && player.onGround() && !player.blockPosition().equals(pillarBase) && canPillar(level, player, pillarHeight)) {
+			// jostled onto the next spot before the first block went in (mobs crowding it push it about, and one may now stand
+			// where it was, so no block goes in there): the column goes under its feet where it landed
+			pillarBase = player.blockPosition();
+			pillarTop = pillarBase.getY() - 1;
+			column = pillarBase;
 		}
 		if (high) {
 			mc.options.keyJump.setDown(false);
@@ -1856,6 +1872,20 @@ final class Guardian {
 			Inventories.holdInMainHand(mc, player, slot);
 		}
 		release(mc);
+		// a mob's body in the spot the next block goes (one up on the column's edge beside it, or crowding into the spot under
+		// it): no block goes in there while it stays, so it shoves it out with a blow, as a player does, and builds on
+		for (Threat threat : engaging) {
+			Mob mob = threat.mob();
+			if (!threat.creeper() && mob.getBoundingBox().intersects(new AABB(column)) && player.getAttackStrengthScale(0.5f) >= 0.95f
+				&& Math.sqrt(mob.getBoundingBox().distanceToSqr(player.getEyePosition())) <= player.entityInteractionRange() - 0.25) {
+				lowerShield(mc, player);
+				player.lookAt(EntityAnchorArgument.Anchor.EYES, mob.getBoundingBox().getCenter());
+				attack(mc, player, mob);
+				PiAgentClient.LOG.info("pi-agent guardian: shoved the {} out of the way of its pillar", name(mob));
+				mc.options.keyJump.setDown(true);
+				return;
+			}
+		}
 		// a melee mob at it while it builds: the shield up toward the nearest (a blocked blow neither hurts nor knocks it off the
 		// column); the feet are where the blocks go, whichever way it faces
 		Mob blowFrom = null;
