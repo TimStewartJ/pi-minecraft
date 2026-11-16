@@ -34,7 +34,7 @@ People play in this world. What they built, planted and keep matters to them, an
   if (memory) {
     sections.push(`<notes>
 Your notebook, kept across restarts with minecraft_remember (you may have been away since; things in the world can have changed). A session can end at any moment (a restart, a crash) and everything not in the notebook is forgotten; when the next one starts, the notebook and what you can see are all you know, so a note that no longer matches the world misleads you then:
-${memory.render()}
+${memory.renderForPrompt()}
 </notes>`);
   }
   if (areas) {

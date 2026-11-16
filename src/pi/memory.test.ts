@@ -75,6 +75,20 @@ describe("personalities and the system prompt", () => {
     expect(result?.content[0]).toMatchObject({ type: "text", text: "Note home saved. Notebook:\n- home (2026-10-24 05:00, 13/500 characters): bed at 1 64 2\n(1 of 40 notes used; a note holds up to 500 characters)" });
     expect(JSON.parse(readFileSync(file, "utf8")).notes.home.text).toBe("bed at 1 64 2");
   });
+
+  it("after a change, repeats only the notes the session's system prompt does not already show", async () => {
+    const memory = new NpcMemory(tempFile(), fixedNow);
+    memory.set("chest", "a long list of what is in the storage chest at 3 64 9: ".repeat(6).trim());
+    memory.set("home", "bed at 1 64 2");
+    buildNpcSystemPrompt({ name: "Alex", personality: resolvePersonality(undefined), memory });
+    const remember = createMinecraftTools({} as MinecraftBackend, { memory }).find((tool) => tool.name === "minecraft_remember");
+    const result = await remember?.execute("call", { key: "home", note: "bed at 5 64 2" }, undefined, undefined, undefined as never);
+    const text = (result?.content[0] as { text: string }).text;
+    expect(text).toContain("- home (2026-10-24 05:00, 13/500 characters): bed at 5 64 2");
+    expect(text).toContain("- chest (2026-10-24 05:00, 329/500 characters): as in your instructions");
+    expect(text).not.toContain("storage chest");
+    expect(text).toContain("(2 of 40 notes used; a note holds up to 500 characters)");
+  });
 });
 
 describe("the notebook beside the world", () => {

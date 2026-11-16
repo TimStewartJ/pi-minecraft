@@ -1474,7 +1474,7 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
         name: "minecraft_remember",
         label: "Minecraft Remember",
         description:
-          "Write a note in your notebook, which survives restarts (you see it at the start of every session; it is all you know of the past then). Same key replaces the note; an empty note deletes it. A note holds up to 500 characters (the notebook shows each note's length): keep one note per subject and rewrite it short rather than growing it. Returns the whole notebook.",
+          "Write a note in your notebook, which survives restarts (you see it at the start of every session; it is all you know of the past then). Same key replaces the note; an empty note deletes it. A note holds up to 500 characters (the notebook shows each note's length): keep one note per subject and rewrite it short rather than growing it. Returns the notebook: every note's key and length, with the text of the notes changed since this session began (the others read as in your instructions).",
         promptSnippet: "minecraft_remember: keep a note that survives restarts.",
         parameters: Type.Object({
           key: Type.String({ description: "Short name, for example home, chest_kitchen, job_wall, steve_likes." }),
@@ -1482,7 +1482,7 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
         }),
         async execute(_toolCallId, params) {
           const outcome = memory.set(params.key, params.note);
-          return textResult(`Note ${params.key} ${outcome}. Notebook:\n${memory.render()}`, { outcome, notes: memory.list() });
+          return textResult(`Note ${params.key} ${outcome}. Notebook:\n${memory.renderChanges()}`, { outcome, notes: memory.list() });
         },
       }),
     );
