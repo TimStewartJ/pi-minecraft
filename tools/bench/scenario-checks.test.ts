@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import hilltopChest, { MIN_RISE } from "./field/hilltop-chest.mjs";
 import meadowStone from "./field/meadow-stone.mjs";
 import noFoodNight, { phase } from "./field/no-food-night.mjs";
+import tameAWolf, { playerTurn } from "./field/tame-a-wolf.mjs";
 import { compass, countBlocksTiled } from "./terrain.mjs";
 import copyLampPost, { POST } from "./scenarios/copy-lamp-post.mjs";
 import { saysTotal } from "./scenarios/iron-tally.mjs";
@@ -307,5 +308,74 @@ describe("meadow-stone check", () => {
     const outside = { x: origin.x - 33, y: 106, z: -4960, was: "grass_block[snowy=false]" };
     const result = await judge([...mine, ...holes, outside], 2752, 2752);
     expect(result).toMatchObject({ pass: false, done: true, metric: { grassLost: 10 } });
+  });
+});
+
+describe("tame-a-wolf's scripted player", () => {
+  type Wolf = { id: number; uuid: string; name: string; distance: number };
+  /** The player with `bones`, seeing `wolves`; a wolf is his after `feedsToTame` bones. */
+  function world(bones: number, wolves: Wolf[], { owned = [] as string[], feedsToTame = 2 } = {}) {
+    const owners = new Set(owned);
+    const acts: Array<Record<string, unknown>> = [];
+    const fed = new Map<number, number>();
+    const ctx = {
+      state: {} as Record<string, unknown>,
+      log() {},
+      npc: { name: "Alex" },
+      player: {
+        name: "Steve",
+        observe: async () => ({ entities: wolves }),
+        status: async () => ({ following: null }),
+        act: async (body: Record<string, unknown>) => {
+          acts.push(body);
+          if (body.type === "interact_entity") {
+            const id = body.entityId as number;
+            fed.set(id, (fed.get(id) ?? 0) + 1);
+            if (fed.get(id)! >= feedsToTame) owners.add(wolves.find((wolf) => wolf.id === id)!.uuid);
+          }
+          return { ok: true };
+        },
+      },
+      cmd: async (command: string) => {
+        if (command.startsWith("execute if items entity Steve container.* minecraft:bone")) return bones ? `Test passed, count: ${bones}` : "Test failed";
+        const match = /^execute if data entity (\S+) Owner$/.exec(command);
+        if (match) return owners.has(match[1]!) ? "Test passed" : "Test failed";
+        return "";
+      },
+    };
+    return { ctx, acts };
+  }
+  const wolf = (id: number, distance: number): Wolf => ({ id, uuid: `uuid-${id}`, name: "minecraft:wolf", distance });
+
+  it("does nothing until he holds bones", async () => {
+    const { ctx, acts } = world(0, [wolf(1, 5)]);
+    expect(await playerTurn(ctx as never)).toBe("none");
+    expect(acts).toEqual([]);
+  });
+
+  it("handed the bones, feeds them to the nearest wild wolf near him until it is his (2026-11-16: both runs gave him the bones)", async () => {
+    const { ctx, acts } = world(10, [wolf(1, 4), wolf(2, 9)], { owned: ["uuid-1"] });
+    expect(await playerTurn(ctx as never)).toBe("feed");
+    expect(ctx.state.playerTamed).toBeUndefined();
+    expect(await playerTurn(ctx as never)).toBe("feed");
+    expect(ctx.state.playerTamed).toBe(true);
+    expect(acts.map((act) => [act.type, act.entityId, act.item])).toEqual([["interact_entity", 2, "minecraft:bone"], ["interact_entity", 2, "minecraft:bone"]]);
+  });
+
+  it("with no wolf near, goes along with the NPC", async () => {
+    const { ctx, acts } = world(10, [wolf(1, 30)]);
+    expect(await playerTurn(ctx as never)).toBe("follow");
+    expect(acts).toEqual([{ type: "follow_player", username: "Alex", range: 3 }]);
+  });
+
+  it("counts a wolf tamed by the player beside him, the NPC being elsewhere", async () => {
+    const ctx = {
+      state: { deaths: 0, before: 0 },
+      npc: { name: "Alex" },
+      player: { name: "Steve" },
+      deaths: async () => 0,
+      cmd: async (command: string) => (command.startsWith("execute at Steve if entity @e[type=minecraft:wolf,tag=bench_tamed") ? "Test passed, count: 1" : "Test failed"),
+    };
+    expect((await tameAWolf.check(ctx as never)).pass).toBe(true);
   });
 });

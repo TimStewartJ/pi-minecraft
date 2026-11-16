@@ -264,6 +264,19 @@ export async function agentStatus(configFile = agentConfigFile) {
   }
 }
 
+/** POST /observe on the mod (scripted players): what the client sees around it, entities with their ids. */
+export async function agentObserve(request = {}, configFile = agentConfigFile) {
+  const config = JSON.parse(readFileSync(configFile, "utf8"));
+  const response = await fetch(`http://127.0.0.1:${config.port}/observe`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${config.token}`, "content-type": "application/json" },
+    body: JSON.stringify(request),
+    signal: AbortSignal.timeout(5_000),
+  });
+  if (!response.ok) throw new Error(`observe: ${response.status} ${await response.text()}`);
+  return await response.json();
+}
+
 /** POST /act on the mod (operator use, scripted players). Waits up to `timeoutMs` for the action to finish. */
 export async function agentAct(body, configFile = agentConfigFile, timeoutMs = 10_000) {
   const config = JSON.parse(readFileSync(configFile, "utf8"));

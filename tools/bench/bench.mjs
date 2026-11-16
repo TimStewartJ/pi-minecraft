@@ -76,6 +76,7 @@ import { buildIndex, buildReplay } from "./replay.mjs";
 import { formatRate, scoreScenario, scoreSuite } from "./scores.mjs";
 import {
   agentAct,
+  agentObserve,
   agentStatus,
   createLog,
   DEFAULT_NPC_NAME,
@@ -628,6 +629,8 @@ async function runOnce(job, area, sessionDir, stack, model, prefix) {
       status: () => status(stack.player.configFile),
       act: (body) => agentAct(body, stack.player.configFile, (body.timeoutMs ?? 10_000) + 10_000),
       say: (message) => agentAct({ type: "chat", message }, stack.player.configFile),
+      /** What the player sees around him (entities with the ids interact_entity takes). */
+      observe: (request) => agentObserve(request, stack.player.configFile),
     },
     npcChat: () => npcChatSince(stack, chatOffset),
     /** Chat lines the NPC said at or after a time (Date.now() value). */
