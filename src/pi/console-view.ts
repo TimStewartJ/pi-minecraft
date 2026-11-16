@@ -308,7 +308,7 @@ export class ConsoleView {
   private doing(state: DashboardState): string {
     if (!state.world.spawned) return state.world.connected ? "joining" : "offline";
     const guardian = state.body.guardian;
-    if (guardian && guardian.state !== "idle") return guardian.state === "eat" ? "eating" : ["flee", "escape", "pillar", "descend"].includes(guardian.state) ? "escaping" : "fighting";
+    if (guardian && guardian.state !== "idle") return guardian.state === "eat" ? "eating" : ["flee", "escape", "pillar", "dig", "descend"].includes(guardian.state) ? "escaping" : "fighting";
     if (state.body.sleeping) return "asleep";
     const action = state.now.action;
     if (action) return `${action.label}${action.brief ? ` ${action.brief}` : ""} ${duration(action.seconds)}`;

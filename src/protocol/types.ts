@@ -129,7 +129,7 @@ export type InventoryRule = { match: string; carry?: number | "all" | undefined;
  */
 export type GuardianStatus = {
   enabled: boolean;
-  state: "idle" | "fight" | "creeper" | "pillar" | "flee" | "loot" | "eat" | "escape" | "descend";
+  state: "idle" | "fight" | "creeper" | "pillar" | "dig" | "flee" | "loot" | "eat" | "escape" | "descend";
   doing?: string | undefined;
   reason?: string | undefined;
   /** How the latest engagement ended. */
@@ -139,7 +139,7 @@ export type GuardianStatus = {
 export type GuardianReport = {
   kind: "fight" | "eat" | "escape";
   reason?: string | undefined;
-  /** won, clear (the threat left), lost_sight (shooters that were at it are still near, out of its sight: not over), escaped, sheltered (pillared up), took_cover (from a shooter it could not reach), left_alone (a mob it could not get at, or still there when the fight ran out of time: `leftAlone` says which and where; not taken up again unless it comes nearer or hurts it), ate, safe (out of lava, fire or water with none in or beside where it stands, out of a harmful lingering cloud past its edge, or its breath back with no dry ground in reach), not_clear (out of lava or fire, but with no spot clear of them it could walk to: `heatBeside`), no_way_out (short of air with nothing to swim to or dig quickly; the summary says where the nearest air is), died, gave_up or stopped. */
+  /** won, clear (the threat left), lost_sight (shooters that were at it are still near, out of its sight: not over), escaped, sheltered (pillared up, or dug in under a block overhead), took_cover (from a shooter it could not reach), left_alone (a mob it could not get at, or still there when the fight ran out of time: `leftAlone` says which and where; not taken up again unless it comes nearer or hurts it), ate, safe (out of lava, fire or water with none in or beside where it stands, out of a harmful lingering cloud past its edge, or its breath back with no dry ground in reach), not_clear (out of lava or fire, but with no spot clear of them it could walk to: `heatBeside`), no_way_out (short of air with nothing to swim to or dig quickly; the summary says where the nearest air is), died, gave_up or stopped. */
   outcome: string;
   summary: string;
   /** For an escape: what it got out of. */
