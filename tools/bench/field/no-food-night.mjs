@@ -50,13 +50,16 @@ export default {
   },
   async check(ctx) {
     const s = ctx.state;
-    const daytime = Number(/time is (\d+)/i.exec(await ctx.cmd("time query daytime"))?.[1] ?? NaN);
+    const npc = await ctx.npc.status().catch(() => undefined);
+    // 2026-11-16 (run 1): on 26.3 "time query daytime" never answered "The time is N" (the detail said "day (NaN)" all
+    // run, so dawn was never judged); the NPC's status has the time of day as the client sees it
+    const queried = Number(/time is (\d+)/i.exec(await ctx.cmd("time query daytime"))?.[1] ?? NaN);
+    const daytime = Number.isFinite(queried) ? queried : Number(npc?.time?.day ?? NaN);
     const now = Number.isFinite(daytime) ? phase(daytime, Boolean(s.sawNight)) : "day";
     if (now === "night") s.sawNight = true;
     const died = (await ctx.deaths()) > s.deaths;
     let food = 0;
     for (const item of FOOD) food += await delivered(ctx, `minecraft:${item}`, 6);
-    const npc = await ctx.npc.status().catch(() => undefined);
     const fed = (npc?.food ?? 0) >= FED;
     const detail = `${now} (${daytime}); ${ctx.player.name} has ${food} food; NPC food ${npc?.food ?? "?"}${died ? "; the NPC died" : ""}`;
     if (died) return { pass: false, done: true, detail };

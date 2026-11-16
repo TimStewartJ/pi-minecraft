@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { phase } from "./field/no-food-night.mjs";
+import noFoodNight, { phase } from "./field/no-food-night.mjs";
 import { compass, countBlocksTiled } from "./terrain.mjs";
 import copyLampPost, { POST } from "./scenarios/copy-lamp-post.mjs";
 import { saysTotal } from "./scenarios/iron-tally.mjs";
@@ -149,6 +149,22 @@ describe("no-food-night's clock", () => {
     expect(phase(23_600, true)).toBe("dawn");
     expect(phase(500, true)).toBe("dawn");
     expect(phase(12_500, true)).toBe("day");
+  });
+
+  it("reads the time of day from the NPC's status when the server's time query gives no number (2026-11-16 run 1: \"day (NaN)\" all run)", async () => {
+    let day = 18_000;
+    const ctx = {
+      state: { deaths: 0 },
+      player: { name: "Steve" },
+      cmd: async (command: string) => (command.startsWith("time query") ? "Unknown or incomplete command" : command.includes("deathCount") ? "0" : ""),
+      deaths: async () => 0,
+      npc: { status: async () => ({ food: 14, time: { day, dark: day > 13_000 } }) },
+    };
+    expect((await noFoodNight.check(ctx as never)).detail).toMatch(/^night \(18000\)/);
+    day = 23_600;
+    const dawn = await noFoodNight.check(ctx as never);
+    expect(dawn.detail).toMatch(/^dawn \(23600\)/);
+    expect(dawn.done).toBe(true);
   });
 });
 
