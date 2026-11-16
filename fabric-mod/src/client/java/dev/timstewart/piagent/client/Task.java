@@ -12,4 +12,12 @@ interface Task {
 	/** Releases whatever the task holds (keys, open containers, navigation). Called once when the action ends for any reason. */
 	default void stop(Minecraft mc) {
 	}
+
+	/**
+	 * Whether something may be left at {@code pos} (a torch the body puts down by habit) without getting in this
+	 * action's way: not a spot it is still to work on.
+	 */
+	default boolean leavesFree(net.minecraft.core.BlockPos pos) {
+		return true;
+	}
 }

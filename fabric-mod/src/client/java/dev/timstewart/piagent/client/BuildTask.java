@@ -1564,7 +1564,8 @@ final class BuildTask implements Task {
 	 * Whether something may be left at {@code pos} (a torch at the feet) without getting in the build's way: no block of
 	 * the plan still to go there or to be cleared from it, and the build not climbing (its pillar goes where the feet are).
 	 */
-	boolean leavesFree(BlockPos pos) {
+	@Override
+	public boolean leavesFree(BlockPos pos) {
 		if (!pillar.isEmpty() || step == Step.RISE || step == Step.GO_CLIMB || step == Step.CLIMB || step == Step.DESCEND || pos.equals(climbBase)) {
 			return false;
 		}

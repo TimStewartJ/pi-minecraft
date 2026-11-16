@@ -219,6 +219,42 @@ final class Tidiness {
 	}
 
 	/**
+	 * A room dug into dark rock by a job (its plan worked by build job:true): the torch habit lights the dug room, a
+	 * torch standing in a dug spot counts as dug (not cleared again and again), and every spot of the plan gets done.
+	 */
+	static void torchWhileJobDigs(PiAgentClientGameTests.Scenarios s) {
+		BlockPos c = darkStoneRoom(s);
+		s.giveOnly(new ItemStack(Items.STONE_PICKAXE), new ItemStack(Items.TORCH, 8));
+		BlockPos from = c.offset(4, 0, -1);
+		BlockPos to = c.offset(4 + TUNNEL - 1, 1, 1);
+		String plan = "[{\"from\":{\"x\":%d,\"y\":%d,\"z\":%d},\"to\":{\"x\":%d,\"y\":%d,\"z\":%d},\"block\":\"air\"}]".formatted(
+			from.getX(), from.getY(), from.getZ(), to.getX(), to.getY(), to.getZ());
+		Check.that(s.api.act("{\"type\":\"job\",\"mode\":\"begin\",\"name\":\"dark-room\",\"plan\":%s}", plan).ok(), "begin the job");
+		try {
+			int left = -1;
+			long started = System.currentTimeMillis();
+			for (int call = 0; call < 3 && left != 0; call++) {
+				Api.Response built = s.api.act("{\"type\":\"build\",\"job\":true,\"timeoutMs\":150000}");
+				PiAgentClientGameTests.LOG.info("torch-while-job-digs call {}: {}", call + 1, built.message());
+				Check.that(built.ok(), "work the job: %s", built.json());
+				left = built.data().getAsJsonObject("progress").get("left").getAsInt();
+			}
+			Check.equal("spots left", left, 0);
+			long seconds = (System.currentTimeMillis() - started) / 1000;
+			Check.that(seconds < 150, "the job took %d s (a torch dug out and put back over and over?)", seconds);
+			long lit = s.server.computeOnServer(srv -> BlockPos.betweenClosedStream(from, to)
+				.filter(pos -> srv.overworld().getBlockState(pos).is(Blocks.TORCH)).count());
+			Check.that(lit >= 1, "no torch in the dug room (torches carried: %d)", s.serverCount(Items.TORCH));
+			long solid = s.server.computeOnServer(srv -> BlockPos.betweenClosedStream(from, to)
+				.filter(pos -> !srv.overworld().getBlockState(pos).isAir() && !srv.overworld().getBlockState(pos).is(Blocks.TORCH)).count());
+			Check.equal("spots of the room still not dug", solid, 0L);
+		} finally {
+			s.api.act("{\"type\":\"job\",\"mode\":\"finish\"}");
+		}
+		clearDarkStoneRoom(s, c);
+	}
+
+	/**
 	 * The survey's dark floor: the closed room and a way dug out of it (habit off, so it stays dark) are counted with no
 	 * sky above, the dug part as where it dug; a closed plank shed outside counts its dark floor inside and on its roof.
 	 */
@@ -246,6 +282,14 @@ final class Tidiness {
 			Check.that(dark.get("noSkyAbove").getAsInt() >= 49 + TUNNEL - 2, "dark floor with no sky: %s", dark);
 			Check.that(dark.get("noSkyAboveWhereYouDug").getAsInt() >= TUNNEL - 1, "dark floor where it dug: %s", dark);
 			Check.that(!dark.getAsJsonArray("noSkyAboveAround").isEmpty(), "groups: %s", dark);
+			// each group names a real spot of dark floor: room to stand, firm below
+			for (var element : dark.getAsJsonArray("noSkyAboveAround")) {
+				JsonObject around = element.getAsJsonObject().getAsJsonObject("around");
+				BlockPos spot = new BlockPos(around.get("x").getAsInt(), around.get("y").getAsInt(), around.get("z").getAsInt());
+				boolean floor = s.server.computeOnServer(srv -> srv.overworld().getBlockState(spot).isAir() && srv.overworld().getBlockState(spot.above()).isAir()
+					&& srv.overworld().getBlockState(spot.below()).isSolidRender());
+				Check.that(floor, "group spot %s is not open floor: %s", spot.toShortString(), dark);
+			}
 			Check.that(survey.message().contains("dark floor spots with no sky above") && survey.message().contains("where you dug"), "summary: %s", survey.message());
 			JsonObject shed = null;
 			for (var element : survey.data().getAsJsonArray("structures")) {

@@ -294,12 +294,13 @@ final class Plan {
 
 	/**
 	 * Whether a spot holds what the plan wants: for removal, air or something replaceable that is not a fluid (grass,
-	 * snow); for a block, that block (in whatever state placing gave it, as a build accepts once placed).
+	 * snow), or a torch (a light put down in the dug space, as a player lights a room it digs out, is not something left
+	 * to clear); for a block, that block (in whatever state placing gave it, as a build accepts once placed).
 	 */
 	private boolean done(BlockState state, short code) {
 		Block block = blocks[code - 2];
 		if (block == Blocks.AIR) {
-			return state.isAir() || (state.canBeReplaced() && state.getFluidState().isEmpty());
+			return state.isAir() || (state.canBeReplaced() && state.getFluidState().isEmpty()) || state.getBlock() instanceof net.minecraft.world.level.block.BaseTorchBlock;
 		}
 		return state.is(block);
 	}

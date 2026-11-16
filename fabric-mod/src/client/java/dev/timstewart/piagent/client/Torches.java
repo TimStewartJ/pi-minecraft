@@ -18,6 +18,12 @@ import net.minecraft.world.phys.Vec3;
  * to the tool; the server only checks that the floor is in reach.
  */
 final class Torches {
+	/**
+	 * Spots it put a torch at (by world): if one of them is empty again, something took the torch away (the player, a
+	 * job clearing the spot), and it is not put back there.
+	 */
+	private static final java.util.Set<String> PLACED = new java.util.HashSet<>();
+
 	private Torches() {
 	}
 
@@ -29,6 +35,10 @@ final class Torches {
 		BlockPos feet = player.blockPosition();
 		BlockPos floor = feet.below();
 		if (mc.level.getBrightness(LightLayer.SKY, feet) > 0 || mc.level.getBrightness(LightLayer.BLOCK, feet) > 0) {
+			return false;
+		}
+		String spot = Changes.place(mc.level) + "|" + feet.asLong();
+		if (PLACED.contains(spot)) {
 			return false;
 		}
 		if (!mc.level.getBlockState(feet).isAir() || !mc.level.getBlockState(floor).isFaceSturdy(mc.level, floor, Direction.UP)) {
@@ -67,6 +77,7 @@ final class Torches {
 		inventory.setSelectedSlot(selected);
 		boolean placed = result.consumesAction();
 		if (placed) {
+			PLACED.add(spot);
 			PiAgentClient.LOG.info("pi-agent: placed a torch at {} (dark underground)", feet.toShortString());
 		}
 		return placed;

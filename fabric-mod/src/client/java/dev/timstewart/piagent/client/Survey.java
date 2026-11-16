@@ -217,6 +217,14 @@ final class Survey {
 	private static final int MAX_STRUCTURES = 12;
 	private static final int MAX_DARK = 60_000;
 
+	/** How far a spot is from the middle of its group (cell: count, sums of x, y, z), squared. */
+	private static double offMiddle(int[] cell, long spot) {
+		double dx = BlockPos.getX(spot) - cell[1] / (double) cell[0];
+		double dy = BlockPos.getY(spot) - cell[2] / (double) cell[0];
+		double dz = BlockPos.getZ(spot) - cell[3] / (double) cell[0];
+		return dx * dx + dy * dy + dz * dz;
+	}
+
 	private static int inside(List<Long> spots, AABB box) {
 		int count = 0;
 		for (long spot : spots) {
@@ -229,9 +237,9 @@ final class Survey {
 
 	/**
 	 * Dark floor with no sky above (block light 0 and room for a monster to stand: caves, tunnels, roofed rooms), where
-	 * monsters spawn by day as well as by night, in groups by where it lies, nearest first; and how much of it is in
-	 * spaces the bot dug. Open ground in the dark is only counted on structures (their darkFloorSpots): all open land
-	 * is dark at night.
+	 * monsters spawn by day as well as by night, in groups by where it lies (each named by its spot nearest the group's
+	 * middle), nearest first; and how much of it is in spaces the bot dug. Open ground in the dark is only counted on
+	 * structures (their darkFloorSpots): all open land is dark at night.
 	 */
 	private static JsonObject darkness(ClientLevel level, BlockPos center, List<Long> noSky, List<Long> open) {
 		Map<Long, int[]> cells = new HashMap<>();
@@ -252,8 +260,21 @@ final class Survey {
 			cell[4] += mine ? 1 : 0;
 		}
 		List<JsonObject> groups = new ArrayList<>();
-		cells.values().forEach(cell -> {
-			BlockPos at = new BlockPos(cell[1] / cell[0], cell[2] / cell[0], cell[3] / cell[0]);
+		// each group's spot: the dark floor spot nearest its middle (a real one: where a torch could stand)
+		Map<Long, Long> nearest = new HashMap<>();
+		for (long spot : noSky) {
+			int x = BlockPos.getX(spot);
+			int y = BlockPos.getY(spot);
+			int z = BlockPos.getZ(spot);
+			long key = BlockPos.asLong(x >> 3, y >> 3, z >> 3);
+			int[] cell = cells.get(key);
+			Long best = nearest.get(key);
+			if (best == null || offMiddle(cell, spot) < offMiddle(cell, best)) {
+				nearest.put(key, spot);
+			}
+		}
+		cells.forEach((key, cell) -> {
+			BlockPos at = BlockPos.of(nearest.get(key));
 			JsonObject item = new JsonObject();
 			item.add("around", Terrain.json(at));
 			item.addProperty("spots", cell[0]);
