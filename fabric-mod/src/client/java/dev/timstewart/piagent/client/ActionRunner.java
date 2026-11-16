@@ -1110,15 +1110,26 @@ public final class ActionRunner {
 			end(mc, ActionResult.fail(dig.type(), BuiltInRegistries.BLOCK.getKey(state.getBlock()) + " at " + pos.toShortString() + " cannot be broken"));
 			return;
 		}
+		// water or lava itself is no block to break; one that fills the spot once the block is gone (ice melting, water
+		// flowing into the hole) means the block broke
+		boolean liquid = state.getBlock() instanceof net.minecraft.world.level.block.LiquidBlock;
+		if (run.brokenBlock == null && liquid) {
+			end(mc, ActionResult.fail(dig.type(), BuiltInRegistries.BLOCK.getKey(state.getBlock()).getPath() + " at " + pos.toShortString()
+				+ " is a liquid: it does not break (a bucket takes up a source; a block put in its place displaces it)"));
+			return;
+		}
 		if (run.brokenBlock == null && run.note == null && CropTask.isCrop(state.getBlock()) && !CropTask.ripe(state)) {
 			run.note = "; it was still growing (" + CropTask.growth(state) + "), so it dropped only what an unripe plant drops";
 		}
-		if (state.isAir()) {
+		if (state.isAir() || liquid) {
 			if (run.brokenBlock == null) {
 				end(mc, ActionResult.fail(dig.type(), "there is no block at " + pos.toShortString()));
 				return;
 			}
 			if (++run.airTicks >= CONFIRM_TICKS) {
+				if (liquid) {
+					run.note = (run.note == null ? "" : run.note) + "; " + BuiltInRegistries.BLOCK.getKey(state.getBlock()).getPath() + " took its place";
+				}
 				JsonObject data = arrival(player, run);
 				data.addProperty("block", run.brokenBlock);
 				data.add("position", dig.position().toJson());

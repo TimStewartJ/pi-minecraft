@@ -387,6 +387,34 @@ final class Gathering {
 		s.setBlocks(Blocks.AIR, block);
 	}
 
+	/**
+	 * Water is no block to break: a dig aimed at it says so at once; and a block that leaves water in its place when it
+	 * breaks has broken (benches: frozen-pond's ice, 3 runs of 3, and nether-from-scratch's gravel by a pond ran the dig
+	 * out of time "breaking water ... about 150 s").
+	 */
+	static void digLiquid(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly();
+		BlockPos water = s.area.offset(3, -2, 0);
+		BlockPos ice = water.above();
+		s.setBlocks(Blocks.WATER, water);
+		s.setBlocks(Blocks.ICE, ice);
+		String dig = "{\"type\":\"dig_block\",\"position\":{\"x\":%d,\"y\":%d,\"z\":%d},\"timeoutMs\":20000}";
+		Api.Response melted = s.api.act(dig, ice.getX(), ice.getY(), ice.getZ());
+		Check.that(melted.ok() && melted.message().startsWith("broke minecraft:ice") && melted.message().contains("water took its place"), "dig the ice over water: %s", melted.json());
+		long before = System.nanoTime();
+		Api.Response wet = s.api.act(dig, ice.getX(), ice.getY(), ice.getZ());
+		long seconds = (System.nanoTime() - before) / 1_000_000_000L;
+		Check.that(!wet.ok() && wet.message().contains("water at " + ice.toShortString() + " is a liquid: it does not break") && seconds < 5,
+			"dig the water (%d s): %s", seconds, wet.json());
+		BlockPos gravel = s.area.offset(3, -1, 1);
+		s.setBlocks(Blocks.GRAVEL, gravel);
+		Api.Response flooded = s.api.act(dig, gravel.getX(), gravel.getY(), gravel.getZ());
+		Check.that(flooded.ok() && flooded.message().startsWith("broke minecraft:gravel"), "dig the gravel beside the water: %s", flooded.json());
+		s.clearAround(5);
+		s.giveOnly();
+	}
+
 	/** A birch too tall to reach from the ground: pillar up the trunk's spot with dirt, then take the pillar down. */
 	static void fellTallBirch(PiAgentClientGameTests.Scenarios s) {
 		s.goToArea();
