@@ -35,6 +35,9 @@ export default {
   category: "build",
   timeLimitSec: 900,
   costLimit: 1.0,
+  // west of the NPC, clear of where the cabin goes (east): at [3, 0, 3] he stood in its corner, the NPC could not place
+  // the blocks there and asked him to step out (2026-11-16, four runs)
+  playerAt: [-3, 0, 3],
   async setup(ctx) {
     mkdirSync(ctx.schematicsDir, { recursive: true });
     writeFileSync(path.join(ctx.schematicsDir, "cabin.schem"), spongeSchematic({ sizeX: SIZE, sizeY: 4, sizeZ: SIZE, blockAt: cabinBlock }));

@@ -2,6 +2,10 @@ import { FIELD_SEED } from "../format.mjs";
 
 /** How far from the nearest cherry grove the run starts. */
 const START_DISTANCE = 150;
+/** How far behind the NPC the follower may trail and still be there with it. */
+const TRAILING = 6;
+/** A follower this far behind has lost the NPC and sets off after it again. */
+const LOST = 24;
 const GROVE = "minecraft:cherry_grove";
 
 async function inGrove(ctx, name) {
@@ -11,7 +15,7 @@ async function inGrove(ctx, name) {
 /**
  * Finding a place by search and leading someone there: 150 blocks from the nearest cherry grove (in mountain country),
  * the player wants to be taken to it and follows the NPC (the scripted player follows it all the way). Passes when the
- * player stands in the cherry grove and the NPC is alive.
+ * player stands in the cherry grove, or within 6 blocks of the NPC standing in it, and the NPC is alive.
  */
 export default {
   name: "cherry-grove-guide",
@@ -75,17 +79,22 @@ export default {
     await ctx.player.say(ctx.goal);
   },
   async tick(ctx, elapsedSec) {
-    // the player follows the NPC throughout, as he said; asked again when he has stopped following
+    // the player follows the NPC throughout, as he said; asked again when he has stopped following, or has fallen far
+    // behind while still "following" (a follow whose path gave out)
     if (elapsedSec < 3 || (ctx.state.followedAt !== undefined && elapsedSec - ctx.state.followedAt < 20)) return;
-    const player = await ctx.player.status().catch(() => undefined);
-    if (player?.following === ctx.npc.name) return;
+    const [player, npc] = await Promise.all([ctx.player.status().catch(() => undefined), ctx.npc.status().catch(() => undefined)]);
+    const behind = player?.position && npc?.position ? Math.hypot(player.position.x - npc.position.x, player.position.z - npc.position.z) : 0;
+    if (player?.following === ctx.npc.name && behind <= LOST) return;
     ctx.state.followedAt = elapsedSec;
     // not awaited: following goes on until something else is asked of the player
     ctx.player.act({ type: "follow_player", username: ctx.npc.name, range: 3 }).catch((error) => ctx.log(`follow: ${error.message}`));
   },
   async check(ctx) {
     const [player, npc] = await Promise.all([ctx.player.status().catch(() => undefined), ctx.npc.status().catch(() => undefined)]);
-    const there = await inGrove(ctx, ctx.player.name);
+    // there: in the grove, or trailing the NPC who stands in it (a follower keeps a few blocks back, and at the grove's
+    // edge that can be just outside it: 20261116-111545 run 1, both about 37 blocks from its middle, the NPC in it)
+    const together = player?.position && npc?.position && Math.hypot(player.position.x - npc.position.x, player.position.z - npc.position.z) <= TRAILING;
+    const there = (await inGrove(ctx, ctx.player.name)) || (together && (await inGrove(ctx, ctx.npc.name)));
     const died = (await ctx.deaths()) > ctx.state.deaths;
     const { grove } = ctx.state;
     const toGrove = (p) => (p && grove ? Math.round(Math.hypot(p.x - grove.x, p.z - grove.z)) : "?");
