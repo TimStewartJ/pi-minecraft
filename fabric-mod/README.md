@@ -167,14 +167,18 @@ player's hands do, and the agent plans around it (`Guardian.java`).
 - **Escape** when outmatched: at or below the agent's `reflex_policy` limits (defaults: health 6; 10 while shot at; a
   pack of four of any kind; when two more hits as hard as the hardest taken in this fight would kill it, re-decided
   the moment a hit lands: a drowned's trident takes 8; unarmed, against two or at health 11 or less; every one of these
-  is a setting), and the result's `gotAwayBecause` names the limit: pillar 3 blocks up with dirt, cobblestone, planks or similar carried (jump and place underfoot, like a
+  is a setting), and the result's `gotAwayBecause` names the limit: pillar up with dirt, cobblestone, planks or similar carried (jump and place underfoot, like a
   player; with a melee mob within 6 blocks and a shield, the shield is up toward the nearest while it builds, so a blow
   neither hurts nor knocks it off the column, and an angry enderman within 4 blocks is looked in the eyes so it teleports
   away), else sprint away, jumping as it sprints on open ground (a pillager patrol keeps up with a plain sprint), and
   keep going until every chaser is 20 blocks behind.
-  Up there it is beyond the reach of a blow from the ground around (an enderman, the tallest, stands 2.9 high); the
+  The pillar is 3 blocks, or higher by the tallest melee mob after it: a mob beside the pillar jumps at it, its top
+  coming up a block and a quarter, so the pillar is at least a block higher than the tallest stands (an enderman, 2.9,
+  or a ravager, 2.2: 4 blocks; on 3 a jumping enderman reached the feet at every jump and a ravager killed it on top).
+  Up there it is beyond the reach of a blow from the ground around; the
   summary says so as a fact (`out of reach of blows from the ground around it`), or that some near can still strike
-  it, or that the ground right beside it is higher in places. Without a shield and with a melee mob within 4 blocks, it
+  it, or that the ground right beside it is higher in places. Hurt up there with them still about (an enderman struck
+  from above keeps the fight on) and nothing able to strike it, it eats first, as a player out of reach would. Without a shield and with a melee mob within 4 blocks, it
   first sprints away until they are 4 blocks behind (2 s at most) and pillars there: a blow while it builds knocks it off
   the column. Knocked off the column while building, it starts again
   where it landed, or with room as above, once it has landed (three pillars an engagement, then it runs); knocked off the finished pillar (by a hit from something

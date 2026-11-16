@@ -182,6 +182,12 @@ final class Guardian {
 	/** Two shooters this far apart (seen from the player) or more are faced in between. */
 	private static final double SHIELD_SPREAD_DEGREES = 70;
 	private static final int PILLAR_HEIGHT = 3;
+	/**
+	 * A mob beside the pillar jumps at it (its way to the player ends there): its top comes up about a block and a quarter
+	 * above where it stands. A pillar is built at least this much higher than the tallest melee mob after it, so only the
+	 * last of a jump could reach the feet (as a zombie's does at 3); an enderman (2.9 tall) reached over 3 blocks at every jump.
+	 */
+	private static final double MOB_JUMP = 1.0;
 	private static final int PILLAR_STALL_TICKS = 30;
 	/** Pillars begun in one engagement (knocked off one while building, it starts again where it landed) before it runs instead. */
 	private static final int PILLAR_TRIES = 3;
@@ -261,6 +267,8 @@ final class Guardian {
 	private int approachTicks;
 	private int runTicks;
 	private BlockPos pillarBase;
+	/** How high this engagement's pillar goes ({@link #pillarHeightFor}). */
+	private int pillarHeight = PILLAR_HEIGHT;
 	private int pillarTop;
 	private int pillarStall;
 	private boolean pillarDone;
@@ -1085,11 +1093,11 @@ final class Guardian {
 		Threat first = pick(engaging);
 		if (outmatched) {
 			engaging.forEach(threat -> fledFrom.add(threat.mob().getId()));
-			boolean pillar = !Policy.escape.equals("run") && !shotAt && canPillar(mc.level, player);
+			boolean pillar = !Policy.escape.equals("run") && !shotAt && canPillar(mc.level, player, pillarHeightFor(engaging));
 			Entity flier = pillar ? pillarFlier(mc.level, player) : null;
 			if (mode != Mode.FLEE && flier != null) {
 				fleeFromFlier(flier);
-			} else if (mode != Mode.FLEE && (pillar || Policy.escape.equals("pillar") && canPillar(mc.level, player))) {
+			} else if (mode != Mode.FLEE && (pillar || Policy.escape.equals("pillar") && canPillar(mc.level, player, pillarHeightFor(engaging)))) {
 				pillarWithRoom(mc, player, engaging);
 			} else if (mode != Mode.FLEE) {
 				startFlee();
@@ -1607,20 +1615,31 @@ final class Guardian {
 
 	// ---- escaping ---------------------------------------------------------------------------------------------------
 
-	/** Room to pillar: on solid ground, enough blocks to place, and nothing overhead. */
-	private static boolean canPillar(ClientLevel level, LocalPlayer player) {
-		if (!player.onGround() || player.isInWater() || pillarBlock(player) < 0) {
+	/** How high a pillar keeps these melee mobs off: {@link #PILLAR_HEIGHT}, higher for one so tall that its jump reaches over that. */
+	private static int pillarHeightFor(List<Threat> engaging) {
+		double tallest = 0;
+		for (Threat threat : engaging) {
+			if (!threat.creeper() && !threat.ranged()) {
+				tallest = Math.max(tallest, threat.mob().getBbHeight());
+			}
+		}
+		return Math.max(PILLAR_HEIGHT, (int)Math.ceil(tallest + MOB_JUMP));
+	}
+
+	/** Room to pillar {@code height} blocks: on solid ground, enough blocks to place, and nothing overhead. */
+	private static boolean canPillar(ClientLevel level, LocalPlayer player, int height) {
+		if (!player.onGround() || player.isInWater() || pillarBlock(player, height) < 0) {
 			return false;
 		}
 		BlockPos feet = player.blockPosition();
-		for (int dy = 2; dy <= PILLAR_HEIGHT + 2; dy++) {
+		for (int dy = 2; dy <= height + 2; dy++) {
 			BlockPos pos = feet.above(dy);
 			if (!level.getBlockState(pos).getCollisionShape(level, pos).isEmpty()) {
 				return false;
 			}
 		}
 		// up through a harmful cloud (one left on the ground, or up where a pillar's top would be) is into it
-		for (int dy = 0; dy <= PILLAR_HEIGHT + 1; dy++) {
+		for (int dy = 0; dy <= height + 1; dy++) {
 			if (Clouds.inCell(level, feet.above(dy))) {
 				return false;
 			}
@@ -1628,9 +1647,9 @@ final class Guardian {
 		return true;
 	}
 
-	/** Inventory index of a stack good for pillaring with at least {@link #PILLAR_HEIGHT} blocks; -1 if none. */
-	private static int pillarBlock(LocalPlayer player) {
-		return Inventories.scaffoldBlock(player, PILLAR_HEIGHT, false);
+	/** Inventory index of a stack good for pillaring with at least {@code height} blocks; -1 if none. */
+	private static int pillarBlock(LocalPlayer player, int height) {
+		return Inventories.scaffoldBlock(player, height, false);
 	}
 
 	/**
@@ -1647,7 +1666,7 @@ final class Guardian {
 			pillarRoomFrom = ticks;
 			return;
 		}
-		startPillar(mc, player);
+		startPillar(mc, player, engaging);
 	}
 
 	/** How far off the nearest melee mob (not a creeper, nor one below its feet) is; infinity for none. */
@@ -1656,9 +1675,10 @@ final class Guardian {
 			.mapToDouble(Threat::distance).min().orElse(Double.POSITIVE_INFINITY);
 	}
 
-	private void startPillar(Minecraft mc, LocalPlayer player) {
+	private void startPillar(Minecraft mc, LocalPlayer player, List<Threat> engaging) {
 		stopNav();
 		mode = Mode.PILLAR;
+		pillarHeight = pillarHeightFor(engaging);
 		pillarWanted = false;
 		pillarTries++;
 		// a shield carried goes in the off-hand: up toward a melee mob at it while the blocks go in
@@ -1669,14 +1689,14 @@ final class Guardian {
 		pillarDone = false;
 		offPillarNoted = false;
 		offPillarBy = null;
-		Inventories.holdInMainHand(mc, player, pillarBlock(player));
+		Inventories.holdInMainHand(mc, player, pillarBlock(player, pillarHeight));
 	}
 
 	/** Jump and place a block under the feet at the top of each jump, three times: melee mobs then cannot reach. */
 	private void tickPillar(Minecraft mc, LocalPlayer player, List<Threat> engaging) {
 		ClientLevel level = mc.level;
 		BlockPos column = new BlockPos(pillarBase.getX(), pillarTop + 1, pillarBase.getZ());
-		while (!level.getBlockState(column).getCollisionShape(level, column).isEmpty() && column.getY() < pillarBase.getY() + PILLAR_HEIGHT) {
+		while (!level.getBlockState(column).getCollisionShape(level, column).isEmpty() && column.getY() < pillarBase.getY() + pillarHeight) {
 			pillarTop = column.getY();
 			Litter litter = PiAgentClient.litter();
 			if (litter != null) {
@@ -1686,7 +1706,7 @@ final class Guardian {
 			column = column.above();
 			pillarStall = 0;
 		}
-		boolean high = pillarTop >= pillarBase.getY() + PILLAR_HEIGHT - 1;
+		boolean high = pillarTop >= pillarBase.getY() + pillarHeight - 1;
 		if (!high && pillarTop < pillarBase.getY() && player.onGround() && player.getDeltaMovement().horizontalDistanceSqr() > 0.01 && pillarStall++ < PILLAR_STALL_TICKS) {
 			// still moving from a run: it stops first (a jump now would carry it off the column), and the column goes where it stops
 			release(mc);
@@ -1719,6 +1739,14 @@ final class Guardian {
 			// stand still up there; hit anything that climbs up or flies within reach
 			release(mc);
 			lowerShield(mc, player);
+			// hurt, and nothing after it can strike it up here: it eats (health comes back with the food bar full), as a player
+			// up out of reach does, before striking down at them
+			boolean struck = engaging.stream().anyMatch(threat -> !threat.unreachable() && !threat.creeper());
+			if (pillarDone && !struck && (eat != null || player.getHealth() < player.getMaxHealth() && player.canEat(false) && Inventories.bestFood(player) >= 0)) {
+				eatInFlight(mc, player, null);
+				return;
+			}
+			stopEating(mc);
 			for (Threat threat : engaging) {
 				double distance = Math.sqrt(threat.mob().getBoundingBox().distanceToSqr(player.getEyePosition()));
 				if (distance <= player.entityInteractionRange() - 0.25 && !threat.creeper()) {
@@ -1749,7 +1777,7 @@ final class Guardian {
 					fleeFromFlier(flier);
 					return;
 				}
-				if (pillarTries < PILLAR_TRIES && canPillar(level, player)) {
+				if (pillarTries < PILLAR_TRIES && canPillar(level, player, pillarHeightFor(engaging))) {
 					// start again where it landed (or a few steps on, out of their reach): running gets nowhere against what
 					// knocked it there
 					pillarWithRoom(mc, player, engaging);
@@ -1761,7 +1789,7 @@ final class Guardian {
 			startFlee();
 			return;
 		}
-		int slot = pillarBlock(player);
+		int slot = pillarBlock(player, pillarHeight);
 		if (slot < 0) {
 			lowerShield(mc, player);
 			startFlee();
@@ -1936,11 +1964,11 @@ final class Guardian {
 	 * hungry to sprint) it eats on the way, unless a melee mob is close behind.
 	 */
 	private void tickFlee(Minecraft mc, LocalPlayer player, List<Threat> engaging) {
-		if (mode == Mode.FLEE && pillarWanted && player.onGround() && canPillar(mc.level, player)
+		if (mode == Mode.FLEE && pillarWanted && player.onGround() && canPillar(mc.level, player, pillarHeightFor(engaging))
 			&& (nearestMelee(engaging) >= PILLAR_ROOM || ticks - pillarRoomFrom >= PILLAR_ROOM_TICKS)) {
 			// far enough ahead to put a pillar in before they get here
 			release(mc);
-			startPillar(mc, player);
+			startPillar(mc, player, engaging);
 			return;
 		}
 		if (mode == Mode.COVER) {
@@ -3452,22 +3480,22 @@ final class Guardian {
 	 * 2.9 blocks, standing there reaches a player 3 blocks up).
 	 */
 	private String shelterNote(LocalPlayer player, List<Threat> remaining) {
-		String at = "pillared " + PILLAR_HEIGHT + " blocks up" + " at " + pillarBase.getX() + " " + (pillarBase.getY() + PILLAR_HEIGHT) + " " + pillarBase.getZ();
+		String at = "pillared " + pillarHeight + " blocks up" + " at " + pillarBase.getX() + " " + (pillarBase.getY() + pillarHeight) + " " + pillarBase.getZ();
 		long reaching = remaining.stream().filter(threat -> !threat.ranged() && !threat.creeper() && !threat.unreachable()).count();
 		if (reaching > 0) {
 			return at + "; " + reaching + " of the mobs near can still strike it there";
 		}
-		if (player != null && higherBeside(player.level(), pillarBase)) {
+		if (player != null && higherBeside(player.level(), pillarBase, pillarHeight)) {
 			return at + "; the ground right beside it is a block or more higher in places, and a mob standing there can strike it";
 		}
 		return at + ", out of reach of blows from the ground around it";
 	}
 
 	/** Whether a column right beside the pillar has ground to stand on a block or more above the pillar's base. */
-	private static boolean higherBeside(net.minecraft.world.level.Level level, BlockPos base) {
+	private static boolean higherBeside(net.minecraft.world.level.Level level, BlockPos base, int height) {
 		for (Direction direction : Direction.Plane.HORIZONTAL) {
 			for (BlockPos side : new BlockPos[] {base.relative(direction), base.relative(direction).relative(direction.getClockWise())}) {
-				for (int dy = PILLAR_HEIGHT + 1; dy >= 1; dy--) {
+				for (int dy = height + 1; dy >= 1; dy--) {
 					BlockPos under = side.above(dy - 1);
 					BlockPos feet = side.above(dy);
 					if (!level.getBlockState(under).getCollisionShape(level, under).isEmpty() && level.getBlockState(feet).getCollisionShape(level, feet).isEmpty()) {

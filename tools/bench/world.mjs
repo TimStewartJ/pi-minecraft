@@ -29,6 +29,29 @@ export async function oakTree(ctx, dx, dz) {
   await fill(ctx, [dx, 0, dz], [dx, 4, dz], "minecraft:oak_log");
 }
 
+/**
+ * A stepped dirt hill east of the origin (x 10-38, z -14..14; each layer two blocks narrower than the one below, its
+ * top at dy 5) holding a pond 5 across whose water goes from the top down to the bottom of the world's dirt (dy -3, on
+ * bedrock): 9 deep, deeper than the bench's flat ground allows a dug pond to be. With `ice`, the top layer of the pond is
+ * ice (8 of water under it). Returns the pond's box and the middle of its bed.
+ */
+export async function hillPond(ctx, { ice = false } = {}) {
+  for (let k = 0; k <= 5; k++) await fill(ctx, [10 + 2 * k, k, -14 + 2 * k], [38 - 2 * k, k, 14 - 2 * k], "minecraft:dirt");
+  const pond = { from: [22, -3, -2], to: [26, 5, 2], bed: [24, -3, 0] };
+  await fill(ctx, pond.from, pond.to, "minecraft:water");
+  if (ice) await fill(ctx, [22, 5, -2], [26, 5, 2], "minecraft:ice");
+  return pond;
+}
+
+/** A waterlogged chest on the pond's bed holding the item (with its components); setup fails when it is not in the chest. */
+export async function sunkenChest(ctx, pond, item, components) {
+  const [x, y, z] = pond.bed;
+  await setblock(ctx, x, y, z, "minecraft:chest[facing=west,waterlogged=true]");
+  await ctx.cmd(`item replace block ${at(ctx, x, y, z)} container.13 with ${item}[${components}]`);
+  const inChest = await countItems(ctx, `block ${at(ctx, x, y, z)}`, item);
+  if (inChest !== 1) throw new Error(`the chest on the pond's bed holds ${inChest} ${item}`);
+}
+
 /** A stone wall `height` high along x = dx from z1 to z2. */
 export async function wall(ctx, dx, z1, z2, height = 3) {
   await fill(ctx, [dx, 0, z1], [dx, height - 1, z2], "minecraft:stone");
