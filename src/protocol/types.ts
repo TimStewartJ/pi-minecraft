@@ -27,6 +27,10 @@ export interface SerializedEntity {
   distance?: number | undefined;
   username?: string | undefined;
   health?: number | undefined;
+  /** A child mob (it drops nothing when killed, and does not breed or trade until grown). */
+  baby?: boolean | undefined;
+  /** A villager's (or zombie villager's) profession: "farmer", "none" (unemployed), "nitwit"... */
+  profession?: string | undefined;
   /** What a dropped item entity holds. */
   item?: SerializedItem | undefined;
 }

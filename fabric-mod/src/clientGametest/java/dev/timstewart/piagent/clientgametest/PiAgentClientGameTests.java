@@ -174,6 +174,7 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 			new Scenario("farm", Using::farm),
 			new Scenario("fish", Using::fish),
 			new Scenario("trade", Using::trade),
+			new Scenario("villagers-that-do-not-trade", Using::villagersThatDoNotTrade),
 			new Scenario("throw-reports-flight", Launching::throwReportsFlight),
 			new Scenario("eye-reports-flight", Launching::eyeReportsFlight),
 			new Scenario("frame-ring-lights", Launching::frameRingLights),

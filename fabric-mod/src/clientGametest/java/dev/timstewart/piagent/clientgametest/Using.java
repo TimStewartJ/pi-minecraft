@@ -238,6 +238,45 @@ final class Using {
 		Check.equal("emeralds after the refused trade", s.serverCount(Items.EMERALD), 1);
 	}
 
+	/**
+	 * Villagers that do not trade say why, and observe shows what a player sees on them (village-bread 2026-11-16: 4
+	 * villagers in a row answered "not a trader, or busy"): a child, an unemployed one and a nitwit.
+	 */
+	static void villagersThatDoNotTrade(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.EMERALD, 3));
+		record Case(net.minecraft.resources.ResourceKey<VillagerProfession> profession, boolean baby, String why, String observed) {
+		}
+		List<Case> cases = List.of(
+			new Case(VillagerProfession.FARMER, true, "it is a child, and children do not trade", "\"baby\":true"),
+			new Case(VillagerProfession.NONE, false, "it has no profession", "\"profession\":\"none\""),
+			new Case(VillagerProfession.NITWIT, false, "it is a nitwit, and nitwits never trade", "\"profession\":\"nitwit\""));
+		for (Case c : cases) {
+			s.command("kill @e[type=minecraft:villager]");
+			s.ctx.waitFor(mc -> mc.level.getEntitiesOfClass(Villager.class, mc.player.getBoundingBox().inflate(32)).isEmpty(), 100);
+			s.server.runOnServer(srv -> {
+				var level = srv.overworld();
+				Villager villager = EntityTypes.VILLAGER.create(level, EntitySpawnReason.COMMAND);
+				villager.snapTo(s.area.getX() + 3.5, GROUND, s.area.getZ() + 1.5, 0, 0);
+				villager.setNoAi(true);
+				villager.setPersistenceRequired();
+				villager.setVillagerData(villager.getVillagerData().withProfession(srv.registryAccess(), c.profession()));
+				if (c.baby()) {
+					villager.setAge(-24000);
+				}
+				level.addFreshEntity(villager);
+			});
+			int villager = s.waitForClientEntity("minecraft:villager");
+			s.ctx.waitTicks(5);
+			Api.Response seen = s.api.post("/observe", "{\"radius\":8,\"maxBlocks\":0,\"maxEntities\":4}");
+			String observed = seen.json().toString();
+			Check.that(observed.contains(c.observed()), "observe shows %s: %s", c.observed(), observed);
+			Api.Response trade = s.api.act("{\"type\":\"trade\",\"entityId\":%d,\"timeoutMs\":20000}", villager);
+			Check.that(!trade.ok() && trade.message().contains(c.why()), "trade with %s: %s", c, trade.json());
+		}
+		s.command("kill @e[type=minecraft:villager]");
+	}
+
 	/** A wheat field, half ripe: harvests only the ripe plants and replants them; digging a young one is refused. */
 	static void harvest(PiAgentClientGameTests.Scenarios s) {
 		s.goToArea();

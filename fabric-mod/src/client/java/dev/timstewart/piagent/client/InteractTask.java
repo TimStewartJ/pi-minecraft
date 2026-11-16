@@ -188,7 +188,7 @@ final class InteractTask implements Task {
 				if (!(player.containerMenu instanceof MerchantMenu merchant) || merchant.getOffers().isEmpty()) {
 					if (phaseTicks > OFFERS_LIMIT_TICKS) {
 						Inventories.closeContainer(player);
-						return ActionResult.fail(action.type(), "the " + targetName.replace("minecraft:", "") + " did not open a trade screen (not a trader, or busy)");
+						return ActionResult.fail(action.type(), "the " + targetName.replace("minecraft:", "") + " did not open a trade screen" + whyNoTrades(target));
 					}
 					return null;
 				}
@@ -251,6 +251,30 @@ final class InteractTask implements Task {
 			}
 		}
 		return null;
+	}
+
+	/**
+	 * Why a trader did not open its trades, as a player sees it on the villager (village-bread 2026-11-16: 4 villagers in a
+	 * row answered only "not a trader, or busy").
+	 */
+	private static String whyNoTrades(net.minecraft.world.entity.Entity target) {
+		if (target instanceof net.minecraft.world.entity.LivingEntity living && living.isBaby()) {
+			return ": it is a child, and children do not trade";
+		}
+		if (target instanceof net.minecraft.world.entity.npc.villager.Villager villager) {
+			String profession = Observer.profession(villager);
+			if (profession.equals("none")) {
+				return ": it has no profession (an unemployed villager trades only once it has taken a job site block)";
+			}
+			if (profession.equals("nitwit")) {
+				return ": it is a nitwit, and nitwits never trade";
+			}
+			if (villager.isSleeping()) {
+				return ": it is asleep";
+			}
+			return " (a " + profession + "; it may be trading with someone else)";
+		}
+		return " (not a trader, or busy)";
 	}
 
 	/** The answer for interact_entity: what changed, and whether anything happened at all. */

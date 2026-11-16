@@ -244,6 +244,13 @@ final class Observer {
 			}
 			if (entity instanceof LivingEntity living) {
 				json.addProperty("health", living.getHealth());
+				// a child drops nothing when killed, and does not breed or trade until grown
+				if (living.isBaby()) {
+					json.addProperty("baby", true);
+				}
+			}
+			if (entity instanceof net.minecraft.world.entity.npc.villager.VillagerDataHolder villager) {
+				json.addProperty("profession", profession(villager));
 			}
 			if (entity instanceof ItemEntity itemEntity) {
 				json.add("item", item(itemEntity.getItem(), -1));
@@ -251,6 +258,11 @@ final class Observer {
 			result.add(json);
 		}
 		return result;
+	}
+
+	/** A villager's profession as the game shows it by its clothes: "farmer", "none" (unemployed), "nitwit"... */
+	static String profession(net.minecraft.world.entity.npc.villager.VillagerDataHolder villager) {
+		return villager.getVillagerData().profession().unwrapKey().map(key -> key.identifier().getPath()).orElse("unknown");
 	}
 
 	/** Coarse entity kind, using the words the survival watchdog understands. */
