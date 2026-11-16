@@ -79,6 +79,8 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 			new Scenario("walk-out-of-leaves", Gathering::walkOutOfLeaves),
 			new Scenario("dig-out-when-allowed", Gathering::digOutWhenAllowed),
 			new Scenario("dig-behind-wall", Scenarios::digBehindWall),
+			new Scenario("dig-far-up", s -> Gathering.digFar(s, true, 40, new ItemStack(Items.STONE_PICKAXE), new ItemStack(Items.DIRT, 64))),
+			new Scenario("dig-far-down", s -> Gathering.digFar(s, false, 40, new ItemStack(Items.STONE_PICKAXE), new ItemStack(Items.DIRT, 64))),
 			new Scenario("dig-picks-up", Gathering::digPicksUp),
 			new Scenario("collect-logs", Scenarios::collectLogs),
 			new Scenario("collect-ore", Gathering::collectOre),

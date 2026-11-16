@@ -12,6 +12,7 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.LeavesBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.Vec3;
 
 /** Digging and felling trees without leaving a mess: drops picked up, whole trees taken, scaffolding removed. */
 final class Gathering {
@@ -262,6 +263,35 @@ final class Gathering {
 			.map(pos -> pos.subtract(s.area).toShortString() + "=" + srv.overworld().getBlockState(pos).getBlock()).toList());
 		Check.that(changed.isEmpty(), "protected planks broken or replaced: %s (move: %s)", changed, stuck.json());
 		Check.that(!stuck.ok() && stuck.message().contains("protected"), "got out of a protected plank box, or did not say why: %s", stuck.json());
+	}
+
+	/**
+	 * A room 7 wide and 3 high at the bottom of a block of stone {@code height} high (a cave under a hill), and the top of
+	 * the stone: allowed to dig, carrying {@code kit}, it gets from the room's floor to the top ({@code up}) or from the top
+	 * down into the room, further than one search reaches digging.
+	 */
+	static void digFar(PiAgentClientGameTests.Scenarios s, boolean up, int height, ItemStack... kit) {
+		s.goToArea();
+		s.clearAround(10);
+		s.fill(Blocks.STONE, s.area.offset(-8, 0, -8), s.area.offset(8, height - 1, 8));
+		s.fill(Blocks.AIR, s.area.offset(-3, 0, -3), s.area.offset(3, 2, 3));
+		try {
+			s.giveOnly(kit);
+			BlockPos top = s.area.offset(2, height, 1);
+			BlockPos floor = s.area.offset(-2, 0, -1);
+			s.standOn((up ? floor : top).below());
+			BlockPos goal = up ? top : floor;
+			Api.Response moved = s.api.act("{\"type\":\"move_to\",\"position\":%s,\"range\":1,\"dig\":true,\"timeoutMs\":300000}",
+				PiAgentClientGameTests.Scenarios.posJson(goal));
+			PiAgentClientGameTests.LOG.info("dig {} {} blocks: {}", up ? "up" : "down", height, moved.json());
+			Vec3 at = s.ctx.computeOnClient(mc -> mc.player.position());
+			Check.that(moved.ok() && at.distanceTo(Vec3.atBottomCenterOf(goal)) < 2.5, "did not dig %s to %s (at %s): %s", up ? "up" : "down",
+				goal.toShortString(), at, moved.json());
+		} finally {
+			s.command("fill %d %d %d %d %d %d minecraft:air", s.area.getX() - 8, PiAgentClientGameTests.GROUND, s.area.getZ() - 8, s.area.getX() + 8,
+				PiAgentClientGameTests.GROUND + height + 2, s.area.getZ() + 8);
+			s.clearAround(10);
+		}
 	}
 
 	/** Walls two high around a spot and a roof over it. */
