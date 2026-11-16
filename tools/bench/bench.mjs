@@ -24,6 +24,15 @@
 //   npm run bench -- --reminders=0                 the old idle rule (end after 60 s idle), to compare with older scores
 //   npm run bench -- --keep                        leave server and clients running; the next --keep run reuses them
 //   npm run bench -- --stop                        stop a kept stack
+//   npm run bench -- --legacy-spots                place runs the old way (a stack's runs take areas in turn)
+//
+// Spots (tools/bench/spots.mjs): every run takes place at a spot of the world that depends only on its scenario and run
+// number (a hash of the scenario's name picks a slot, the run number a tile of slots, on one lattice 3000 blocks apart
+// on superflat and 2500 on natural worlds), so run #1 of a scenario gets the same terrain of a seed whatever --runs,
+// --parallel, the scenarios chosen and their order; a field run looks for its biome from there. Each result.json
+// records its spot (key, x, z). A kept world (--keep) runs a spot it used before on its next visit (untouched land
+// further out). --legacy-spots is the placement before 2026-11-16: area N of a stack at x = spacing * (N + 1) (field:
+// z = spacing * (stack - first stack) - 2 * spacing; flat: z = 0), so the terrain depended on run order.
 //
 // Scenarios are in format v1 (tools/bench/format.mjs: world, kit, goal, check, time and cost limits, tier, category),
 // checked when they are loaded. A run stops when its check passes or gives up, Pi stops working, time runs out, or its
@@ -81,6 +90,7 @@ import { Rcon } from "../live/rcon.mjs";
 import { FIELD_SEED, isNatural, kitCommands, loadScenarios, planJobs, renderGoal, worldKey } from "./format.mjs";
 import { createRecorder, parseFramesOption } from "./record.mjs";
 import { fieldSpot, solidGround } from "./field-spot.mjs";
+import { markUsed, runSpot, slotTable, usedLattice, VISIT_STRIDE } from "./spots.mjs";
 import { forgetClientMemory } from "./forget.mjs";
 import { countQuestions, createIdleTracker, heldBody, idleEnding, parseRemindersOption, trackIdleEvent } from "./idle-end.mjs";
 import { buildLeaderboard, HELDOUT_HISTORY } from "./leaderboard.mjs";
@@ -118,7 +128,7 @@ const PLAYER_API_PORT = 3336;
 const CONTROL_PORT = 3338;
 /** Players stand at this y on the superflat world. */
 const GROUND = -60;
-/** Each run gets its own area this far from the last, so nothing a run built is in the next one's way. */
+/** Runs are this far apart (spots.mjs), so nothing a run built is in another one's way. */
 const AREA_SPACING = 3_000;
 const CHECK_INTERVAL_MS = 3_000;
 /** A pause of the bench's own clock longer than this (the computer slept) voids the run. */
@@ -137,6 +147,8 @@ if (HELDOUT && !flag("list") && !flag("stop") && !["flat", "field"].includes(WOR
 const FIELD = WORLD === "field";
 /** Field runs search for their biome this far apart, so each run gets untouched terrain. */
 const FIELD_SPACING = 2_500;
+/** The old placement (a stack's runs take areas in turn) instead of spots pinned per scenario and run (spots.mjs). */
+const LEGACY_SPOTS = flag("legacy-spots");
 /**
  * A lane is an independent set of stacks with its own state file (--lane=N, default 0), so two benches of the same suite
  * run side by side without one stopping the other's stacks (2026-11-13: a 3-hour field run blocked every other field
@@ -551,8 +563,8 @@ const HOSTILES = ["zombie", "husk", "drowned", "zombie_villager", "skeleton", "s
  * on a trunk or in water) and the player a few blocks away, and make the player sturdy (the scripted player is a test
  * prop, not part of what is measured). ctx.origin becomes the NPC's spot.
  */
-async function resetFieldArea(ctx, scenario, area, stackIndex) {
-  const from = { x: FIELD_SPACING * (area + 1), z: FIELD_SPACING * (stackIndex - STACK_BASE) - 2 * FIELD_SPACING };
+async function resetFieldArea(ctx, scenario, place) {
+  const from = { x: place.x, z: place.z };
   const biome = scenario.biome ?? "minecraft:forest";
   const [px, , pz] = scenario.playerAt ?? [3, 0, 3];
   // the patch stays loaded until both players are there
@@ -602,20 +614,20 @@ async function resetFieldArea(ctx, scenario, area, stackIndex) {
 const fmtPos = (p) => (p ? `${p.x.toFixed(1)} ${p.y.toFixed(1)} ${p.z.toFixed(1)}` : "?");
 
 /**
- * One run of a job ({ scenario, run, seed, dir, costLimit }) on a stack whose world is the job's: a fresh area, the NPC's
- * client cleared of memories of earlier runs, the kit, the scenario's setup, a fresh Pi, the goal, then the check until
- * the run ends.
+ * One run of a job ({ scenario, run, seed, dir, costLimit }) on a stack whose world is the job's: a fresh area at its
+ * spot (spots.mjs: flat runs there, field runs look for their biome from there), the NPC's client cleared of memories of
+ * earlier runs, the kit, the scenario's setup, a fresh Pi, the goal, then the check until the run ends.
  */
-async function runOnce(job, area, sessionDir, stack, model, prefix) {
+async function runOnce(job, spot, sessionDir, stack, model, prefix) {
   const { scenario, run, seed, costLimit } = job;
   const runDir = path.join(sessionDir, job.dir);
   mkdirSync(runDir, { recursive: true });
   // the run record (timeline.jsonl, frames/) that replay.html is made from
   const recorder = createRecorder({ runDir, controlUrl: `http://127.0.0.1:${stack.ports.control}`, frames: FRAMES });
   const writeReplay = () => buildReplay(runDir).catch((error) => log(`${prefix}${scenario.name} #${run}: no replay (${error.message})`));
-  const origin = FIELD ? { x: 0, y: 0, z: 0 } : { x: AREA_SPACING * (area + 1), y: GROUND, z: 0 };
+  const origin = FIELD ? { x: 0, y: 0, z: 0 } : { x: spot.x, y: GROUND, z: spot.z };
   const base = {
-    scenario: scenario.name, run, pass: false, reason: "", detail: "", seconds: 0, origin, stack: stack.index,
+    scenario: scenario.name, run, pass: false, reason: "", detail: "", seconds: 0, origin, spot, stack: stack.index,
     seed, ...(job.structures ? { structures: true } : {}), tier: scenario.tier, category: scenario.category, costLimit,
     wiki: WIKI, wikiSnapshot, reminders: REMINDERS,
   };
@@ -730,9 +742,9 @@ async function runOnce(job, area, sessionDir, stack, model, prefix) {
   /** Pi sessions a restart ended; their activity and usage count towards the run. */
   const finished = [];
 
-  log(`${prefix}${scenario.name} #${run}: area at x=${origin.x}`);
+  log(`${prefix}${scenario.name} #${run}: spot ${spot.key} at x=${spot.x} z=${spot.z}`);
   try {
-    if (FIELD) await resetFieldArea(ctx, scenario, area, stack.index);
+    if (FIELD) await resetFieldArea(ctx, scenario, spot);
     else await resetArea(ctx, scenario);
     // the client keeps no memories of earlier runs on this stack (its last fight, sightings, bed, ledger, litter); the
     // scenario's own setup comes after, so what it has the NPC do (fill-own-holes digs its holes) is remembered
@@ -1018,6 +1030,7 @@ function summarize(allResults, sessionDir, model, scenarios) {
     `Book: ${WIKI ? `open-book: the agent could read the Minecraft wiki (minecraft_wiki, ${wikiSnapshot ? `snapshot ${wikiSnapshot}` : "live wiki"}); report apart from closed-book scores` : "closed-book (no wiki)"}`,
     `Idle rule: ${REMINDERS > 0 ? `live (a run ends as stopped working when idle after ${REMINDERS} idle reminder${REMINDERS === 1 ? "" : "s"} since its last work, as a live server reminds it); report apart from the old rule` : "old (a run ends after 60 s idle, before any idle reminder; --reminders=0)"}`,
     `World: ${FIELD ? `natural, seed${seeds.length > 1 ? "s" : ""} ${seeds.join(", ") || "-"}${results.some((result) => result.structures) ? " (structures generated where a scenario asks)" : ""}` : "superflat"}`,
+    `Spots: ${LEGACY_SPOTS ? "legacy (--legacy-spots: a stack's runs take areas in turn, so a run's terrain depends on run order and --parallel)" : "pinned (each run's spot depends only on its scenario and run number: the same terrain in every bench of the same seed)"}`,
     "",
     `Suite: ${suite.passed}/${suite.runs} passed, ${formatRate(suite)} (95% Wilson interval); cost ${usd(suite.totalCost)}; deaths ${suite.deaths}`,
     ...(omitted
@@ -1052,7 +1065,7 @@ function summarize(allResults, sessionDir, model, scenarios) {
     ...rows.flatMap((row) => row.failures.map((failure) => `- ${row.scenario} ${failure}`)),
   ];
   writeFileSync(path.join(sessionDir, "summary.md"), `${lines.join("\n")}\n`);
-  writeFileSync(path.join(sessionDir, "summary.json"), JSON.stringify({ suiteName: SUITE, world: WORLD, wiki: WIKI, wikiSnapshot, reminders: REMINDERS, suite, rows, results }, null, 2));
+  writeFileSync(path.join(sessionDir, "summary.json"), JSON.stringify({ suiteName: SUITE, world: WORLD, wiki: WIKI, wikiSnapshot, reminders: REMINDERS, spots: LEGACY_SPOTS ? "legacy" : "pinned", suite, rows, results }, null, 2));
   try {
     buildIndex(sessionDir);
   } catch (error) {
@@ -1119,6 +1132,7 @@ async function main() {
   if (unknown.length) throw new Error(`unknown scenario(s): ${unknown.join(", ")} (see --list)`);
   const selected = wanted.length ? scenarios.filter((scenario) => wanted.includes(scenario.name)) : scenarios;
   const runs = Math.max(1, Number(option("runs") ?? 1));
+  if (!LEGACY_SPOTS && runs > VISIT_STRIDE) throw new Error(`--runs=${runs}: pinned spots take up to ${VISIT_STRIDE} runs a scenario (or --legacy-spots)`);
   const parallel = Math.max(1, Math.min(8, Number(option("parallel") ?? 1)));
   // game ticks per second; normal speed by default: a faster world changes what the bench measures (mobs and the
   // watchdog's reaction time), while the model's thinking, the bench's main cost, does not speed up
@@ -1142,6 +1156,8 @@ async function main() {
   }
   if (!selected.length) throw new Error(`no ${HELDOUT ? `${WORLD}-world held-out` : SUITE} scenarios to run`);
   const bySeed = planJobs(selected, { runs, seeds: seedsWanted, costLimit: costLimitWanted });
+  // slots from every scenario the suite loaded (held-out: both kinds of world), so the choice of scenarios moves nothing
+  const slots = slotTable(loaded.map((scenario) => scenario.name));
 
   const stamp = `${HELDOUT ? "heldout-" : ""}${new Date().toISOString().replace(/[-:]/g, "").replace("T", "-").slice(0, 15)}`;
   const sessionDir = path.join(resultsDir, stamp);
@@ -1149,7 +1165,7 @@ async function main() {
   pinRunner(sessionDir);
   if (HELDOUT) consoleLog(`${selected.length} held-out scenario(s) x ${runs} run(s) on ${parallel} stack(s); the details go to bench-heldout/results/ (not for the agent developing the NPC)`);
   const worlds = FIELD ? `, seed${bySeed.size > 1 ? "s" : ""} ${[...bySeed.keys()].join(", ")}` : "";
-  log(`${selected.length} scenario(s) x ${runs} run(s)${worlds} on ${parallel} stack(s), tick rate ${tickRate}, model ${model ?? "from the Pi profile"}, thinking ${option("thinking") ?? "default"}, idle rule ${REMINDERS > 0 ? `live (${REMINDERS} reminders)` : "old (60 s)"}${WIKI ? `, open-book (wiki ${wikiSnapshot ? `snapshot ${wikiSnapshot}` : "live"})` : ""}; output ${sessionDir}`);
+  log(`${selected.length} scenario(s) x ${runs} run(s)${worlds} on ${parallel} stack(s), tick rate ${tickRate}, model ${model ?? "from the Pi profile"}, thinking ${option("thinking") ?? "default"}, idle rule ${REMINDERS > 0 ? `live (${REMINDERS} reminders)` : "old (60 s)"}, spots ${LEGACY_SPOTS ? "legacy (by run order)" : "pinned per scenario and run"}${WIKI ? `, open-book (wiki ${wikiSnapshot ? `snapshot ${wikiSnapshot}` : "live"})` : ""}; output ${sessionDir}`);
 
   const commit = harnessCommit();
   const results = [];
@@ -1169,7 +1185,16 @@ async function main() {
       const prefix = parallel > 1 ? `[${stack.index}] ` : "";
       while (!stopping && jobs.length > 0) {
         const job = jobs.shift();
-        const result = await runOnce(job, stack.entry.nextArea++, sessionDir, stack, model, prefix);
+        // the spot is taken before the run starts, so stacks running side by side never pick the same one
+        const spot = runSpot({
+          legacy: LEGACY_SPOTS, table: slots, scenario: job.scenario.name, run: job.run, seed: job.seed, structures: job.structures,
+          spacing: FIELD ? FIELD_SPACING : AREA_SPACING, used: usedLattice(state, { field: FIELD, stackBase: STACK_BASE }),
+          field: FIELD, area: stack.entry.nextArea, stackOffset: stack.index - STACK_BASE,
+        });
+        if (LEGACY_SPOTS) stack.entry.nextArea++;
+        else markUsed(state, spot);
+        writeFileSync(stateFile, JSON.stringify(state));
+        const result = await runOnce(job, spot, sessionDir, stack, model, prefix);
         writeFileSync(stateFile, JSON.stringify(state));
         results.push(result);
         appendFileSync(path.join(resultsDir, "history.jsonl"), `${JSON.stringify({ session: stamp, suite: SUITE, tickRate, parallel, disabledTools: option("disable-tools") ?? null, commit, ...result, npcChat: undefined })}\n`);

@@ -634,6 +634,7 @@ npm run bench -- --runs=3 --parallel=3         # 3 stacks at once: every scenari
 npm run bench -- --keep                        # leave the stacks up; the next run reuses them (--stop stops them)
 npm run bench -- --frames=off                  # no frames in the run records (default: a view every 10 s, a map every 30 s)
 npm run bench -- --reminders=0                 # the old idle rule: end after 60 s idle (default 2 idle reminders, as live)
+npm run bench -- --legacy-spots                # the old placement: runs take areas in turn (default: a spot per scenario and run)
 node tools/bench/replay.mjs .headless\bench\<timestamp>   # (re)build the replays and index.html of a session
 node tools/bench/leaderboard.mjs                         # (re)build .headless\bench\leaderboard.html from history.jsonl
 ```
@@ -810,7 +811,9 @@ spawning. Each scenario lists the seeds it runs on (`world: { seeds: [FIELD_SEED
 instead (`--runs=` times per seed), and the summary gives the pass rate across seeds and per seed. A server's world is
 made when it starts, so the bench starts its stacks once per seed, one seed after another (a minute or two each);
 `--keep` keeps the last seed's stacks, and a kept stack is reused only for the same seed. Each run looks up its scenario's biome near its own patch of the
-world (runs never share terrain), puts the NPC on open ground there and Steve a few blocks away (Steve gets
+world (runs never share terrain; the patch is pinned to the scenario and run number, `tools/bench/spots.mjs`, so run #1
+of a scenario meets the same land in every bench whatever `--runs` and `--parallel`; `--legacy-spots` places runs the
+old way, by run order), puts the NPC on open ground there and Steve a few blocks away (Steve gets
 resistance and regeneration: he is a prop, not measured). It is slower (natural chunks to generate, longer tasks) and
 noisier than the flat suite, so run it now and then: before a playtest, after bigger changes to movement, gathering,
 combat or prompts. It uses its own stacks (4 and up: ports 25640+, `.headless\bench-npc-4`...) and state file, so it

@@ -20,8 +20,8 @@ and the harness commit.
   official scores and are labelled.
 - **Worlds:** the flat suite runs on superflat (a still world: no time, weather or mob spawning unless a scenario turns
   them on); the field suite on natural worlds from fixed seeds (normal difficulty, day and night, mobs; no generated
-  structures unless a scenario's world asks for them), each run on its own untouched patch. Scenarios may list several seeds; a score across seeds reports
-  each seed's rate.
+  structures unless a scenario's world asks for them), each run on its own untouched patch (see "Where runs take
+  place"). Scenarios may list several seeds; a score across seeds reports each seed's rate.
 - **What the agent is given:** a system prompt of facts about the game and the players' stated preferences, its tools
   (survival-player primitives: move, dig, collect, build from a plan, craft, smelt, containers, use items, fight, look,
   map, survey, its notebook, areas, goals), and what it perceives through them. It is never given commands, block
@@ -34,6 +34,27 @@ and the harness commit.
   each run starts with the NPC's client memory cleared") could carry client memory from an earlier run on the same
   stack, mostly the last fight, sightings and the respawn bed (a blaze run on 2026-11-14 began with "I just died
   fighting several blazes" from the run before).
+
+## Where runs take place
+
+Each run takes place at a spot of the world that depends only on its scenario and run number (`tools/bench/spots.mjs`):
+a stable hash of the scenario's name picks one of 1024 slots, and the run number picks a tile of slots spiralling out
+from the world's middle, so every spot is a point of one lattice, 2500 blocks apart on natural worlds and 3000 on
+superflat, and no two runs are closer than that. Two scenarios of a suite whose names hash to the same slot are
+resolved by name (the later takes the next free slot), over every scenario the suite's files hold, so choosing some
+of them moves nothing. A field run then looks for its scenario's biome from its spot as before. Run #1 of a scenario
+on a seed is therefore the same terrain in every bench, whatever `--runs`, `--parallel`, the scenarios chosen and the
+order stacks take them in; before/after comparisons of one scenario see the same land. Every `result.json` records its
+`spot` (`key` such as `7413902651/hilltop-chest#1`, `x`, `z`, the slot). A kept world (`--keep`) that already ran a spot
+runs it on its next visit (`…#1/visit1`, untouched land further out), so a reused world never hands a run land an
+earlier run changed.
+
+Until 2026-11-16 a stack's runs took areas in turn (area N at x = spacing × (N + 1); field runs at z by stack), so which
+terrain a run got depended on run order and parallelism, and comparisons were confounded by terrain (hilltop-chest's
+hill was +14 in one bench and −8 in another; river-clay's clay fell from 81–157 to 11–14). `--legacy-spots` reproduces
+that placement. Results from pinned and unpinned (legacy) runs are comparable in kind, the same scenarios, checks and
+rules on the same seeds, but not spot-matched: a run of one and the same-numbered run of the other stood on different
+land, so compare them as samples of the seed's terrain, not run by run.
 
 ## Closed-book and open-book
 
@@ -123,7 +144,9 @@ much of the development score is fitting.
 
 - Model randomness: rates need several runs; intervals are wide at small counts.
 - Server lag and machine load change timings (game tests showed 3x slowdowns on a loaded machine).
-- Fixed seeds can contain lucky or unlucky terrain; multiple seeds reduce, not remove, that.
+- Fixed seeds can contain lucky or unlucky terrain; multiple seeds reduce, not remove, that. Pinned spots make a
+  scenario's run N meet the same terrain every time, so a scenario's score on one seed is over the same few patches of
+  land; more runs sample more of it.
 - The NPC's pathfinder (Baritone) keeps its own cache of the terrain it has seen, per server, on disk; `forget` does not
   clear it, so a long walk through terrain seen in an earlier run on the same stack may be planned better. The model
   never sees it.
