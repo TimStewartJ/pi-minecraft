@@ -398,6 +398,21 @@ describe("createMinecraftTools", () => {
     ]);
   });
 
+  it("trades by the item wanted when the model fills offer too, and reads a negative offer as none (village-bread 2026-11-16)", async () => {
+    const sent: unknown[] = [];
+    const backend = fakeBackend({ act: async (action) => (sent.push(action), { ok: true, action: "trade" }) });
+    const trade = createMinecraftTools(backend).find((tool) => tool.name === "minecraft_trade")!;
+    const run = (params: Record<string, unknown>) => trade.execute("1", params as never, undefined, undefined, undefined as never);
+    await run({ entityId: 7, offer: 0, want: "bread", times: 1, timeoutMs: 30000 });
+    await run({ entityId: 7, offer: -1, want: "", times: 1, timeoutMs: 30000 });
+    await run({ entityId: 7, offer: 2, want: "", times: 3, timeoutMs: 30000 });
+    expect(sent).toEqual([
+      { type: "trade", entityId: 7, want: "bread", times: 1, timeoutMs: 30000 },
+      { type: "trade", entityId: 7, times: 1, timeoutMs: 30000 },
+      { type: "trade", entityId: 7, offer: 2, times: 3, timeoutMs: 30000 },
+    ]);
+  });
+
   it("shows a blocks view as a readable schematic: legend, then the layers", async () => {
     const backend = fakeBackend({
       act: async () => ({

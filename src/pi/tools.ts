@@ -927,21 +927,22 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
       name: "minecraft_trade",
       label: "Minecraft Trade",
       description:
-        "Trade with a villager or wandering trader (entity id from minecraft_observe): walks over, opens its trades and makes one by offer index or by the item wanted, times times while the payment lasts. With neither offer nor want it only lists the offers (what each costs and gives).",
+        "Trade with a villager or wandering trader (entity id from minecraft_observe): walks over, opens its trades and makes one by offer index or by the item wanted (want, when given, picks the offer), times times while the payment lasts. With neither offer nor want it only lists the offers (what each costs and gives).",
       promptSnippet: "minecraft_trade: list a villager's offers or trade with it.",
       parameters: Type.Object({
         entityId: Type.Number({ description: "Villager or wandering trader entity id." }),
-        offer: Type.Optional(Type.Number({ description: "Offer index from the list (0 = first)." })),
+        offer: Type.Optional(Type.Number({ description: "Offer index from the list (0 = first); a negative one is none." })),
         want: Type.Optional(Type.String({ description: "Item wanted, for example bread or emerald; picks the first offer that gives it." })),
         times: Type.Optional(Type.Number({ description: "How many times to make the trade. Default 1." })),
         timeoutMs: Type.Optional(Type.Number({ description: "Timeout in milliseconds. Default 60000." })),
       }),
       executionMode: "sequential",
       async execute(_toolCallId, params, signal) {
-        const result = await backend.act(
-          { type: "trade", entityId: params.entityId, offer: params.offer, want: given(params.want), times: params.times, timeoutMs: params.timeoutMs },
-          signal,
-        );
+        // models fill every field: an offer beside a wanted item, or below 0, is filler (village-bread 2026-11-16: offer 0
+        // with want bread traded offer 0, wheat for an emerald; offer -1 was refused as a bad request)
+        const want = given(params.want);
+        const offer = want === undefined && params.offer !== undefined && params.offer >= 0 ? params.offer : undefined;
+        const result = await backend.act({ type: "trade", entityId: params.entityId, offer, want, times: params.times, timeoutMs: params.timeoutMs }, signal);
         return actionResult(result, "Done");
       },
     }),
