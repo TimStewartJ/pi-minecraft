@@ -39,7 +39,8 @@ import net.minecraft.world.phys.Vec3;
  * where it stands, once the placements are done). Then placements, bottom up, through {@link BuildTask} (scaffolding,
  * pillars, taking them down, stepping down off a height on carried blocks). A build worker at work when the time runs
  * low is left to wind down itself (down off its pillar), not cut short until the very end.
- * While it works, breaking on the way keeps to the agent's protected areas and the plan's kept spots. Water or
+ * While it works, breaking on the way keeps to the agent's protected areas and the plan's kept spots. Planned spots
+ * inside a protected area are left as they are; the answer's progress counts them by area. Water or
  * lava in a planned spot is left and named; what to do about it is the agent's call.
  */
 final class PlanTask implements Task {
@@ -201,8 +202,12 @@ final class PlanTask implements Task {
 				continue;
 			}
 			Areas.Area area = Areas.protecting(pos);
-			if (area != null || state.getDestroySpeed(level, pos) < 0) {
-				giveUp(pos, area != null ? "in the protected area " + area.name() : "cannot be broken");
+			if (area != null) {
+				// left as it is: the answer's progress counts these by area
+				continue;
+			}
+			if (state.getDestroySpeed(level, pos) < 0) {
+				giveUp(pos, "cannot be broken");
 				continue;
 			}
 			JsonObject tool = Inventories.missingTool(player, state, Inventories.WORN_USES);
@@ -357,9 +362,8 @@ final class PlanTask implements Task {
 			if (givenUp.containsKey(pos)) {
 				continue;
 			}
-			Areas.Area area = Areas.protecting(pos);
-			if (area != null) {
-				giveUp(pos, "in the protected area " + area.name());
+			if (Areas.protecting(pos) != null) {
+				// left as it is: the answer's progress counts these by area
 				continue;
 			}
 			(plan.stuck.containsKey(pos) ? retry : fresh).add(pos);
@@ -600,7 +604,9 @@ final class PlanTask implements Task {
 		JsonObject progress = plan.progress(level, player.blockPosition());
 		Map<String, Integer> remove = new TreeMap<>();
 		int fluids = 0;
-		List<BlockPos> removals = plan.left(level, true);
+		List<BlockPos> removals = new ArrayList<>(plan.left(level, true));
+		// spots in protected areas are left as they are (the progress counts them): not part of what the work would do
+		removals.removeIf(pos -> Areas.protecting(pos) != null);
 		for (BlockPos pos : removals) {
 			BlockState state = level.getBlockState(pos);
 			if (Plan.onlyFluid(state)) {
@@ -610,7 +616,8 @@ final class PlanTask implements Task {
 			}
 		}
 		Map<Item, Integer> needed = new LinkedHashMap<>();
-		List<BlockPos> placements = plan.left(level, false);
+		List<BlockPos> placements = new ArrayList<>(plan.left(level, false));
+		placements.removeIf(pos -> Areas.protecting(pos) != null);
 		for (BlockPos pos : placements) {
 			needed.merge(Changes.block(plan.target(pos)).asItem(), 1, Integer::sum);
 		}

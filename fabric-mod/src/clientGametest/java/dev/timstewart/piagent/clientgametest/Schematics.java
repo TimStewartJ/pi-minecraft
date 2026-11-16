@@ -509,6 +509,78 @@ final class Schematics {
 		s.clearAround(10);
 	}
 
+	/**
+	 * A schematic laid out over part of an area the agent protected before it read the file (as any later plan can cover
+	 * a house it protected earlier): reading it with its corner, beginning a job with it as the plan, a preview and a
+	 * build each say how many of its planned spots lie in that protected area, by name and box, which the work leaves as
+	 * they are. The preview counts only what the work would do; the build places the rest, leaves the protected spots
+	 * empty and does not list them as given up on.
+	 */
+	static void overProtectedArea(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.clearAround(10);
+		Path file;
+		try {
+			file = dir().resolve("piece-protected.schem");
+			writeSponge(piece(), file, 2);
+		} catch (IOException e) {
+			throw new AssertionError(e);
+		}
+		BlockPos at = s.area.offset(4, 0, -1);
+		// the piece's east column: its log, stone bricks and glass (its air spot is not planned with air left as it is)
+		BlockPos from = at.offset(2, 0, 0);
+		BlockPos to = at.offset(2, 1, 1);
+		Api.Response protect = s.api.act("{\"type\":\"area_policy\",\"areas\":[{\"name\":\"keep_me\",\"kind\":\"protect\",\"from\":%s,\"to\":%s}]}",
+			PiAgentClientGameTests.Scenarios.posJson(from), PiAgentClientGameTests.Scenarios.posJson(to));
+		Check.that(protect.ok(), "protect the east column: %s", protect.json());
+		s.giveOnly(new ItemStack(Items.OAK_LOG, 3), new ItemStack(Items.STONE_BRICKS, 3), new ItemStack(Items.STONE_BRICK_STAIRS), new ItemStack(Items.STONE_BRICK_SLAB),
+			new ItemStack(Items.GLASS), new ItemStack(Items.DIRT, 16));
+
+		Api.Response info = s.api.act("{\"type\":\"schematic\",\"schematic\":\"%s\",\"air\":\"leave\",\"at\":%s}", path(file), PiAgentClientGameTests.Scenarios.posJson(at));
+		PiAgentClientGameTests.LOG.info("schematic over a protected area: {}", info.json());
+		Check.that(info.ok() && info.message().contains("3 of its planned spots are inside your protected area keep_me"), "the read names the overlap: %s", info.json());
+		Check.that(info.data().has("inProtectedAreas") && info.data().getAsJsonArray("inProtectedAreas").get(0).getAsJsonObject().get("spots").getAsInt() == 3
+			&& info.data().getAsJsonArray("inProtectedAreas").get(0).getAsJsonObject().get("name").getAsString().equals("keep_me"), "the read's data: %s", info.json());
+
+		String part = "{\"schematic\":\"%s\",\"air\":\"leave\",\"x\":%d,\"y\":%d,\"z\":%d}".formatted(path(file), at.getX(), at.getY(), at.getZ());
+		Api.Response begin = s.api.act("{\"type\":\"job\",\"mode\":\"begin\",\"name\":\"piece\",\"plan\":[%s]}", part);
+		PiAgentClientGameTests.LOG.info("job over a protected area: {}", begin.json());
+		Check.that(begin.ok() && begin.message().contains("3 of them inside your protected area keep_me"), "beginning the job names the overlap: %s", begin.json());
+
+		Api.Response preview = s.api.act("{\"type\":\"build\",\"job\":true,\"preview\":true}");
+		PiAgentClientGameTests.LOG.info("preview over a protected area: {}", preview.json());
+		Check.that(preview.ok() && preview.message().contains("to place 6") && preview.message().contains("3 of them inside your protected area keep_me")
+			&& !preview.data().getAsJsonObject("needed").has("glass"), "the preview counts what the work does and names the overlap: %s", preview.json());
+
+		Api.Response built = s.api.act("{\"type\":\"build\",\"job\":true,\"limit\":64,\"timeoutMs\":200000}");
+		PiAgentClientGameTests.LOG.info("build over a protected area: {}", built.json());
+		JsonObject progress = built.data() == null ? null : built.data().getAsJsonObject("progress");
+		Check.that(progress != null && progress.get("left").getAsInt() == 3 && progress.getAsJsonArray("inProtectedAreas").get(0).getAsJsonObject().get("spots").getAsInt() == 3,
+			"the build's progress: %s", built.json());
+		Check.that(built.message().contains("placed 6") && built.message().contains("3 of them inside your protected area keep_me") && !built.message().contains("gave up"),
+			"the build's answer: %s", built.json());
+		List<String> wrong = s.server.computeOnServer(srv -> {
+			List<String> list = new ArrayList<>();
+			for (BlockPos pos : List.of(from, at.offset(2, 0, 1), at.offset(2, 1, 0))) {
+				if (!srv.overworld().getBlockState(pos).isAir()) {
+					list.add(pos.toShortString() + " in the protected area holds " + srv.overworld().getBlockState(pos));
+				}
+			}
+			for (BlockPos pos : List.of(at, at.offset(1, 0, 0), at.offset(0, 0, 1), at.offset(1, 0, 1), at.offset(0, 1, 0), at.offset(1, 1, 0))) {
+				if (srv.overworld().getBlockState(pos).isAir()) {
+					list.add(pos.toShortString() + " was not built");
+				}
+			}
+			return list;
+		});
+		Check.equal("spots", wrong, List.of());
+		JsonObject statusProgress = s.api.get("/status").json().getAsJsonObject("changes").getAsJsonObject("progress");
+		Check.that(statusProgress.has("inProtectedAreas") && statusProgress.getAsJsonArray("inProtectedAreas").get(0).getAsJsonObject().get("spots").getAsInt() == 3,
+			"the status's job progress: %s", statusProgress);
+		Check.that(s.api.act("{\"type\":\"job\",\"mode\":\"finish\"}").ok(), "finish the job");
+		s.clearAround(10);
+	}
+
 	private static String spot(BlockPos pos, String block) {
 		return "{\"x\":%d,\"y\":%d,\"z\":%d,\"block\":\"%s\"}".formatted(pos.getX(), pos.getY(), pos.getZ(), block);
 	}

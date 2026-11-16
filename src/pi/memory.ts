@@ -74,9 +74,34 @@ export class NpcMemory {
 
   /** The notes as lines for a prompt, or a line saying there are none; the last line says how much room is left. */
   render(): string {
+    return this.renderLines(() => true);
+  }
+
+  /** The notebook for a session's system prompt: as render(), and remembered as what the session was shown. */
+  renderForPrompt(): string {
+    this.shown = new Map(this.list().map((note) => [note.key, note.text]));
+    return this.render();
+  }
+
+  /**
+   * The notebook after a change: every note's key and length, the text only of notes that differ from what the
+   * session's system prompt showed (the rest are there already). Without a prompt rendered, every note in full.
+   */
+  renderChanges(): string {
+    const shown = this.shown;
+    return this.renderLines((note) => shown?.get(note.key) !== note.text);
+  }
+
+  /** The notes as rendered into the current session's system prompt (renderForPrompt), by key. */
+  private shown: Map<string, string> | undefined;
+
+  private renderLines(full: (note: { key: string } & MemoryNote) => boolean): string {
     const notes = this.list();
     if (notes.length === 0) return `(no notes yet; room for ${MAX_NOTES} notes of up to ${MAX_NOTE_LENGTH} characters each)`;
-    const lines = notes.map((note) => `- ${note.key} (${note.updated.slice(0, 16).replace("T", " ")}, ${note.text.length}/${MAX_NOTE_LENGTH} characters): ${note.text}`);
+    const lines = notes.map(
+      (note) =>
+        `- ${note.key} (${note.updated.slice(0, 16).replace("T", " ")}, ${note.text.length}/${MAX_NOTE_LENGTH} characters): ${full(note) ? note.text : "as in your instructions"}`,
+    );
     lines.push(`(${notes.length} of ${MAX_NOTES} notes used; a note holds up to ${MAX_NOTE_LENGTH} characters)`);
     return lines.join("\n");
   }

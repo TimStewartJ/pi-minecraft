@@ -143,6 +143,51 @@ final class Areas {
 		return areas.stream().anyMatch(area -> area.kind == Kind.PROTECT && area.intersects(box));
 	}
 
+	/** The protected areas overlapping the box, in the agent's order (the first holding a spot is the one that guards it). */
+	static List<Area> protectedOverlapping(AABB box) {
+		return areas.stream().filter(area -> area.kind == Kind.PROTECT && area.intersects(box)).toList();
+	}
+
+	/** The first of {@code guards} holding the spot, or null. */
+	static Area first(List<Area> guards, BlockPos pos) {
+		for (Area area : guards) {
+			if (area.contains(pos)) {
+				return area;
+			}
+		}
+		return null;
+	}
+
+	/**
+	 * Spots counted per protected area ({@link #insideJson}), for a report: "3 {@code what} inside your protected area
+	 * NAME (x y z to x y z)", the next areas as ", 2 inside your protected area NAME (…)".
+	 */
+	static String describeInside(JsonArray inside, String what) {
+		List<String> parts = new ArrayList<>();
+		for (JsonElement element : inside) {
+			JsonObject area = element.getAsJsonObject();
+			JsonObject from = area.getAsJsonObject("from");
+			JsonObject to = area.getAsJsonObject("to");
+			parts.add(area.get("spots").getAsInt() + (parts.isEmpty() ? " " + what : "") + " inside your protected area " + area.get("name").getAsString() + " ("
+				+ from.get("x").getAsInt() + " " + from.get("y").getAsInt() + " " + from.get("z").getAsInt() + " to "
+				+ to.get("x").getAsInt() + " " + to.get("y").getAsInt() + " " + to.get("z").getAsInt() + ")");
+		}
+		return String.join(", ", parts);
+	}
+
+	/** Spots counted per protected area: [{name, from, to, spots}]. */
+	static JsonArray insideJson(java.util.Map<Area, Integer> counts) {
+		JsonArray array = new JsonArray();
+		counts.forEach((area, count) -> {
+			JsonObject json = area.toJson();
+			json.remove("kind");
+			json.remove("note");
+			json.addProperty("spots", count);
+			array.add(json);
+		});
+		return array;
+	}
+
 	/**
 	 * The guard, asked before the game breaks a block: no when it lies in a protected area and nothing deliberate is
 	 * going on (the agent's own dig, place or build, the combat reflex, or one of the bot's own leftovers).

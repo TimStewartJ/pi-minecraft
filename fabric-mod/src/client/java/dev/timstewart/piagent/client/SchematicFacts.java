@@ -177,6 +177,31 @@ final class SchematicFacts {
 		}
 		int planSpots = blocks + (clearAir ? air : 0);
 		data.addProperty("planSpots", planSpots);
+		if (info.at() != null) {
+			// where it would stand: its planned spots in the agent's protected areas, which a build leaves as they are
+			int ax = info.at().x(), ay = info.at().y(), az = info.at().z();
+			List<Areas.Area> guards = Areas.protectedOverlapping(new net.minecraft.world.phys.AABB(ax, ay, az, ax + schematic.sizeX, ay + schematic.sizeY, az + schematic.sizeZ));
+			Map<Areas.Area, Integer> guarded = new LinkedHashMap<>();
+			if (!guards.isEmpty()) {
+				for (int y = 0; y < schematic.sizeY; y++) {
+					for (int z = 0; z < schematic.sizeZ; z++) {
+						for (int x = 0; x < schematic.sizeX; x++) {
+							BlockState state = schematic.at(x, y, z);
+							boolean planned = state != null && (state.isAir() ? clearAir : Schematic.target(state) != null);
+							Areas.Area guard = planned ? Areas.first(guards, new net.minecraft.core.BlockPos(ax + x, ay + y, az + z)) : null;
+							if (guard != null) {
+								guarded.merge(guard, 1, Integer::sum);
+							}
+						}
+					}
+				}
+			}
+			if (!guarded.isEmpty()) {
+				JsonArray inside = Areas.insideJson(guarded);
+				data.add("inProtectedAreas", inside);
+				message.append("; ").append(Areas.describeInside(inside, "of its planned spots are")).append(", which a build leaves as they are");
+			}
+		}
 		if (planSpots > Plan.MAX_SPOTS) {
 			message.append("; as a plan it is ").append(planSpots).append(" spots, over the ").append(Plan.MAX_SPOTS).append(" one plan takes")
 				.append(clearAir && blocks <= Plan.MAX_SPOTS ? " (air: leave plans only its blocks)" : "");

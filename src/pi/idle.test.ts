@@ -109,6 +109,20 @@ describe("IdleWatch", () => {
     expect(queued[0]).toContain("\nYour open job: cellar, 182 of 500 positions as planned (318 left, lowest layer left y54).\n");
   });
 
+  it("says how many of the open job's spots left lie in the NPC's own protected areas", () => {
+    const inProtectedAreas = [
+      { name: "house", from: { x: 1, y: 64, z: 2 }, to: { x: 9, y: 70, z: 8 }, spots: 40 },
+      { name: "farm", from: { x: 10, y: 64, z: 2 }, to: { x: 12, y: 64, z: 8 }, spots: 3 },
+    ];
+    const { watch, queued, advance } = setup({ status: { changes: { spots: 182, job: "cellar", progress: { done: 182, total: 500, left: 318, leftLowestY: 54, inProtectedAreas } } } });
+    watch.turnEnded();
+    advance(60_000);
+    watch.check();
+    expect(queued[0]).toContain(
+      "\nYour open job: cellar, 182 of 500 positions as planned (318 left, lowest layer left y54; 40 of them inside your protected area house (1 64 2 to 9 70 8), 3 inside your protected area farm (10 64 2 to 12 64 8), left as they are).\n",
+    );
+  });
+
   it("waits longer each time a reminder leads to no work, stops after three, and starts over when something new is asked", () => {
     const { watch, queued, advance, requests, now } = setup();
     watch.turnEnded();

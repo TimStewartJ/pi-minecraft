@@ -425,7 +425,8 @@ final class Plan {
 	/**
 	 * The plan measured against the world: {@code total}, {@code done}, {@code left}, {@code unloaded} (in chunks not
 	 * loaded, neither), {@code byLayer} (spots left per layer, top down), {@code leftLowestY}, {@code nearestLeft},
-	 * {@code fluid} (planned spots holding water or lava), {@code stuck} (spots the worker gave up on, and why) and
+	 * {@code fluid} (planned spots holding water or lava), {@code inProtectedAreas} (spots left inside the agent's protected
+	 * areas, per area: the worker leaves them), {@code stuck} (spots the worker gave up on, and why) and
 	 * {@code ratePerHour} (spots done since the plan was made). Read at most once a second.
 	 */
 	JsonObject progress(ClientLevel level, BlockPos from) {
@@ -444,6 +445,8 @@ final class Plan {
 		}
 		int done = 0, left = 0, unloaded = 0, fluids = 0;
 		int[] layers = new int[sizeY];
+		List<Areas.Area> guards = Areas.protectedOverlapping(bounds());
+		Map<Areas.Area, Integer> guarded = new LinkedHashMap<>();
 		BlockPos[] nearest = new BlockPos[3];
 		long[] nearestDist = {Long.MAX_VALUE, Long.MAX_VALUE, Long.MAX_VALUE};
 		JsonArray fluidAt = new JsonArray();
@@ -465,6 +468,10 @@ final class Plan {
 			}
 			left++;
 			layers[pos.getY() - minY]++;
+			Areas.Area guard = guards.isEmpty() ? null : Areas.first(guards, pos);
+			if (guard != null) {
+				guarded.merge(guard, 1, Integer::sum);
+			}
 			if (!state.getFluidState().isEmpty()) {
 				fluids++;
 				if (fluidAt.size() < 3) {
@@ -529,6 +536,10 @@ final class Plan {
 			fluid.add("at", fluidAt);
 			json.add("fluid", fluid);
 		}
+		if (!guarded.isEmpty()) {
+			// spots left that lie in the agent's protected areas: the worker leaves them as they are
+			json.add("inProtectedAreas", Areas.insideJson(guarded));
+		}
 		JsonArray stuckNow = new JsonArray();
 		int stuckLeft = 0;
 		for (Map.Entry<BlockPos, String> entry : stuck.entrySet()) {
@@ -562,7 +573,7 @@ final class Plan {
 	JsonObject brief(ClientLevel level, BlockPos from) {
 		JsonObject progress = progress(level, from);
 		JsonObject json = new JsonObject();
-		for (String field : new String[] {"done", "total", "left", "leftLowestY"}) {
+		for (String field : new String[] {"done", "total", "left", "leftLowestY", "inProtectedAreas"}) {
 			if (progress.has(field)) {
 				json.add(field, progress.get(field));
 			}
@@ -580,7 +591,8 @@ final class Plan {
 		String text = progress.get("done").getAsInt() + " of " + progress.get("total").getAsInt() + " as planned";
 		List<String> notes = new ArrayList<>();
 		if (left > 0) {
-			notes.add(left + " left" + (progress.has("leftLowestY") ? ", lowest layer left y" + progress.get("leftLowestY").getAsInt() : ""));
+			notes.add(left + " left" + (progress.has("leftLowestY") ? ", lowest layer left y" + progress.get("leftLowestY").getAsInt() : "")
+				+ (progress.has("inProtectedAreas") ? "; " + Areas.describeInside(progress.getAsJsonArray("inProtectedAreas"), "of them") + ", which the work leaves as they are" : ""));
 		}
 		if (unloaded > 0) {
 			notes.add(unloaded + " in chunks not loaded");

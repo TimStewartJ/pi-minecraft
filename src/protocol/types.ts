@@ -97,7 +97,7 @@ export interface NpcStatus {
    * that job is toward its plan, when it has one.
    */
   changes?:
-    | { spots: number; byKind?: Record<string, number> | undefined; job?: string | undefined; progress?: Pick<PlanProgress, "done" | "total" | "left" | "leftLowestY"> | undefined }
+    | { spots: number; byKind?: Record<string, number> | undefined; job?: string | undefined; progress?: Pick<PlanProgress, "done" | "total" | "left" | "leftLowestY" | "inProtectedAreas"> | undefined }
     | undefined;
   lastError?: string | undefined;
 }
@@ -551,6 +551,8 @@ export type PlanProgress = {
   byLayer?: { y: number; left: number }[] | undefined;
   nearestLeft?: (Vec3Like & { now: string; want: string })[] | undefined;
   stuck?: (Vec3Like & { reason: string })[] | undefined;
+  /** Spots left that lie inside the NPC's own protected areas, per area: the worker leaves them as they are. */
+  inProtectedAreas?: { name: string; from: Vec3Like; to: Vec3Like; spots: number }[] | undefined;
   ratePerHour?: number | undefined;
 };
 
