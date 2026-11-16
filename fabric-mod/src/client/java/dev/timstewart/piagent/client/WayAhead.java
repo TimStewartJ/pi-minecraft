@@ -77,11 +77,7 @@ final class WayAhead {
 						y++;
 						continue;
 					}
-					int high = 1;
-					while (high < 3 && solid(level, feet.above(high))) {
-						high++;
-					}
-					return name(level, feet) + " in the way at " + where(feet) + (high >= 3 ? " (3 or more blocks high)" : " (no room to step up)");
+					return name(level, feet) + " in the way at " + where(feet) + " (" + height(level, player, feet) + lowerBeside(level, player, feet, dir) + ")";
 				}
 				if (solid(level, feet.above())) {
 					return name(level, feet.above()) + " at head height at " + where(feet.above());
@@ -116,6 +112,53 @@ final class WayAhead {
 
 	private static boolean solid(ClientLevel level, BlockPos pos) {
 		return !level.getBlockState(pos).getCollisionShape(level, pos).isEmpty();
+	}
+
+	/** Tallest wall measured; taller ones are "or more". */
+	private static final int TALLEST = 8;
+	/** Columns looked at either side of where the way meets a wall, for a lower place in it. */
+	private static final int ALONG = 3;
+
+	/** Solid blocks standing one on another from {@code base} up, at most {@link #TALLEST}. */
+	private static int columnHeight(ClientLevel level, BlockPos base) {
+		int high = 0;
+		while (high < TALLEST && solid(level, base.above(high))) {
+			high++;
+		}
+		return high;
+	}
+
+	/** "4 blocks high"; for one block, what leaves no room to jump onto it. */
+	private static String height(ClientLevel level, LocalPlayer player, BlockPos feet) {
+		int high = columnHeight(level, feet);
+		if (high == 1) {
+			BlockPos low = solid(level, feet.above(2)) ? feet.above(2) : player.blockPosition().above(2);
+			return "1 block high, with " + name(level, low) + " at " + where(low) + " leaving no room to jump up";
+		}
+		return high >= TALLEST ? TALLEST + " or more blocks high" : high + " blocks high";
+	}
+
+	/** "; 1 high 2 blocks to the north, at 10 64 -5": the nearest lower place in the wall either side of the way; "" if none. */
+	private static String lowerBeside(ClientLevel level, LocalPlayer player, BlockPos feet, Vec3 dir) {
+		int here = columnHeight(level, feet);
+		for (int k = 1; k <= ALONG; k++) {
+			for (int side : new int[] {1, -1}) {
+				BlockPos at = feet.offset((int)Math.round(-dir.z * k * side), 0, (int)Math.round(dir.x * k * side));
+				int high = columnHeight(level, at);
+				if (high >= here) {
+					continue;
+				}
+				String way = k + (k == 1 ? " block" : " blocks") + " to the " + compass(at.getX() - feet.getX(), at.getZ() - feet.getZ()) + ", at " + where(at);
+				return high == 0 ? "; a gap in it " + way : "; " + high + " high " + way;
+			}
+		}
+		return "";
+	}
+
+	private static String compass(int dx, int dz) {
+		String ns = dz < 0 ? "north" : dz > 0 ? "south" : "";
+		String ew = dx > 0 ? "east" : dx < 0 ? "west" : "";
+		return ns.isEmpty() || ew.isEmpty() ? ns + ew : ns + "-" + ew;
 	}
 
 	private static String hazard(ClientLevel level, BlockPos pos) {

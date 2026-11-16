@@ -76,9 +76,12 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 			new Scenario("chat-mid-action", Gathering::chatMidAction),
 			new Scenario("path-around-wall", Scenarios::pathAroundWall),
 			new Scenario("walk-failure-says-where", Scenarios::walkFailureSaysWhere),
+			new Scenario("reach-failure-says-how-far", Scenarios::reachFailureSaysHowFar),
 			new Scenario("walk-out-of-leaves", Gathering::walkOutOfLeaves),
 			new Scenario("dig-out-when-allowed", Gathering::digOutWhenAllowed),
 			new Scenario("dig-behind-wall", Scenarios::digBehindWall),
+			new Scenario("dig-far-up", s -> Gathering.digFar(s, true, 40, new ItemStack(Items.STONE_PICKAXE), new ItemStack(Items.DIRT, 64))),
+			new Scenario("dig-far-down", s -> Gathering.digFar(s, false, 40, new ItemStack(Items.STONE_PICKAXE), new ItemStack(Items.DIRT, 64))),
 			new Scenario("dig-picks-up", Gathering::digPicksUp),
 			new Scenario("collect-logs", Scenarios::collectLogs),
 			new Scenario("collect-ore", Gathering::collectOre),
@@ -525,7 +528,8 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 
 		/**
 		 * A walk to a spot inside a sealed stone box 10 blocks east: there is no walkable way in, and the failure says where
-		 * the body stopped, how far it came and how far is left, and what is in the way.
+		 * the body stopped, how far it came and how far is left, and what is in the way: how high the wall is and where along
+		 * it it is lower (a notch, its end), and a wall 2 high said to be 2 high.
 		 */
 		static void walkFailureSaysWhere(Scenarios s) {
 			s.goToArea();
@@ -546,8 +550,48 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 				Check.that(Math.abs(data.get("distanceLeft").getAsDouble() - left) < 0.5, "distanceLeft %s, really %.1f: %s", data.get("distanceLeft"), left, moved.json());
 				Check.that(Math.abs(data.get("distanceMoved").getAsDouble() - at.distanceTo(Vec3.atBottomCenterOf(s.area))) < 0.5, "distanceMoved: %s", moved.json());
 				Check.that(data.has("inTheWay") && data.get("inTheWay").getAsString().startsWith("stone in the way at "), "does not say the stone is in the way: %s", moved.json());
+				// how high the wall is, and where along it is lower (the box's wall ends 3 blocks to either side)
+				Check.that(data.get("inTheWay").getAsString().contains("(5 blocks high; a gap in it 3 blocks to the "), "does not say how high the wall is and where it ends: %s", moved.json());
+
+				// a notch cut 2 high either side of the way in
+				s.fill(Blocks.AIR, s.area.offset(10, 2, -1), s.area.offset(10, 4, -1));
+				s.fill(Blocks.AIR, s.area.offset(10, 2, 1), s.area.offset(10, 4, 1));
+				Api.Response notched = s.api.act("{\"type\":\"move_to\",\"position\":%s,\"range\":1,\"timeoutMs\":40000}", posJson(target));
+				LOG.info("walk into the notched box: {}", notched.json());
+				Check.that(!notched.ok() && notched.message().contains("(5 blocks high; 2 high 1 block to the "), "does not say where the wall is lower: %s", notched.json());
+
+				// the whole wall 2 high: no jump gets over it
+				s.fill(Blocks.AIR, s.area.offset(10, 2, -2), s.area.offset(10, 4, 2));
+				Api.Response low = s.api.act("{\"type\":\"move_to\",\"position\":%s,\"range\":1,\"timeoutMs\":40000}", posJson(target));
+				LOG.info("walk over the 2-high wall: {}", low.json());
+				Check.that(!low.ok() && low.message().contains("stone in the way at ") && low.message().contains("(2 blocks high"), "does not say the wall is 2 high: %s", low.json());
 			} finally {
 				s.fill(Blocks.AIR, s.area.offset(10, 0, -2), s.area.offset(14, 4, 2));
+			}
+		}
+
+		/**
+		 * A block on top of a stone column 6 high, out of reach from the ground and with no walkable way up: dig_block and
+		 * activate_block fail saying where they stopped, how far above the feet the block is and how far from the eyes,
+		 * against the reach.
+		 */
+		static void reachFailureSaysHowFar(Scenarios s) {
+			s.goToArea();
+			s.clearAround(8);
+			s.giveOnly();
+			s.fill(Blocks.STONE, s.area.offset(3, 0, 0), s.area.offset(3, 5, 0));
+			BlockPos top = s.area.offset(3, 6, 0);
+			s.setBlocks(Blocks.DIRT, top);
+			try {
+				for (String type : List.of("dig_block", "activate_block")) {
+					Api.Response tried = s.api.act("{\"type\":\"%s\",\"position\":%s,\"timeoutMs\":30000}", type, posJson(top));
+					LOG.info("{} on the column: {}", type, tried.json());
+					Check.that(!tried.ok() && tried.message().contains("could not reach") && tried.message().contains("6 above the feet")
+						&& tried.message().contains("from the eyes (reach "), "%s does not say how far out of reach the block is: %s", type, tried.json());
+				}
+				Check.that(s.server.computeOnServer(srv -> srv.overworld().getBlockState(top).is(Blocks.DIRT)), "the dirt on the column is gone");
+			} finally {
+				s.fill(Blocks.AIR, s.area.offset(3, 0, 0), s.area.offset(3, 6, 0));
 			}
 		}
 

@@ -101,6 +101,65 @@ final class BaritoneNavigator implements Navigator {
 	public void goTo(BlockPos target, double range) {
 		int radius = (int)Math.floor(range);
 		startGoal(radius < 1 ? new GoalBlock(target) : new GoalNear(target, radius));
+		goalCenter = target;
+	}
+
+	/** Where the current goal is, for digging toward it a stretch at a time; null for a goal with no one spot. */
+	private BlockPos goalCenter;
+	/**
+	 * The whole goal while digging toward it a stretch (a leg) at a time: one search does not reach through much more
+	 * than 25 blocks of rock (it gives up before it has a first stretch to dig), so a player's way of getting up out of a
+	 * deep cave, or down to something far below, is a few blocks of it, then the next. Null when not in legs.
+	 */
+	private Goal legsTo;
+	/** Walking a leg now (else trying the whole goal again); how far a leg goes; legs dug so far. */
+	private boolean onLeg;
+	private int legLength;
+	private int legs;
+	private double legStartDistance;
+	/** The first leg's length; a leg that finds no way is tried again half as long, down to {@link #SHORTEST_LEG}. */
+	private static final int FIRST_LEG = 16;
+	private static final int SHORTEST_LEG = 4;
+	/** From this close the whole goal is searched for again instead of another leg. */
+	private static final int WHOLE_SEARCH_WITHIN = 20;
+	private static final int MAX_LEGS = 64;
+
+	/** Starts the next leg toward {@link #legsTo}: {@link #legLength} blocks along the straight line from the feet to it. */
+	private void startLeg(BlockPos feet) {
+		double dx = goalCenter.getX() - feet.getX();
+		double dy = goalCenter.getY() - feet.getY();
+		double dz = goalCenter.getZ() - feet.getZ();
+		double scale = Math.min(1, legLength / Math.sqrt(dx * dx + dy * dy + dz * dz));
+		BlockPos to = feet.offset((int)Math.round(dx * scale), (int)Math.round(dy * scale), (int)Math.round(dz * scale));
+		PiAgentClient.LOG.info("pi-agent: no path dug all the way to {}; digging {} blocks of it first, to {}", legsTo, legLength, to.toShortString());
+		legStartDistance = Math.sqrt(feet.distSqr(goalCenter));
+		onLeg = true;
+		legs++;
+		restart(new GoalNear(to, 2));
+	}
+
+	/** After a leg: the whole goal once near enough, else the next leg; false when the whole goal is reached. */
+	private boolean nextLeg(BlockPos feet) {
+		if (legsTo.isInGoal(feet)) {
+			return false;
+		}
+		if (onLeg && Math.sqrt(feet.distSqr(goalCenter)) > WHOLE_SEARCH_WITHIN && legs < MAX_LEGS) {
+			startLeg(feet);
+		} else {
+			onLeg = false;
+			restart(legsTo);
+		}
+		return true;
+	}
+
+	/** Paths to another goal within the same walk (its settings kept). */
+	private void restart(Goal next) {
+		goal = next;
+		resetProgress();
+		unsticks = 0;
+		ticksSinceStart = 0;
+		lastEvent = null;
+		baritone.getCustomGoalProcess().setGoalAndPath(next);
 	}
 
 	@Override
@@ -127,6 +186,7 @@ final class BaritoneNavigator implements Navigator {
 	@Override
 	public void goToReach(BlockPos block) {
 		startGoal(new GoalGetToBlock(block));
+		goalCenter = block;
 	}
 
 	@Override
@@ -326,6 +386,10 @@ final class BaritoneNavigator implements Navigator {
 		stairTo = null;
 		stairSteps.clear();
 		stairAbove = false;
+		goalCenter = null;
+		legsTo = null;
+		onLeg = false;
+		legs = 0;
 		resetProgress();
 		unsticks = 0;
 		unstickTicks = 0;
@@ -376,6 +440,9 @@ final class BaritoneNavigator implements Navigator {
 		boolean active = baritone.getCustomGoalProcess().isActive() || baritone.getPathingBehavior().isPathing();
 		if (goal.isInGoal(feet) && (!active || lastEvent == PathEvent.AT_GOAL)) {
 			if (stairTo != null && nextStairLeg()) {
+				return State.running();
+			}
+			if (legsTo != null && nextLeg(feet)) {
 				return State.running();
 			}
 			finish();
@@ -435,9 +502,26 @@ final class BaritoneNavigator implements Navigator {
 			baritone.getCustomGoalProcess().setGoalAndPath(goal);
 			return State.running();
 		}
+		if (noPath && digOut && goalCenter != null && legs < MAX_LEGS) {
+			// no way dug all the way found by one search: a stretch of it at a time, shorter while none is found
+			if (onLeg) {
+				legLength /= 2;
+			} else if (legsTo == null) {
+				legsTo = goal;
+				legLength = FIRST_LEG;
+			} else if (Math.sqrt(feet.distSqr(goalCenter)) > legStartDistance - 1) {
+				// the last leg got it no nearer
+				legLength = 0;
+			}
+			if (legLength >= SHORTEST_LEG) {
+				startLeg(feet);
+				return State.running();
+			}
+		}
 		// Baritone reports a search that found no way at all as cancelled
 		boolean failed = lastEvent == PathEvent.CALC_FAILED || lastEvent == PathEvent.NEXT_CALC_FAILED || lastEvent == PathEvent.CANCELED;
 		String why = !failed ? "pathfinding stopped before arriving" + (lastEvent == null ? "" : " (" + lastEvent.name().toLowerCase() + ")")
+			: digOut && legsTo != null ? "no path found, even digging through " + SHORTEST_LEG + " blocks at a time toward it (protected areas are never dug through)"
 			: digOut ? "no path found, even digging through (protected areas are never dug through)"
 			: digOffered ? "no walkable path; with dig: true it may dig through and climb on carried blocks"
 			: "no walkable path; a move_to with dig: true may dig a way there first";
@@ -477,6 +561,10 @@ final class BaritoneNavigator implements Navigator {
 	private void finish() {
 		mode = Mode.IDLE;
 		goal = null;
+		goalCenter = null;
+		legsTo = null;
+		onLeg = false;
+		legs = 0;
 		stairTo = null;
 		stairSteps.clear();
 		stairAbove = false;
