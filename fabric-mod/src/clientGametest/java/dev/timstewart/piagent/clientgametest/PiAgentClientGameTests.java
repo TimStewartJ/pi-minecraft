@@ -981,7 +981,7 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 		/**
 		 * collect_block on the rim of a drop: the blocks it names overhang a seven-block drop and it starts standing on the
 		 * first. Each is broken from beside it, never from on top (their drops fall out of reach), and the one on solid
-		 * ground is collected as ever.
+		 * ground is collected as ever; nothing it broke is left lying in reach.
 		 */
 		static void collectNoFall(Scenarios s) {
 			s.goToArea();
@@ -1005,7 +1005,16 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 			for (BlockPos pos : chosen) {
 				Check.that(s.serverAir(pos), "dirt still at %s: %s", pos, got.json());
 			}
-			Check.that(got.ok() && got.data().get("collected").getAsInt() >= 1, "collect on the rim: %s", got.json());
+			// nothing it broke is left lying up here, in its reach
+			List<net.minecraft.world.phys.Vec3> upTop = s.server.computeOnServer(srv -> srv.overworld()
+				.getEntitiesOfClass(net.minecraft.world.entity.item.ItemEntity.class, new net.minecraft.world.phys.AABB(s.area).inflate(12),
+					item -> item.getItem().is(Items.DIRT) && item.getY() > GROUND + 3).stream().map(net.minecraft.world.entity.Entity::position).toList());
+			Check.that(upTop.isEmpty(), "dirt left lying on the rim at %s: %s", upTop, got.json());
+			// the rim block's drop lands in its hole, whose side toward the drop is open once the block beside it is gone:
+			// now and then (3 in 15 on master b94a1fd, 4 in 20 on s8) it rolls out over the edge and falls with the rest,
+			// before it can be picked up; then there was nothing in reach to collect
+			int collected = got.data().get("collected").getAsInt();
+			Check.that(collected == 0 || got.ok(), "collect on the rim: %s", got.json());
 		}
 
 		static void dropAndLook(Scenarios s) {
