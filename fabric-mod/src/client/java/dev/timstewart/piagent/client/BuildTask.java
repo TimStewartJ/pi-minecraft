@@ -2319,6 +2319,9 @@ final class BuildTask implements Task {
 			if (item == null) {
 				sweepingUp = false;
 				sweepingFor = -1;
+				// no way to a drop from up here is no word on the ground: one falling past the feet from scaffolding taken down
+				// up there was passed over, and left lying under the build (game test build-up-from-step, 4 runs of 5)
+				noWayTo.clear();
 				ActionRunner.releaseMovement(mc);
 				if (runner.navigator() != null) {
 					runner.navigator().cancel();
@@ -2343,7 +2346,7 @@ final class BuildTask implements Task {
 			return finish(mc, player);
 		}
 		ItemEntity nearest = null;
-		for (ItemEntity item : mc.level.getEntitiesOfClass(ItemEntity.class, area.inflate(4), ItemEntity::isAlive)) {
+		for (ItemEntity item : mc.level.getEntitiesOfClass(ItemEntity.class, sweepBox(player), ItemEntity::isAlive)) {
 			if (!noWayTo.contains(item.getId()) && (nearest == null || item.distanceToSqr(player) < nearest.distanceToSqr(player))) {
 				nearest = item;
 			}
@@ -2373,6 +2376,16 @@ final class BuildTask implements Task {
 	/** The item the sweep is walking to, and the items it found no way to. */
 	private int sweepingFor = -1;
 	private final Set<Integer> noWayTo = new HashSet<>();
+
+	/**
+	 * Where the drops of the build lie: around it, and for a build up in the air down to the feet under it, where
+	 * scaffolding taken down up there falls (game test build-up-from-step: a dirt left lying ten under the plan's blocks
+	 * in two runs of three).
+	 */
+	private AABB sweepBox(LocalPlayer player) {
+		AABB box = area.inflate(4);
+		return player.getY() - 1 < box.minY ? box.setMinY(player.getY() - 1) : box;
+	}
 
 	private ActionResult finish(Minecraft mc, LocalPlayer player) {
 		logTimes("finished");

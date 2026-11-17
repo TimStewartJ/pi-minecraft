@@ -856,7 +856,9 @@ final class Building {
 		Check.that(ticks <= 1600, "took %d ticks: %s", ticks, built[0].json());
 		s.ctx.waitTicks(40);
 		Check.equal("scaffolding left standing", dirtAbove(s, o.offset(-6, 0, -6), o.offset(14, 14, 6)), 0L);
-		Check.equal("dirt carried again", s.serverCount(Items.DIRT), 32);
+		String lying = s.server.computeOnServer(srv -> srv.overworld().getEntitiesOfClass(ItemEntity.class, new AABB(o).inflate(16), ItemEntity::isAlive).stream()
+			.map(item -> item.getItem() + " at " + item.position()).toList().toString());
+		Check.equal("dirt carried again (lying: " + lying + ")", s.serverCount(Items.DIRT), 32);
 		s.clearAround(12);
 	}
 
