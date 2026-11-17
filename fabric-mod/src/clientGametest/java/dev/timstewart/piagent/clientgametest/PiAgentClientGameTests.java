@@ -1169,6 +1169,12 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 		/** Teleports the NPC to this scenario's area and waits until the client has it and the terrain around it. */
 		void goToArea() {
 			BlockPos to = area;
+			// the bot's tidy-up reflex, started once the last scenario's mobs were gone (its escape pillar, say), would walk
+			// back there, 100 blocks, while this waits for the bot and the chunks here
+			JsonElement running = api.get("/status").json().get("currentAction");
+			if (running != null && running.getAsString().equals("clean_up")) {
+				api.act("{\"type\":\"cancel\"}");
+			}
 			server.runOnServer(srv -> npc(srv).teleportTo(srv.overworld(), to.getX() + 0.5, GROUND, to.getZ() + 0.5, Set.of(), 0, 0, true));
 			ctx.waitFor(mc -> mc.player.position().distanceToSqr(to.getX() + 0.5, GROUND, to.getZ() + 0.5) < 0.01 && chunksLoaded(mc, to, 3), 600);
 			ctx.waitTicks(10);
