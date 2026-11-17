@@ -38,7 +38,9 @@ import net.minecraft.world.phys.Vec3;
  * the trunk's spot (stepping up onto it when the tree stands higher) to reach the rest. Logs still out of reach are
  * climbed to by pillaring up the trunk's spot with dirt or cobblestone carried, or the logs cut so far (picked up
  * first when they are lying around), and the pillar is broken again on the way down; logs out of reach from there too
- * (branches out to the side) from a pillar put up from the ground under the lowest of them. Then it picks up the drops
+ * (branches out to the side) from a pillar put up from the ground under the lowest of them. A tree whose foot is gone
+ * (logs an earlier felling left hanging) is climbed to the same way, and so is the rest of a tree when a way up makes
+ * no progress. Logs it still leaves up a tree are told with where they are and why. Then it picks up the drops
  * and plants saplings where the trunk stood if it carries them: four in a square for a trunk two wide (with fewer, the
  * result says how many of the four it planted), else one. Only natural trees (logs with natural leaves, or nether wart
  * blocks, around them), so a log house is never taken for a tree. It finishes every tree it starts, so it may bring
@@ -134,6 +136,8 @@ final class TreeTask implements Task {
 				trunkSpots = trunkSpots(next, base);
 				treeBase = base;
 				columns = 0;
+				stalls = 0;
+				doing = "";
 				reapproaches = 0;
 				nextColumn = null;
 				pillar.clear();
@@ -142,6 +146,16 @@ final class TreeTask implements Task {
 				trunkTicks = 0;
 				fetching = -1;
 				fetchSkipped.clear();
+				if (free(level, base.below())) {
+					// the foot of the trunk is gone (cut by an earlier felling, which may have planted a sapling there): the rest
+					// hangs, and is climbed to from the ground under or beside it (live 2026-11-16: such trees were "out of reach"
+					// from the start, call after call)
+					BlockPos stand = column(level, next, null);
+					if (stand != null) {
+						PiAgentClient.LOG.info("pi-agent tree: {} logs hanging over {}; up from {}", next.size(), base.below().toShortString(), stand.toShortString());
+						base = stand;
+					}
+				}
 				setPhase(Phase.APPROACH);
 			}
 			case APPROACH -> tickApproach(mc, player);
@@ -291,8 +305,27 @@ final class TreeTask implements Task {
 			setPhase(pillar.isEmpty() ? Phase.SWEEP : Phase.DESCEND);
 			return;
 		}
-		if (System.nanoTime() - windDownAt > 0 || ticks - lastProgressTick > CHOP_STALL_TICKS) {
-			giveUp(left, System.nanoTime() - windDownAt > 0 ? "out of time" : "stuck");
+		if (System.nanoTime() - windDownAt > 0) {
+			giveUp(left, "out of time");
+			return;
+		}
+		if (ticks - lastProgressTick > CHOP_STALL_TICKS) {
+			String why = "stuck: nothing came of " + (doing.isEmpty() ? "it" : doing) + " for " + CHOP_STALL_TICKS / 20 + " s";
+			// a player stuck on one way up tries another: a pillar from the ground under or beside the lowest log left
+			BlockPos other = stalls < MAX_STALLS && columns < MAX_COLUMNS && climbingSlot(player) >= 0 ? column(level, left, base) : null;
+			if (other == null) {
+				giveUp(left, why);
+				return;
+			}
+			stalls++;
+			columns++;
+			nextColumn = other;
+			PiAgentClient.LOG.info("pi-agent tree: {}; {} logs left, next up from {}", why, left.size(), other.toShortString());
+			if (pillar.isEmpty()) {
+				toNextColumn();
+			} else {
+				setPhase(Phase.DESCEND);
+			}
 			return;
 		}
 		if (climbing) {
@@ -344,7 +377,7 @@ final class TreeTask implements Task {
 		}
 		if (inColumn && climbingSlot(player) >= 0 && columns < MAX_COLUMNS) {
 			// the rest is out of reach from this column (branches out to the side): down, and up again under them
-			nextColumn = column(level, left);
+			nextColumn = column(level, left, base);
 			if (nextColumn != null) {
 				columns++;
 				PiAgentClient.LOG.info("pi-agent tree: {} logs out of reach from {}; next up from {}", left.size(), base.toShortString(), nextColumn.toShortString());
@@ -370,6 +403,11 @@ final class TreeTask implements Task {
 	/** Pillars put up for one tree at most: its trunk's and some under branches out of reach from it. */
 	private static final int MAX_COLUMNS = 6;
 	private int columns;
+	/** Times a tree's felling made no progress and went on up another way (a few a tree, then it gives up). */
+	private static final int MAX_STALLS = 2;
+	private int stalls;
+	/** What it was last doing to the tree, said when that makes no progress. */
+	private String doing = "";
 	/** Walks back toward the trunk's foot after cutting what was in reach before it (a few a tree). */
 	private int reapproaches;
 	/** Where to stand next to climb to the logs the last pillar did not reach; null when none. */
@@ -386,14 +424,15 @@ final class TreeTask implements Task {
 
 	/**
 	 * A spot on the ground to put a pillar up from to the lowest log left: right under it, else beside it, with nothing
-	 * but leaves and the tree's own logs between (which come off on the way up); null when there is none.
+	 * but leaves and the tree's own logs between (which come off on the way up), and not in the column {@code skip}
+	 * (the one just climbed; null for none); null when there is none.
 	 */
-	private BlockPos column(ClientLevel level, List<BlockPos> left) {
+	private BlockPos column(ClientLevel level, List<BlockPos> left, BlockPos skip) {
 		List<BlockPos> logs = left.stream().sorted(Comparator.<BlockPos>comparingInt(BlockPos::getY).thenComparingDouble(pos -> pos.distSqr(base))).toList();
 		int[][] offsets = {{0, 0}, {1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {1, -1}, {-1, 1}, {-1, -1}};
 		for (BlockPos log : logs) {
 			for (int[] offset : offsets) {
-				if (log.getX() + offset[0] == base.getX() && log.getZ() + offset[1] == base.getZ()) {
+				if (skip != null && log.getX() + offset[0] == skip.getX() && log.getZ() + offset[1] == skip.getZ()) {
 					continue;
 				}
 				BlockPos stand = groundUnder(level, log.offset(offset[0], offset[0] == 0 && offset[1] == 0 ? -1 : 0, offset[1]), log.getY() - MAX_PILLAR - 3);
@@ -413,8 +452,12 @@ final class TreeTask implements Task {
 				continue;
 			}
 			BlockPos stand = pos.above();
-			return free(level, stand) && free(level, stand.above()) && level.getFluidState(stand).isEmpty() && level.getFluidState(pos).isEmpty() && !pillar.contains(pos)
-				? stand : null;
+			// a block can go where the pillar starts: not where a sapling or a flower stands (a sapling planted under logs
+			// left hanging took the pillar's place, and every jump there placed nothing until the felling gave up "stuck");
+			// leaves over it are broken on the way up, as they are over the trunk's own spot
+			BlockState over = level.getBlockState(stand.above());
+			return free(level, stand) && (free(level, stand.above()) || over.is(BlockTags.LEAVES)) && level.getBlockState(stand).canBeReplaced()
+				&& level.getFluidState(stand).isEmpty() && level.getFluidState(pos).isEmpty() && !pillar.contains(pos) ? stand : null;
 		}
 		return null;
 	}
@@ -431,6 +474,7 @@ final class TreeTask implements Task {
 			return false;
 		}
 		Navigator nav = runner.navigator();
+		doing = "getting onto the trunk's spot at " + spot.toShortString();
 		boolean sameLevel = Math.abs(player.getY() - spot.getY()) < 0.5 && player.position().distanceTo(Vec3.atBottomCenterOf(spot)) < 2.5;
 		if (nav == null || sameLevel) {
 			// a step away on the same level (or slid to the edge of its pillar): walk in
@@ -512,15 +556,51 @@ final class TreeTask implements Task {
 
 	private void giveUp(List<BlockPos> left, String why) {
 		leftOutOfReach += left.size();
+		leftUp.add(new LeftUp(List.copyOf(left), why));
 		stopReason = why;
 		setPhase(pillar.isEmpty() ? Phase.SWEEP : Phase.DESCEND);
+	}
+
+	/** Logs of a tree left up in it, and why. */
+	private record LeftUp(List<BlockPos> logs, String why) {
+	}
+
+	private final List<LeftUp> leftUp = new ArrayList<>();
+
+	/** Where logs are, short: each column of them as "x y z", or "x y1..y2 z" for a run of them one above the other (the first few). */
+	private static String where(List<BlockPos> logs) {
+		List<BlockPos> sorted = logs.stream().sorted(Comparator.<BlockPos>comparingInt(BlockPos::getX).thenComparingInt(BlockPos::getZ).thenComparingInt(BlockPos::getY)).toList();
+		List<String> runs = new ArrayList<>();
+		for (int i = 0; i < sorted.size(); ) {
+			BlockPos first = sorted.get(i);
+			int j = i;
+			while (j + 1 < sorted.size() && sorted.get(j + 1).getX() == first.getX() && sorted.get(j + 1).getZ() == first.getZ()
+				&& sorted.get(j + 1).getY() == sorted.get(j).getY() + 1) {
+				j++;
+			}
+			int top = sorted.get(j).getY();
+			runs.add(first.getX() + " " + (top == first.getY() ? String.valueOf(top) : first.getY() + ".." + top) + " " + first.getZ());
+			i = j + 1;
+		}
+		return runs.size() <= 8 ? String.join(", ", runs) : String.join(", ", runs.subList(0, 8)) + " and " + (runs.size() - 8) + " more";
 	}
 
 	/** One step up the trunk's spot: clear what is overhead, then jump and place a block underfoot. */
 	private void climb(Minecraft mc, LocalPlayer player, List<BlockPos> left) {
 		ClientLevel level = mc.level;
+		while (!pillar.isEmpty() && free(level, pillar.get(pillar.size() - 1))) {
+			// a block the server turned down (it still had the player in the way: a lagging server, "standing on air -
+			// force-sending blocks below" in its log) comes back as air: the pillar is one lower, and the next jump puts it
+			// in again (else every jump from the block under it fell short of the one over it, until "stuck")
+			pillar.remove(pillar.size() - 1);
+		}
 		BlockPos feet = player.blockPosition();
 		BlockPos overhead = feet.above(2);
+		if (free(level, overhead)) {
+			// the block over that too: under it the jump stops short, the block going in a tick before the server has the
+			// player clear of it (a pillar beside a spruce, under its leaves, stood still 10 s in a test run)
+			overhead = feet.above(3);
+		}
 		if (!free(level, overhead) && (!climbing || player.onGround())) {
 			// leaves (or a log of another tree) in the way of the jump
 			mc.options.keyJump.setDown(false);
@@ -534,12 +614,29 @@ final class TreeTask implements Task {
 			giveUp(left, "nothing to climb with (dirt, cobblestone, planks or logs)");
 			return;
 		}
+		BlockPos place = new BlockPos(base.getX(), pillarTopY() + 1, base.getZ());
+		BlockState there = level.getBlockState(place);
+		if (!there.canBeReplaced() && free(level, place)) {
+			// a sapling or a flower where the pillar starts takes no block: up from beside it instead
+			String what = BuiltInRegistries.BLOCK.getKey(there.getBlock()).getPath() + " at " + place.toShortString();
+			BlockPos other = pillar.isEmpty() && columns < MAX_COLUMNS ? column(level, left, base) : null;
+			if (other == null) {
+				giveUp(left, "no block can go under its feet to climb on (" + what + ")");
+				return;
+			}
+			PiAgentClient.LOG.info("pi-agent tree: {} where the pillar would start; up from {}", what, other.toShortString());
+			columns++;
+			nextColumn = other;
+			toNextColumn();
+			return;
+		}
 		if (!climbing) {
 			// jump from the middle of the spot, standing still: a jump that drifts lands beside the pillar
 			Vec3 middle = new Vec3(base.getX() + 0.5, player.getY(), base.getZ() + 0.5);
 			double off = Math.hypot(middle.x - player.getX(), middle.z - player.getZ());
 			double speed = player.getDeltaMovement().horizontalDistance();
 			if (off > CENTERED || speed > STILL) {
+				doing = "getting still in the middle of " + place.toShortString() + " to jump";
 				mc.options.keyJump.setDown(false);
 				if (off > CENTERED) {
 					ActionRunner.walkToward(mc, player, middle, CENTERED / 2);
@@ -552,10 +649,10 @@ final class TreeTask implements Task {
 		if (!ItemStack.isSameItem(player.getMainHandItem(), player.getInventory().getItem(slot))) {
 			Inventories.holdInMainHand(mc, player, slot);
 		}
+		doing = "jumping to put " + BuiltInRegistries.ITEM.getKey(player.getInventory().getItem(slot).getItem()).getPath() + " under itself at " + place.toShortString();
 		player.setXRot(90.0F);
 		mc.options.keyJump.setDown(true);
 		climbing = true;
-		BlockPos place = new BlockPos(base.getX(), pillarTopY() + 1, base.getZ());
 		if (player.getY() >= place.getY() + 1.05 && level.getBlockState(place).canBeReplaced()) {
 			BlockPos below = place.below();
 			Vec3 hit = new Vec3(below.getX() + 0.5, below.getY() + 1.0, below.getZ() + 0.5);
@@ -619,7 +716,9 @@ final class TreeTask implements Task {
 			// cannot take it down (knocked off it, say): leave the rest for the clean-up
 			stopReason = "left " + pillar.size() + " pillar blocks";
 			if (nextColumn != null) {
-				leftOutOfReach += remaining(level).size();
+				List<BlockPos> left = remaining(level);
+				leftOutOfReach += left.size();
+				leftUp.add(new LeftUp(List.copyOf(left), "could not take the pillar down to climb again from " + nextColumn.toShortString()));
 				nextColumn = null;
 			}
 			leavePillar(mc);
@@ -820,7 +919,20 @@ final class TreeTask implements Task {
 			message.append(" (").append(fewerPlanted).append(")");
 		}
 		if (leftOutOfReach > 0) {
-			message.append("; left ").append(leftOutOfReach).append(" log").append(leftOutOfReach == 1 ? "" : "s").append(" up a tree (").append(stopReason).append(")");
+			message.append("; left ").append(leftOutOfReach).append(" log").append(leftOutOfReach == 1 ? "" : "s").append(" up ")
+				.append(leftUp.size() == 1 ? "a tree " : leftUp.size() + " trees: ");
+			com.google.gson.JsonArray up = new com.google.gson.JsonArray();
+			List<String> parts = new ArrayList<>();
+			for (LeftUp tree : leftUp) {
+				parts.add((leftUp.size() == 1 ? "" : tree.logs().size() + " ") + "at " + where(tree.logs()) + " (" + tree.why() + ")");
+				JsonObject entry = new JsonObject();
+				entry.addProperty("logs", tree.logs().size());
+				entry.addProperty("at", where(tree.logs()));
+				entry.addProperty("why", tree.why());
+				up.add(entry);
+			}
+			message.append(String.join("; ", parts));
+			data.add("leftUp", up);
 		}
 		if (leftLying > 0) {
 			data.addProperty("leftLying", leftLying);
@@ -884,6 +996,7 @@ final class TreeTask implements Task {
 	/** Breaks a block like holding the attack key, with the best tool carried for it. */
 	private void dig(Minecraft mc, LocalPlayer player, BlockPos pos, boolean start) {
 		BlockState state = mc.level.getBlockState(pos);
+		doing = "breaking " + BuiltInRegistries.BLOCK.getKey(state.getBlock()).getPath() + " at " + pos.toShortString();
 		Vec3 center = Vec3.atCenterOf(pos);
 		player.lookAt(EntityAnchorArgument.Anchor.EYES, center);
 		Direction face = ActionRunner.facing(player.getEyePosition().subtract(center));

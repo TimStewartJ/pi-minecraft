@@ -750,10 +750,151 @@ final class Gathering {
 	}
 
 	/**
+	 * A giant spruce as the game grows it (a trunk two wide, 13 to 29 high; the live bot left 66 logs of such trees
+	 * hanging over 7 calls, 2026-11-16), an axe, dirt and four saplings: the whole tree comes down, every log is picked
+	 * up, no scaffolding is left, it never falls or is hurt, and four saplings go in the trunk's square.
+	 */
+	static void fellMegaSpruce(PiAgentClientGameTests.Scenarios s) {
+		BigTree tree = bigTree(s, Blocks.SPRUCE_LOG, new ItemStack(Items.SPRUCE_SAPLING, 4),
+			base -> s.command("place feature minecraft:mega_spruce %d %d %d", base.getX(), base.getY(), base.getZ()));
+		Check.equal("saplings planted in the trunk's square", tree.saplingsInSquare(Blocks.SPRUCE_SAPLING), 4);
+	}
+
+	/**
+	 * A spruce with one trunk 16 high and leaves down to its foot (as the game grows the tallest), standing on a hillside:
+	 * its foot a block above where the NPC stands, the ground behind it two. With an axe and some dirt, the whole tree comes
+	 * down from one pillar kept while logs are in reach, every log is picked up, no scaffolding is left, it never falls
+	 * or is hurt (live 2026-11-16: hillside spruces left "8 logs up a tree (stuck)").
+	 */
+	static void fellTallSpruce(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		int radius = 14;
+		int height = 16;
+		BlockPos base = s.area.offset(5, 1, 1);
+		BlockPos a = base.offset(-radius, -1, -radius);
+		BlockPos b = base.offset(radius, height + 4, radius);
+		s.command("fill %d %d %d %d %d %d minecraft:air", a.getX(), GROUND, a.getZ(), b.getX(), b.getY(), b.getZ());
+		s.command("fill %d %d %d %d %d %d minecraft:grass_block", a.getX(), GROUND - 1, a.getZ(), b.getX(), GROUND - 1, b.getZ());
+		// the hill under the grass is stone, so any dirt in the box afterwards is the bot's
+		s.command("fill %d %d %d %d %d %d minecraft:grass_block", base.getX() - 1, GROUND, a.getZ(), b.getX(), GROUND, b.getZ());
+		s.command("fill %d %d %d %d %d %d minecraft:stone", base.getX() + 2, GROUND, a.getZ(), b.getX(), GROUND, b.getZ());
+		s.command("fill %d %d %d %d %d %d minecraft:grass_block", base.getX() + 2, GROUND + 1, a.getZ(), b.getX(), GROUND + 1, b.getZ());
+		s.command("kill @e[type=minecraft:item]");
+		s.giveOnly(new ItemStack(Items.STONE_AXE), new ItemStack(Items.DIRT, 24), new ItemStack(Items.SPRUCE_SAPLING, 1));
+		try {
+			withoutRandomTicks(s, () -> {
+				s.server.runOnServer(srv -> {
+					var level = srv.overworld();
+					BlockState leaf = Blocks.SPRUCE_LEAVES.defaultBlockState().setValue(LeavesBlock.PERSISTENT, false).setValue(LeavesBlock.DISTANCE, 1);
+					int top = base.getY() + height - 1;
+					for (int y = base.getY(); y <= top; y++) {
+						level.setBlockAndUpdate(new BlockPos(base.getX(), y, base.getZ()), Blocks.SPRUCE_LOG.defaultBlockState());
+					}
+					// a cone of rings, wider every other layer, from two over the foot to one over the top
+					for (int y = base.getY() + 2; y <= top + 1; y++) {
+						int r = y > top - 1 ? 1 : Math.min(3, 1 + (top - y) / 4) - ((top - y) % 2 == 0 ? 0 : 1);
+						for (int dx = -r; dx <= r; dx++) {
+							for (int dz = -r; dz <= r; dz++) {
+								BlockPos pos = new BlockPos(base.getX() + dx, y, base.getZ() + dz);
+								if (Math.abs(dx) + Math.abs(dz) <= r + 1 && level.getBlockState(pos).isAir()) {
+									level.setBlockAndUpdate(pos, leaf);
+								}
+							}
+						}
+					}
+				});
+				s.waitForBlock(base, Blocks.SPRUCE_LOG);
+				s.waitForBlock(base.above(height - 1), Blocks.SPRUCE_LOG);
+				s.ctx.waitTicks(20);
+				Felled felled = fellWatching(s, Blocks.SPRUCE_LOG, a, b, base, 180000);
+				Check.equal("logs in the tree", felled.logs(), height);
+				Check.that(s.ctx.computeOnClient(mc -> mc.player.onGround()), "not standing on the ground afterwards");
+			});
+		} finally {
+			s.giveOnly();
+			s.command("fill %d %d %d %d %d %d minecraft:air", a.getX(), GROUND, a.getZ(), b.getX(), b.getY(), b.getZ());
+			s.clearAround(radius + 6);
+		}
+	}
+
+	/**
+	 * What an earlier felling left (live 2026-11-16: "left 8 logs up a tree (stuck)", a sapling planted under them, and
+	 * the next calls on the tree "out of reach" in seconds): a spruce whose lowest four logs are gone, eight left hanging
+	 * over a sapling in the trunk's spot. With an axe and some dirt, it climbs from the ground under them and takes them
+	 * all, the sapling left growing, no scaffolding left.
+	 */
+	static void fellHangingSpruce(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		int radius = 10;
+		s.clearAround(radius + 4);
+		BlockPos foot = s.area.offset(4, 0, 2);
+		BlockPos a = foot.offset(-radius, 0, -radius);
+		BlockPos b = foot.offset(radius, 14, radius);
+		s.giveOnly(new ItemStack(Items.STONE_AXE), new ItemStack(Items.DIRT, 16));
+		try {
+			withoutRandomTicks(s, () -> {
+				tree(s, foot, Blocks.SPRUCE_LOG, Blocks.SPRUCE_LEAVES, 12, 5);
+				s.server.runOnServer(srv -> {
+					for (int dy = 0; dy < 4; dy++) {
+						srv.overworld().setBlockAndUpdate(foot.above(dy), Blocks.AIR.defaultBlockState());
+					}
+					srv.overworld().setBlockAndUpdate(foot, Blocks.SPRUCE_SAPLING.defaultBlockState());
+				});
+				s.waitForBlock(foot, Blocks.SPRUCE_SAPLING);
+				s.waitForBlock(foot.above(3), Blocks.AIR);
+				Felled felled = fellWatching(s, Blocks.SPRUCE_LOG, a, b, foot.above(4), 120000);
+				Check.equal("logs hanging in the tree", felled.logs(), 8);
+				Check.that(s.server.computeOnServer(srv -> srv.overworld().getBlockState(foot).is(Blocks.SPRUCE_SAPLING)), "the sapling under the tree is gone: %s",
+					felled.result().json());
+			});
+		} finally {
+			s.giveOnly();
+			s.clearAround(radius + 4);
+		}
+	}
+
+	/**
+	 * A spruce 12 high felled with too little time for it (live 2026-11-16, a giant spruce: "left 27 logs up a tree (out
+	 * of time)"), then asked again: the first result says how many logs are left up the tree, where they are and why,
+	 * matching what stands there, and leaves no pillar; the second takes the rest (from beside the sapling the first
+	 * plants under them, which takes the pillar's place).
+	 */
+	static void fellTreeInTwoCalls(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		int radius = 10;
+		s.clearAround(radius + 4);
+		BlockPos foot = s.area.offset(4, 0, 2);
+		BlockPos a = foot.offset(-radius, 0, -radius);
+		BlockPos b = foot.offset(radius, 14, radius);
+		s.giveOnly(new ItemStack(Items.STONE_AXE), new ItemStack(Items.DIRT, 16), new ItemStack(Items.SPRUCE_SAPLING, 1));
+		try {
+			withoutRandomTicks(s, () -> {
+				tree(s, foot, Blocks.SPRUCE_LOG, Blocks.SPRUCE_LEAVES, 12, 5);
+				Api.Response first = s.api.act("{\"type\":\"collect_block\",\"block\":\"spruce_log\",\"count\":1,\"radius\":16,\"timeoutMs\":16000}");
+				PiAgentClientGameTests.LOG.info("fell-tree-in-two-calls, first: {}", first.json());
+				List<BlockPos> up = s.server.computeOnServer(srv -> BlockPos.betweenClosedStream(a, b).filter(pos -> srv.overworld().getBlockState(pos).is(Blocks.SPRUCE_LOG))
+					.map(BlockPos::immutable).toList());
+				Check.that(!up.isEmpty() && first.ok(), "nothing left up the tree to ask again for: %s", first.json());
+				int lowest = up.stream().mapToInt(BlockPos::getY).min().orElseThrow();
+				int highest = up.stream().mapToInt(BlockPos::getY).max().orElseThrow();
+				String at = foot.getX() + " " + (lowest == highest ? String.valueOf(lowest) : lowest + ".." + highest) + " " + foot.getZ();
+				Check.that(first.data().get("leftOutOfReach").getAsInt() == up.size() && first.message().contains("left " + up.size() + " log")
+					&& first.message().contains("up a tree at " + at + " (out of time)"), "does not say the %d logs left at %s: %s", up.size(), at, first.json());
+				Check.equal("dirt left standing", s.server.computeOnServer(srv -> BlockPos.betweenClosedStream(a, b).filter(pos -> srv.overworld().getBlockState(pos).is(Blocks.DIRT)).count()), 0L);
+				Felled rest = fellWatching(s, Blocks.SPRUCE_LOG, a, b, foot, 120000);
+				Check.equal("logs taken the second time", rest.logs(), up.size());
+			});
+		} finally {
+			s.giveOnly();
+			s.clearAround(radius + 4);
+		}
+	}
+
+	/**
 	 * A giant spruce 28 high (a trunk two wide; as tall as the game grows them) and only one sapling: the whole tree comes
 	 * down from one pillar, and the result says that one was planted where four are needed for a tree like it.
 	 */
-	static void fellMegaSpruce(PiAgentClientGameTests.Scenarios s) {
+	static void fellGiantSpruceOneSapling(PiAgentClientGameTests.Scenarios s) {
 		int height = 28;
 		BigTree tree = bigTree(s, Blocks.SPRUCE_LOG, new ItemStack(Items.SPRUCE_SAPLING, 1), base -> s.server.runOnServer(srv -> {
 			var level = srv.overworld();
@@ -847,36 +988,51 @@ final class Gathering {
 			s.waitForBlock(base, log);
 			s.waitForBlock(base.south().east(), log);
 			s.ctx.waitTicks(20);
-			java.util.function.ToIntFunction<net.minecraft.server.MinecraftServer> logsIn = srv -> (int)BlockPos.betweenClosedStream(a, b)
-				.filter(pos -> srv.overworld().getBlockState(pos).is(log)).count();
-			int logs = s.server.computeOnServer(logsIn::applyAsInt);
-			long after = s.lastEventSeq();
-			double fallen = 0;
-			var pending = s.api.actLater("{\"type\":\"collect_block\",\"block\":\"%s\",\"count\":1,\"radius\":16,\"timeoutMs\":300000}",
-				net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(log));
-			while (!pending.isDone()) {
-				fallen = Math.max(fallen, s.server.computeOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).fallDistance));
-				s.ctx.waitTick();
-			}
-			Api.Response collected = s.api.await(pending);
-			PiAgentClientGameTests.LOG.info("big tree of {} {}: {}", logs, log, collected.json());
-			Check.that(collected.ok() && collected.data().get("trees").getAsInt() == 1 && !collected.data().has("leftOutOfReach"), "fell the tree of %d logs: %s", logs,
-				collected.json());
-			Check.equal("logs left in the tree", s.server.computeOnServer(logsIn::applyAsInt), 0);
-			List<String> lying = s.server.computeOnServer(srv -> srv.overworld().getEntitiesOfClass(ItemEntity.class, new AABB(base).inflate(20),
-				entity -> entity.isAlive() && entity.getItem().is(log.asItem())).stream().map(entity -> entity.blockPosition().subtract(base).toShortString()).toList());
-			Check.that(lying.isEmpty(), "logs left lying at %s (from the trunk): %s", lying, collected.json());
-			Check.equal("logs carried", s.serverCount(log.asItem()), logs);
-			Check.that(fallen <= 3.5, "fell %.1f blocks: %s", fallen, collected.json());
-			JsonObject hurt = s.findEvent(after, "hurt");
-			Check.that(hurt == null, "hurt: %s; %s", hurt, collected.json());
-			long dirt = s.server.computeOnServer(srv -> BlockPos.betweenClosedStream(a, b).filter(pos -> srv.overworld().getBlockState(pos).is(Blocks.DIRT)).count());
-			Check.equal("pillar blocks left standing", dirt, 0L);
+			Felled felled = fellWatching(s, log, a, b, base, 300000);
 			double y = s.server.computeOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).getY());
 			Check.that(Math.abs(y - GROUND) < 0.6, "not back on the ground: y %.2f", y);
-			tree[0] = new BigTree(s, base, logs, collected);
+			tree[0] = new BigTree(s, base, felled.logs(), felled.result());
 		});
 		return tree[0];
+	}
+
+	record Felled(int logs, Api.Response result) {
+	}
+
+	/**
+	 * One request for a log of the tree standing in the box from {@code a} to {@code b}: the whole tree comes down, every
+	 * log carried, none left lying, no pillar (dirt) left standing, never a fall of more than three blocks, not hurt.
+	 */
+	private static Felled fellWatching(PiAgentClientGameTests.Scenarios s, Block log, BlockPos a, BlockPos b, BlockPos base, int timeoutMs) {
+		java.util.function.ToIntFunction<net.minecraft.server.MinecraftServer> logsIn = srv -> (int)BlockPos.betweenClosedStream(a, b)
+			.filter(pos -> srv.overworld().getBlockState(pos).is(log)).count();
+		int logs = s.server.computeOnServer(logsIn::applyAsInt);
+		int carried = s.serverCount(log.asItem());
+		long after = s.lastEventSeq();
+		double fallen = 0;
+		var pending = s.api.actLater("{\"type\":\"collect_block\",\"block\":\"%s\",\"count\":1,\"radius\":16,\"timeoutMs\":%d}",
+			net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(log), timeoutMs);
+		while (!pending.isDone()) {
+			fallen = Math.max(fallen, s.server.computeOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).fallDistance));
+			s.ctx.waitTick();
+		}
+		Api.Response collected = s.api.await(pending);
+		PiAgentClientGameTests.LOG.info("tree of {} {}: {}", logs, log, collected.json());
+		List<String> standing = s.server.computeOnServer(srv -> BlockPos.betweenClosedStream(a, b).filter(pos -> srv.overworld().getBlockState(pos).is(log))
+			.map(pos -> pos.subtract(base).toShortString()).toList());
+		Check.that(collected.ok() && collected.data().get("trees").getAsInt() == 1 && !collected.data().has("leftOutOfReach") && standing.isEmpty(),
+			"fell the tree of %d logs (left standing at %s from the trunk's foot): %s", logs, standing, collected.json());
+		List<String> lying = s.server.computeOnServer(srv -> srv.overworld().getEntitiesOfClass(ItemEntity.class, new AABB(base).inflate(20),
+			entity -> entity.isAlive() && entity.getItem().is(log.asItem())).stream().map(entity -> entity.blockPosition().subtract(base).toShortString()).toList());
+		Check.that(lying.isEmpty(), "logs left lying at %s (from the trunk): %s", lying, collected.json());
+		Check.equal("logs carried", s.serverCount(log.asItem()) - carried, logs);
+		Check.that(fallen <= 3.5, "fell %.1f blocks: %s", fallen, collected.json());
+		JsonObject hurt = s.findEvent(after, "hurt");
+		Check.that(hurt == null, "hurt: %s; %s", hurt, collected.json());
+		List<String> dirt = s.server.computeOnServer(srv -> BlockPos.betweenClosedStream(a, b).filter(pos -> srv.overworld().getBlockState(pos).is(Blocks.DIRT))
+			.map(pos -> pos.subtract(base).toShortString()).toList());
+		Check.that(dirt.isEmpty(), "pillar blocks left standing at %s (from the trunk's foot): %s", dirt, collected.json());
+		return new Felled(logs, collected);
 	}
 
 	/**
