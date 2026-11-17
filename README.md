@@ -163,7 +163,8 @@ until it is farmland again. The ledger is saved with the client (`config\pi-agen
 dimension); `minecraft_status` has `changes` (how many spots, the job running and, with a plan, `progress`).
 
 - `minecraft_job` begins a named job with the box it is meant to change; review or finish reports what changed
-  outside the box (grouped into places), blocks put down for itself and left, trampled farmland, logs left hanging
+  outside the box (grouped into places), blocks the job put down for itself and left (older ones nearby only as a
+  count and the nearest), trampled farmland, logs left hanging
   where it felled, items lying around, a build that stopped half-done, and what the job cost so far (tool calls,
   tokens, dollars).
 - Plans: a job can carry a plan, what it should end as (see "Plans" below); its review, the status, the idle and

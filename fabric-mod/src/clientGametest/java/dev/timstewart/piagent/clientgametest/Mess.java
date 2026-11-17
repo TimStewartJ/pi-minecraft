@@ -527,6 +527,69 @@ final class Mess {
 	}
 
 	/**
+	 * A job's review counts as its own only the blocks put down for itself during it: a pillar left by an earlier job
+	 * ten blocks away is listed apart, as older (live, Dobby 11-17: five reviews, one 50 blocks away, all said the same
+	 * 16 blocks were "put down only for itself" by them).
+	 */
+	static void reviewOwnLeftovers(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		freshGround(s);
+		s.giveOnly(new ItemStack(Items.COBBLESTONE, 4));
+		// the idle clean-up would take the leftovers away mid-test
+		Check.that(s.api.act("{\"type\":\"reflex_policy\",\"cleanUpWhenIdle\":false}").ok(), "habit off");
+		BlockPos pillar = s.area.offset(-6, 0, 0);
+		BlockPos foothold = s.area.offset(4, 0, -1);
+		BlockPos placed = s.area.offset(4, 0, 1);
+		try {
+			Api.Response a = s.api.act("{\"type\":\"job\",\"mode\":\"begin\",\"name\":\"pillar_a\",\"from\":%s,\"to\":%s}", pos(pillar.offset(-1, 0, -1)), pos(pillar.offset(1, 3, 1)));
+			Check.that(a.ok(), "begin job A: %s", a.json());
+			for (int y = 0; y < 3; y++) {
+				s.setBlocks(Blocks.DIRT, pillar.above(y));
+				addLitter(s, pillar.above(y), Blocks.DIRT, "escape pillar");
+			}
+			Api.Response finishA = s.api.act("{\"type\":\"job\",\"mode\":\"finish\"}");
+			Check.that(finishA.ok() && finishA.data().getAsJsonArray("leftForItself").size() == 3, "job A's review lists its pillar: %s", finishA.json());
+
+			Api.Response b = s.api.act("{\"type\":\"job\",\"mode\":\"begin\",\"name\":\"floor_b\",\"from\":%s,\"to\":%s}", pos(placed.offset(-2, 0, -2)), pos(placed.offset(2, 2, 2)));
+			Check.that(b.ok(), "begin job B: %s", b.json());
+			s.placeAndCheck(placed, Blocks.COBBLESTONE);
+			Api.Response review = s.api.act("{\"type\":\"job\",\"mode\":\"review\"}");
+			JsonObject older = review.data().getAsJsonObject("leftForItselfBeforeThisJob");
+			Check.that(review.ok() && !review.data().has("leftForItself") && !review.data().getAsJsonArray("problems").toString().contains("for itself"),
+				"job B's review counts A's pillar as its own: %s", review.json());
+			Check.that(older != null && older.get("count").getAsInt() >= 3, "A's pillar is not listed as older: %s", review.json());
+
+			// one put down for itself during B is B's own
+			s.setBlocks(Blocks.DIRT, foothold);
+			addLitter(s, foothold, Blocks.DIRT, "pathfinding foothold");
+			Api.Response finishB = s.api.act("{\"type\":\"job\",\"mode\":\"finish\"}");
+			JsonArray own = finishB.data().getAsJsonArray("leftForItself");
+			Check.that(finishB.ok() && own != null && own.size() == 1 && own.get(0).getAsJsonObject().getAsJsonObject("position").get("x").getAsInt() == foothold.getX()
+				&& finishB.data().getAsJsonArray("problems").toString().contains("1 blocks this job put down only for itself"), "job B's own foothold: %s", finishB.json());
+		} finally {
+			s.api.act("{\"type\":\"reflex_policy\",\"cleanUpWhenIdle\":true}");
+			s.command("fill %d %d %d %d %d %d minecraft:air", pillar.getX(), GROUND, pillar.getZ(), pillar.getX(), GROUND + 2, pillar.getZ());
+			s.setBlocks(Blocks.AIR, foothold, placed);
+		}
+	}
+
+	/** Lists a block as put down only for itself, as the bot's own placing code does (the test sets the block). */
+	private static void addLitter(PiAgentClientGameTests.Scenarios s, BlockPos pos, Block block, String why) {
+		s.ctx.runOnClient(mc -> {
+			try {
+				java.lang.reflect.Method get = Class.forName("dev.timstewart.piagent.client.PiAgentClient").getDeclaredMethod("litter");
+				get.setAccessible(true);
+				Object litter = get.invoke(null);
+				java.lang.reflect.Method add = litter.getClass().getDeclaredMethod("add", net.minecraft.client.multiplayer.ClientLevel.class, BlockPos.class, Block.class, String.class);
+				add.setAccessible(true);
+				add.invoke(litter, mc.level, pos, block, why);
+			} catch (ReflectiveOperationException e) {
+				throw new IllegalStateException(e);
+			}
+		});
+	}
+
+	/**
 	 * A stone on top of a bedrock column six high: no walking or breaking way up, and climbing is the agent's call, so
 	 * collect_block gives up on it and says why.
 	 */
