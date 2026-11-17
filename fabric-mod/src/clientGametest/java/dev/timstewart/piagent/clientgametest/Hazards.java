@@ -405,6 +405,65 @@ final class Hazards {
 	}
 
 	/**
+	 * A harmful cloud hanging over the ground west of it (as one left on top of a pillar it got down from), its underside
+	 * above a body walking under it and below one jumping, and three zombies coming from the east with nothing to fight
+	 * them with: it runs west, under the cloud, never into it (the sprint's jumps stop under it).
+	 */
+	static void fleeUnderHarmfulCloud(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.clearAround(16);
+		s.giveOnly(new ItemStack(Items.IRON_CHESTPLATE), new ItemStack(Items.IRON_HELMET), new ItemStack(Items.IRON_LEGGINGS), new ItemStack(Items.IRON_BOOTS));
+		s.server.waitFor(srv -> PiAgentClientGameTests.Scenarios.npc(srv).getItemBySlot(EquipmentSlot.FEET).is(Items.IRON_BOOTS), 400);
+		s.combatNight();
+		int deaths = s.deaths();
+		UUID cloud = s.server.computeOnServer(srv -> {
+			AreaEffectCloud breath = new AreaEffectCloud(srv.overworld(), s.area.getX() - 5.5, GROUND + 2.2, s.area.getZ() + 0.5);
+			breath.setCustomParticle(PowerParticleOption.create(ParticleTypes.DRAGON_BREATH, 1.0f));
+			breath.setRadius(4.0f);
+			breath.setDuration(600);
+			breath.setPotionDurationScale(0.25f);
+			breath.addEffect(new MobEffectInstance(MobEffects.INSTANT_DAMAGE, 1, 1));
+			srv.overworld().addFreshEntity(breath);
+			return breath.getUUID();
+		});
+		int[] in = {0};
+		java.util.Set<String> states = new java.util.LinkedHashSet<>();
+		try {
+			s.atNormalSpeed(() -> {
+				s.spawn(EntityTypes.ZOMBIE, 4, 0, null);
+				s.spawn(EntityTypes.ZOMBIE, 5, 2, null);
+				s.spawn(EntityTypes.ZOMBIE, 5, -2, null);
+				for (int t = 0; t < 200 && s.deaths() == deaths; t++) {
+					s.ctx.waitTick();
+					states.add(s.guardianState());
+					boolean inside = s.server.computeOnServer(srv -> {
+						ServerPlayer npc = PiAgentClientGameTests.Scenarios.npc(srv);
+						if (!(srv.overworld().getEntity(cloud) instanceof AreaEffectCloud found)) {
+							return false;
+						}
+						double dx = npc.getX() - found.getX();
+						double dz = npc.getZ() - found.getZ();
+						return npc.getBoundingBox().intersects(found.getBoundingBox()) && dx * dx + dz * dz <= found.getRadius() * found.getRadius();
+					});
+					in[0] += inside ? 1 : 0;
+				}
+			});
+		} finally {
+			s.server.runOnServer(srv -> {
+				if (srv.overworld().getEntity(cloud) instanceof AreaEffectCloud found) {
+					found.discard();
+				}
+			});
+		}
+		double x = s.server.computeOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).getX());
+		PiAgentClientGameTests.LOG.info("flee under a cloud: {} ticks in it, states {}, x {} (cloud at {})", in[0], states, x, s.area.getX() - 5.5);
+		Check.equal("deaths", s.deaths(), deaths);
+		Check.that(states.contains("flee"), "never ran: %s", states);
+		Check.that(x < s.area.getX() - 2, "did not run west, toward the cloud and under it: x %.1f", x);
+		Check.equal("ticks in the cloud", in[0], 0);
+	}
+
+	/**
 	 * Beside a fire rather than in it, its body (wider than a block) reaching into the burning block: that burns too, so
 	 * it steps away.
 	 */

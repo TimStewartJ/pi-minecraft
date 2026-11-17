@@ -766,6 +766,35 @@ final class Gathering {
 	}
 
 	/**
+	 * As {@link #fellMegaSpruce}, the giant spruce one of the shortest the game grows (16 high or less, about 1 in 5; its
+	 * needles hang down to the ground round the trunk): grown again until it is one.
+	 */
+	static void fellShortMegaSpruce(PiAgentClientGameTests.Scenarios s) {
+		BigTree tree = bigTree(s, Blocks.SPRUCE_LOG, new ItemStack(Items.SPRUCE_SAPLING, 4), base -> {
+			for (int tries = 0; ; tries++) {
+				s.command("place feature minecraft:mega_spruce %d %d %d", base.getX(), base.getY(), base.getZ());
+				s.waitForBlock(base, Blocks.SPRUCE_LOG);
+				int height = s.server.computeOnServer(srv -> {
+					int y = 0;
+					while (srv.overworld().getBlockState(base.above(y)).is(Blocks.SPRUCE_LOG)) {
+						y++;
+					}
+					return y;
+				});
+				if (height <= 16 || tries >= 40) {
+					PiAgentClientGameTests.LOG.info("short giant spruce: {} high after {} tries", height, tries + 1);
+					Check.that(height <= 16, "no giant spruce 16 high or less in %d tries", tries + 1);
+					return;
+				}
+				s.command("fill %d %d %d %d %d %d minecraft:air", base.getX() - 14, GROUND, base.getZ() - 14, base.getX() + 14, GROUND + 20, base.getZ() + 14);
+				s.command("fill %d %d %d %d %d %d minecraft:air", base.getX() - 14, GROUND + 21, base.getZ() - 14, base.getX() + 14, GROUND + 40, base.getZ() + 14);
+				s.command("kill @e[type=minecraft:item]");
+			}
+		});
+		Check.equal("saplings planted in the trunk's square", tree.saplingsInSquare(Blocks.SPRUCE_SAPLING), 4);
+	}
+
+	/**
 	 * A spruce with one trunk 16 high and leaves down to its foot (as the game grows the tallest), standing on a hillside:
 	 * its foot a block above where the NPC stands, the ground behind it two. With an axe and some dirt, the whole tree comes
 	 * down from one pillar kept while logs are in reach, every log is picked up, no scaffolding is left, it never falls

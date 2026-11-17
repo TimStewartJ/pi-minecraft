@@ -145,6 +145,8 @@ final class TreeTask implements Task {
 				trunkProblem = null;
 				trunkTicks = 0;
 				fetching = -1;
+				downTicks = 0;
+				downWalked = false;
 				fetchSkipped.clear();
 				if (free(level, base.below())) {
 					// the foot of the trunk is gone (cut by an earlier felling, which may have planted a sapling there): the rest
@@ -349,7 +351,7 @@ final class TreeTask implements Task {
 		if (!inReach.isEmpty()) {
 			// standing still to cut (a held key from walking up would keep it moving or bouncing, and breaking in the air is slow)
 			ActionRunner.releaseMovement(mc);
-			digging = inReach.get(0);
+			digging = inSight(level, player, inReach);
 			dig(mc, player, digging, true);
 			return;
 		}
@@ -391,6 +393,24 @@ final class TreeTask implements Task {
 		}
 		giveUp(left, climbingSlot(player) < 0 ? "nothing to climb with (dirt, cobblestone, planks or logs)"
 			: !inColumn && trunkProblem != null ? "could not get onto the trunk's spot: " + trunkProblem : "out of reach");
+	}
+
+	/**
+	 * What to break next of the logs in reach (lowest first): the first a player could put the crosshair on; when every
+	 * one is behind something, the leaves (or a log of this tree) in the way of the first. A break through a block in the
+	 * way makes no progress: the needles of a short giant spruce hang to the ground round its trunk, and cutting the logs
+	 * behind them stalled until the felling gave up "stuck", most of the tree left standing.
+	 */
+	private BlockPos inSight(ClientLevel level, LocalPlayer player, List<BlockPos> inReach) {
+		for (BlockPos pos : inReach) {
+			if (Reach.blockingSight(level, player, pos) == null) {
+				return pos;
+			}
+		}
+		BlockPos first = inReach.get(0);
+		BlockPos blocking = Reach.blockingSight(level, player, first);
+		BlockState state = level.getBlockState(blocking);
+		return (state.is(BlockTags.LEAVES) || state.is(log)) && reachable(player, List.of(blocking)).size() == 1 ? blocking : first;
 	}
 
 	/** The highest log left within reach across of the column it climbs (all of them when none is). */
@@ -790,6 +810,27 @@ final class TreeTask implements Task {
 			return;
 		}
 		Vec3 to = nearest.position();
+		BlockPos rest = BlockPos.containing(to.x, to.y - 0.1, to.z);
+		if (mc.level.getBlockState(rest).is(BlockTags.LEAVES) && to.y - player.getY() >= 1.2) {
+			// up on the needles (a short giant spruce's hang to the ground round its trunk): knocked down by breaking the
+			// needles under it from below, as a player does, rather than climbed to over the canopy (and left up there)
+			BlockPos leaf = player.getEyePosition().distanceTo(Vec3.atCenterOf(rest)) <= player.blockInteractionRange() ? rest : null;
+			BlockPos blocking = leaf == null ? null : Reach.blockingSight(mc.level, player, leaf);
+			if (blocking != null) {
+				leaf = mc.level.getBlockState(blocking).is(BlockTags.LEAVES) ? blocking : null;
+			}
+			if (leaf != null) {
+				cancelNav();
+				ActionRunner.releaseMovement(mc);
+				dig(mc, player, leaf, !leaf.equals(digging));
+				digging = leaf;
+				return;
+			}
+			if (!nearest.getItem().is(logItem)) {
+				noWayTo.add(nearest.getId());
+				return;
+			}
+		}
 		if (Math.abs(to.y - player.getY()) < 1.2 && Guardian.safeToward(mc.level, player, to.subtract(player.position()))) {
 			cancelNav();
 			walkThroughLeaves(mc, player, to, 0.2);
@@ -829,6 +870,9 @@ final class TreeTask implements Task {
 	/** Plant saplings where the trunk stood (four in a square for a trunk two wide), as many as are carried and the ground takes. */
 	private void tickReplant(Minecraft mc, LocalPlayer player) {
 		ClientLevel level = mc.level;
+		if (comingDown(mc, player)) {
+			return;
+		}
 		List<BlockPos> spots = trunkSpots.stream().filter(spot -> !planted(level, spot)).toList();
 		boolean possible = Habits.replant && sapling != null && Inventories.count(player, sapling) > 0 && sapling instanceof BlockItem item && !spots.isEmpty()
 			&& spots.stream().anyMatch(spot -> item.getBlock().defaultBlockState().canSurvive(level, spot) && level.getBlockState(spot).isAir());
@@ -848,7 +892,8 @@ final class TreeTask implements Task {
 		if (player.getEyePosition().distanceTo(hit) > reach || onSpot || player.position().subtract(middle).horizontalDistance() < out - 0.6) {
 			Vec3 away = player.position().subtract(middle).multiply(1, 0, 1);
 			Vec3 stand = middle.add(away.lengthSqr() < 0.01 ? new Vec3(out, 0, 0) : away.normalize().scale(out));
-			ActionRunner.walkToward(mc, player, stand, 0.3);
+			// through the needles a short giant spruce leaves hanging to the ground round its trunk, not up onto them
+			walkThroughLeaves(mc, player, stand, 0.3);
 			return;
 		}
 		ActionRunner.releaseMovement(mc);
@@ -859,6 +904,47 @@ final class TreeTask implements Task {
 			player.swing(InteractionHand.MAIN_HAND, player.getMainHandItem().getInteractAnimation(), false);
 		}
 	}
+
+	/**
+	 * Up on the leaves after the sweep (a log fetched from the needles of a short giant spruce, 11 blocks up in a test
+	 * run; or one block up on the needles round the trunk): back down to the ground by the trunk first, as a player comes
+	 * down to plant, rather than ending up there: by pathfinding from high up, and from a block of leaves just above the
+	 * ground by breaking it underfoot. True while on the way (a while at most, once a tree).
+	 */
+	private boolean comingDown(Minecraft mc, LocalPlayer player) {
+		if (player.getY() <= treeBase.getY() + 0.5 || downTicks > APPROACH_LIMIT_TICKS) {
+			return false;
+		}
+		Navigator nav = runner.navigator();
+		if (player.getY() > treeBase.getY() + 1.5 && nav != null && !downWalked) {
+			downTicks++;
+			phaseTicks = 0;
+			if (!navStarted) {
+				navStarted = true;
+				nav.goTo(treeBase, 2);
+				return true;
+			}
+			if (nav.poll().phase() == Navigator.Phase.RUNNING) {
+				return true;
+			}
+			cancelNav();
+			downWalked = true;
+		}
+		BlockPos under = player.blockPosition().below();
+		if (!player.onGround() || !mc.level.getBlockState(under).is(BlockTags.LEAVES)) {
+			return false;
+		}
+		downTicks++;
+		phaseTicks = 0;
+		ActionRunner.releaseMovement(mc);
+		dig(mc, player, under, !under.equals(digging));
+		digging = under;
+		return true;
+	}
+
+	private boolean downWalked;
+
+	private int downTicks;
 
 	private static boolean planted(ClientLevel level, BlockPos spot) {
 		return level.getBlockState(spot).is(BlockTags.SAPLINGS) || level.getBlockState(spot).is(Blocks.MANGROVE_PROPAGULE);
