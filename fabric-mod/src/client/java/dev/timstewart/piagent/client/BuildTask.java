@@ -44,9 +44,10 @@ import net.minecraft.world.phys.Vec3;
  * blocks it would walk back over to the pillar last), and picks up what lies up there before it comes down.</li>
  * <li>Blocks are placed bottom up, nearest first, each once it has something to be placed against. A block with
  * nothing under or beside it gets temporary scaffold blocks (of what is carried, the kind that breaks fastest with the
- * tools carried): one or two bridged out to it from the side of a block near it, else a column from the ground; one
- * put up from a pillar is put up from up there, the column a block after another, and taken down from up there at the
- * end. A block too high to reach from the ground is placed from a pillar
+ * tools carried): one or two bridged out to it from the side of a block near it, else a column from the ground, else
+ * (no ground within six under it) a step of its own pillar two to four under it in a column beside it, from whose side
+ * the temporary blocks go up under it. One put up from a pillar is put up from up there, the column a block after
+ * another, and taken down from up there at the end. A block too high to reach from the ground is placed from a pillar
  * the player builds under itself; up there it steps off onto a floor (at that height or a few blocks higher, climbing
  * on) from which more of the build is in reach, works from there and holds back the blocks that would cut off its
  * walkable way back onto the pillar until it is on it again. A spot for a bottom slab or the like is stood in until it
@@ -623,7 +624,19 @@ final class BuildTask implements Task {
 				// nothing has support yet: build a scaffold column under the lowest one
 				Target lowest = candidates.get(0);
 				BlockPos column = supportSpot(level, player, lowest.pos());
-				if (column == null) {
+				if (column == null && scaffoldItem(player) != null) {
+					StepUp up = stepUp(level, player, lowest.pos());
+					if (up != null) {
+						PiAgentClient.LOG.info("pi-agent build: nothing to bridge from near {} and no ground within {} under it: up a pillar at {} to a step beside {}",
+							lowest.pos().toShortString(), MAX_SCAFFOLD_DEPTH, up.stand().toShortString(), up.first().toShortString());
+						supporting = lowest;
+						current = new Target(up.first(), null, scaffoldItem(player));
+						climbSpot = up.stand();
+						climbAfter = true;
+						climbNav = false;
+						climbStall = 0;
+						return go(Step.GO_CLIMB);
+					}
 					skip(lowest, noSupportWhy());
 					pending.remove(lowest);
 					return null;
@@ -1111,7 +1124,8 @@ final class BuildTask implements Task {
 			if (toPerch) {
 				return go(Step.NEXT);
 			}
-			if (climbAfter && !Reach.inReach(player, current.pos())) {
+			if (climbAfter && (!Reach.inReach(player, current.pos()) || current.block() == null && !supported(mc.level, current.pos()))) {
+				// a step's first block (nothing beside it yet) goes against the pillar's side: up to it even when in reach
 				return startClimb(player);
 			}
 			return work();
@@ -1948,9 +1962,10 @@ final class BuildTask implements Task {
 				perchedAt = Integer.MIN_VALUE;
 				return go(Step.NEXT);
 			}
-		} else if (Reach.inReach(player, current.pos()) && player.onGround()
+		} else if (Reach.inReach(player, current.pos()) && player.onGround() && (current.block() != null || supported(level, current.pos()))
 			&& (!current.clear() || breakableFromHere(level, player, current.pos()) || player.getBlockY() > current.pos().getY())) {
-			// a block to break: once it is in sight too (up to above it), so it can step off from up there
+			// a block to break: once it is in sight too (up to above it), so it can step off from up there; a step's first
+			// block of scaffolding once the pillar's top is beside it, to be put against
 			mc.options.keyJump.setDown(false);
 			return work();
 		}
@@ -1959,7 +1974,8 @@ final class BuildTask implements Task {
 			mc.options.keyJump.setDown(false);
 			return go(Step.NEXT);
 		}
-		if (perchClimbY == Integer.MIN_VALUE && player.onGround() && feet.getY() >= current.pos().getY() && !pillar.isEmpty()) {
+		if (perchClimbY == Integer.MIN_VALUE && player.onGround() && feet.getY() >= current.pos().getY() && !pillar.isEmpty()
+			&& (current.block() != null || supported(level, current.pos()))) {
 			// as high as the block and still not in reach: step off onto what is walkable up here
 			BlockPos spot = levelSpot(level, player, current.pos());
 			if (lastStepOffY != feet.getY()) {
@@ -2490,7 +2506,54 @@ final class BuildTask implements Task {
 
 	/** Why a block with nothing to be placed against gets no scaffolding ({@link #supportSpot} found none): what was looked at. */
 	private static String noSupportWhy() {
-		return "nothing to bridge out from within 2 blocks beside or below it, and nothing within " + MAX_SCAFFOLD_DEPTH + " blocks below to build it on";
+		return "nothing to bridge out from within 2 blocks beside or below it, nothing within " + MAX_SCAFFOLD_DEPTH
+			+ " blocks below to build it on, and no column beside it open from the ground to pillar up to a step under it";
+	}
+
+	/** A step under a block: the first temporary block, under it, and the ground to put up the pillar beside that from. */
+	private record StepUp(BlockPos first, BlockPos stand) {
+	}
+
+	/**
+	 * For a block with nothing to bridge from within two and no ground within six under it (where {@link #supportSpot}
+	 * gives up; live, 2026-11-16 to 17: about 800 upper-floor planks put in by hand one per turn, a stretch at a time
+	 * from a temporary step put up under it): as a player does, its own pillar up in a column beside it to a step two to
+	 * four under it, a temporary block put against the step's side under the block, and ({@link #supportSpot} carrying on
+	 * from there) the rest on top of that up to it. The shortest step first, of equals the column nearest the player; null
+	 * if no column beside it is open from the ground to above the step (the head's room up there) within
+	 * {@link #MAX_PILLAR}.
+	 */
+	private StepUp stepUp(ClientLevel level, LocalPlayer player, BlockPos pos) {
+		for (int down = 2; down <= 4; down++) {
+			BlockPos first = pos.below(down);
+			if (!bridgeable(level, player, first)) {
+				continue;
+			}
+			BlockPos best = null;
+			for (Direction direction : Direction.Plane.HORIZONTAL) {
+				BlockPos column = first.relative(direction);
+				if (!free(level, column.above()) || !free(level, column.above(2)) || targetSpots.contains(column.above()) || targetSpots.contains(column.above(2))) {
+					continue;
+				}
+				for (int dy = 0; dy <= MAX_PILLAR; dy++) {
+					BlockPos stand = column.below(dy);
+					if (!free(level, stand) || targetSpots.contains(stand)) {
+						break;
+					}
+					if (!free(level, stand.below())) {
+						if (!unreachable(stand, player) && !targetSpots.contains(stand.below()) && level.getBlockState(stand.below()).getFluidState().isEmpty()
+							&& (best == null || stand.distSqr(player.blockPosition()) < best.distSqr(player.blockPosition()))) {
+							best = stand;
+						}
+						break;
+					}
+				}
+			}
+			if (best != null) {
+				return new StepUp(first, best);
+			}
+		}
+		return null;
 	}
 
 	/**

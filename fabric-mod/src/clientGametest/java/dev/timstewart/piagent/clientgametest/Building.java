@@ -833,6 +833,33 @@ final class Building {
 		s.clearAround(16);
 	}
 
+	/**
+	 * Two blocks side by side ten over open ground, nothing within two blocks beside or below them and no ground within
+	 * six under them (where bridging gives up: "nothing to bridge out from within 2 blocks beside or below it, and nothing
+	 * within 6 blocks below to build it on"): as a player does, it pillars up beside the first to a step two under it,
+	 * puts temporary blocks up from the side of the step to under it, places it on top of them and the other against it,
+	 * and takes the temporary blocks and the pillar down again.
+	 */
+	static void buildUpFromStep(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.clearAround(12);
+		BlockPos o = s.area;
+		List<BlockPos> beam = List.of(o.offset(5, 10, 0), o.offset(6, 10, 0));
+		s.giveOnly(new ItemStack(Items.STONE_BRICKS, 2), new ItemStack(Items.DIRT, 32), new ItemStack(Items.BREAD, 4));
+		Map<BlockPos, String> blocks = new java.util.LinkedHashMap<>();
+		beam.forEach(pos -> blocks.put(pos, "stone_bricks"));
+		Api.Response[] built = new Api.Response[1];
+		long ticks = buildWatching(s, "build-up-from-step", blocks, built);
+		JsonObject data = built[0].data();
+		Check.that(built[0].ok() && data.get("placed").getAsInt() == 2 && data.get("skipped").getAsInt() == 0, "placed up from a step: %s", built[0].json());
+		Check.equal("blocks missing", missing(s, beam, Blocks.STONE_BRICKS), List.of());
+		Check.that(ticks <= 1600, "took %d ticks: %s", ticks, built[0].json());
+		s.ctx.waitTicks(40);
+		Check.equal("scaffolding left standing", dirtAbove(s, o.offset(-6, 0, -6), o.offset(14, 14, 6)), 0L);
+		Check.equal("dirt carried again", s.serverCount(Items.DIRT), 32);
+		s.clearAround(12);
+	}
+
 	/** Air from fifteen to twenty-two over the ground within {@code radius} (above what {@code clearAround} puts back). */
 	private static void clearAbove(PiAgentClientGameTests.Scenarios s, BlockPos o, int radius) {
 		s.command("fill %d %d %d %d %d %d minecraft:air", o.getX() - radius, GROUND + 15, o.getZ() - radius, o.getX() + radius, GROUND + 22, o.getZ() + radius);
