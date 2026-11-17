@@ -1066,6 +1066,9 @@ final class Combat {
 		try {
 			s.atNormalSpeed(() -> {
 				UUID zombie = s.spawn(EntityTypes.ZOMBIE, 2, 0, null);
+				// the sun lights it at random, 1 in 25 a tick (lit after 8 to 34 ticks in 4 runs): 100 ticks unlit is about
+				// 1 in 60, as in a full suite run; so it is set alight at once, and the sun keeps it burning
+				s.server.runOnServer(srv -> srv.overworld().getEntity(zombie).igniteForSeconds(8));
 				s.server.waitFor(srv -> srv.overworld().getEntity(zombie) != null && srv.overworld().getEntity(zombie).isOnFire(), 100);
 				s.server.runOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).igniteForSeconds(8));
 				boolean was = false;
