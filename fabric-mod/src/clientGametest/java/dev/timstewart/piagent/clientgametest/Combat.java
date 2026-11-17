@@ -1044,6 +1044,56 @@ final class Combat {
 		Check.that(flight[0].lowest > 3, "down to health %.1f: %s", flight[0].lowest, flight[0]);
 	}
 
+	/**
+	 * Morning, a zombie burning in the sun beside it, and set alight itself (a burning zombie's blow does that): with a
+	 * pool of water 4 blocks off, it steps in and the fire on it is out within 2.5 s, then it deals with the zombie
+	 * without trading blows with it (each can set it alight again), and lives.
+	 */
+	static void burningZombieDawn(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.IRON_SWORD), new ItemStack(Items.IRON_CHESTPLATE), new ItemStack(Items.IRON_HELMET), new ItemStack(Items.IRON_LEGGINGS),
+			new ItemStack(Items.IRON_BOOTS));
+		s.server.waitFor(srv -> PiAgentClientGameTests.Scenarios.npc(srv).getItemBySlot(net.minecraft.world.entity.EquipmentSlot.FEET).is(Items.IRON_BOOTS), 400);
+		BlockPos[] water = {s.area.offset(-4, -1, -1), s.area.offset(-4, -1, 0), s.area.offset(-4, -1, 1)};
+		s.setBlocks(net.minecraft.world.level.block.Blocks.WATER, water);
+		s.combatNight();
+		s.command("time set 1000");
+		int deaths = s.deaths();
+		long after = s.lastEventSeq();
+		int[] firstBurn = {-1};
+		int[] burnTicks = {0};
+		int[] ignitions = {0};
+		try {
+			s.atNormalSpeed(() -> {
+				UUID zombie = s.spawn(EntityTypes.ZOMBIE, 2, 0, null);
+				s.server.waitFor(srv -> srv.overworld().getEntity(zombie) != null && srv.overworld().getEntity(zombie).isOnFire(), 100);
+				s.server.runOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).igniteForSeconds(8));
+				boolean was = false;
+				for (int t = 0; t < 600 && s.deaths() == deaths; t++) {
+					boolean burning = s.server.computeOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).isOnFire());
+					if (burning) {
+						burnTicks[0]++;
+						ignitions[0] += was ? 0 : 1;
+					} else if (was && firstBurn[0] < 0) {
+						firstBurn[0] = t;
+					}
+					was = burning;
+					if (t >= 100 && !burning && !s.alive(zombie) && "idle".equals(s.guardianState())) {
+						break;
+					}
+					s.ctx.waitTick();
+				}
+				PiAgentClientGameTests.LOG.info("burning zombie: first fire out after {} ticks, {} ticks alight in {} burns, zombie alive {}, health {}, ended {}",
+					firstBurn[0], burnTicks[0], ignitions[0], s.alive(zombie), s.npcHealth(), s.findEvent(after, "guardian_ended"));
+			});
+			Check.equal("deaths", s.deaths(), deaths);
+			Check.that(firstBurn[0] >= 0 && firstBurn[0] <= 50, "the fire on it burned %d ticks before it went out (%d ticks alight in all)", firstBurn[0], burnTicks[0]);
+		} finally {
+			s.server.runOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).clearFire());
+			s.setBlocks(net.minecraft.world.level.block.Blocks.GRASS_BLOCK, water);
+		}
+	}
+
 	/** What the body did over a fight: ate while getting away (food went up), blocked with the shield, lowest health. */
 	private record Flight(boolean ateInFlight, boolean blocked, float lowest, String states) {
 	}
