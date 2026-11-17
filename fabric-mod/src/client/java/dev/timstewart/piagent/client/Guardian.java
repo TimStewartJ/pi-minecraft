@@ -67,7 +67,9 @@ import net.minecraft.world.phys.Vec3;
  * carried with arrows, else a shooter is run from to cover and the body handed back.</li>
  * <li><b>Hazards</b> (lava, fire, drowning, a knock out over lava, a lingering cloud that harms) come first, mid-fight
  * too: out along a way it can swim or climb, standing still once on dry ground (past a cloud's edge by the room its
- * growth needs). Short of air with no dry ground it can get to: its breath back
+ * growth needs). Alight (a burning mob's blow, a burning arrow) with water, rain, powder snow or a cauldron of water a
+ * few steps off, or a water bucket carried, it puts the fire out at once and goes back to what it was doing; a burning
+ * mob is hit only as it comes in, never walked up to. Short of air with no dry ground it can get to: its breath back
  * where it is, or no way out, it hands back and says where the nearest air and dry ground are.</li>
  * <li>Afterwards <b>eat</b> to heal, and report: {@code guardian_started} / {@code guardian_ended} events, and
  * {@code guardian} in the status.</li>
@@ -159,6 +161,13 @@ final class Guardian {
 	private static final double SHIELD_RANGE = 24;
 	/** A melee mob this close catches up with a body walking behind a shield or eating: it runs instead. */
 	private static final double MELEE_CLOSE = 6;
+	/**
+	 * A burning mob (its bare-handed blow sets the body alight too) is kept at least this far off (feet to feet) while
+	 * the swing recharges, just beyond its arm (a zombie's reaches about 1.4) and within the sword's; and is waited for,
+	 * not walked up to, from this near.
+	 */
+	private static final double BURNING_FOE_KEEP_OFF = 3.0;
+	private static final double BURNING_FOE_WAIT = 6;
 	/** Getting away, it eats at this health or less, or at this food or less (a player cannot sprint then). */
 	private static final float FLIGHT_EAT_HEALTH = 10;
 	private static final int SPRINT_FOOD = 6;
@@ -412,6 +421,22 @@ final class Guardian {
 	private BlockPos fireWater;
 	private int burnWaitFrom = -1;
 	private int fireNextCheck;
+	/** How the fire on it went out ("in the water at ..."), for the summary; set with {@link #fireWater}. */
+	private String fireDoused;
+	/**
+	 * Alight: whether there is a way to put it out near (looked at every few ticks while it burns), and after an escape
+	 * that found none after all, the clock tick before which it is not looked for again.
+	 */
+	private boolean douseNear;
+	private int douseCheckAt;
+	private int douseHoldUntil;
+	/** Water emptied from a carried bucket at the feet to put the fire out, still to be taken back up; ticks at that. */
+	private BlockPos bucketWater;
+	private int bucketTicks;
+	/** Water from a bucket it could not take back up, for the report. */
+	private BlockPos bucketLeft;
+	/** {@link #hazardsMidFight} key for putting out the fire on it mid-fight. */
+	private static final String ON_FIRE = "the fire on it";
 	private final java.util.Set<Integer> itemsBefore = new java.util.HashSet<>();
 	private boolean looted;
 	private boolean lootFound;
@@ -533,6 +558,11 @@ final class Guardian {
 			airHoldUntil = 0;
 		}
 		String hazard = hazard(player, mode != Mode.IDLE, airHoldUntil == 0 ? AIR_HAZARD : airHoldNoWay ? 0 : AIR_HAZARD_HELD);
+		if (hazard == null && mode != Mode.ESCAPE && burning(player) && clock >= douseHoldUntil && douseNear(mc, player)) {
+			// alight (a burning mob's blow, a burning arrow, a step through fire) with water near: a player puts it out at once,
+			// mid-fight too, rather than burn for seconds more
+			hazard = "on fire";
+		}
 		if (hazard != null && mode != Mode.ESCAPE) {
 			// lava, fire or running out of air comes before anything else, a fight included: at once, whatever it was doing
 			if (mode == Mode.IDLE) {
@@ -546,7 +576,8 @@ final class Guardian {
 					eat.stop(mc);
 					eat = null;
 				}
-				hazardsMidFight.merge(hazard.equals("running out of air") ? "water" : hazard.contains("harmful cloud") ? "a harmful cloud" : hazard.contains("fire") ? "fire" : "lava", 1, Integer::sum);
+				hazardsMidFight.merge(hazard.equals("running out of air") ? "water" : hazard.contains("harmful cloud") ? "a harmful cloud" : hazard.equals("on fire") ? ON_FIRE
+					: hazard.contains("fire") ? "fire" : "lava", 1, Integer::sum);
 				PiAgentClient.LOG.info("pi-agent guardian: {} mid-fight, getting out first", hazard);
 			}
 			mode = Mode.ESCAPE;
@@ -562,6 +593,7 @@ final class Guardian {
 			airRoute = null;
 			fireRoute = null;
 			fireWater = null;
+			fireDoused = null;
 			burnWaitFrom = -1;
 			fireNextCheck = 0;
 			clearRoute = null;
@@ -1041,6 +1073,8 @@ final class Guardian {
 		escapeWhere = null;
 		fireRoute = null;
 		fireWater = null;
+		fireDoused = null;
+		bucketLeft = null;
 		burnWaitFrom = -1;
 		fireNextCheck = 0;
 		clearRoute = null;
@@ -1287,6 +1321,9 @@ final class Guardian {
 			shotDueAt = ticks;
 		}
 		boolean shotComing = shield && ticks - shotDueAt <= SHIELD_AFTER_TICKS;
+		// a burning mob's blow can set the body alight too: it is never walked up to, only hit as it comes in, and kept off
+		// beyond its arm's reach (out of the sun it soon goes out; in it, it burns to death on its own)
+		boolean burningFoe = !threat.ranged() && !threat.unreachable() && mob.isOnFire() && !player.hasEffect(net.minecraft.world.effect.MobEffects.FIRE_RESISTANCE);
 		if (distance <= reach && player.hasLineOfSight(mob)) {
 			player.lookAt(EntityAnchorArgument.Anchor.EYES, mob.getBoundingBox().getCenter());
 			if (ready && !shotComing) {
@@ -1299,7 +1336,7 @@ final class Guardian {
 			raiseShield(mc, player);
 			if (ledge != null) {
 				moveAwayFrom(mc, player, ledge);
-			} else if (!threat.unreachable() && flat < 2.6 && safeToward(mc.level, player, toMob.scale(-1))) {
+			} else if (!threat.unreachable() && flat < (burningFoe ? BURNING_FOE_KEEP_OFF : 2.6) && safeToward(mc.level, player, toMob.scale(-1))) {
 				mc.options.keyDown.setDown(true);
 			}
 			return;
@@ -1332,6 +1369,13 @@ final class Guardian {
 			return;
 		}
 		lowerShield(mc, player);
+		if (burningFoe && flat <= BURNING_FOE_WAIT) {
+			// it comes to the sword; one that has got too close without being in reach (below a step) is backed away from
+			if (flat < BURNING_FOE_KEEP_OFF - 1 && ledge == null && safeToward(mc.level, player, toMob.scale(-1))) {
+				mc.options.keyDown.setDown(true);
+			}
+			return;
+		}
 		if (threat.ranged() || ready) {
 			// archers: sprint in (they back off); melee mobs: walk into a charged swing
 			trackRefused(threat, approach(mc, player, toMob, threat.ranged() || flat > 6));
@@ -3108,7 +3152,22 @@ final class Guardian {
 		// out of lava or fire only counts standing on the ground: in the air (a jump out, a hop) it can come down in it again
 		if (safe && (player.onGround() || !wet && !escapeHot)) {
 			// out of it but still alight: a player runs for water, or at least away from the heat, until the fire is out
-			if (escapeHot && !wet && burning(player) && putOutFire(mc, player)) {
+			if (escapeHot && !wet && burning(player)) {
+				if (putOutFire(mc, player)) {
+					return;
+				}
+				if (escapeReason.equals("on fire")) {
+					// the way to put it out is gone (blocked, or the water too far after all): not looked for again straight away
+					douseHoldUntil = clock + DOUSE_HOLD_TICKS;
+				}
+			}
+			// the fire is out: the water from a bucket goes back in it, as a player takes it back up
+			if (bucketWater != null && !burning(player) && takeBackWater(mc, player)) {
+				return;
+			}
+			if (escapeReason.equals("on fire") && wet && burning(player)) {
+				// in the water: the fire is out within a tick
+				release(mc);
 				return;
 			}
 			// out of it, but lava or fire still in or right beside a cell it stands in: a knock, a slip or the lava spreading
@@ -3121,7 +3180,8 @@ final class Guardian {
 				// stand still on the dry ground: walking on (jump held) can carry it over the far edge, back into it
 				release(mc);
 			}
-			if (++escapeSafeTicks >= 10) {
+			// only alight (no lava or fire about): once it is out, straight back to what it was doing
+			if (++escapeSafeTicks >= (escapeReason.equals("on fire") ? 2 : 10)) {
 				release(mc);
 				if (kind.equals("escape")) {
 					finish(mc, player, null);
@@ -3251,25 +3311,58 @@ final class Guardian {
 	}
 
 	/**
-	 * Out of the lava or fire on dry ground, still burning: into water within a few blocks if there is any (that puts it
-	 * out at once), else (an escape, not a fight) a few blocks clear of the lava or fire and still there until the fire
-	 * goes out. True while it is doing that; false mid-fight with no water near (the fight goes on while it burns out).
+	 * Alight, on dry ground: into whatever puts it out within a few blocks if there is any (water, rain, a cauldron of
+	 * water, powder snow: each puts it out at once), else water from a bucket carried emptied at the feet (and taken back
+	 * up once it is out), else (an escape from lava or fire, not a fight) a few blocks clear of the lava or fire and still
+	 * there until the fire goes out. True while it is doing that; false with none of that to hand (mid-fight the fight
+	 * goes on while it burns out).
 	 */
 	private boolean putOutFire(Minecraft mc, LocalPlayer player) {
 		ClientLevel level = mc.level;
+		boolean onlyAlight = escapeReason.equals("on fire");
+		if (bucketWater != null) {
+			// emptied a moment ago: the server has it in a tick or two
+			mc.options.keyUp.setDown(false);
+			if (++bucketTicks <= BUCKET_TICKS) {
+				return true;
+			}
+			if (!level.getFluidState(bucketWater).is(FluidTags.WATER)) {
+				// the water never came (the server refused it)
+				bucketWater = null;
+				fireWater = null;
+				fireDoused = null;
+			}
+			return false;
+		}
 		if (ticks >= fireNextCheck) {
 			fireNextCheck = ticks + 10;
-			fireRoute = escapeRoute(level, player, WATER_RADIUS, pos -> level.getFluidState(pos).is(FluidTags.WATER) && !hazard(level, pos.above()), false);
-			if (fireRoute != null && fireRoute.size() > WATER_STEPS) {
-				fireRoute = null;
-			}
+			fireRoute = douseRoute(level, player);
 			fireWater = fireRoute != null ? fireRoute.get(fireRoute.size() - 1) : null;
-			if (fireRoute == null && kind.equals("escape") && hotWithin(level, player.blockPosition(), FIRE_CLEARANCE)) {
+			fireDoused = fireWater == null ? null : douseName(level, fireWater) + " at " + at(fireWater);
+			if (fireRoute == null && kind.equals("escape") && !onlyAlight && hotWithin(level, player.blockPosition(), FIRE_CLEARANCE)) {
 				fireRoute = escapeRoute(level, player, SAFE_SPOT_RADIUS, pos -> standDry(level, pos) && !hotWithin(level, pos, FIRE_CLEARANCE), false);
 			}
 		}
+		// water a step or two away is as quick as the bucket and leaves nothing to take back
+		if ((fireWater == null || fireRoute.size() > 3) && pourAtFeet(mc, player)) {
+			return true;
+		}
+		BlockPos cauldron = fireWater == null ? null : cauldronBeside(level, fireWater);
+		if (cauldron != null && player.blockPosition().equals(fireWater)) {
+			// beside the cauldron: a jump in, as a player gets into one
+			escapeSafeTicks = 0;
+			Vec3 to = Vec3.atBottomCenterOf(cauldron);
+			float yaw = (float)(Mth.atan2(to.z - player.getZ(), to.x - player.getX()) * Mth.RAD_TO_DEG) - 90.0F;
+			player.setYRot(yaw);
+			player.setYHeadRot(yaw);
+			player.setXRot(0);
+			mc.options.keyUp.setDown(true);
+			mc.options.keySprint.setDown(false);
+			mc.options.keyJump.setDown(player.onGround());
+			return true;
+		}
 		if (fireRoute == null || fireRoute.size() < 2) {
-			if (!kind.equals("escape")) {
+			if (!kind.equals("escape") || onlyAlight) {
 				return false;
 			}
 			// nothing to put it out with and clear of the heat: stand still until it burns out
@@ -3290,9 +3383,127 @@ final class Guardian {
 		player.setYHeadRot(yaw);
 		player.setXRot(0);
 		mc.options.keyUp.setDown(true);
-		mc.options.keySprint.setDown(false);
+		// with no lava or fire about it runs: every second alight costs a heart
+		mc.options.keySprint.setDown(onlyAlight);
 		mc.options.keyJump.setDown(next.getY() > player.blockPosition().getY() && player.onGround());
 		return true;
+	}
+
+	/** A bucket emptied at the feet is waited on (and taken back up) this many ticks at most. */
+	private static final int BUCKET_TICKS = 10;
+	/** An escape for the fire on it that found no way to put it out after all: not tried again for this long. */
+	private static final int DOUSE_HOLD_TICKS = 40;
+
+	/** The way (by the escape's steps) to the nearest spot within {@link #WATER_STEPS} where the fire on it goes out; null if none. */
+	private static List<BlockPos> douseRoute(ClientLevel level, LocalPlayer player) {
+		List<BlockPos> route = escapeRoute(level, player, WATER_RADIUS, pos -> douseName(level, pos) != null, false);
+		return route != null && route.size() > WATER_STEPS ? null : route;
+	}
+
+	/**
+	 * What puts out the fire on a body with its feet here, or null: water (not with lava or fire over it), rain falling
+	 * on it, powder snow, or a cauldron of water beside it to jump into.
+	 */
+	private static String douseName(ClientLevel level, BlockPos pos) {
+		if (level.getFluidState(pos).is(FluidTags.WATER) && !hazard(level, pos.above())) {
+			return "in the water";
+		}
+		if (level.getBlockState(pos).is(Blocks.POWDER_SNOW)) {
+			return "in the powder snow";
+		}
+		if (open(level, pos) && open(level, pos.above()) && (level.isRainingAt(pos) || level.isRainingAt(pos.above()))) {
+			return "in the rain";
+		}
+		if (solidUnder(level, pos) && cauldronBeside(level, pos) != null) {
+			return "in a cauldron of water";
+		}
+		return null;
+	}
+
+	/** A cauldron with water in it right beside a spot, at its feet; null if none. */
+	private static BlockPos cauldronBeside(ClientLevel level, BlockPos pos) {
+		for (Direction direction : Direction.Plane.HORIZONTAL) {
+			BlockPos side = pos.relative(direction);
+			if (level.getBlockState(side).is(Blocks.WATER_CAULDRON) && open(level, side.above())) {
+				return side;
+			}
+		}
+		return null;
+	}
+
+	/** Water emptied here would stay (it boils away in some places, the Nether). */
+	private static boolean waterStays(ClientLevel level, BlockPos pos) {
+		return !level.environmentAttributes().getValue(net.minecraft.world.attribute.EnvironmentAttributes.WATER_EVAPORATES, pos);
+	}
+
+	/**
+	 * Alight, a water bucket carried, on the ground with nothing in the feet's cell: the bucket emptied straight down, so
+	 * the water is where it stands (it fills the cell the feet are in). False if not.
+	 */
+	private boolean pourAtFeet(Minecraft mc, LocalPlayer player) {
+		ClientLevel level = mc.level;
+		BlockPos feet = player.blockPosition();
+		int slot = Inventories.find(player, stack -> stack.is(Items.WATER_BUCKET));
+		if (slot < 0 || !player.onGround() || player.isInWater() || !level.getBlockState(feet).isAir() || !solidUnder(level, feet) || !waterStays(level, feet)) {
+			return false;
+		}
+		release(mc);
+		escapeSafeTicks = 0;
+		player.setXRot(90.0F);
+		if (!player.getMainHandItem().is(Items.WATER_BUCKET)) {
+			// in hand this tick, emptied the next (the server sees the change of hand first)
+			Inventories.holdInMainHand(mc, player, slot);
+			weaponChosen = false;
+			return true;
+		}
+		mc.gameMode.useItem(player, InteractionHand.MAIN_HAND);
+		bucketWater = feet;
+		bucketTicks = 0;
+		fireWater = feet;
+		fireDoused = "with water from its bucket at " + at(feet);
+		PiAgentClient.LOG.info("pi-agent guardian: emptied its water bucket at its feet ({}) to put out the fire on it", at(feet));
+		return true;
+	}
+
+	/**
+	 * The fire out, the water it emptied still at its feet: taken back up into the bucket, looking straight down at it.
+	 * True while it is doing that; false once done (or given up after {@link #BUCKET_TICKS}: then the report says where
+	 * the water is).
+	 */
+	private boolean takeBackWater(Minecraft mc, LocalPlayer player) {
+		ClientLevel level = mc.level;
+		if (!level.getFluidState(bucketWater).isSourceOfType(net.minecraft.world.level.material.Fluids.WATER)) {
+			bucketWater = null;
+			fireDoused += " (and took it back up)";
+			return false;
+		}
+		int slot = Inventories.find(player, stack -> stack.is(Items.BUCKET));
+		if (slot < 0 || ++bucketTicks > 2 * BUCKET_TICKS || Math.sqrt(player.getEyePosition().distanceToSqr(Vec3.atCenterOf(bucketWater))) > player.blockInteractionRange()) {
+			bucketLeft = bucketWater;
+			bucketWater = null;
+			return false;
+		}
+		release(mc);
+		escapeSafeTicks = 0;
+		player.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(bucketWater));
+		if (!player.getMainHandItem().is(Items.BUCKET)) {
+			Inventories.holdInMainHand(mc, player, slot);
+			weaponChosen = false;
+			return true;
+		}
+		mc.gameMode.useItem(player, InteractionHand.MAIN_HAND);
+		return true;
+	}
+
+	/** Alight: whether {@link #putOutFire} has a way to do it from here (looked at every few ticks). */
+	private boolean douseNear(Minecraft mc, LocalPlayer player) {
+		if (clock >= douseCheckAt) {
+			douseCheckAt = clock + 5;
+			BlockPos feet = player.blockPosition();
+			boolean bucket = Inventories.find(player, stack -> stack.is(Items.WATER_BUCKET)) >= 0 && waterStays(mc.level, feet);
+			douseNear = bucket || douseRoute(mc.level, player) != null;
+		}
+		return douseNear;
 	}
 
 	/** Lava or fire within {@code radius} blocks across of a spot, from a level below to a level above it. */
@@ -3393,15 +3604,16 @@ final class Guardian {
 		if (player == null || !escapeHot) {
 			return null;
 		}
-		if (fireWater != null && !burning(player)) {
-			return "put out the fire on it in the water at " + at(fireWater);
+		String left = bucketLeft == null ? "" : "; the water from its bucket is still at " + at(bucketLeft) + " (it could not take it back up)";
+		if (fireWater != null && fireDoused != null && !burning(player)) {
+			return "put out the fire on it " + fireDoused + left;
 		}
 		if (burnWaitFrom >= 0) {
 			String waited = "no water within " + WATER_RADIUS + " blocks: stood clear of the heat at " + at(player.blockPosition()) + " for "
 				+ Math.max(1, Math.round((ticks - burnWaitFrom) / 20.0)) + " s";
-			return burning(player) ? waited + ", still burning" : waited + " until the fire on it went out";
+			return (burning(player) ? waited + ", still burning" : waited + " until the fire on it went out") + left;
 		}
-		return burning(player) ? "still burning" : null;
+		return burning(player) ? "still burning" + left : left.isEmpty() ? null : left.substring(2);
 	}
 
 	/** Ends an air escape that cannot do better where it is: hands the body back (mid-fight: back to the fight), holding off the next one. */
@@ -3971,7 +4183,7 @@ final class Guardian {
 			case "safe", "not_clear" -> parts.add(escapeNote != null ? escapeNote
 				: reason.contains("harmful cloud") ? "had to get out of " + reason.substring("in ".length()) + (player != null ? ", stood clear at " + at(player.blockPosition()) : "")
 				: reason.contains("knocked") ? "kept out of the lava it was knocked over" : reason.contains("lava") ? "got out of the lava"
-				: reason.contains("fire") ? "got out of the fire" : "got out of the water for air");
+				: reason.equals("on fire") ? "caught fire" : reason.contains("fire") ? "got out of the fire" : "got out of the water for air");
 			case "no_way_out" -> parts.add(escapeNote);
 			case "sheltered" -> parts.add(shelterNote(player, remaining));
 			case "escaped" -> parts.add("ran away");
@@ -3998,8 +4210,18 @@ final class Guardian {
 		}
 		if (!hazardsMidFight.isEmpty()) {
 			List<String> got = new ArrayList<>();
-			hazardsMidFight.forEach((what, count) -> got.add(what + (count > 1 ? " " + count + " times" : "")));
-			parts.add("had to get out of " + String.join(" and ", got) + " mid-fight");
+			hazardsMidFight.forEach((what, count) -> {
+				if (!what.equals(ON_FIRE)) {
+					got.add(what + (count > 1 ? " " + count + " times" : ""));
+				}
+			});
+			if (!got.isEmpty()) {
+				parts.add("had to get out of " + String.join(" and ", got) + " mid-fight");
+			}
+			int alight = hazardsMidFight.getOrDefault(ON_FIRE, 0);
+			if (alight > 0) {
+				parts.add("caught fire mid-fight" + (alight > 1 ? " " + alight + " times" : "") + " and went to put it out");
+			}
 		}
 		parts.addAll(knockedOff);
 		if (escapeNote != null && !outcome.equals("safe") && !outcome.equals("no_way_out")) {
