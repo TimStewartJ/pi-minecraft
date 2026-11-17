@@ -161,7 +161,7 @@ class AgentActionTest {
 		assertEquals("minecraft:oak_log", find.block());
 		assertEquals(32, find.radius());
 		assertEquals(1, find.count());
-		assertThrows(IllegalArgumentException.class, () -> AgentAction.parse(json("{\"type\":\"find_block\",\"block\":\"oak_log\",\"radius\":500}")));
+		assertThrows(IllegalArgumentException.class, () -> AgentAction.parse(json("{\"type\":\"find_block\",\"block\":\"oak_log\",\"radius\":600}")));
 
 		AgentAction.CollectBlock collect = assertInstanceOf(AgentAction.CollectBlock.class,
 			AgentAction.parse(json("{\"type\":\"collect_block\",\"block\":\"minecraft:oak_log\",\"count\":3}")));

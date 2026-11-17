@@ -522,6 +522,9 @@ public final class ActionRunner {
 			|| (action instanceof AgentAction.PlanBuild plan && plan.preview());
 	}
 
+	/** How long a find_block may search (on the client thread): the nearest chunks come first, so this only cuts a far search short. */
+	private static final long FIND_NANOS = 250_000_000L;
+
 	/** Chat and lookups: answered at once, alongside whatever action is running. */
 	private void startInstant(Minecraft mc, AgentAction action, CompletableFuture<ActionResult> result) {
 		LocalPlayer player = mc.player;
@@ -545,16 +548,20 @@ public final class ActionRunner {
 				if (find.source()) {
 					test = test.and(state -> state.getFluidState().isEmpty() || state.getFluidState().isSource());
 				}
-				List<BlockPos> found = Observer.nearest(level, player, test, find.radius(), find.exposed() ? 4096 : find.count());
-				if (find.exposed()) {
-					found = found.stream().filter(pos -> Terrain.exposure(level, pos) > 0).limit(find.count()).toList();
-				}
+				// beyond 128 blocks: as far as the land is loaded (the view distance), no further
+				int loaded = Math.max(128, (mc.options.getEffectiveRenderDistance() + 1) * 16);
+				int radius = Math.min(find.radius(), loaded);
+				Observer.Search search = Observer.nearest(level, player, test, find.exposed() ? (pos, state) -> Terrain.exposure(level, pos) > 0 : (pos, state) -> true,
+					radius, find.count(), System.nanoTime() + FIND_NANOS);
+				List<BlockPos> found = search.found();
 				JsonArray blocks = Observer.toJson(level, player, found);
 				blocks.forEach(element -> Observer.describeSurroundings(level, element.getAsJsonObject()));
 				JsonObject data = new JsonObject();
 				data.add("blocks", blocks);
 				String filters = (find.exposed() ? " exposed" : "") + (find.source() ? " source" : "");
-				result.complete(ActionResult.ok(find.type(), "found " + blocks.size() + filters + " " + find.block() + " within " + find.radius() + " blocks", data));
+				String within = search.searched() < radius ? search.searched() + " blocks (time ran out before " + radius + ")"
+					: radius + " blocks" + (radius < find.radius() ? " (all the loaded land)" : "");
+				result.complete(ActionResult.ok(find.type(), "found " + blocks.size() + filters + " " + find.block() + " within " + within, data));
 			}
 			case AgentAction.FindContainer find -> {
 				String filter = find.container();

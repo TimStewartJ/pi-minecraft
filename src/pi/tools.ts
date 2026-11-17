@@ -594,7 +594,7 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
         "Find nearby loaded blocks by Minecraft registry name (oak_log, crafting_table), block tag (#logs, #ores, #beds, #flowers, #saplings) or a comma list (iron_ore, deepslate_iron_ore). Each block says how it lies: exposed sky (a side open to daylight: a cliff, a slope, the surface), cave (open to a dark cave) or buried (getting it means digging down to it); a fluid says whether it is a source (what a bucket fills from) and open to the sky.",
       parameters: Type.Object({
         block: Type.String({ description: "Block name, #tag or comma list, for example oak_log, #logs or coal_ore, deepslate_coal_ore." }),
-        radius: Type.Optional(Type.Number({ description: "Search radius. Default 32." })),
+        radius: Type.Optional(Type.Number({ description: "Search radius. Default 32; above 128 (up to 512) it searches all the loaded land, as far as you can see." })),
         count: Type.Optional(Type.Number({ description: "Maximum blocks to return. Default 1." })),
         exposed: Type.Optional(Type.Boolean({ description: "Only blocks with a side open to the air (not buried)." })),
         source: Type.Optional(Type.Boolean({ description: "Fluids: only source blocks." })),
