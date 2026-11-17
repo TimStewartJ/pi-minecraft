@@ -6,14 +6,16 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.SectionPos;
 import net.minecraft.world.level.block.BedBlock;
 import net.minecraft.world.level.block.state.BlockState;
 
 /**
  * The bed the player last slept in (or lay down in, which sets the respawn point by day too): where it comes back to
  * life while that bed stands. When the bed is broken, by the player or anyone, that is a fact the agent needs before it
- * next risks dying: the result of the action that broke it says so, and otherwise an event does. Kept for this run of
- * the client only. Client thread.
+ * next risks dying: the result of the action that broke it says so, and otherwise an event does, once the bed's spot is
+ * in view and holds no bed (out of view nothing is known, and nothing is said). Kept for this run of the client only.
+ * Client thread.
  */
 final class SpawnBed {
 	/** Game ticks after the player broke a half of the bed within which the bed's going counts as its doing. */
@@ -29,14 +31,11 @@ final class SpawnBed {
 	private static String pendingNote;
 	private static boolean wasSleeping;
 	/**
-	 * Ticks after arriving in a level before a missing bed counts, and ticks it must stay missing: coming back from another
-	 * dimension, the bed's chunk reads as loaded before its blocks arrive, and the bed was reported gone while it stood 6
-	 * blocks away (a field bench, 3 runs on 2026-11-14).
+	 * Ticks the bed must stay missing from its chunk in view before it counts as gone, unless the body broke it: a bed
+	 * broken by someone else, or seen missing as its chunk comes into view after it went while out of view.
 	 */
-	private static final int SETTLE_TICKS = 100;
 	private static final int MISSING_TICKS = 40;
 	private static ClientLevel seenLevel;
-	private static int levelTicks;
 	private static int missingTicks;
 
 	private SpawnBed() {
@@ -100,20 +99,19 @@ final class SpawnBed {
 		wasSleeping = sleeping;
 		if (level != seenLevel) {
 			seenLevel = level;
-			levelTicks = 0;
 			missingTicks = 0;
 		}
-		levelTicks++;
-		if (bed == null || gone || !level.hasChunkAt(bed) || !Changes.place(level).equals(place)) {
+		if (bed == null || gone || !Changes.place(level).equals(place) || !inView(mc, level, player)) {
+			missingTicks = 0;
 			return;
 		}
 		if (level.getBlockState(bed).getBlock() instanceof BedBlock) {
 			missingTicks = 0;
 			return;
 		}
-		// the body broke it: known at once; gone some other way: only once the level has settled and it stays gone
+		// the body broke it: known at once; gone some other way: once it stays gone
 		boolean byBody = level.getGameTime() - bodyBrokeAt <= BROKE_TICKS;
-		if (!byBody && (levelTicks < SETTLE_TICKS || ++missingTicks < MISSING_TICKS)) {
+		if (!byBody && ++missingTicks < MISSING_TICKS) {
 			return;
 		}
 		gone = true;
@@ -142,6 +140,23 @@ final class SpawnBed {
 		String note = pendingNote;
 		pendingNote = null;
 		return note;
+	}
+
+	/**
+	 * Whether the client holds the bed's chunk as the server sent it, inside the view: only there does a block that is not
+	 * a bed say the bed is gone. The client level counts every chunk as loaded (ClientLevel.hasChunk is always true in
+	 * 26.3) and reads void air where it holds none, so the bed was told gone each time the body walked out of view of it (dobby
+	 * 11-15..17: 25 of 25 false, each as it walked 60-150 blocks off; it slept there again and died back there) and on
+	 * coming back from another dimension before the chunk came (a field bench, 3 runs on 2026-11-14).
+	 */
+	private static boolean inView(Minecraft mc, ClientLevel level, LocalPlayer player) {
+		int x = SectionPos.blockToSectionCoord(bed.getX());
+		int z = SectionPos.blockToSectionCoord(bed.getZ());
+		if (!level.getChunkSource().hasChunk(x, z)) {
+			return false;
+		}
+		int away = Math.max(Math.abs(x - SectionPos.blockToSectionCoord(player.getBlockX())), Math.abs(z - SectionPos.blockToSectionCoord(player.getBlockZ())));
+		return away < mc.options.getEffectiveRenderDistance();
 	}
 
 	private static String fact(ClientLevel level, LocalPlayer player) {
