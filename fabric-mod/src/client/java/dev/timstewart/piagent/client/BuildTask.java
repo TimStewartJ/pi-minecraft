@@ -65,7 +65,13 @@ import net.minecraft.world.phys.Vec3;
 final class BuildTask implements Task {
 	private static final int MAX_ATTEMPTS = 2;
 	private static final int MAX_SCAFFOLD_DEPTH = 6;
-	private static final int MAX_PILLAR = 12;
+	/**
+	 * A bound on a pillar against climbing on for nothing, not the height of work: a climb stops once higher cannot help
+	 * (more than two over the block), when the blocks to climb on run out or the head hits something. At twelve the feet
+	 * could never get onto a floor twelve or more over where it stood, the castle's upper floors between their walls (game
+	 * test, floor twelve up over a pit: 15 climbs from the ground, 7 planks skipped "too high to reach, and no room to climb").
+	 */
+	private static final int MAX_PILLAR = 40;
 	private static final int DIG_LIMIT_TICKS = 200;
 	private static final int CLIMB_STALL_TICKS = 40;
 	private static final int SWEEP_LIMIT_TICKS = 200;
@@ -1822,7 +1828,7 @@ final class BuildTask implements Task {
 					continue;
 				}
 				BlockPos column = pos.offset(dx, 0, dz);
-				for (int dy = 0; dy <= 16; dy++) {
+				for (int dy = 0; dy <= MAX_PILLAR; dy++) {
 					BlockPos stand = column.below(dy);
 					if (!(free(level, stand) && free(level, stand.above()) && !free(level, stand.below()))) {
 						continue;
@@ -1968,6 +1974,11 @@ final class BuildTask implements Task {
 				fromPillar = true;
 				return go(Step.GO_CLIMB);
 			}
+		}
+		if (perchClimbY == Integer.MIN_VALUE && !current.clear() && player.onGround() && !pillar.isEmpty() && feet.getY() > current.pos().getY() + 2) {
+			// more than two over a block to place and still not in reach (too far across): higher only takes it further away
+			mc.options.keyJump.setDown(false);
+			return go(Step.NEXT);
 		}
 		if (!free(level, feet.above(2)) || pillar.size() >= MAX_PILLAR || ++climbStall > CLIMB_STALL_TICKS) {
 			mc.options.keyJump.setDown(false);

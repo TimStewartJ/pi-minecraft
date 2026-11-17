@@ -786,6 +786,58 @@ final class Building {
 		s.clearAround(16);
 	}
 
+	/**
+	 * As {@link #buildHighFloorBetweenWalls}, the floor twelve over a pit three deep under it (fifteen over its bottom),
+	 * as a castle's upper floor between its walls: the feet must get higher than twelve over the ground to get onto it
+	 * (before, a pillar went no higher than twelve: 16 climbs from the ground and 9 planks skipped "too high to reach, and
+	 * no room to climb").
+	 */
+	static void buildHighFloorBetweenWalls12(PiAgentClientGameTests.Scenarios s) {
+		highFloorOverPit(s, "build-high-floor-between-walls-12", 12);
+	}
+
+	/** The same at fourteen (the history report's floor over a pit). */
+	static void buildHighFloorBetweenWalls14(PiAgentClientGameTests.Scenarios s) {
+		highFloorOverPit(s, "build-high-floor-between-walls-14", 14);
+	}
+
+	/**
+	 * A floor of planks eight by eight {@code high} over the ground between two walls as high (its only support), over a
+	 * pit three deep, built from the ground beside it: all of it placed in one call, fewer climbs from the ground than it
+	 * has rows, no scaffolding left, no fall of more than three or hurt, within the time bound.
+	 */
+	private static void highFloorOverPit(PiAgentClientGameTests.Scenarios s, String name, int high) {
+		s.goToArea();
+		s.clearAround(16);
+		BlockPos o = s.area;
+		clearAbove(s, o, 16);
+		s.fill(Blocks.STONE_BRICKS, o.offset(2, 0, -5), o.offset(11, high, -5));
+		s.fill(Blocks.STONE_BRICKS, o.offset(2, 0, -4), o.offset(2, high, 4));
+		s.fill(Blocks.AIR, o.offset(3, -3, -4), o.offset(10, -1, 3));
+		s.giveOnly(new ItemStack(Items.OAK_PLANKS, 64), new ItemStack(Items.DIRT, 64), new ItemStack(Items.BREAD, 4));
+		s.standOn(o.offset(12, -1, 6));
+		List<BlockPos> floor = between(o.offset(3, high, -4), o.offset(10, high, 3));
+		Map<BlockPos, String> blocks = new java.util.LinkedHashMap<>();
+		floor.forEach(pos -> blocks.put(pos, "oak_planks"));
+		Api.Response[] built = new Api.Response[1];
+		int[] climbs = new int[1];
+		long ticks = buildWatching(s, name, blocks, built, climbs);
+		Check.equal("planks missing (" + built[0].message() + ")", missing(s, floor, Blocks.OAK_PLANKS).size(), 0);
+		Check.that(climbs[0] < 8, "went up from the ground %d times for 8 rows: %s", climbs[0], built[0].json());
+		Check.that(ticks <= 6000, "took %d ticks: %s", ticks, built[0].json());
+		s.ctx.waitTicks(40);
+		Check.equal("scaffolding left standing", dirtAbove(s, o.offset(-4, 0, -8), o.offset(16, high + 6, 10)), 0L);
+		long inPit = s.server.computeOnServer(srv -> BlockPos.betweenClosedStream(o.offset(3, -3, -4), o.offset(10, -1, 3)).filter(p -> srv.overworld().getBlockState(p).is(Blocks.DIRT)).count());
+		Check.equal("scaffolding left standing in the pit", inPit, 0L);
+		clearAbove(s, o, 16);
+		s.clearAround(16);
+	}
+
+	/** Air from fifteen to twenty-two over the ground within {@code radius} (above what {@code clearAround} puts back). */
+	private static void clearAbove(PiAgentClientGameTests.Scenarios s, BlockPos o, int radius) {
+		s.command("fill %d %d %d %d %d %d minecraft:air", o.getX() - radius, GROUND + 15, o.getZ() - radius, o.getX() + radius, GROUND + 22, o.getZ() + radius);
+	}
+
 	/** Dirt (the scaffolding carried) standing on or over the ground in the box, server side. */
 	private static long dirtAbove(PiAgentClientGameTests.Scenarios s, BlockPos a, BlockPos b) {
 		return s.server.computeOnServer(srv -> BlockPos.betweenClosedStream(a, b).filter(p -> p.getY() >= GROUND && srv.overworld().getBlockState(p).is(Blocks.DIRT)).count());
