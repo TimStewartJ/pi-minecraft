@@ -26,8 +26,12 @@ import net.minecraft.world.level.block.Block;
  * owes the world. Client thread.
  */
 final class Litter {
-	/** {@code place}: the server (or "local") and the dimension, so leftovers on one server never match another's. */
-	record Entry(String place, BlockPos pos, Block block, String why) {
+	/**
+	 * {@code place}: the server (or "local") and the dimension, so leftovers on one server never match another's.
+	 * {@code job}: the job open when it was put down (null for none, or for an entry saved before jobs were recorded);
+	 * {@code at}: when (epoch ms; 0 when not known), so a job's review tells its own leftovers from older ones.
+	 */
+	record Entry(String place, BlockPos pos, Block block, String why, String job, long at) {
 		JsonObject toJson(LocalPlayer player) {
 			JsonObject json = new JsonObject();
 			json.add("position", new AgentAction.IntPos(pos.getX(), pos.getY(), pos.getZ()).toJson());
@@ -69,7 +73,8 @@ final class Litter {
 	void add(ClientLevel level, BlockPos pos, Block block, String why) {
 		String place = place(level);
 		entries.removeIf(entry -> entry.pos.equals(pos) && entry.place.equals(place));
-		entries.add(new Entry(place, pos.immutable(), block, why));
+		Changes.Job job = Changes.job(level);
+		entries.add(new Entry(place, pos.immutable(), block, why, job == null ? null : job.name(), System.currentTimeMillis()));
 		save();
 	}
 
@@ -114,8 +119,9 @@ final class Litter {
 				net.minecraft.resources.Identifier id = net.minecraft.resources.Identifier.tryParse(json.get("block").getAsString());
 				Block block = id == null ? null : BuiltInRegistries.BLOCK.getOptional(id).orElse(null);
 				if (block != null) {
+					// a list saved before the job and time were recorded has neither: such an entry belongs to no job
 					entries.add(new Entry(json.get("place").getAsString(), new BlockPos(json.get("x").getAsInt(), json.get("y").getAsInt(), json.get("z").getAsInt()),
-						block, json.get("why").getAsString()));
+						block, json.get("why").getAsString(), json.has("job") ? json.get("job").getAsString() : null, json.has("at") ? json.get("at").getAsLong() : 0));
 				}
 			}
 		} catch (Exception e) {
@@ -136,6 +142,10 @@ final class Litter {
 			json.addProperty("z", entry.pos.getZ());
 			json.addProperty("block", BuiltInRegistries.BLOCK.getKey(entry.block).toString());
 			json.addProperty("why", entry.why);
+			if (entry.job != null) {
+				json.addProperty("job", entry.job);
+			}
+			json.addProperty("at", entry.at);
 			array.add(json);
 		}
 		try {

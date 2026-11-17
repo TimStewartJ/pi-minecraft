@@ -224,7 +224,7 @@ final class Survey {
 	/** Sky light up to which monsters can spawn by day (the overworld's spawn light test draws 0 to 7). */
 	private static final int DAYLIGHT_SPAWN = 7;
 
-	/** How far a spot is from the middle of its group (cell: count, sums of x, y, z), squared. */
+	/** How far a spot is from the middle of its group (count, sums of x, y, z), squared. */
 	private static double offMiddle(int[] cell, long spot) {
 		double dx = BlockPos.getX(spot) - cell[1] / (double) cell[0];
 		double dy = BlockPos.getY(spot) - cell[2] / (double) cell[0];
@@ -242,61 +242,102 @@ final class Survey {
 		return count;
 	}
 
+	/** A dark-floor group stops growing at this many spots (a vast cave becomes several groups, nearest part first). */
+	private static final int MAX_GROUP = 1_024;
+
 	/**
 	 * Dark floor that daylight hardly reaches (block light 0, sky light 7 or less, room for a monster to stand: caves,
-	 * tunnels, closed rooms), where monsters spawn by day as well as by night, in groups by where it lies (each named by
-	 * its spot nearest the group's middle), nearest first; and how much of it is in spaces the bot dug. Floor dark only
-	 * at night is counted on structures (their darkFloorSpots): all open land is dark at night.
+	 * tunnels, closed rooms), where monsters spawn by day as well as by night, in groups of connected floor (each named by
+	 * its spot nearest the group's middle, with its extent): the nearest and the biggest; and how much of it is in spaces
+	 * the bot dug. Floor dark only at night is counted on structures (their darkFloorSpots): all open land is dark at night.
 	 */
 	private static JsonObject darkness(ClientLevel level, BlockPos center, List<Long> spots, boolean capped) {
-		Map<Long, int[]> cells = new HashMap<>();
-		int dug = 0;
-		for (long spot : spots) {
-			int x = BlockPos.getX(spot);
-			int y = BlockPos.getY(spot);
-			int z = BlockPos.getZ(spot);
-			boolean mine = Changes.dugOut(level, BlockPos.of(spot));
-			if (mine) {
-				dug++;
-			}
-			int[] cell = cells.computeIfAbsent(BlockPos.asLong(x >> 3, y >> 3, z >> 3), key -> new int[5]);
-			cell[0]++;
-			cell[1] += x;
-			cell[2] += y;
-			cell[3] += z;
-			cell[4] += mine ? 1 : 0;
-		}
+		// groups by connection, not by fixed 8-block cells: cells split one dark room into neighbouring "groups" at their
+		// edges (live, Dobby 11-17: -1174 74 -112 and -1174 74 -113 listed as two groups). Floor spots touching side,
+		// corner or one step up or down are one space; floods start nearest first, so a capped group is the near part.
+		Set<Long> left = new HashSet<>(spots);
+		List<Long> byDistance = new ArrayList<>(spots);
+		byDistance.sort(Comparator.comparingDouble(spot -> BlockPos.of(spot).distSqr(center)));
 		List<JsonObject> groups = new ArrayList<>();
-		// each group's spot: the dark floor spot nearest its middle (a real one: where a torch could stand)
-		Map<Long, Long> nearest = new HashMap<>();
-		for (long spot : spots) {
-			int x = BlockPos.getX(spot);
-			int y = BlockPos.getY(spot);
-			int z = BlockPos.getZ(spot);
-			long key = BlockPos.asLong(x >> 3, y >> 3, z >> 3);
-			int[] cell = cells.get(key);
-			Long best = nearest.get(key);
-			if (best == null || offMiddle(cell, spot) < offMiddle(cell, best)) {
-				nearest.put(key, spot);
+		int dug = 0;
+		for (long start : byDistance) {
+			if (!left.remove(start)) {
+				continue;
 			}
-		}
-		cells.forEach((key, cell) -> {
-			BlockPos at = BlockPos.of(nearest.get(key));
+			List<Long> group = new ArrayList<>();
+			ArrayDeque<Long> queue = new ArrayDeque<>();
+			queue.add(start);
+			while (!queue.isEmpty() && group.size() < MAX_GROUP) {
+				long at = queue.poll();
+				group.add(at);
+				int x = BlockPos.getX(at);
+				int y = BlockPos.getY(at);
+				int z = BlockPos.getZ(at);
+				for (int dx = -1; dx <= 1; dx++) {
+					for (int dy = -1; dy <= 1; dy++) {
+						for (int dz = -1; dz <= 1; dz++) {
+							long next = BlockPos.asLong(x + dx, y + dy, z + dz);
+							if (left.remove(next)) {
+								queue.add(next);
+							}
+						}
+					}
+				}
+			}
+			// spots queued past the cap go back for the next group
+			left.addAll(queue);
+			int[] sum = new int[4];
+			int minX = Integer.MAX_VALUE, minY = Integer.MAX_VALUE, minZ = Integer.MAX_VALUE;
+			int maxX = Integer.MIN_VALUE, maxY = Integer.MIN_VALUE, maxZ = Integer.MIN_VALUE;
+			int mine = 0;
+			for (long spot : group) {
+				int x = BlockPos.getX(spot);
+				int y = BlockPos.getY(spot);
+				int z = BlockPos.getZ(spot);
+				sum[0]++;
+				sum[1] += x;
+				sum[2] += y;
+				sum[3] += z;
+				minX = Math.min(minX, x);
+				minY = Math.min(minY, y);
+				minZ = Math.min(minZ, z);
+				maxX = Math.max(maxX, x);
+				maxY = Math.max(maxY, y);
+				maxZ = Math.max(maxZ, z);
+				if (Changes.dugOut(level, BlockPos.of(spot))) {
+					mine++;
+				}
+			}
+			dug += mine;
+			// the group's spot: the dark floor spot nearest its middle (a real one: where a torch could stand)
+			long best = group.get(0);
+			for (long spot : group) {
+				if (offMiddle(sum, spot) < offMiddle(sum, best)) {
+					best = spot;
+				}
+			}
+			BlockPos at = BlockPos.of(best);
 			JsonObject item = new JsonObject();
 			item.add("around", Terrain.json(at));
-			item.addProperty("spots", cell[0]);
-			if (cell[4] > 0) {
-				item.addProperty("whereYouDug", cell[4]);
+			item.addProperty("spots", group.size());
+			if (mine > 0) {
+				item.addProperty("whereYouDug", mine);
 			}
+			item.add("from", Terrain.json(new BlockPos(minX, minY, minZ)));
+			item.add("to", Terrain.json(new BlockPos(maxX, maxY, maxZ)));
 			item.addProperty("distance", Math.round(Math.sqrt(at.distSqr(center))));
 			groups.add(item);
-		});
-		groups.sort(Comparator.comparingDouble(item -> item.get("distance").getAsDouble()));
+		}
+		// the nearest and the biggest: nearest alone left a big room further off out of the list
+		List<JsonObject> shown = new ArrayList<>(groups.stream().sorted(Comparator.comparingDouble(item -> item.get("distance").getAsDouble())).limit(3).toList());
+		groups.stream().sorted(Comparator.comparingInt((JsonObject item) -> -item.get("spots").getAsInt())).filter(item -> !shown.contains(item)).limit(3).forEach(shown::add);
+		shown.sort(Comparator.comparingDouble(item -> item.get("distance").getAsDouble()));
 		JsonObject json = new JsonObject();
 		json.addProperty("darkByDay", spots.size());
 		json.addProperty("darkByDayWhereYouDug", dug);
+		json.addProperty("groups", groups.size());
 		JsonArray list = new JsonArray();
-		groups.stream().limit(6).forEach(list::add);
+		shown.forEach(list::add);
 		json.add("darkByDayAround", list);
 		if (capped) {
 			json.addProperty("capped", "counted up to " + MAX_DARK + " spots; survey a smaller area for the rest");
@@ -563,6 +604,13 @@ final class Survey {
 		return json;
 	}
 
+	/** One axis of an extent: "-1179..-1173", or "74" when it is one block. */
+	private static String span(JsonObject from, JsonObject to, String axis) {
+		int a = from.get(axis).getAsInt();
+		int b = to.get(axis).getAsInt();
+		return a == b ? Integer.toString(a) : a + ".." + b;
+	}
+
 	private static String summary(List<JsonObject> structures, int scattered, JsonObject living, int r, JsonObject darkness) {
 		StringBuilder text = new StringBuilder();
 		if (structures.isEmpty()) {
@@ -599,11 +647,15 @@ final class Survey {
 		if (dark > 0) {
 			int dug = darkness.get("darkByDayWhereYouDug").getAsInt();
 			text.append("\n").append(dark).append(" dark floor spots daylight hardly reaches (block light 0, sky light 7 or less, room to stand: monsters spawn there by day too)")
-				.append(dug > 0 ? ", " + dug + " of them where you dug" : "").append("; nearest groups: ")
-				.append(darkness.getAsJsonArray("darkByDayAround").asList().stream().limit(4).map(e -> {
+				.append(dug > 0 ? ", " + dug + " of them where you dug" : "").append("; in ").append(darkness.get("groups").getAsInt())
+				.append(" connected group(s), the nearest and the biggest (spot nearest its middle, spots, extent): ")
+				.append(darkness.getAsJsonArray("darkByDayAround").asList().stream().map(e -> {
 					JsonObject group = e.getAsJsonObject();
 					JsonObject at = group.getAsJsonObject("around");
-					return at.get("x") + " " + at.get("y") + " " + at.get("z") + " (" + group.get("spots").getAsInt() + ")";
+					JsonObject from = group.getAsJsonObject("from");
+					JsonObject to = group.getAsJsonObject("to");
+					return at.get("x") + " " + at.get("y") + " " + at.get("z") + " (" + group.get("spots").getAsInt() + "; " + span(from, to, "x") + " "
+						+ span(from, to, "y") + " " + span(from, to, "z") + ")";
 				}).toList());
 		}
 		if (scattered > 0) {

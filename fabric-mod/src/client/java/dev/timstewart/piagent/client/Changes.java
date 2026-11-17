@@ -19,6 +19,7 @@ import java.util.stream.Collectors;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.multiplayer.ServerData;
+import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -470,8 +471,9 @@ final class Changes {
 
 	/**
 	 * What the current job changed and left behind: changes inside its area (counts) and outside it (clusters), blocks
-	 * the bot put down for itself and left, farmland it trampled, logs left floating where it felled, items lying around,
-	 * and an unfinished build. With {@code end}, the job is over.
+	 * the bot put down for itself during the job and left (older ones nearby only counted, with the nearest), farmland
+	 * it trampled, logs left floating where it felled, items lying around, and an unfinished build. With {@code end},
+	 * the job is over.
 	 */
 	static JsonObject review(ClientLevel level, boolean end) {
 		JsonObject json = new JsonObject();
@@ -502,13 +504,23 @@ final class Changes {
 		long dugOutside = outside.stream().filter(entry -> entry.kind() == Kind.DUG).count();
 		Litter litter = PiAgentClient.litter();
 		if (litter != null && Minecraft.getInstance().player != null) {
-			List<Litter.Entry> left = litter.here(level, Minecraft.getInstance().player).stream()
-				.filter(entry -> entry.pos().distSqr(Minecraft.getInstance().player.blockPosition()) < 96 * 96).toList();
+			LocalPlayer player = Minecraft.getInstance().player;
+			List<Litter.Entry> nearby = litter.here(level, player).stream().filter(entry -> entry.pos().distSqr(player.blockPosition()) < 96 * 96).toList();
+			// only what was put down during this job is its own: every review listing all the leftovers nearby as "it
+			// put down" said the same 16 blocks for five jobs, one of them 50 blocks away (live, Dobby 11-17)
+			List<Litter.Entry> left = nearby.stream().filter(entry -> current.name.equals(entry.job()) && entry.at() >= current.startedAt).toList();
 			if (!left.isEmpty()) {
 				JsonArray list = new JsonArray();
-				left.stream().limit(8).forEach(entry -> list.add(entry.toJson(Minecraft.getInstance().player)));
+				left.stream().limit(8).forEach(entry -> list.add(entry.toJson(player)));
 				json.add("leftForItself", list);
-				problems.add(left.size() + " blocks it put down only for itself are still standing");
+				problems.add(left.size() + " blocks this job put down only for itself are still standing");
+			}
+			if (left.size() < nearby.size()) {
+				Litter.Entry nearest = nearby.stream().filter(entry -> !left.contains(entry)).findFirst().orElseThrow();
+				JsonObject older = new JsonObject();
+				older.addProperty("count", nearby.size() - left.size());
+				older.add("nearest", nearest.toJson(player));
+				json.add("leftForItselfBeforeThisJob", older);
 			}
 		}
 		List<Entry> trampled = mine.stream().filter(entry -> entry.trampled).toList();

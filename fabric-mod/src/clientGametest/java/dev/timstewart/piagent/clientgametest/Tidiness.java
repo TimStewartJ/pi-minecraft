@@ -336,6 +336,16 @@ final class Tidiness {
 		s.command("fill %d %d %d %d %d %d minecraft:stone hollow", c.getX() - 4, GROUND - 1, c.getZ() - 4, c.getX() + 4, GROUND + 3, c.getZ() + 4);
 		s.ctx.waitFor(mc -> mc.level.getBlockState(c.offset(4, 3, 4)).is(Blocks.STONE) && mc.level.getBlockState(c.offset(4 + TUNNEL + 2, 3, 2)).is(Blocks.STONE), 1200);
 		s.goToArea();
+		waitForDarkOnClient(s, () -> s.goToArea());
+		return c;
+	}
+
+	/**
+	 * Waits until the client sees no sky light where the bot stands (a roof put up by command), going far away and back
+	 * ({@code back}) if its light map keeps the sky.
+	 */
+	private static void waitForDarkOnClient(PiAgentClientGameTests.Scenarios s, Runnable back) {
+		BlockPos c = s.area;
 		// the client's light engine catches up with the new roof over a few ticks
 		java.util.function.Predicate<net.minecraft.client.Minecraft> dark = mc -> mc.level.getBrightness(net.minecraft.world.level.LightLayer.SKY, mc.player.blockPosition()) == 0;
 		try {
@@ -347,7 +357,7 @@ final class Tidiness {
 			s.server.runOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).teleportTo(srv.overworld(), away.getX() + 0.5, GROUND, away.getZ() + 0.5, java.util.Set.of(), 0, 0, true));
 			s.ctx.waitFor(mc -> mc.player.getX() > away.getX(), 200);
 			s.ctx.waitTicks(100);
-			s.goToArea();
+			back.run();
 		}
 		try {
 			s.ctx.waitFor(dark, 1200);
@@ -360,12 +370,67 @@ final class Tidiness {
 			});
 			throw new AssertionError("the room is not dark on the client: client " + client + "; server " + server, e);
 		}
-		return c;
 	}
 
 	private static void clearDarkStoneRoom(PiAgentClientGameTests.Scenarios s, BlockPos c) {
 		s.command("fill %d %d %d %d %d %d minecraft:air", c.getX() - 4, GROUND, c.getZ() - 4, c.getX() + 4 + TUNNEL + 2, GROUND + 3, c.getZ() + 4);
 		s.command("fill %d %d %d %d %d %d minecraft:grass_block", c.getX() - 4, GROUND - 1, c.getZ() - 4, c.getX() + 4 + TUNNEL + 2, GROUND - 1, c.getZ() + 4);
+	}
+
+	/**
+	 * A closed L-shaped tunnel two high whose legs cross 8-block lines in x and z is one group of dark floor, with every
+	 * spot of its floor and its extent (live, Dobby 11-17: fixed 8-block cells split one dark room into neighbouring
+	 * groups, and a bigger room further off was left out of the four listed).
+	 */
+	static void surveyDarkGroups(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		// the corner sits 4 blocks short of an 8-block line in x and z, so each leg crosses one
+		int x0 = (s.area.getX() & ~7) + 4;
+		int z0 = (s.area.getZ() & ~7) + 4;
+		int legX = 10;
+		int legZ = 7;
+		BlockPos corner = new BlockPos(x0, GROUND, z0);
+		BlockPos endX = corner.offset(legX - 1, 0, 0);
+		BlockPos endZ = corner.offset(0, 0, legZ - 1);
+		s.command("fill %d %d %d %d %d %d minecraft:stone", x0 - 1, GROUND - 1, z0 - 1, endX.getX() + 1, GROUND + 2, endZ.getZ() + 1);
+		s.command("fill %d %d %d %d %d %d minecraft:air", x0, GROUND, z0, endX.getX(), GROUND + 1, z0);
+		s.command("fill %d %d %d %d %d %d minecraft:air", x0, GROUND, z0, x0, GROUND + 1, endZ.getZ());
+		s.ctx.waitFor(mc -> mc.level.getBlockState(endX).isAir() && mc.level.getBlockState(endZ.above()).isAir()
+			&& mc.level.getBlockState(endX.offset(1, 2, 1)).is(Blocks.STONE), 1200);
+		Runnable in = () -> {
+			s.server.runOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).teleportTo(srv.overworld(), corner.getX() + 0.5, GROUND, corner.getZ() + 0.5, java.util.Set.of(), 0, 0, true));
+			s.ctx.waitFor(mc -> mc.player.blockPosition().equals(corner), 200);
+		};
+		in.run();
+		try {
+			waitForDarkOnClient(s, in);
+			s.ctx.waitTicks(20);
+			Api.Response survey = s.api.act("{\"type\":\"survey_area\",\"radius\":14,\"height\":4}");
+			Check.that(survey.ok(), "survey: %s", survey.json());
+			JsonObject dark = survey.data().getAsJsonObject("darkness");
+			List<JsonObject> inTunnel = new ArrayList<>();
+			for (var element : dark.getAsJsonArray("darkByDayAround")) {
+				JsonObject around = element.getAsJsonObject().getAsJsonObject("around");
+				int x = around.get("x").getAsInt();
+				int z = around.get("z").getAsInt();
+				if (x >= x0 && x <= endX.getX() && z >= z0 && z <= endZ.getZ() && around.get("y").getAsInt() == GROUND) {
+					inTunnel.add(element.getAsJsonObject());
+				}
+			}
+			Check.that(inTunnel.size() == 1, "the tunnel is not one group: %s", dark);
+			JsonObject group = inTunnel.get(0);
+			Check.equal("the group's spots", group.get("spots").getAsInt(), legX + legZ - 1);
+			JsonObject from = group.getAsJsonObject("from");
+			JsonObject to = group.getAsJsonObject("to");
+			Check.that(from.get("x").getAsInt() == x0 && from.get("z").getAsInt() == z0 && to.get("x").getAsInt() == endX.getX() && to.get("z").getAsInt() == endZ.getZ(),
+				"the group's extent: %s", group);
+			String extent = x0 + ".." + endX.getX() + " " + GROUND + " " + z0 + ".." + endZ.getZ();
+			Check.that(survey.message().contains("(" + (legX + legZ - 1) + "; " + extent + ")"), "summary: %s", survey.message());
+		} finally {
+			s.command("fill %d %d %d %d %d %d minecraft:air", x0 - 1, GROUND, z0 - 1, endX.getX() + 1, GROUND + 2, endZ.getZ() + 1);
+			s.command("fill %d %d %d %d %d %d minecraft:grass_block", x0 - 1, GROUND - 1, z0 - 1, endX.getX() + 1, GROUND - 1, endZ.getZ() + 1);
+			s.goToArea();
+		}
 	}
 
 	/**
@@ -448,8 +513,13 @@ final class Tidiness {
 		Api.Response refused = s.api.act(bed);
 		Check.that(!refused.ok() && refused.message().contains("did not lie down") && !refused.message().contains("no reason"), "a bed by day: %s", refused.json());
 		// the time, to know when to come back (benches: beds tried again and again at dusk, time 11864 to 12376)
-		Check.that(refused.message().contains("(it is not dark yet: time 1") && refused.message().contains(" of 24000; in clear weather it gets dark at 12542)"),
+		Check.that(refused.message().contains("(it is not dark yet: time 1") && refused.message().contains(" of 24000; in clear weather it gets dark at 12542, about "),
 			"a bed by day says the time: %s", refused.json());
+		// and how long that is, at the game's tick rate (the tests run faster than 20 a second)
+		java.util.regex.Matcher wait = java.util.regex.Pattern.compile("time (\\d+) of 24000;.* about (\\d+) s from now\\)").matcher(refused.message());
+		float rate = s.ctx.computeOnClient(mc -> mc.level.tickRateManager().tickrate());
+		Check.that(wait.find() && Math.abs(Long.parseLong(wait.group(2)) - (12542 - Long.parseLong(wait.group(1))) / rate) <= 1,
+			"a bed by day says the wait in seconds (rate %s): %s", rate, refused.json());
 
 		s.command("time set 13000");
 		s.ctx.waitFor(mc -> mc.level.isDarkOutside(), 100);

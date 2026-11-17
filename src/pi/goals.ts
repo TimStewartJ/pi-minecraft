@@ -3,7 +3,7 @@ import path from "node:path";
 
 /**
  * How a step's finish line is measured, when it can be: something carried, being in a dimension, being near a place,
- * or a job whose plan is complete. Without a check, the agent's own word is what counts.
+ * a job whose plan is complete, or a schematic's spots as planned. Without a check, the agent's own word is what counts.
  */
 export interface GoalCheck {
   /** Items carried: names (minecraft: optional), a comma list counts any of them. */
@@ -16,6 +16,34 @@ export interface GoalCheck {
   radius?: number | undefined;
   /** A job whose plan is all done (minecraft_job begin with a plan). */
   job?: string | undefined;
+  /** A schematic set down at its corner, as minecraft_build takes it: spots as planned of all (threshold: the share that meets it). */
+  schematic?: GoalSchematic | undefined;
+}
+
+/** A schematic as a check measures it: the file and how it is set down (in the overworld unless the check gives a dimension). */
+export interface GoalSchematic {
+  file: string;
+  x: number;
+  y: number;
+  z: number;
+  rotate?: number | undefined;
+  mirror?: "none" | "x" | "z" | undefined;
+  air?: "clear" | "leave" | undefined;
+  /** The share of its spots (0 to 1) as planned that meets the check; default 1, all of them. */
+  threshold?: number | undefined;
+}
+
+/** A schematic measured against the world, as the build preview reports it, or why it could not be. */
+export type SchematicProgress = { done: number; total: number; left: number; unloaded: number; leftLowestY?: number | undefined } | { error: string };
+
+/** One key per schematic set down the same way, whatever the threshold. */
+export function schematicKey(schematic: GoalSchematic): string {
+  return JSON.stringify([schematic.file, schematic.x, schematic.y, schematic.z, schematic.rotate ?? 0, schematic.mirror ?? "none", schematic.air ?? "clear"]);
+}
+
+/** The dimension a schematic check is measured in. */
+export function schematicDimension(check: GoalCheck): string {
+  return bare(check.dimension ?? "overworld");
 }
 
 export interface GoalStep {
@@ -50,6 +78,8 @@ export interface GoalFacts {
   position?: { x: number; y: number; z: number } | undefined;
   /** Jobs with plans and how far along they are. */
   jobs?: Array<{ name: string; done: number; total: number }> | undefined;
+  /** Schematics of the goals' checks, measured, by {@link schematicKey}. */
+  schematics?: Record<string, SchematicProgress> | undefined;
 }
 
 export type CheckResult = { met: boolean | undefined; now: string };
@@ -91,6 +121,22 @@ export function evaluate(check: GoalCheck | undefined, facts: GoalFacts): CheckR
     const job = facts.jobs?.find((entry) => entry.name === check.job);
     if (!job) parts.push({ met: undefined, now: `no plan measured for job ${check.job}` });
     else parts.push({ met: job.total > 0 && job.done >= job.total, now: `job ${check.job}: ${job.done} of ${job.total} as planned` });
+  }
+  if (check.schematic) {
+    const name = path.basename(check.schematic.file);
+    const measured = facts.schematics?.[schematicKey(check.schematic)];
+    if (!measured) parts.push({ met: undefined, now: `${name}: not measured` });
+    else if ("error" in measured) parts.push({ met: undefined, now: `${name}: ${measured.error}` });
+    else {
+      const needed = Math.ceil((check.schematic.threshold ?? 1) * measured.total);
+      // spots in chunks not loaded are neither: unknown until they could tip it
+      const met = measured.done >= needed ? true : measured.done + measured.unloaded >= needed ? undefined : false;
+      const notes = [
+        ...(measured.left > 0 ? [`${measured.left} left${measured.leftLowestY !== undefined ? `, lowest layer left y${measured.leftLowestY}` : ""}`] : []),
+        ...(measured.unloaded > 0 ? [`${measured.unloaded} in chunks not loaded`] : []),
+      ];
+      parts.push({ met, now: `${name}: ${measured.done} of ${measured.total} as planned${notes.length ? ` (${notes.join(", ")})` : ""}` });
+    }
   }
   if (parts.length === 0) return { met: undefined, now: "your own word" };
   const met = parts.some((part) => part.met === false) ? false : parts.every((part) => part.met === true) ? true : undefined;
@@ -271,6 +317,21 @@ export class GoalStore {
     return `Your goal ${goal.name}: ${done} of ${goal.steps.length} steps done${next ? `; next: ${nextIndex + 1}. ${next.text}${check ? ` (${check.now})` : ""}` : ""}; spent $${goal.spent.toFixed(2)}${goal.limit !== undefined ? ` of $${goal.limit.toFixed(2)}` : ""}.`;
   }
 
+  /** Schematics the active goals' steps check, one per schematic set down the same way, with the dimension each is measured in. */
+  schematicChecks(): Array<{ key: string; schematic: GoalSchematic; dimension: string }> {
+    const out = new Map<string, { key: string; schematic: GoalSchematic; dimension: string }>();
+    for (const goal of this.goals) {
+      if (goal.status !== "active") continue;
+      for (const step of goal.steps) {
+        if (step.check?.schematic) {
+          const key = schematicKey(step.check.schematic);
+          if (!out.has(key)) out.set(key, { key, schematic: step.check.schematic, dimension: schematicDimension(step.check) });
+        }
+      }
+    }
+    return [...out.values()];
+  }
+
   /** Keys (goal:step:text) of open steps with a check, met or not. */
   openCheckedSteps(): string[] {
     return this.goals.flatMap((goal) =>
@@ -279,14 +340,14 @@ export class GoalStore {
   }
 
   /** Open steps of active goals whose checks the world meets now, keyed goal:step (1-based). */
-  metNow(facts: GoalFacts): Map<string, { goal: string; step: number; text: string; now: string }> {
-    const met = new Map<string, { goal: string; step: number; text: string; now: string }>();
+  metNow(facts: GoalFacts): Map<string, { goal: string; step: number; text: string; check: string; now: string }> {
+    const met = new Map<string, { goal: string; step: number; text: string; check: string; now: string }>();
     for (const goal of this.goals) {
       if (goal.status !== "active") continue;
       goal.steps.forEach((step, i) => {
         if (step.status !== "open" || !step.check) return;
         const check = evaluate(step.check, facts);
-        if (check.met === true) met.set(`${goal.name}:${i + 1}:${step.text}`, { goal: goal.name, step: i + 1, text: step.text, now: check.now });
+        if (check.met === true) met.set(`${goal.name}:${i + 1}:${step.text}`, { goal: goal.name, step: i + 1, text: step.text, check: describeCheck(step.check), now: check.now });
       });
     }
     return met;
@@ -329,7 +390,9 @@ export class StepWatch {
     const fresh = [...met].filter(([key]) => !before.has(key) && knownBefore.has(key) && !this.told.has(key));
     if (fresh.length === 0) return undefined;
     for (const [key] of fresh) this.told.add(key);
-    const lines = fresh.map(([, step]) => `step ${step.step} of your goal ${step.goal} ("${step.text}"): ${step.now}`);
+    // the check as written, not only what it measures now: "meets the check" alone was read as the step's work being
+    // done (live, Dobby 11-17: a step checked by being within 16 blocks of a spot was met on arrival, before the work)
+    const lines = fresh.map(([, step]) => `step ${step.step} of your goal ${step.goal} ("${step.text}") (as written: "${step.check}"; now: ${step.now})`);
     return `[goal] The world now meets the check of ${lines.join("; ")}. A step counts as done when you mark it (minecraft_goal step).`;
   }
 }
@@ -341,6 +404,12 @@ export function describeCheck(check: GoalCheck): string {
   if (check.dimension) parts.push(`be in ${bare(check.dimension)}`);
   if (check.near) parts.push(`be within ${check.radius ?? 8} blocks of ${check.near.x} ${check.near.y} ${check.near.z}`);
   if (check.job) parts.push(`job ${check.job}'s plan all done`);
+  if (check.schematic) {
+    const s = check.schematic;
+    const placed = [s.rotate ? `turned ${s.rotate}` : "", s.mirror && s.mirror !== "none" ? `mirrored ${s.mirror}` : "", s.air === "leave" ? "air left" : ""].filter(Boolean);
+    const share = s.threshold !== undefined && s.threshold < 1 ? `${Math.round(s.threshold * 100)}% of` : "all";
+    parts.push(`${share} the spots of ${path.basename(s.file)} at ${s.x} ${s.y} ${s.z}${placed.length ? ` (${placed.join(", ")})` : ""} as planned`);
+  }
   return parts.join(" and ") || "your own word";
 }
 
@@ -366,5 +435,21 @@ function clean(check: GoalCheck | undefined): GoalCheck | undefined {
     if (check.radius !== undefined) out.radius = check.radius;
   }
   if (check.job?.trim()) out.job = check.job.trim();
+  const s = check.schematic;
+  if (s?.file?.trim() && [s.x, s.y, s.z].every(Number.isFinite)) {
+    const rotate = s.rotate === undefined ? 0 : ((Math.round(s.rotate) % 360) + 360) % 360;
+    if (rotate % 90 !== 0) throw new Error("a schematic check's rotate is 0, 90, 180 or 270");
+    if (s.threshold !== undefined && !(s.threshold > 0 && s.threshold <= 1)) throw new Error("a schematic check's threshold is a share above 0 and up to 1");
+    out.schematic = {
+      file: s.file.trim(),
+      x: Math.floor(s.x),
+      y: Math.floor(s.y),
+      z: Math.floor(s.z),
+      ...(rotate ? { rotate } : {}),
+      ...(s.mirror && s.mirror !== "none" ? { mirror: s.mirror } : {}),
+      ...(s.air === "leave" ? { air: s.air } : {}),
+      ...(s.threshold !== undefined && s.threshold < 1 ? { threshold: s.threshold } : {}),
+    };
+  }
   return Object.keys(out).length ? out : undefined;
 }

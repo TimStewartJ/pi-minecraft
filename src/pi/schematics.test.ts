@@ -107,6 +107,8 @@ describe("schematic tools", () => {
         timeoutMs: undefined,
         preview: undefined,
       },
+      // blocks after it: the whole schematic's progress is measured too
+      { type: "build", parts: [{ schematic: path.join(dir, "hut.schem"), x: 1, y: 64, z: -3, rotate: 180, air: "leave" }], preview: true },
     ]);
     await expect(build.execute("c", { schematic: { file: "hut", x: 0, y: 0, z: 0 }, job: true }, undefined, undefined, undefined as never)).rejects.toThrow(/job/);
     await expect(build.execute("c", { schematic: { file: "hut", x: 0, y: 0, z: 0 }, onlyEmpty: true }, undefined, undefined, undefined as never)).rejects.toThrow(/air,water/);

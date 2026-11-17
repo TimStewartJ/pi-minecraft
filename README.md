@@ -109,7 +109,7 @@ cannot watch every block:
   storage, workstations, crops, lights, fences, signs, rails, a bell, a spawner, only logs lying on their side), whether
   sky light reaches above them and which of the agent's areas covers them; scattered single such blocks; villagers,
   golems and animals with a name, owner or lead; players; natural resources; dark floor (block light 0 with room for a
-  monster to stand) on each structure (under cover and open above) and, where daylight hardly reaches (caves, tunnels, closed rooms), in groups with how much of
+  monster to stand) on each structure (under cover and open above) and, where daylight hardly reaches (caves, tunnels, closed rooms), in connected groups (the nearest and the biggest, each with its extent) with how much of
   it is where the bot dug. What any of it is, and whether to light it, is the agent's reading.
 - `minecraft_areas` keeps the agent's decisions about places, remembered beside the notebook (`<name>.areas.json`):
   **protect** and **mine**, each a box or a center and radius with a note, plus `onlyMineInMineAreas`; and named
@@ -163,7 +163,8 @@ until it is farmland again. The ledger is saved with the client (`config\pi-agen
 dimension); `minecraft_status` has `changes` (how many spots, the job running and, with a plan, `progress`).
 
 - `minecraft_job` begins a named job with the box it is meant to change; review or finish reports what changed
-  outside the box (grouped into places), blocks put down for itself and left, trampled farmland, logs left hanging
+  outside the box (grouped into places), blocks the job put down for itself and left (older ones nearby only as a
+  count and the nearest), trampled farmland, logs left hanging
   where it felled, items lying around, a build that stopped half-done, and what the job cost so far (tool calls,
   tokens, dollars).
 - Plans: a job can carry a plan, what it should end as (see "Plans" below); its review, the status, the idle and
@@ -281,7 +282,10 @@ Structure void and spots a file leaves empty are not part of the plan.
   given with it apply after it, so a single `air` block can still cut a door), or `minecraft_job` begin with
   `plan.schematic` and then `minecraft_build` with `job: true` (progress kept across restarts; the plan is fixed when
   the job begins, so the file is not needed afterwards). `preview` says what it would remove and place and which items
-  are missing. Getting those items is the agent's own business: the tools only report.
+  are missing. When the call's plan is not the whole schematic (with `only`, or boxes and blocks after it), its answer
+  ends with the whole schematic's progress too ("whole schematic: 4814 of 24436 as planned (19622 left, lowest layer
+  left y66)"). A goal step can check a schematic the same way (`minecraft_goal`, `check.schematic`, with an optional
+  `threshold` share). Getting those items is the agent's own business: the tools only report.
 
 ## Play with it locally (one command)
 
@@ -398,8 +402,10 @@ Alex runs with its own system prompt (`src/pi/npc-prompt.ts`): who it is, a **pe
   JSON you can read or edit while Alex is stopped.
 - **Goals** (`src/pi/goals.ts`, `minecraft_goal`): for work that takes more than one job, Alex can name a goal and write
   its steps in its own order, rewriting them as it learns. A step can carry a check measured from the world (items
-  carried, being in a dimension, being near a place, a job's plan all done); marking it done is refused while the check
-  says otherwise. The goals are in its system prompt at every session start and in the morning and idle notices
+  carried, being in a dimension, being near a place, a job's plan all done, a schematic set down at its corner with all
+  or a share of its spots as planned, measured every 30 s with a build preview); marking it done is refused while the check
+  says otherwise. A step whose check the world comes to meet is told once, with the check as written beside what it
+  measures now. The goals are in its system prompt at every session start and in the morning and idle notices
   ("Your goal iron_kit: 2 of 4 steps done; next: 3. smelt it (carrying 1 of 3 raw_iron); spent $0.40"), on the dashboard
   and in the console footer. Model spend while a goal is the one being worked on counts against it; `/limit <goal>
   <dollars>` in the console (or `{"command":"goal_limit","goal":...,"usd":...}` on the control API) sets a player's

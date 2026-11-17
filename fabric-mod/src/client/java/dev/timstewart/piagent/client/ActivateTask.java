@@ -247,13 +247,18 @@ final class ActivateTask implements Task {
 	/** Clear weather: the time of day from which it is dark enough for a bed (the overworld). */
 	private static final long DARK_FROM = 12_542;
 
-	/** Refused while it is not dark outside where there is a day: the time, and when it gets dark in clear weather. */
+	/**
+	 * Refused while it is not dark outside where there is a day: the time, and when it gets dark in clear weather, also
+	 * in seconds (live, Dobby 11-17: beds tried 6 times before dark with only the clock to go on).
+	 */
 	private static String notDarkYet(Minecraft mc) {
 		if (mc.level == null || mc.level.dimensionType().hasFixedTime() || mc.level.isDarkOutside()) {
 			return "";
 		}
-		return " (it is not dark yet: time " + Math.floorMod(mc.level.getDefaultClockTime(), 24_000L) + " of 24000; in clear weather it gets dark at "
-			+ DARK_FROM + ")";
+		long time = Math.floorMod(mc.level.getDefaultClockTime(), 24_000L);
+		// the clock moves one a tick, at the server's tick rate (20 a second unless changed)
+		long seconds = Math.round(Math.floorMod(DARK_FROM - time, 24_000L) / (double) mc.level.tickRateManager().tickrate());
+		return " (it is not dark yet: time " + time + " of 24000; in clear weather it gets dark at " + DARK_FROM + ", about " + seconds + " s from now)";
 	}
 
 	@Override
