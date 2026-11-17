@@ -2637,7 +2637,7 @@ final class Guardian {
 		}
 		boolean running = runAway(mc, player, toThreats);
 		if (running && player.onGround() && !player.isInWater() && player.isSprinting() && !player.horizontalCollision
-			&& Footing.safeToJump(mc.level, player, Vec3.directionFromRotation(0, player.getYRot()))) {
+			&& Footing.safeToJump(mc.level, player, Vec3.directionFromRotation(0, player.getYRot())) && !cloudOverJump(mc.level, player)) {
 			// jumping at a sprint is faster than a sprint: a pack that keeps up with one falls behind
 			mc.options.keyJump.setDown(true);
 		}
@@ -2652,6 +2652,22 @@ final class Guardian {
 				fleeNav = true;
 			}
 		}
+	}
+
+	/**
+	 * Whether a jump at a sprint from here would put the head into a harmful cloud hanging over the way (one left on top
+	 * of the pillar it got down from): it runs on under it instead, its body below the cloud. Out of such a cloud a moment
+	 * before, the sprint's jumps took it back in, hurt again (and again: three times, dying, in the test of it).
+	 */
+	private static boolean cloudOverJump(ClientLevel level, LocalPlayer player) {
+		Vec3 ahead = Vec3.directionFromRotation(0, player.getYRot());
+		AABB jump = player.getBoundingBox().expandTowards(0, 1.3, 0);
+		for (double d = 0; d <= 4; d += 0.5) {
+			if (Clouds.touching(level, jump.move(ahead.scale(d)), Clouds.NEAR) != null) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	/** A melee mob (or a creeper) close enough to catch up with a body that stops sprinting. */
