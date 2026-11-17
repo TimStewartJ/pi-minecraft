@@ -69,6 +69,13 @@ interface Navigator {
 	default void allowGapJumps(boolean allowed) {
 	}
 
+	/**
+	 * Whether walks are with animals on a lead: at a walk, never sprinting, so they keep up (stays so until turned off;
+	 * gap jumps stay off as for every walk).
+	 */
+	default void leading(boolean on) {
+	}
+
 	/** Get at least {@code distance} blocks away from {@code from}, by whatever walkable way there is. */
 	void runAway(BlockPos from, int distance);
 

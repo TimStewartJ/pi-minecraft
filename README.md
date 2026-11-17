@@ -463,7 +463,9 @@ normal `~\.pi\agent` auth/settings unless you opt in (see Pi auth). It waits up 
 (default 180000) for the client's player to spawn.
 
 How the tools behave: movement (`minecraft_move_to`, `minecraft_go_to_player`, `minecraft_follow_player`) paths with
-Baritone, around walls and up steps, never breaking or placing blocks. `minecraft_collect_block` lets Baritone mine the
+Baritone, around walls and up steps, never breaking or placing blocks. With animals on the NPC's lead,
+`minecraft_move_to` leads them at their pace through the gates on the way (opened, held for them, shut behind) and says
+where each ended up. `minecraft_collect_block` lets Baritone mine the
 nearest matching blocks and picks up the drops. `minecraft_craft_item` uses the recipe book like a player (2x2 in the
 inventory, or walks to a crafting table within the radius for 3x3), so it only knows recipes the player has unlocked,
 which happens when an ingredient is first picked up. Placing, activating, containers, equipping, dropping, eating and
