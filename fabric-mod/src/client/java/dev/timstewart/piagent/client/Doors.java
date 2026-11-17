@@ -2,6 +2,7 @@ package dev.timstewart.piagent.client;
 
 import java.util.HashMap;
 import java.util.Iterator;
+import java.util.List;
 import java.util.Map;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
@@ -9,19 +10,22 @@ import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.block.DoorBlock;
 import net.minecraft.world.level.block.FenceGateBlock;
 import net.minecraft.world.level.block.TrapDoorBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
 
 /**
  * Closing the doors and gates it walks through, as a player does (pathfinding opens them and walks on): a door or
  * gate that was shut when the bot came up to it and is open once the bot has gone through is shut again, unless
- * another player is next to it. The {@code closeDoors} habit. Client thread.
+ * another player is next to it. With animals on the bot's lead it is held open until they are through too
+ * ({@link LeadTask} waits by it). The {@code closeDoors} habit. Client thread.
  */
 final class Doors {
 	/** Doors and gates seen shut within this distance, with the tick they were last seen so. */
@@ -30,6 +34,8 @@ final class Doors {
 	private static final int FORGET_TICKS = 200;
 	private static final Map<BlockPos, Integer> shut = new HashMap<>();
 	private static final Map<BlockPos, Integer> opened = new HashMap<>();
+	/** The side of each opened door or gate the bot was on when it opened (see {@link #side}). */
+	private static final Map<BlockPos, Double> openedFrom = new HashMap<>();
 	private static int clock;
 
 	private Doors() {
@@ -39,6 +45,7 @@ final class Doors {
 	static void forget() {
 		shut.clear();
 		opened.clear();
+		openedFrom.clear();
 	}
 
 	static void tick(Minecraft mc) {
@@ -48,6 +55,7 @@ final class Doors {
 		if (!Habits.closeDoors || player == null || level == null || mc.gameMode == null || player.isDeadOrDying()) {
 			shut.clear();
 			opened.clear();
+			openedFrom.clear();
 			return;
 		}
 		BlockPos feet = player.blockPosition();
@@ -63,20 +71,26 @@ final class Doors {
 				opened.remove(at);
 			} else if (shut.containsKey(at) && !opened.containsKey(at) && clock - shut.get(at) <= FORGET_TICKS && !deliberate(at)) {
 				opened.put(at, clock);
+				openedFrom.put(at, side(at, state, player));
 			}
 		}
+		List<Entity> herd = opened.isEmpty() ? List.of() : LeadTask.herd(level, player);
 		for (Iterator<Map.Entry<BlockPos, Integer>> it = opened.entrySet().iterator(); it.hasNext(); ) {
 			Map.Entry<BlockPos, Integer> entry = it.next();
 			BlockPos pos = entry.getKey();
 			BlockState state = level.getBlockState(pos);
-			if (!closable(state) || !state.getValue(BlockStateProperties.OPEN) || clock - entry.getValue() > FORGET_TICKS * 3) {
+			if (!closable(state) || !state.getValue(BlockStateProperties.OPEN) || clock - entry.getValue() > FORGET_TICKS * 3 && herd.isEmpty()) {
 				it.remove();
+				openedFrom.remove(pos);
 				shut.remove(pos);
 				continue;
 			}
 			Vec3 center = Vec3.atCenterOf(pos);
 			double distance = player.position().distanceTo(center);
-			if (distance < GONE || distance > Reach.reach(player) - 0.3 || someoneElseAt(level, player, center)) {
+			// animals on the lead: once the bot is through, held open until they are through too, then shut as soon as nobody is in the way
+			boolean clear = herd.isEmpty() || side(pos, state, player) == 0 ? distance >= GONE
+				: side(pos, state, player) != openedFrom.getOrDefault(pos, 0.0) && through(player, pos, state, herd) && !player.getBoundingBox().intersects(cell(pos));
+			if (!clear || distance > Reach.reach(player) - 0.3 || someoneElseAt(level, player, center)) {
 				continue;
 			}
 			// through it and still within reach: shut it behind
@@ -84,9 +98,91 @@ final class Doors {
 			mc.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, new BlockHitResult(center, Direction.UP, pos, false));
 			player.swing(InteractionHand.MAIN_HAND, player.getMainHandItem().getInteractAnimation(), false);
 			it.remove();
+			openedFrom.remove(pos);
 			shut.put(pos, clock);
 			return;
 		}
+	}
+
+	/** A door or gate it opened and went through that animals on its lead are still to come through (the nearest), or null. */
+	static BlockPos heldOpen(ClientLevel level, LocalPlayer player) {
+		List<Entity> herd = opened.isEmpty() ? List.of() : LeadTask.herd(level, player);
+		BlockPos nearest = null;
+		for (BlockPos pos : opened.keySet()) {
+			BlockState state = level.getBlockState(pos);
+			if (!herd.isEmpty() && isOpen(state) && !through(player, pos, state, herd)
+				&& (nearest == null || player.distanceToSqr(Vec3.atCenterOf(pos)) < player.distanceToSqr(Vec3.atCenterOf(nearest)))) {
+				nearest = pos;
+			}
+		}
+		return nearest;
+	}
+
+	/** Doors and gates it opened on its way that are still open and within reach to shut (they are about to be). */
+	static List<BlockPos> openBehind(ClientLevel level, LocalPlayer player) {
+		List<BlockPos> open = new java.util.ArrayList<>();
+		for (BlockPos pos : opened.keySet()) {
+			if (isOpen(level.getBlockState(pos)) && player.position().distanceTo(Vec3.atCenterOf(pos)) <= Reach.reach(player) - 0.3) {
+				open.add(pos);
+			}
+		}
+		return open;
+	}
+
+	/**
+	 * A door or gate it opened that it and the animals on its lead are all through, still open and out of reach to shut
+	 * (they stopped beyond it), the nearest within {@code radius}; or null.
+	 */
+	static BlockPos toShut(ClientLevel level, LocalPlayer player, double radius) {
+		List<Entity> herd = opened.isEmpty() ? List.of() : LeadTask.herd(level, player);
+		BlockPos nearest = null;
+		for (BlockPos pos : opened.keySet()) {
+			BlockState state = level.getBlockState(pos);
+			double distance = player.position().distanceTo(Vec3.atCenterOf(pos));
+			if (isOpen(state) && side(pos, state, player) != 0 && side(pos, state, player) != openedFrom.getOrDefault(pos, 0.0) && through(player, pos, state, herd)
+				&& distance > Reach.reach(player) - 0.3 && distance <= radius
+				&& (nearest == null || distance < player.position().distanceTo(Vec3.atCenterOf(nearest)))) {
+				nearest = pos;
+			}
+		}
+		return nearest;
+	}
+
+	static boolean isOpen(BlockState state) {
+		return closable(state) && state.getValue(BlockStateProperties.OPEN);
+	}
+
+	/**
+	 * Whether every animal is on the player's side of the door or gate (along the way through it) and out of its block.
+	 * A trapdoor is not walked through by animals.
+	 */
+	private static boolean through(LocalPlayer player, BlockPos pos, BlockState state, List<Entity> herd) {
+		double side = side(pos, state, player);
+		if (side == 0) {
+			return true;
+		}
+		for (Entity animal : herd) {
+			if (side(pos, state, animal) != side || animal.getBoundingBox().intersects(cell(pos))) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/** Which side of a door or gate an entity is on along the way through it: -1 or 1 (0 for a trapdoor, walked over not through). */
+	private static double side(BlockPos pos, BlockState state, Entity entity) {
+		if (state.getBlock() instanceof TrapDoorBlock || !state.hasProperty(BlockStateProperties.HORIZONTAL_FACING)) {
+			return 0;
+		}
+		Direction.Axis axis = state.getValue(BlockStateProperties.HORIZONTAL_FACING).getAxis();
+		double middle = axis.choose(pos.getX(), pos.getY(), pos.getZ()) + 0.5;
+		double side = Math.signum(axis.choose(entity.getX(), entity.getY(), entity.getZ()) - middle);
+		return side == 0 ? 1 : side;
+	}
+
+	/** The space a door or gate swings in: its block and the one above (a door's upper half). */
+	private static AABB cell(BlockPos pos) {
+		return new AABB(pos.getX(), pos.getY(), pos.getZ(), pos.getX() + 1, pos.getY() + 2, pos.getZ() + 1);
 	}
 
 	private static boolean closable(BlockState state) {

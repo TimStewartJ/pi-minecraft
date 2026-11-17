@@ -373,6 +373,10 @@ public final class ActionRunner {
 			case AgentAction.Retreat retreat -> startTask(action, result, player, new RetreatTask(this, retreat));
 			case AgentAction.UseItem use -> startTask(action, result, player, new UseItemTask(this, use));
 			case AgentAction.MoveTo move when move.stepIn() -> startTask(action, result, player, new StepInTask(this, move));
+			case AgentAction.MoveTo move when navigator() != null && !player.isUnderWater() && !Dive.underWater(level, toBlockPos(move.position()), move.range())
+				&& !LeadTask.herd(level, player).isEmpty() ->
+				// animals on the lead come along at their pace
+				startTask(action, result, player, new LeadTask(this, move, player, LeadTask.herd(level, player)));
 			case AgentAction.InteractEntity interact -> startTask(action, result, player, new InteractTask(this, interact));
 			case AgentAction.Trade trade -> startTask(action, result, player, new InteractTask(this, trade));
 			case AgentAction.Fish fish -> startTask(action, result, player, new FishTask(fish));
@@ -796,6 +800,10 @@ public final class ActionRunner {
 			}
 			if (run.task instanceof AttackTask attack) {
 				end(mc, attack.stopped(player, "timed out after " + run.action.timeoutMs() + " ms"));
+				return;
+			}
+			if (run.task instanceof LeadTask lead) {
+				end(mc, lead.stopped(mc, player, "timed out after " + run.action.timeoutMs() + " ms"));
 				return;
 			}
 			if (run.action instanceof AgentAction.DigBlock dig) {
@@ -1612,7 +1620,7 @@ public final class ActionRunner {
 		mc.options.keyJump.setDown(false);
 	}
 
-	private static BlockPos toBlockPos(AgentAction.IntPos pos) {
+	static BlockPos toBlockPos(AgentAction.IntPos pos) {
 		return new BlockPos(pos.x(), pos.y(), pos.z());
 	}
 

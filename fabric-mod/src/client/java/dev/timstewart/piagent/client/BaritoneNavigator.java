@@ -167,6 +167,11 @@ final class BaritoneNavigator implements Navigator {
 		gapJumpsNext = allowed;
 	}
 
+	@Override
+	public void leading(boolean on) {
+		BaritoneAPI.getSettings().allowSprint.value = !on;
+	}
+
 	/** For the next goal only (cancelling the last one resets the setting). */
 	private boolean gapJumpsNext;
 
