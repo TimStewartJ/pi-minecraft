@@ -2,6 +2,8 @@ import { Value } from "typebox/value";
 import { describe, expect, it, vi } from "vitest";
 import type { MinecraftActionType, MinecraftBackend } from "../backend/types.js";
 import { createMinecraftTools, dropEmptyOptional, serpentine, toolActionType, YIELD_AFTER_MS } from "./tools.js";
+import { GoalStore } from "./goals.js";
+import type { SchematicLibrary } from "./schematics.js";
 
 function fakeBackend(overrides: Partial<MinecraftBackend> = {}): MinecraftBackend {
   return {
@@ -292,6 +294,36 @@ describe("createMinecraftTools", () => {
     await expect(build?.execute("call", { boxes: [ground], onlyEmpty: true }, undefined, undefined, undefined as never)).rejects.toThrow(/onlyEmpty/);
     await expect(job?.execute("call", { mode: "review", plan: { boxes: [room] } }, undefined, undefined, undefined as never)).rejects.toThrow(/when the job begins/);
     expect(sent).toHaveLength(3);
+  });
+
+  it("measures a goal's schematic with a build preview, and adds the whole schematic's progress to a scoped schematic build", async () => {
+    const sent: Record<string, unknown>[] = [];
+    const progress = { done: 40, total: 100, left: 60, unloaded: 0, leftLowestY: 65 };
+    const backend = fakeBackend({
+      status: () => ({ connected: true, spawned: true, host: "", port: 0, dimension: "minecraft:overworld" }) as never,
+      act: async (action) => {
+        sent.push(action as unknown as Record<string, unknown>);
+        return { ok: true, action: action.type, message: "removed 0, placed 3; plan: 3 of 3 as planned", data: { progress } };
+      },
+    });
+    const schematics = { resolve: (name: string) => `/schematics/${name}` } as unknown as SchematicLibrary;
+    const tools = createMinecraftTools(backend, { goals: new GoalStore(), schematics });
+    const goal = tools.find((tool) => tool.name === "minecraft_goal")!;
+    const castle = { file: "castle.schem", x: 10, y: 64, z: -20, rotate: 90 };
+    const set = await goal.execute("call", { mode: "set", name: "castle", text: "a castle", steps: [{ text: "build it", check: { schematic: castle } }] }, undefined, undefined, undefined as never);
+    expect(sent.at(-1)).toEqual({ type: "build", parts: [{ schematic: "/schematics/castle.schem", x: 10, y: 64, z: -20, rotate: 90 }], preview: true });
+    expect((set.content[0] as { text: string }).text).toContain("[check: castle.schem: 40 of 100 as planned (60 left, lowest layer left y65), not met]");
+
+    const build = tools.find((tool) => tool.name === "minecraft_build")!;
+    sent.length = 0;
+    const built = await build.execute("call", { schematic: { ...castle, only: "air,water" }, limit: 3 }, undefined, undefined, undefined as never);
+    expect(sent).toHaveLength(2);
+    expect(sent[1]).toEqual({ type: "build", parts: [{ schematic: "/schematics/castle.schem", x: 10, y: 64, z: -20, rotate: 90 }], preview: true });
+    expect((built.content[0] as { text: string }).text).toContain("whole schematic: 40 of 100 as planned (60 left, lowest layer left y65)");
+    // the whole schematic as the plan: its own progress says it already
+    sent.length = 0;
+    await build.execute("call", { schematic: castle, limit: 3 }, undefined, undefined, undefined as never);
+    expect(sent).toHaveLength(1);
   });
 
   it("reads a filled-in limit or an only of air and water beside onlyEmpty as what onlyEmpty asks, not a conflict", async () => {

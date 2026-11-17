@@ -9,7 +9,7 @@ import { type CrossingStore, dimensionFacts } from "./dimensions.js";
 import { describePolicy, InventoryPolicyStore } from "./inventory-policy.js";
 import { describeReflexes, ReflexStore } from "./reflexes.js";
 import type { NpcMemory } from "./memory.js";
-import { type GoalFacts, GoalStore } from "./goals.js";
+import { type GoalFacts, type GoalSchematic, GoalStore, type SchematicProgress } from "./goals.js";
 import type { MinecraftWiki } from "./wiki.js";
 import path from "node:path";
 import { SchematicLibrary, schematicLibraryFromEnv } from "./schematics.js";
@@ -996,7 +996,7 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
         "Up to 512 blocks without only or keep: checks the materials first, clears what is in the way, places bottom-up from the inventory, scaffolds and pillars for high or floating blocks and takes the scaffolding down again; it works from outside the structure and never leaves itself shut in. " +
         "With only or keep, more blocks, a limit, or job: true (works toward the open minecraft_job's plan; no boxes needed), it changes at most limit spots a call (default 64): removals first (also a block where the plan wants another), the top layer down and the nearest first, digging its way to buried spots, reaching one out of walking reach from any other spot it can stand on or from a pillar beside it that it takes down again (from up there it goes on to the others it can see within reach, stepping onto what is walkable at that height), and picking up what they drop all together afterwards (on the way it never breaks into protected areas or kept spots; it stops when the inventory is full), then placements bottom up. Its answer says how far the plan is: spots as planned of all, what is left per layer, spots it gave up on and why, planned spots holding water or lava, and planned spots inside your protected areas (per area; left as they are). " +
         "A block can carry its state in Minecraft syntax, placed the right way round: oak_stairs[facing=north,half=bottom], oak_log[axis=x], oak_slab[type=top], oak_door[facing=south] (one entry for a door, at its lower half), red_bed[facing=east] (at its foot), furnace[facing=west], glass_pane, torch. onlyEmpty places only where nothing is (air, water, plants) and never breaks anything (filling, adding to what stands). followGround makes heights relative to the ground: the lowest y of the plan goes right on top of the ground in each column. preview reports what it would place, what it would break, what it needs and lacks, doing nothing. " +
-        "schematic sets down a schematic file (minecraft_schematic lists them and says what one needs) as the plan, worked as a plan with a limit; boxes and blocks given with it apply after it.",
+        "schematic sets down a schematic file (minecraft_schematic lists them and says what one needs) as the plan, worked as a plan with a limit; boxes and blocks given with it apply after it (the answer then also says how far the whole schematic is).",
       promptSnippet: "minecraft_build: build or dig out to a plan of boxes and single blocks in one action, or work toward the open job's plan.",
       parameters: Type.Object({
         boxes: Type.Optional(Type.Array(planBox)),
@@ -1022,7 +1022,19 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
           }
           const parts = [schematicPlanPart(schematic), ...(boxes.length + blocks.length ? planParts(boxes, blocks) : [])];
           const { result, yielded } = await yieldingAct({ type: "build", parts, limit: params.limit, timeoutMs: params.timeoutMs, preview: params.preview }, signal, !params.preview);
-          return yielded ? yieldResult("the same plan carries on from here (spots already as planned are skipped)") : actionResult(result, "Built");
+          if (yielded) return yieldResult("the same plan carries on from here (spots already as planned are skipped)");
+          // with only, boxes or blocks the call's plan is not the whole schematic: say how far that is too (history,
+          // Dobby 11-15..17: small scoped builds ran blind on the castle's overall progress)
+          if (schematic.only || boxes.length + blocks.length) {
+            const whole = await backend.act({ type: "build", parts: [schematicPlanPart({ ...schematic, only: undefined })], preview: true }, signal).catch(() => undefined);
+            const progress = whole && isObject(whole.data) && isObject(whole.data.progress) ? whole.data.progress : undefined;
+            if (progress && typeof progress.done === "number" && typeof progress.total === "number") {
+              const left = typeof progress.left === "number" ? progress.left : progress.total - progress.done;
+              const lowest = typeof progress.leftLowestY === "number" ? `, lowest layer left y${progress.leftLowestY}` : "";
+              result.message = `${result.message ?? (result.ok ? "Built" : "failed")}\nwhole schematic: ${progress.done} of ${progress.total} as planned${left > 0 ? ` (${left} left${lowest})` : ""}`;
+            }
+          }
+          return actionResult(result, "Built");
         }
         if (params.job) {
           if (boxes.length || blocks.length) throw new Error("job: true works toward the open job's plan: leave out boxes and blocks, or leave out job.");
@@ -1499,6 +1511,21 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
           near: Type.Optional(point("Being near this spot.")),
           radius: Type.Optional(Type.Number({ description: "How near, in blocks (default 8)." })),
           job: Type.Optional(Type.String({ description: "A job (minecraft_job) whose plan is all done." })),
+          schematic: Type.Optional(
+            Type.Object(
+              {
+                file: Type.String({ description: "The schematic: a name minecraft_schematic lists, or a path." }),
+                x: Type.Number({ description: "Its lowest west-north corner, as minecraft_build takes it." }),
+                y: Type.Number(),
+                z: Type.Number(),
+                rotate: Type.Optional(Type.Number({ description: ROTATE_DESCRIPTION })),
+                mirror: Type.Optional(Type.Union([Type.Literal("none"), Type.Literal("x"), Type.Literal("z")], { description: MIRROR_DESCRIPTION })),
+                air: Type.Optional(Type.Union([Type.Literal("clear"), Type.Literal("leave")], { description: AIR_DESCRIPTION })),
+                threshold: Type.Optional(Type.Number({ description: "The share of its spots as planned that meets the check, above 0 and up to 1 (default 1: all)." })),
+              },
+              { description: "A schematic set down as minecraft_build would, measured as its spots as planned of all (in the overworld unless dimension is given)." },
+            ),
+          ),
         },
         { description: "How the step is measured from the world, when it can be; without one your own word counts." },
       ),
@@ -1508,7 +1535,7 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
         name: "minecraft_goal",
         label: "Minecraft Goal",
         description:
-          "Goals that take more than one job, kept across restarts: you name the goal and write its steps, in your own order; you can rewrite them as you learn more. A step with a check (items carried, a dimension, a place, a job's plan done) is measured from the world: marking it done is refused while the check is not met, and the goal's progress is shown with the measurement. The spend while a goal is the one you work on is counted against it; a player may set it a limit. set creates or updates a goal (steps already done stay done when their text is kept) and makes it the one you work on; step marks step n (from 1) done, open or dropped; focus switches to another goal; end closes it as done or dropped with how it went; list (default) shows every goal measured now.",
+          "Goals that take more than one job, kept across restarts: you name the goal and write its steps, in your own order; you can rewrite them as you learn more. A step with a check (items carried, a dimension, a place, a job's plan done, a schematic's spots as planned) is measured from the world: marking it done is refused while the check is not met, and the goal's progress is shown with the measurement. The spend while a goal is the one you work on is counted against it; a player may set it a limit. set creates or updates a goal (steps already done stay done when their text is kept) and makes it the one you work on; step marks step n (from 1) done, open or dropped; focus switches to another goal; end closes it as done or dropped with how it went; list (default) shows every goal measured now.",
         promptSnippet: "minecraft_goal: keep a goal and its steps across restarts, with steps measured from the world.",
         parameters: Type.Object({
           mode: Type.Optional(Type.Union([Type.Literal("list"), Type.Literal("set"), Type.Literal("step"), Type.Literal("focus"), Type.Literal("end")])),
@@ -1526,18 +1553,20 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
           outcome: Type.Optional(Type.String({ description: "For end: how it went." })),
         }),
         async execute(_toolCallId, params) {
-          const facts = await goalFacts(rawBackend);
+          const facts = await goalFacts(rawBackend, goals, schematics);
           const mode = params.mode ?? "list";
           // a refusal (a check not met, no such goal) is thrown: Pi sees a failed call with the reason
           {
             if (mode === "set") {
               if (!params.name) throw new Error("set needs a name");
               const goal = goals.set({ name: params.name, text: params.text, from: params.from, steps: params.steps });
-              const met = params.steps ? goals.metBeforehand(goal, facts) : [];
+              // a schematic newly checked is measured now, not at the next look
+              const measured = goal.steps.some((step) => step.check?.schematic) ? await goalFacts(rawBackend, goals, schematics) : facts;
+              const met = params.steps ? goals.metBeforehand(goal, measured) : [];
               const note = met.length
                 ? `\nNote: the check of open step${met.length > 1 ? "s" : ""} ${met.join(", ")} is met already, before ${met.length > 1 ? "their" : "its"} work: as written it measures nothing that the step changes.`
                 : "";
-              return textResult(`Goal ${goal.name} set.\n${goals.describe(goal, facts)}${note}`, goal);
+              return textResult(`Goal ${goal.name} set.\n${goals.describe(goal, measured)}${note}`, goal);
             }
             if (mode === "step") {
               if (!params.name || params.step === undefined) throw new Error("step needs a name and a step number");
@@ -1624,13 +1653,51 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** What the goal checks measure: the inventory, the dimension, the position, and jobs' plan progress where the mod reports it. */
-export async function goalFacts(backend: MinecraftBackend): Promise<GoalFacts> {
+/**
+ * What the goal checks measure: the inventory, the dimension, the position, jobs' plan progress where the mod reports
+ * it, and the goals' schematics (a build preview of each: it changes nothing and does not stop a running action).
+ */
+export async function goalFacts(backend: MinecraftBackend, goals?: GoalStore, schematics?: SchematicLibrary): Promise<GoalFacts> {
   const status = backend.status();
   const observation = await backend.observe({ maxBlocks: 0, maxEntities: 0, maxPlayers: 0 }).catch(() => undefined);
   const changes = status.changes as { job?: string; progress?: { done?: number; total?: number } } | undefined;
   const jobs = changes?.job && changes.progress && typeof changes.progress.done === "number" && typeof changes.progress.total === "number"
     ? [{ name: changes.job, done: changes.progress.done, total: changes.progress.total }]
     : undefined;
-  return { inventory: observation?.inventory, dimension: status.dimension, position: status.position, jobs };
+  const checks = goals?.schematicChecks() ?? [];
+  let measured: Record<string, SchematicProgress> | undefined;
+  if (checks.length && schematics) {
+    measured = {};
+    for (const { key, schematic, dimension } of checks) {
+      measured[key] = await measureSchematic(backend, schematics, schematic, dimension, status.dimension).catch((error: unknown) => ({
+        error: error instanceof Error ? error.message : String(error),
+      }));
+    }
+  }
+  return { inventory: observation?.inventory, dimension: status.dimension, position: status.position, jobs, ...(measured ? { schematics: measured } : {}) };
+}
+
+/** One schematic as a build preview measures it where it is set down: in its dimension only (a plan is read in the world the bot is in). */
+async function measureSchematic(backend: MinecraftBackend, schematics: SchematicLibrary, schematic: GoalSchematic, dimension: string, here: string | undefined): Promise<SchematicProgress> {
+  const bareHere = (here ?? "").replace(/^minecraft:/, "");
+  if (bareHere !== dimension) return { error: `measured only in ${dimension}; you are in ${bareHere || "an unknown dimension"}` };
+  const part: PlanPart = {
+    schematic: schematics.resolve(schematic.file),
+    x: schematic.x,
+    y: schematic.y,
+    z: schematic.z,
+    ...(schematic.rotate ? { rotate: schematic.rotate } : {}),
+    ...(schematic.mirror && schematic.mirror !== "none" ? { mirror: schematic.mirror } : {}),
+    ...(schematic.air ? { air: schematic.air } : {}),
+  };
+  const result = await backend.act({ type: "build", parts: [part], preview: true });
+  const progress = isObject(result.data) && isObject(result.data.progress) ? (result.data.progress as Record<string, unknown>) : undefined;
+  if (!result.ok || !progress || typeof progress.done !== "number" || typeof progress.total !== "number") return { error: result.message ?? "the preview gave no progress" };
+  return {
+    done: progress.done,
+    total: progress.total,
+    left: typeof progress.left === "number" ? progress.left : progress.total - progress.done,
+    unloaded: typeof progress.unloaded === "number" ? progress.unloaded : 0,
+    ...(typeof progress.leftLowestY === "number" ? { leftLowestY: progress.leftLowestY } : {}),
+  };
 }

@@ -510,6 +510,44 @@ final class Schematics {
 	}
 
 	/**
+	 * A small schematic partly placed: a preview of it (what a goal's schematic check reads) and the status of a job with
+	 * it as the plan agree on the spots as planned, which are what stands there: its two air spots and the three blocks
+	 * put down (history, Dobby 11-15..17: the castle's progress was only ever judged by being near it).
+	 */
+	static void schematicProgress(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.clearAround(10);
+		Path file;
+		try {
+			file = dir().resolve("piece-progress.schem");
+			writeSponge(piece(), file, 2);
+		} catch (IOException e) {
+			throw new AssertionError(e);
+		}
+		BlockPos at = s.area.offset(4, 0, -1);
+		// the piece's stone-brick row, as if built already
+		s.setBlocks(Blocks.STONE_BRICKS, at.offset(0, 0, 1), at.offset(1, 0, 1), at.offset(2, 0, 1));
+		String part = "{\"schematic\":\"%s\",\"x\":%d,\"y\":%d,\"z\":%d}".formatted(path(file), at.getX(), at.getY(), at.getZ());
+		Api.Response preview = s.api.act("{\"type\":\"build\",\"preview\":true,\"parts\":[%s]}", part);
+		JsonObject measured = preview.data() == null ? null : preview.data().getAsJsonObject("progress");
+		// 12 spots, one of them structure void: 11 planned; done: 2 air spots and the 3 stone bricks
+		Check.that(preview.ok() && measured != null && measured.get("total").getAsInt() == 11 && measured.get("done").getAsInt() == 5
+			&& measured.get("leftLowestY").getAsInt() == at.getY(), "the preview's count: %s", preview.json());
+		Check.that(preview.message().contains("5 of 11 as planned (6 left, lowest layer left y" + at.getY() + ")"), "the preview's words: %s", preview.message());
+		Api.Response begin = s.api.act("{\"type\":\"job\",\"mode\":\"begin\",\"name\":\"piece_progress\",\"plan\":[%s]}", part);
+		Check.that(begin.ok(), "begin the job: %s", begin.json());
+		try {
+			JsonObject status = s.api.get("/status").json().getAsJsonObject("changes");
+			JsonObject progress = status == null ? null : status.getAsJsonObject("progress");
+			Check.that(progress != null && progress.get("done").getAsInt() == 5 && progress.get("total").getAsInt() == 11 && progress.get("left").getAsInt() == 6,
+				"the status agrees with the preview: %s", status);
+		} finally {
+			s.api.act("{\"type\":\"job\",\"mode\":\"finish\"}");
+			s.clearAround(10);
+		}
+	}
+
+	/**
 	 * A schematic laid out over part of an area the agent protected before it read the file (as any later plan can cover
 	 * a house it protected earlier): reading it with its corner, beginning a job with it as the plan, a preview and a
 	 * build each say how many of its planned spots lie in that protected area, by name and box, which the work leaves as

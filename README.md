@@ -282,7 +282,10 @@ Structure void and spots a file leaves empty are not part of the plan.
   given with it apply after it, so a single `air` block can still cut a door), or `minecraft_job` begin with
   `plan.schematic` and then `minecraft_build` with `job: true` (progress kept across restarts; the plan is fixed when
   the job begins, so the file is not needed afterwards). `preview` says what it would remove and place and which items
-  are missing. Getting those items is the agent's own business: the tools only report.
+  are missing. When the call's plan is not the whole schematic (with `only`, or boxes and blocks after it), its answer
+  ends with the whole schematic's progress too ("whole schematic: 4814 of 24436 as planned (19622 left, lowest layer
+  left y66)"). A goal step can check a schematic the same way (`minecraft_goal`, `check.schematic`, with an optional
+  `threshold` share). Getting those items is the agent's own business: the tools only report.
 
 ## Play with it locally (one command)
 
@@ -399,8 +402,10 @@ Alex runs with its own system prompt (`src/pi/npc-prompt.ts`): who it is, a **pe
   JSON you can read or edit while Alex is stopped.
 - **Goals** (`src/pi/goals.ts`, `minecraft_goal`): for work that takes more than one job, Alex can name a goal and write
   its steps in its own order, rewriting them as it learns. A step can carry a check measured from the world (items
-  carried, being in a dimension, being near a place, a job's plan all done); marking it done is refused while the check
-  says otherwise. The goals are in its system prompt at every session start and in the morning and idle notices
+  carried, being in a dimension, being near a place, a job's plan all done, a schematic set down at its corner with all
+  or a share of its spots as planned, measured every 30 s with a build preview); marking it done is refused while the check
+  says otherwise. A step whose check the world comes to meet is told once, with the check as written beside what it
+  measures now. The goals are in its system prompt at every session start and in the morning and idle notices
   ("Your goal iron_kit: 2 of 4 steps done; next: 3. smelt it (carrying 1 of 3 raw_iron); spent $0.40"), on the dashboard
   and in the console footer. Model spend while a goal is the one being worked on counts against it; `/limit <goal>
   <dollars>` in the console (or `{"command":"goal_limit","goal":...,"usd":...}` on the control API) sets a player's

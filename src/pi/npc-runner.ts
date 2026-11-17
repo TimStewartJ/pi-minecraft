@@ -189,10 +189,11 @@ async function main(): Promise<void> {
   // PI_MINECRAFT_WIKI=1 adds minecraft_wiki (open-book; off by default); PI_MINECRAFT_WIKI_SNAPSHOT=<dir> reads only that copy
   const wiki = wikiFromEnv(process.env);
   if (wiki) logger.info("wiki_enabled", { snapshot: wiki.snapshotId ?? null, snapshotDir: wiki.snapshotDir ?? null, cacheDir: wiki.snapshotDir ? null : wiki.cacheDir });
+  const schematics = schematicLibraryFromEnv(process.env, piRuntime.agentDir);
   const { session } = await createAgentSession({
     agentDir: piRuntime.agentDir,
     noTools: "builtin",
-    customTools: createMinecraftTools(backend, { memory, inventory, areas, reflexes, crossings, goals, usage, disabled, wiki, schematics: schematicLibraryFromEnv(process.env, piRuntime.agentDir), onMessageWaiting: (listener) => inbox?.onWaiting(listener) ?? (() => {}) }),
+    customTools: createMinecraftTools(backend, { memory, inventory, areas, reflexes, crossings, goals, usage, disabled, wiki, schematics, onMessageWaiting: (listener) => inbox?.onWaiting(listener) ?? (() => {}) }),
     resourceLoader,
     sessionManager: SessionManager.create(process.cwd(), piRuntime.sessionDir),
   });
@@ -366,7 +367,7 @@ async function main(): Promise<void> {
   // an open step's check newly met by the world is told once (marking it done stays the agent's word)
   const steps = new StepWatch(goals);
   const refreshFacts = () =>
-    void goalFacts(backend).then(
+    void goalFacts(backend, goals, schematics).then(
       (facts) => {
         lastFacts = facts;
         const met = steps.update(facts);
@@ -429,7 +430,7 @@ async function main(): Promise<void> {
       // the first time in the world this session: if anything was going on before, the new session hears what
       if (!toldRestart) {
         toldRestart = true;
-        void goalFacts(backend).then((facts) => {
+        void goalFacts(backend, goals, schematics).then((facts) => {
           lastFacts = facts;
           const notice = restartNotice({ requests: requestsBefore, job: backend.status().changes?.job, goal: goals.summary(facts), deaths: deaths.describe(), now: Date.now() });
           if (!notice) return;

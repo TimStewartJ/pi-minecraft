@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { evaluate, GoalStore, limitNotice, StepWatch } from "./goals.js";
+import { describeCheck, evaluate, GoalStore, limitNotice, schematicKey, StepWatch } from "./goals.js";
 
 const file = () => path.join(mkdtempSync(path.join(tmpdir(), "goals-")), "Alex.goals.json");
 const at = new Date("2026-11-13T07:00:00Z");
@@ -26,6 +26,21 @@ describe("goal checks", () => {
     expect(evaluate(undefined, facts)).toEqual({ met: undefined, now: "your own word" });
     // facts missing: not known, so neither met nor refused
     expect(evaluate({ have: "stick" }, {}).met).toBeUndefined();
+  });
+
+  it("measures a schematic's spots as planned, with what is left and the lowest layer left, against all or a share", () => {
+    const castle = { file: "castle.schem", x: -1230, y: 64, z: -150, rotate: 90 };
+    const key = schematicKey(castle);
+    const facts = { schematics: { [key]: { done: 4814, total: 24436, left: 19622, unloaded: 0, leftLowestY: 66 } } };
+    expect(evaluate({ schematic: castle }, facts)).toEqual({ met: false, now: "castle.schem: 4814 of 24436 as planned (19622 left, lowest layer left y66)" });
+    expect(evaluate({ schematic: { ...castle, threshold: 0.15 } }, facts).met).toBe(true);
+    // the threshold does not change what is measured
+    expect(schematicKey({ ...castle, threshold: 0.5 })).toBe(key);
+    // spots in chunks not loaded could still tip it: unknown, not refused
+    expect(evaluate({ schematic: castle }, { schematics: { [key]: { done: 24000, total: 24436, left: 0, unloaded: 436 } } }).met).toBeUndefined();
+    expect(evaluate({ schematic: castle }, {})).toEqual({ met: undefined, now: "castle.schem: not measured" });
+    expect(evaluate({ schematic: castle }, { schematics: { [key]: { error: "measured only in overworld; you are in the_nether" } } }).met).toBeUndefined();
+    expect(describeCheck({ schematic: { ...castle, threshold: 0.9 } })).toBe("90% of the spots of castle.schem at -1230 64 -150 (turned 90) as planned");
   });
 });
 
@@ -105,6 +120,23 @@ describe("GoalStore", () => {
     const watch = new StepWatch(goals);
     expect(watch.update({ position: { x: -1300, y: 64, z: -140 } })).toBeUndefined();
     expect(watch.update({ position: { x: -1222, y: 64, z: -140 } })).toContain('("build the upper floor") (as written: "be within 16 blocks of -1219 64 -140"; now: 3 blocks from -1219 64 -140)');
+  });
+
+  it("keeps schematic checks as the build takes them, one measurement per schematic, and says when the world comes to meet one", () => {
+    const goals = new GoalStore(undefined, () => at);
+    const castle = { file: " castle.schem ", x: -1230.5, y: 64, z: -150, rotate: -90, mirror: "none" as const };
+    goals.set({ name: "castle", text: "a castle", steps: [{ text: "the walls", check: { schematic: { ...castle, threshold: 0.5 } } }, { text: "all of it", check: { schematic: castle } }] });
+    const kept = goals.get("castle")!.steps[1]!.check!.schematic!;
+    expect(kept).toEqual({ file: "castle.schem", x: -1231, y: 64, z: -150, rotate: 270 });
+    expect(goals.schematicChecks()).toEqual([{ key: schematicKey(kept), schematic: { ...kept, threshold: 0.5 }, dimension: "overworld" }]);
+    expect(() => goals.set({ name: "castle", steps: [{ text: "x", check: { schematic: { ...castle, threshold: 2 } } }] })).toThrow(/threshold/);
+    const watch = new StepWatch(goals);
+    const measured = (done: number) => ({ schematics: { [schematicKey(kept)]: { done, total: 100, left: 100 - done, unloaded: 0, leftLowestY: 65 } } });
+    expect(watch.update(measured(20))).toBeUndefined();
+    expect(watch.update(measured(60))).toBe(
+      '[goal] The world now meets the check of step 1 of your goal castle ("the walls") (as written: "50% of the spots of castle.schem at -1231 64 -150 (turned 270) as planned"; now: castle.schem: 60 of 100 as planned (40 left, lowest layer left y65)). A step counts as done when you mark it (minecraft_goal step).',
+    );
+    expect(goals.summary(measured(60))).toContain("next: 1. the walls (castle.schem: 60 of 100 as planned (40 left, lowest layer left y65))");
   });
 
   it("counts spend against the goal being worked on and says once when a player's limit is reached", () => {
