@@ -43,9 +43,10 @@ import net.minecraft.world.phys.Vec3;
  * up there it goes on to the others it can see within reach, stepping off onto what is walkable at that height (the
  * blocks it would walk back over to the pillar last), and picks up what lies up there before it comes down.</li>
  * <li>Blocks are placed bottom up, nearest first, each once it has something to be placed against. A block with
- * nothing under or beside it gets a temporary column of scaffold blocks (of what is carried, the kind that breaks
- * fastest with the tools carried) from the ground; one put up from a pillar is put up from up there, a block after
- * another, and taken down from up there at the end. A block too high to reach from the ground is placed from a pillar
+ * nothing under or beside it gets temporary scaffold blocks (of what is carried, the kind that breaks fastest with the
+ * tools carried): one or two bridged out to it from the side of a block near it, else a column from the ground; one
+ * put up from a pillar is put up from up there, the column a block after another, and taken down from up there at the
+ * end. A block too high to reach from the ground is placed from a pillar
  * the player builds under itself; up there it steps off onto a floor (at that height or a few blocks higher, climbing
  * on) from which more of the build is in reach, works from there and holds back the blocks that would cut off its
  * walkable way back onto the pillar until it is on it again. A spot for a bottom slab or the like is stood in until it
@@ -628,6 +629,17 @@ final class BuildTask implements Task {
 				}
 				supporting = lowest;
 				current = new Target(column, null, scaffoldItem(player));
+				if (!Reach.inReach(player, column) && standSpot(level, player, column) == null) {
+					// out in the air (bridged out from a wall's side): from a pillar beside it, as a block of the plan up high
+					BlockPos from = climbSpot(level, player, column);
+					if (from != null && column.getY() > from.getY() + 1) {
+						climbSpot = from;
+						climbAfter = true;
+						climbNav = false;
+						climbStall = 0;
+						return go(Step.GO_CLIMB);
+					}
+				}
 				placeTask = place(column, current.item());
 				return go(Step.PLACE);
 			}
@@ -2365,17 +2377,73 @@ final class BuildTask implements Task {
 	}
 
 	/**
-	 * For a block with nothing to be placed against: the next block of scaffolding to put up for it (the bottom of what is
-	 * still missing of a column from the ground under it); null when there is none to build it on.
+	 * For a block with nothing to be placed against: the next block of scaffolding to put up for it, as a player gets a
+	 * block out into the air: bridged out from the side of a block near it (one or two temporary blocks, at its height
+	 * before below it; live, 2026-11-17: tower posts beside the castle's walls skipped for want of ground under them), else
+	 * the bottom of what is still missing of a column from the ground under it; null when there is neither.
 	 */
 	private BlockPos supportSpot(ClientLevel level, LocalPlayer player, BlockPos pos) {
+		BlockPos bridge = bridgeSpot(level, player, pos);
+		if (bridge != null) {
+			return bridge;
+		}
 		BlockPos ground = groundBelow(level, pos);
 		return ground == null ? null : ground.above();
 	}
 
+	/** Ways out from a block to bridge to it: sideways, then down. */
+	private static final List<Direction> BRIDGE_WAYS = List.of(Direction.NORTH, Direction.SOUTH, Direction.WEST, Direction.EAST, Direction.DOWN);
+
+	/**
+	 * The first block of the shortest bridge of temporary blocks to {@code pos}: a free spot beside it that has a solid
+	 * block beside it (one block), else a free spot beside it and one beside that which has (two, the far one first);
+	 * all at its height before one going down, the nearest to the eyes of equals. Null if none.
+	 */
+	private BlockPos bridgeSpot(ClientLevel level, LocalPlayer player, BlockPos pos) {
+		Vec3 eye = player.getEyePosition();
+		BlockPos best = null;
+		int bestRank = Integer.MAX_VALUE;
+		for (Direction first : BRIDGE_WAYS) {
+			BlockPos near = pos.relative(first);
+			if (!bridgeable(level, player, near)) {
+				continue;
+			}
+			int down = first == Direction.DOWN ? 1 : 0;
+			List<BlockPos> spots = new ArrayList<>();
+			List<Integer> ranks = new ArrayList<>();
+			if (supported(level, near)) {
+				spots.add(near);
+				ranks.add(down);
+			}
+			for (Direction second : BRIDGE_WAYS) {
+				BlockPos far = near.relative(second);
+				if (!far.equals(pos) && bridgeable(level, player, far) && supported(level, far)) {
+					spots.add(far);
+					ranks.add(2 + down + (second == Direction.DOWN ? 1 : 0));
+				}
+			}
+			for (int i = 0; i < spots.size(); i++) {
+				BlockPos spot = spots.get(i);
+				int rank = ranks.get(i);
+				if (rank < bestRank || rank == bestRank && Vec3.atCenterOf(spot).distanceToSqr(eye) < Vec3.atCenterOf(best).distanceToSqr(eye)) {
+					best = spot;
+					bestRank = rank;
+				}
+			}
+		}
+		return best;
+	}
+
+	/** A spot a temporary block may go in: empty, no fluid, not a spot of the build, not where the player is. */
+	private boolean bridgeable(ClientLevel level, LocalPlayer player, BlockPos spot) {
+		BlockState state = level.getBlockState(spot);
+		return state.canBeReplaced() && state.getFluidState().isEmpty() && free(level, spot) && !targetSpots.contains(spot)
+			&& !player.getBoundingBox().intersects(new AABB(spot));
+	}
+
 	/** Why a block with nothing to be placed against gets no scaffolding ({@link #supportSpot} found none): what was looked at. */
 	private static String noSupportWhy() {
-		return "nothing within " + MAX_SCAFFOLD_DEPTH + " blocks below to build it on";
+		return "nothing to bridge out from within 2 blocks beside or below it, and nothing within " + MAX_SCAFFOLD_DEPTH + " blocks below to build it on";
 	}
 
 	/**
@@ -2424,7 +2492,7 @@ final class BuildTask implements Task {
 
 	/**
 	 * Its scaffolding (not the pillar under it) in reach and breakable from where it stands up high, and not needed: beside
-	 * no block still to place (it may be what that is placed against), not in the column still going up for
+	 * no block still to place (it may be what that is placed against), not in the column or the bridge still going up for
 	 * one with nothing to be placed against, not its walk back onto the pillar; the highest first, or null.
 	 */
 	private BlockPos scaffoldInReach(ClientLevel level, LocalPlayer player) {

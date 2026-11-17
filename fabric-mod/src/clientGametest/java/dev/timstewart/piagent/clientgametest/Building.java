@@ -704,6 +704,31 @@ final class Building {
 	}
 
 	/**
+	 * A block two out from the top of a post ten high, with nothing within six under it (live, 2026-11-17: tower posts
+	 * skipped with "nothing within 6 blocks below to build it on", then about eight minutes of dirt towers by hand): as a
+	 * player bridges out, a temporary block against the post's side, the block against that, and the temporary one taken
+	 * away again.
+	 */
+	static void buildBridgedOut(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.clearAround(12);
+		BlockPos o = s.area;
+		BlockPos post = o.offset(5, 0, 0);
+		s.fill(Blocks.OAK_PLANKS, post, post.above(9));
+		BlockPos target = post.offset(2, 9, 0);
+		s.giveOnly(new ItemStack(Items.STONE_BRICKS, 1), new ItemStack(Items.DIRT, 32), new ItemStack(Items.BREAD, 4));
+		Api.Response[] built = new Api.Response[1];
+		long ticks = buildWatching(s, "build-bridged-out", Map.of(target, "stone_bricks"), built);
+		JsonObject data = built[0].data();
+		Check.that(built[0].ok() && data.get("placed").getAsInt() == 1 && data.get("skipped").getAsInt() == 0, "placed out from the post: %s", built[0].json());
+		Check.equal("block missing", missing(s, List.of(target), Blocks.STONE_BRICKS), List.of());
+		Check.that(ticks <= 1600, "took %d ticks: %s", ticks, built[0].json());
+		s.ctx.waitTicks(40);
+		Check.equal("scaffolding left standing", dirtAbove(s, o.offset(-6, 0, -6), o.offset(14, 14, 6)), 0L);
+		s.clearAround(12);
+	}
+
+	/**
 	 * A floor of planks eight by eight, nine over open ground, between two walls (its only support) on two sides, built
 	 * from the ground: it works along at that height from its pillar and from the floor itself as it goes, rather than
 	 * coming down and climbing again for every few blocks (the castle's sessions, 2026-11-16: descending took 34% of
