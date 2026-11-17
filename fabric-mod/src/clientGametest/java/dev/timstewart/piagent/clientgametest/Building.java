@@ -862,6 +862,35 @@ final class Building {
 		s.clearAround(12);
 	}
 
+	/**
+	 * A plank under the middle of a stone ceiling two thick, seven up, with two holes through the ceiling to climb in:
+	 * the one that scores best as a spot to climb from (nearest the player, five out) never gets the plank in reach, the
+	 * other (three and two out) does. Before, the same climb was made three times and the plank skipped "3 climbs (from
+	 * the same spot ×3) got it neither placed nor in reach" (live, 2026-11-16: the same climb eight times in 114 s); now a
+	 * climb that came to nothing is not made again from there for it: placed from the other hole, two climbs.
+	 */
+	static void buildClimbsElsewhere(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.clearAround(12);
+		BlockPos o = s.area;
+		s.fill(Blocks.STONE, o.offset(-6, 8, -6), o.offset(6, 9, 6));
+		s.fill(Blocks.AIR, o.offset(5, 8, 0), o.offset(5, 9, 0));
+		s.fill(Blocks.AIR, o.offset(3, 8, 2), o.offset(3, 9, 2));
+		BlockPos plank = o.offset(0, 7, 0);
+		s.giveOnly(new ItemStack(Items.OAK_PLANKS, 1), new ItemStack(Items.DIRT, 32), new ItemStack(Items.BREAD, 4));
+		s.standOn(o.offset(8, -1, 0));
+		Api.Response[] built = new Api.Response[1];
+		int[] climbs = new int[1];
+		long ticks = buildWatching(s, "build-climbs-elsewhere", Map.of(plank, "oak_planks"), built, climbs);
+		JsonObject data = built[0].data();
+		Check.that(built[0].ok() && data.get("placed").getAsInt() == 1 && data.get("skipped").getAsInt() == 0, "placed from the other hole: %s", built[0].json());
+		Check.that(climbs[0] <= 2, "went up from the ground %d times: %s", climbs[0], built[0].json());
+		Check.that(ticks <= 2400, "took %d ticks: %s", ticks, built[0].json());
+		s.ctx.waitTicks(40);
+		Check.equal("scaffolding left standing", dirtAbove(s, o.offset(-8, 0, -8), o.offset(10, 14, 8)), 0L);
+		s.clearAround(12);
+	}
+
 	/** Air from fifteen to twenty-two over the ground within {@code radius} (above what {@code clearAround} puts back). */
 	private static void clearAbove(PiAgentClientGameTests.Scenarios s, BlockPos o, int radius) {
 		s.command("fill %d %d %d %d %d %d minecraft:air", o.getX() - radius, GROUND + 15, o.getZ() - radius, o.getX() + radius, GROUND + 22, o.getZ() + radius);
