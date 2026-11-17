@@ -136,6 +136,20 @@ const AREA_SPACING = 3_000;
 const CHECK_INTERVAL_MS = 3_000;
 /** A pause of the bench's own clock longer than this (the computer slept) voids the run. */
 const HOST_PAUSE_MS = 60_000;
+/**
+ * A scenario hook or end-of-run step that has not answered in this long is given up on, so a run always ends at its time
+ * limit (2026-11-17: a held-out field run sat about 2 h past every time limit with its runner idle and its stack
+ * held, until the bench was killed; the other stacks of that seed waited on it all that time).
+ */
+const HOOK_TIMEOUT_MS = 300_000;
+/** `promise`, or an error once `ms` have passed without an answer (the step itself is left to finish or not). */
+function within(promise, ms, what) {
+  let timer;
+  const late = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${what} did not answer within ${Math.round(ms / 1000)} s`)), ms);
+  });
+  return Promise.race([Promise.resolve(promise), late]).finally(() => clearTimeout(timer));
+}
 const DEFAULT_IDLE_FAIL_SEC = 60;
 /** Idle reminders a run waits for before it ends as stopped working (--reminders=N; 0: the old rule, idle-end.mjs). */
 const REMINDERS = parseRemindersOption(option("reminders"));
@@ -787,7 +801,7 @@ async function runOnce(job, spot, sessionDir, stack, model, prefix) {
     const started = Date.now();
     pi.lastActivity = started;
     recorder.start({ scenario: scenario.name, run });
-    if (scenario.start) await scenario.start(ctx);
+    if (scenario.start) await within(scenario.start(ctx), HOOK_TIMEOUT_MS, "the scenario's start");
     else if (typeof ctx.goal === "string") await ctx.player.say(ctx.goal);
     const idleFailSec = scenario.idleFailSec === undefined ? DEFAULT_IDLE_FAIL_SEC : scenario.idleFailSec;
     // a gap in the bench's own clock means the computer slept (2026-11-13: an application put it to sleep for 2 h in
@@ -808,7 +822,7 @@ async function runOnce(job, spot, sessionDir, stack, model, prefix) {
       lastLoop = Date.now();
       const elapsed = (Date.now() - started) / 1000;
       // the mind's running totals: a long job may never end its turn, so the end-of-turn stats alone would miss it
-      const state = await dashboardState(stack).catch(() => undefined);
+      const state = await within(dashboardState(stack), HOOK_TIMEOUT_MS, "the dashboard").catch(() => undefined);
       recorder.state(state);
       const mind = state?.mind;
       if (mind) {
@@ -816,8 +830,8 @@ async function runOnce(job, spot, sessionDir, stack, model, prefix) {
         result.maxWaiting = Math.max(result.maxWaiting ?? 0, mind.waiting ?? 0);
       }
       try {
-        await scenario.tick?.(ctx, elapsed);
-        const check = await scenario.check(ctx);
+        await within(scenario.tick?.(ctx, elapsed), HOOK_TIMEOUT_MS, "the scenario's tick");
+        const check = await within(scenario.check(ctx), HOOK_TIMEOUT_MS, "the scenario's check");
         result.detail = check.detail ?? "";
         if (check.metric) result.metric = check.metric;
         if (check.pass) {
@@ -876,11 +890,11 @@ async function runOnce(job, spot, sessionDir, stack, model, prefix) {
     result.questionsAsked = countQuestions(result.npcChat);
     result.idleWaitSec = Math.round(idleWaitMs / 1000);
     // the NPC's deaths during the run, whatever the scenario checks (the server's deaths scoreboard)
-    const deathsAfter = await ctx.deaths().catch(() => null);
+    const deathsAfter = await within(ctx.deaths(), HOOK_TIMEOUT_MS, "the deaths count").catch(() => null);
     result.deaths = deathsBefore === null || deathsAfter === null ? null : deathsAfter - deathsBefore;
-    result.mess = await mess(ctx, scenario, started).catch((error) => ({ error: error.message }));
+    result.mess = await within(mess(ctx, scenario, started), HOOK_TIMEOUT_MS, "the mess count").catch((error) => ({ error: error.message }));
     // the scenario's own report at the end (pictures, a fuller check), whatever the outcome
-    const after = await scenario.after?.(ctx, result).catch((error) => ({ error: error.message }));
+    const after = await within(scenario.after?.(ctx, result), HOOK_TIMEOUT_MS, "the scenario's report").catch((error) => ({ error: error.message }));
     if (after) result.after = after;
     if (pausedSec > 0) {
       result.pausedSec = Math.round(pausedSec);
@@ -893,7 +907,7 @@ async function runOnce(job, spot, sessionDir, stack, model, prefix) {
   } finally {
     killTree(pi.runner.pid);
     await Promise.allSettled([agentAct({ type: "cancel" }, stack.npc.configFile), agentAct({ type: "cancel" }, stack.player.configFile)]);
-    await ctx.state.walk?.catch(() => {});
+    await within(ctx.state.walk, 30_000, "the scenario's walk").catch(() => {});
   }
   result.model = pi.model ?? model ?? "profile default";
   result.thinking = pi.thinking ?? null;
