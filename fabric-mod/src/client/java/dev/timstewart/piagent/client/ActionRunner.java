@@ -561,7 +561,10 @@ public final class ActionRunner {
 				String filters = (find.exposed() ? " exposed" : "") + (find.source() ? " source" : "");
 				String within = search.searched() < radius ? search.searched() + " blocks (time ran out before " + radius + ")"
 					: radius + " blocks" + (radius < find.radius() ? " (all the loaded land)" : "");
-				result.complete(ActionResult.ok(find.type(), "found " + blocks.size() + filters + " " + find.block() + " within " + within, data));
+				String message = "found " + blocks.size() + filters + " " + find.block() + " within " + within;
+				// none in range: where it was seen before, as a player would remember
+				String seen = found.isEmpty() ? Seen.note(level, player, test, search.searched()) : null;
+				result.complete(ActionResult.ok(find.type(), seen == null ? message : message + "; " + seen, data));
 			}
 			case AgentAction.FindContainer find -> {
 				String filter = find.container();
@@ -656,7 +659,7 @@ public final class ActionRunner {
 
 	/**
 	 * The harness's reset between benchmark runs: everything this client remembers of the world and its past goes, as
-	 * for a client never run before (the saved change ledger, job and litter list too). Settings (reflexes, habits,
+	 * for a client never run before (the saved change ledger, job, litter list and the land it has seen too). Settings (reflexes, habits,
 	 * inventory rules, areas, the connection) and the world stay. Client thread; the guardian is idle (it refuses
 	 * otherwise), and the running action has been stopped.
 	 */
@@ -670,6 +673,7 @@ public final class ActionRunner {
 			housekeeping.forget();
 		}
 		int sightings = Sightings.forget();
+		int seen = Seen.forget(Minecraft.getInstance());
 		boolean bed = SpawnBed.forget();
 		int hurts = Hurts.forget();
 		Deaths.forget();
@@ -685,9 +689,10 @@ public final class ActionRunner {
 		data.addProperty("lastFight", fight);
 		data.addProperty("spawnBed", bed);
 		data.addProperty("sightings", sightings);
+		data.addProperty("seen", seen);
 		data.addProperty("hurts", hurts);
 		String message = "forgot what this client remembered: " + changes + " changed spots, " + litterLeft + " leftovers, "
-			+ (fight ? "the last fight, " : "") + (bed ? "the respawn bed, " : "") + sightings + " sightings, " + hurts + " hurts (settings kept)";
+			+ (fight ? "the last fight, " : "") + (bed ? "the respawn bed, " : "") + sightings + " sightings, " + seen + " places seen, " + hurts + " hurts (settings kept)";
 		PiAgentClient.LOG.info("pi-agent: {}", message);
 		return ActionResult.ok(action.type(), message, data);
 	}

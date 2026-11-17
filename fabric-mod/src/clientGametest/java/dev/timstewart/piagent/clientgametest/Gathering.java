@@ -11,6 +11,7 @@ import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.LeavesBlock;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.EmptyLevelChunk;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 
@@ -19,6 +20,62 @@ final class Gathering {
 	private static final int GROUND = PiAgentClientGameTests.GROUND;
 
 	private Gathering() {
+	}
+
+	/**
+	 * Where a block was seen: a dark oak log in a patch of dark forest 150 blocks south, out of sight from the area, is
+	 * seen on a trip past it; back at the area find_block finds none within 48 and says where it was last seen, and in
+	 * which biome. 80 blocks off, a search of all the loaded land finds it. The harness's forget clears the memory.
+	 */
+	static void findBlockRemembers(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		BlockPos log = s.area.offset(0, 0, 150);
+		int cx = log.getX() >> 4;
+		int cz = log.getZ() >> 4;
+		// earlier scenarios' trees are remembered too: start from nothing seen
+		Check.that(s.api.act("{\"type\":\"forget\"}").ok(), "forget before");
+		try {
+			// the server has the far chunk without the bot coming near it: no sight of it yet
+			s.command("forceload add %d %d", log.getX(), log.getZ());
+			s.command("fillbiome %d %d %d %d %d %d minecraft:dark_forest", cx << 4, GROUND - 4, cz << 4, (cx << 4) + 15, GROUND + 3, (cz << 4) + 15);
+			s.server.runOnServer(srv -> srv.overworld().setBlockAndUpdate(log, Blocks.DARK_OAK_LOG.defaultBlockState()));
+			String biome = s.server.computeOnServer(srv -> srv.overworld().getBiome(log).unwrapKey().map(key -> key.identifier().getPath()).orElse("?"));
+			Check.equal("the biome there", biome, "dark_forest");
+			Check.that(s.ctx.computeOnClient(mc -> mc.level.getChunk(cx, cz) instanceof EmptyLevelChunk), "the log's chunk is loaded from the area");
+
+			s.standOn(log.offset(3, -1, 3));
+			s.waitForBlock(log, Blocks.DARK_OAK_LOG);
+			s.ctx.waitTicks(40);
+			s.goToArea();
+			s.ctx.waitFor(mc -> mc.level.getChunk(cx, cz) instanceof EmptyLevelChunk, 200);
+
+			Api.Response none = s.api.act("{\"type\":\"find_block\",\"block\":\"dark_oak_log\",\"radius\":48}");
+			PiAgentClientGameTests.LOG.info("find_block from the area: {}", none.message());
+			Check.that(none.ok() && none.data().getAsJsonArray("blocks").isEmpty(), "nothing within 48: %s", none.json());
+			String where = "last seen: dark_oak_log at %d %d %d (150 blocks south, ".formatted(log.getX(), log.getY(), log.getZ());
+			Check.that(none.message().contains(where) && none.message().contains("in dark_forest)"), "the remembered log: %s", none.message());
+			Api.Response tag = s.api.act("{\"type\":\"find_block\",\"block\":\"#logs\",\"radius\":48}");
+			Check.that(tag.message().contains("last seen: dark_oak_log at"), "the remembered log by tag: %s", tag.message());
+
+			// 80 blocks off: in the loaded land, out of a radius of 48
+			s.standOn(log.offset(0, -1, -80));
+			s.waitForBlock(log, Blocks.DARK_OAK_LOG);
+			Api.Response loaded = s.api.act("{\"type\":\"find_block\",\"block\":\"dark_oak_log\",\"radius\":512}");
+			Check.that(loaded.ok() && loaded.data().getAsJsonArray("blocks").size() == 1 && loaded.message().contains("(all the loaded land)"),
+				"the whole loaded land: %s", loaded.json());
+
+			s.goToArea();
+			s.ctx.waitFor(mc -> mc.level.getChunk(cx, cz) instanceof EmptyLevelChunk, 200);
+			Api.Response forgot = s.api.act("{\"type\":\"forget\"}");
+			Check.that(forgot.ok() && forgot.data().get("seen").getAsInt() > 0, "forget: %s", forgot.json());
+			s.ctx.waitTicks(20);
+			Api.Response after = s.api.act("{\"type\":\"find_block\",\"block\":\"dark_oak_log\",\"radius\":48}");
+			Check.that(!after.message().contains("at %d %d %d".formatted(log.getX(), log.getY(), log.getZ())), "after forget: %s", after.message());
+		} finally {
+			s.server.runOnServer(srv -> srv.overworld().setBlockAndUpdate(log, Blocks.AIR.defaultBlockState()));
+			s.command("fillbiome %d %d %d %d %d %d minecraft:plains", cx << 4, GROUND - 4, cz << 4, (cx << 4) + 15, GROUND + 3, (cz << 4) + 15);
+			s.command("forceload remove %d %d", log.getX(), log.getZ());
+		}
 	}
 
 	/** Talking and looking things up while walking: answered at once, and the walk carries on. */

@@ -177,7 +177,11 @@ dimension); `minecraft_status` has `changes` (how many spots, the job running an
   recipe: the agent works out how to mend ground with these (a dedicated fill tool was removed on 2026-10-28 because it
   decided for the agent, calling natural valleys holes).
 - Ground and rock: `minecraft_find_block` says how each block lies (open to the sky, to a cave, or buried; a fluid's
-  source and sky), with filters; `minecraft_collect_block` takes the handiest blocks first (near, and lying open
+  source and sky), with filters, and searches as far as the land is loaded when asked (radius above 128, up to 512);
+  when none is in range it says where such a block was last seen (logs by kind, ores, blocks that need a diamond
+  pickaxe, snow, ice, clay, sand, gravel, mud, moss, pumpkins, melons, sugar cane, bamboo, cactus: each chunk is looked
+  over once as it loads), when and in which biome (`config\pi-agent-seen.json`, per server, dimension and world;
+  cleared by the bench's forget); `minecraft_collect_block` takes the handiest blocks first (near, and lying open
   before buried ones it would dig down to) and says what else it dug through; `minecraft_survey` adds holes, rock
   showing in cliffs and caves (with ores) and open water sources. Felling climbs on the logs themselves when nothing
   else is carried, so a tall tree is finished rather than left hanging.

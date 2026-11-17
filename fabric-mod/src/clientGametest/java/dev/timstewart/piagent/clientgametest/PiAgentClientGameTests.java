@@ -70,6 +70,7 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 			new Scenario("status", Scenarios::status),
 			new Scenario("observe", Scenarios::observe),
 			new Scenario("find-block", Scenarios::findBlock),
+			new Scenario("find-block-remembers", Gathering::findBlockRemembers),
 			new Scenario("chat-in", Scenarios::chatIn),
 			new Scenario("chat-pointing", Scenarios::chatPointing),
 			new Scenario("chat-out", Scenarios::chatOut),

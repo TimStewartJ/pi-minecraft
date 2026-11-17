@@ -44,7 +44,6 @@ final class Views {
 	private static final int HOSTILE = 0xFFFF4040;
 	private static final int CREATURE = 0xFFFFE040;
 	private static final int ITEM = 0xFF40E0E0;
-	private static final String[] COMPASS = {"north", "north-east", "east", "south-east", "south", "south-west", "west", "north-west"};
 
 	private Views() {
 	}
@@ -307,8 +306,7 @@ final class Views {
 	}
 
 	static String compass(double dx, double dz) {
-		double angle = Math.toDegrees(Math.atan2(dx, -dz));
-		return COMPASS[(int) Math.floorMod(Math.round(angle / 45), 8)];
+		return dev.timstewart.piagent.SeenLog.compass(dx, dz);
 	}
 
 	// ---- slice ------------------------------------------------------------------------------------------------------
