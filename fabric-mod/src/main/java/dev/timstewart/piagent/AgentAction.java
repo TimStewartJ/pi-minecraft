@@ -694,7 +694,7 @@ public sealed interface AgentAction {
 			case "chat" -> new Chat(chatMessage(json));
 			case "go_to_player" -> new GoToPlayer(username(json), range(json, 2.0), timeout(json), Boolean.TRUE.equals(optionalBoolean(json, "dig")));
 			case "follow_player" -> new FollowPlayer(username(json), range(json, 2.0));
-			case "find_block" -> new FindBlock(blockName(json), intField(json, "radius", 32, 1, 128), intField(json, "count", 1, 1, 64),
+			case "find_block" -> new FindBlock(blockName(json), intField(json, "radius", 32, 1, 512), intField(json, "count", 1, 1, 64),
 				Boolean.TRUE.equals(optionalBoolean(json, "exposed")), Boolean.TRUE.equals(optionalBoolean(json, "source")));
 			case "collect_block" -> {
 				java.util.List<IntPos> positions = new java.util.ArrayList<>();

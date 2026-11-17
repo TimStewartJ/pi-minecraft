@@ -1045,7 +1045,7 @@ function toModAction(action: MinecraftAction): Record<string, JsonValue> {
     case "find_block":
       return withOptional(
         withOptional(
-          withOptional(withOptional({ type: "find_block", block: action.block }, "radius", clamp(action.radius, 1, 128)), "count", clamp(action.count, 1, 64)),
+          withOptional(withOptional({ type: "find_block", block: action.block }, "radius", clamp(action.radius, 1, 512)), "count", clamp(action.count, 1, 64)),
           "exposed",
           action.exposed ? true : undefined,
         ),

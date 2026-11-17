@@ -11,6 +11,7 @@ import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.LeavesBlock;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.EmptyLevelChunk;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 
@@ -21,6 +22,124 @@ final class Gathering {
 	private Gathering() {
 	}
 
+	/**
+	 * Where a block was seen: a dark oak log in a patch of dark forest 150 blocks south, out of sight from the area, is
+	 * seen on a trip past it; back at the area find_block finds none within 48 and says where it was last seen, and in
+	 * which biome, and the survey names the dark forest seen further off. 80 blocks off, a search of all the loaded land
+	 * finds it and the survey has the dark forest in view. The harness's forget clears the memory.
+	 */
+	static void findBlockRemembers(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		BlockPos log = s.area.offset(0, 0, 150);
+		int cx = log.getX() >> 4;
+		int cz = log.getZ() >> 4;
+		// earlier scenarios' trees are remembered too: start from nothing seen
+		Check.that(s.api.act("{\"type\":\"forget\"}").ok(), "forget before");
+		try {
+			// the server has the far chunk without the bot coming near it: no sight of it yet
+			s.command("forceload add %d %d", log.getX(), log.getZ());
+			s.command("fillbiome %d %d %d %d %d %d minecraft:dark_forest", cx << 4, GROUND - 4, cz << 4, (cx << 4) + 15, GROUND + 3, (cz << 4) + 15);
+			s.server.runOnServer(srv -> srv.overworld().setBlockAndUpdate(log, Blocks.DARK_OAK_LOG.defaultBlockState()));
+			String biome = s.server.computeOnServer(srv -> srv.overworld().getBiome(log).unwrapKey().map(key -> key.identifier().getPath()).orElse("?"));
+			Check.equal("the biome there", biome, "dark_forest");
+			Check.that(s.ctx.computeOnClient(mc -> mc.level.getChunk(cx, cz) instanceof EmptyLevelChunk), "the log's chunk is loaded from the area");
+
+			s.standOn(log.offset(3, -1, 3));
+			s.waitForBlock(log, Blocks.DARK_OAK_LOG);
+			s.ctx.waitTicks(40);
+			s.goToArea();
+			s.ctx.waitFor(mc -> mc.level.getChunk(cx, cz) instanceof EmptyLevelChunk, 200);
+
+			Api.Response none = s.api.act("{\"type\":\"find_block\",\"block\":\"dark_oak_log\",\"radius\":48}");
+			PiAgentClientGameTests.LOG.info("find_block from the area: {}", none.message());
+			Check.that(none.ok() && none.data().getAsJsonArray("blocks").isEmpty(), "nothing within 48: %s", none.json());
+			String where = "last seen: dark_oak_log at %d %d %d (150 blocks south, ".formatted(log.getX(), log.getY(), log.getZ());
+			Check.that(none.message().contains(where) && none.message().contains("in dark_forest)"), "the remembered log: %s", none.message());
+			Api.Response tag = s.api.act("{\"type\":\"find_block\",\"block\":\"#logs\",\"radius\":48}");
+			Check.that(tag.message().contains("last seen: dark_oak_log at"), "the remembered log by tag: %s", tag.message());
+			String further = s.api.act("{\"type\":\"survey_area\",\"radius\":8,\"height\":4}").data().get("biomes").getAsString();
+			PiAgentClientGameTests.LOG.info("biomes from the area: {}", further);
+			Check.that(further.startsWith("here plains") && further.matches(".*seen further off: [^;]*dark_forest at -?\\d+ -?\\d+ \\(1[45]\\d blocks south.*"), "the dark forest seen further off: %s", further);
+
+			// 80 blocks off: in the loaded land, out of a radius of 48
+			s.standOn(log.offset(0, -1, -80));
+			s.waitForBlock(log, Blocks.DARK_OAK_LOG);
+			Api.Response loaded = s.api.act("{\"type\":\"find_block\",\"block\":\"dark_oak_log\",\"radius\":512}");
+			Check.that(loaded.ok() && loaded.data().getAsJsonArray("blocks").size() == 1 && loaded.message().contains("(all the loaded land)"),
+				"the whole loaded land: %s", loaded.json());
+			String inView = s.api.act("{\"type\":\"survey_area\",\"radius\":8,\"height\":4}").data().get("biomes").getAsString();
+			PiAgentClientGameTests.LOG.info("biomes 80 blocks off: {}", inView);
+			Check.that(inView.matches("here plains; within \\d+ blocks: [^;]*dark_forest 7\\d south.*"), "the dark forest in view: %s", inView);
+
+			s.goToArea();
+			s.ctx.waitFor(mc -> mc.level.getChunk(cx, cz) instanceof EmptyLevelChunk, 200);
+			Api.Response forgot = s.api.act("{\"type\":\"forget\"}");
+			Check.that(forgot.ok() && forgot.data().get("seen").getAsInt() > 0, "forget: %s", forgot.json());
+			s.ctx.waitTicks(20);
+			Api.Response after = s.api.act("{\"type\":\"find_block\",\"block\":\"dark_oak_log\",\"radius\":48}");
+			Check.that(!after.message().contains("at %d %d %d".formatted(log.getX(), log.getY(), log.getZ())), "after forget: %s", after.message());
+		} finally {
+			s.server.runOnServer(srv -> srv.overworld().setBlockAndUpdate(log, Blocks.AIR.defaultBlockState()));
+			s.command("fillbiome %d %d %d %d %d %d minecraft:plains", cx << 4, GROUND - 4, cz << 4, (cx << 4) + 15, GROUND + 3, (cz << 4) + 15);
+			s.command("forceload remove %d %d", log.getX(), log.getZ());
+		}
+	}
+
+	/**
+	 * Natural land (-Pnatural=true runs the suite on a normal world; on the superflat this is skipped): a trip of 1,200
+	 * blocks east in hops of 150 and back. The survey names the biome here and others around or seen on the way, and
+	 * find_block for blocks not near says where they were last seen. What it said goes to the log, and the client logs how
+	 * long looking over each hop's chunks took.
+	 */
+	static void seenOnNaturalLand(PiAgentClientGameTests.Scenarios s) {
+		if (s.server.computeOnServer(srv -> srv.overworld().getChunkSource().getGenerator() instanceof net.minecraft.world.level.levelgen.FlatLevelSource)) {
+			PiAgentClientGameTests.LOG.info("seen-on-natural-land: the superflat, skipped (run with -Pnatural=true)");
+			return;
+		}
+		BlockPos start = s.server.computeOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).blockPosition());
+		for (int hop = 1; hop <= 8; hop++) {
+			toSurface(s, start.getX() + 150 * hop, start.getZ());
+		}
+		toSurface(s, start.getX(), start.getZ());
+		String biomes = s.api.act("{\"type\":\"survey_area\",\"radius\":8,\"height\":4}").data().get("biomes").getAsString();
+		PiAgentClientGameTests.LOG.info("seen-on-natural-land: biomes: {}", biomes);
+		Check.that(biomes.contains("within") || biomes.contains("seen further off"), "no other biome around or seen: %s", biomes);
+		int remembered = 0;
+		for (String block : List.of("#logs", "dark_oak_log", "spruce_log", "birch_log", "acacia_log", "sand", "red_sand", "snow", "clay", "gravel", "#ores", "mud")) {
+			Api.Response found = s.api.act("{\"type\":\"find_block\",\"block\":\"%s\",\"radius\":24}", block);
+			PiAgentClientGameTests.LOG.info("seen-on-natural-land: find_block {}: {}", block, found.message());
+			remembered += found.message().contains("last seen:") ? 1 : 0;
+		}
+		Check.that(remembered > 0, "nothing remembered beyond 24 blocks");
+	}
+
+	/** Teleports the NPC onto dry land at (x, z), or the first dry land south of it, and waits until the client has the land around. */
+	private static void toSurface(PiAgentClientGameTests.Scenarios s, int x, int startZ) {
+		BlockPos to = s.server.computeOnServer(srv -> {
+			var level = srv.overworld();
+			for (int z = startZ; ; z += 16) {
+				level.getChunk(x >> 4, z >> 4);
+				BlockPos top = level.getHeightmapPos(net.minecraft.world.level.levelgen.Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, new BlockPos(x, 0, z));
+				if (level.getBlockState(top.below()).getFluidState().isEmpty() || z > startZ + 640) {
+					return top;
+				}
+			}
+		});
+		s.server.runOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).teleportTo(srv.overworld(), to.getX() + 0.5, to.getY(), to.getZ() + 0.5, java.util.Set.of(), 0, 0, true));
+		s.ctx.waitFor(mc -> mc.player.position().distanceToSqr(to.getX() + 0.5, mc.player.getY(), to.getZ() + 0.5) < 16 && aroundLoaded(mc, to.getX() >> 4, to.getZ() >> 4), 1200);
+		s.ctx.waitTicks(100);
+	}
+
+	private static boolean aroundLoaded(net.minecraft.client.Minecraft mc, int cx, int cz) {
+		for (int dx = -4; dx <= 4; dx++) {
+			for (int dz = -4; dz <= 4; dz++) {
+				if (mc.level.getChunk(cx + dx, cz + dz) instanceof EmptyLevelChunk) {
+					return false;
+				}
+			}
+		}
+		return true;
+	}
 	/** Talking and looking things up while walking: answered at once, and the walk carries on. */
 	static void chatMidAction(PiAgentClientGameTests.Scenarios s) {
 		s.goToArea();

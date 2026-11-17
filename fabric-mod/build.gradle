@@ -80,6 +80,10 @@ loom {
 			if (project.hasProperty('only')) {
 				vmArg '-Dpiagent.gametest.only=' + project.property('only')
 			}
+			// -Pnatural=true: a normal world instead of the superflat (seen-on-natural-land)
+			if (project.hasProperty('natural')) {
+				vmArg '-Dpiagent.gametest.natural=' + project.property('natural')
+			}
 			if (project.hasProperty('repeat')) {
 				vmArg '-Dpiagent.gametest.repeat=' + project.property('repeat')
 			}

@@ -181,8 +181,8 @@ describe("FabricBackend", () => {
     expect(mod.acts[0]).toEqual({ type: "find_block", block: "oak_log", radius: 16 });
 
     // a search wider or longer than the mod allows is capped instead of refused
-    await backend.act({ type: "find_block", block: "oak_log", radius: 500, count: 200 });
-    expect(mod.acts[1]).toEqual({ type: "find_block", block: "oak_log", radius: 128, count: 64 });
+    await backend.act({ type: "find_block", block: "oak_log", radius: 900, count: 200 });
+    expect(mod.acts[1]).toEqual({ type: "find_block", block: "oak_log", radius: 512, count: 64 });
   });
 
   it("sends a lookup with the name asked for", async () => {

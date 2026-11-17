@@ -591,10 +591,10 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
       name: "minecraft_find_block",
       label: "Minecraft Find Block",
       description:
-        "Find nearby loaded blocks by Minecraft registry name (oak_log, crafting_table), block tag (#logs, #ores, #beds, #flowers, #saplings) or a comma list (iron_ore, deepslate_iron_ore). Each block says how it lies: exposed sky (a side open to daylight: a cliff, a slope, the surface), cave (open to a dark cave) or buried (getting it means digging down to it); a fluid says whether it is a source (what a bucket fills from) and open to the sky.",
+        "Find nearby loaded blocks by Minecraft registry name (oak_log, crafting_table), block tag (#logs, #ores, #beds, #flowers, #saplings) or a comma list (iron_ore, deepslate_iron_ore). Each block says how it lies: exposed sky (a side open to daylight: a cliff, a slope, the surface), cave (open to a dark cave) or buried (getting it means digging down to it); a fluid says whether it is a source (what a bucket fills from) and open to the sky. When none is in range, it says where you last saw one (logs, ores, snow, sand and the like), when, and in which biome.",
       parameters: Type.Object({
         block: Type.String({ description: "Block name, #tag or comma list, for example oak_log, #logs or coal_ore, deepslate_coal_ore." }),
-        radius: Type.Optional(Type.Number({ description: "Search radius. Default 32." })),
+        radius: Type.Optional(Type.Number({ description: "Search radius. Default 32; above 128 (up to 512) it searches all the loaded land, as far as you can see." })),
         count: Type.Optional(Type.Number({ description: "Maximum blocks to return. Default 1." })),
         exposed: Type.Optional(Type.Boolean({ description: "Only blocks with a side open to the air (not buried)." })),
         source: Type.Optional(Type.Boolean({ description: "Fluids: only source blocks." })),
@@ -664,8 +664,8 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
       name: "minecraft_survey",
       label: "Minecraft Survey",
       description:
-        "What is around you, as facts: blocks other than terrain and wild plants (whether people put them there or the world generated them with a ruin, village or mineshaft) grouped into structures, each with its corners, distance, main materials, the kinds of block it contains (doors, beds, storage, workstations, crops, lights, fences...), whether sky light reaches above it, and which of your areas covers it; scattered single such blocks; villagers, golems and animals with a name, owner or lead; players; and natural resources (ores, stone, logs) with how they lie (open to the sky, to a cave, or buried); and dark floor (block light 0 with room to stand, where monsters spawn): on each structure, under cover and open above, and where daylight hardly reaches too (caves, tunnels, closed rooms: monsters spawn there by day) in groups, with how much of it is where you dug.",
-      promptSnippet: "minecraft_survey: list the non-terrain blocks (as structures), people, owned animals and natural resources around you.",
+        "What is around you, as facts: blocks other than terrain and wild plants (whether people put them there or the world generated them with a ruin, village or mineshaft) grouped into structures, each with its corners, distance, main materials, the kinds of block it contains (doors, beds, storage, workstations, crops, lights, fences...), whether sky light reaches above it, and which of your areas covers it; scattered single such blocks; villagers, golems and animals with a name, owner or lead; players; natural resources (ores, stone, logs) with how they lie (open to the sky, to a cave, or buried); the biomes as far as you see (the nearest part of each, and those seen further off before); and dark floor (block light 0 with room to stand, where monsters spawn): on each structure, under cover and open above, and where daylight hardly reaches too (caves, tunnels, closed rooms: monsters spawn there by day) in groups, with how much of it is where you dug.",
+      promptSnippet: "minecraft_survey: list the non-terrain blocks (as structures), people, owned animals, natural resources and biomes around you.",
       parameters: Type.Object({
         radius: Type.Optional(Type.Number({ description: "How far around to look. Default 24, at most 48." })),
         height: Type.Optional(Type.Number({ description: "How far above and below. Default 12, at most 32." })),

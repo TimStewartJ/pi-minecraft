@@ -70,10 +70,62 @@ final class Observer {
 
 	/** Positions of the nearest loaded blocks matching {@code test}, nearest first. */
 	static List<BlockPos> nearest(ClientLevel level, LocalPlayer player, Predicate<BlockState> test, int radius, int count) {
-		List<BlockPos> found = scan(level, player.blockPosition(), radius, test, (pos, state) -> true);
+		return nearest(level, player, test, (pos, state) -> true, radius, count, Long.MAX_VALUE).found();
+	}
+
+	/** What a search found, nearest first, and how far it looked ({@code searched} is short of the radius when time ran out). */
+	record Search(List<BlockPos> found, int searched) {
+	}
+
+	/**
+	 * The {@code count} loaded blocks nearest the player's eyes within {@code radius} of it that match {@code sectionFilter}
+	 * and {@code test}. Chunks are searched nearest first and the search ends once no further chunk can hold a nearer
+	 * block, so a block found close by costs little whatever the radius; past {@code deadline} (System.nanoTime) it stops,
+	 * reporting how far it had searched.
+	 */
+	static Search nearest(ClientLevel level, LocalPlayer player, Predicate<BlockState> sectionFilter, BlockTest test, int radius, int count, long deadline) {
+		BlockPos center = player.blockPosition();
 		Vec3 eye = player.getEyePosition();
-		found.sort(Comparator.comparingDouble(pos -> Vec3.atCenterOf(pos).distanceToSqr(eye)));
-		return found.subList(0, Math.min(count, found.size()));
+		Comparator<BlockPos> byDistance = Comparator.comparingDouble(pos -> Vec3.atCenterOf(pos).distanceToSqr(eye));
+		java.util.PriorityQueue<BlockPos> best = new java.util.PriorityQueue<>(byDistance.reversed());
+		List<long[]> chunks = new ArrayList<>();
+		for (int cx = (center.getX() - radius) >> 4; cx <= (center.getX() + radius) >> 4; cx++) {
+			for (int cz = (center.getZ() - radius) >> 4; cz <= (center.getZ() + radius) >> 4; cz++) {
+				double dx = Math.max(0, Math.max((cx << 4) - eye.x, eye.x - ((cx << 4) + 16)));
+				double dz = Math.max(0, Math.max((cz << 4) - eye.z, eye.z - ((cz << 4) + 16)));
+				chunks.add(new long[] {cx, cz, Double.doubleToLongBits(dx * dx + dz * dz)});
+			}
+		}
+		chunks.sort(Comparator.comparingDouble(chunk -> Double.longBitsToDouble(chunk[2])));
+		int searched = radius;
+		for (long[] chunk : chunks) {
+			double near = Double.longBitsToDouble(chunk[2]);
+			if (best.size() >= count && near > Vec3.atCenterOf(best.peek()).distanceToSqr(eye)) {
+				break;
+			}
+			if (System.nanoTime() > deadline) {
+				searched = (int) Math.min(radius, Math.sqrt(near));
+				break;
+			}
+			if (!level.hasChunk((int) chunk[0], (int) chunk[1])) {
+				continue;
+			}
+			scanChunk(level, center, radius, level.getChunk((int) chunk[0], (int) chunk[1]), sectionFilter, (pos, state) -> {
+				if (!test.test(pos, state)) {
+					return false;
+				}
+				if (best.size() < count) {
+					best.add(pos.immutable());
+				} else if (byDistance.compare(pos, best.peek()) < 0) {
+					best.poll();
+					best.add(pos.immutable());
+				}
+				return false;
+			}, null);
+		}
+		List<BlockPos> found = new ArrayList<>(best);
+		found.sort(byDistance);
+		return new Search(found, searched);
 	}
 
 	static JsonArray toJson(ClientLevel level, LocalPlayer player, List<BlockPos> positions) {
@@ -315,47 +367,53 @@ final class Observer {
 	 */
 	private static List<BlockPos> scan(ClientLevel level, BlockPos center, int radius, Predicate<BlockState> sectionFilter, BlockTest test) {
 		List<BlockPos> found = new ArrayList<>();
+		for (int cx = (center.getX() - radius) >> 4; cx <= (center.getX() + radius) >> 4; cx++) {
+			for (int cz = (center.getZ() - radius) >> 4; cz <= (center.getZ() + radius) >> 4; cz++) {
+				if (level.hasChunk(cx, cz)) {
+					scanChunk(level, center, radius, level.getChunk(cx, cz), sectionFilter, test, found);
+				}
+			}
+		}
+		return found;
+	}
+
+	/** One chunk of {@link #scan}: the blocks that pass go to {@code found} (when not null). */
+	private static void scanChunk(ClientLevel level, BlockPos center, int radius, LevelChunk chunk, Predicate<BlockState> sectionFilter, BlockTest test,
+		List<BlockPos> found) {
 		long radiusSq = (long)radius * radius;
 		int minY = Math.max(level.getMinY(), center.getY() - radius);
 		int maxY = Math.min(level.getMaxY(), center.getY() + radius);
 		BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
-		for (int cx = (center.getX() - radius) >> 4; cx <= (center.getX() + radius) >> 4; cx++) {
-			for (int cz = (center.getZ() - radius) >> 4; cz <= (center.getZ() + radius) >> 4; cz++) {
-				if (!level.hasChunk(cx, cz)) {
+		int cx = chunk.getPos().x();
+		int cz = chunk.getPos().z();
+		LevelChunkSection[] sections = chunk.getSections();
+		for (int index = 0; index < sections.length; index++) {
+			LevelChunkSection section = sections[index];
+			int sectionY = level.getSectionYFromSectionIndex(index) << 4;
+			if (section == null || section.hasOnlyAir() || sectionY + 15 < minY || sectionY > maxY || !section.maybeHas(sectionFilter)) {
+				continue;
+			}
+			for (int ly = 0; ly < 16; ly++) {
+				int y = sectionY + ly;
+				if (y < minY || y > maxY) {
 					continue;
 				}
-				LevelChunk chunk = level.getChunk(cx, cz);
-				LevelChunkSection[] sections = chunk.getSections();
-				for (int index = 0; index < sections.length; index++) {
-					LevelChunkSection section = sections[index];
-					int sectionY = level.getSectionYFromSectionIndex(index) << 4;
-					if (section == null || section.hasOnlyAir() || sectionY + 15 < minY || sectionY > maxY || !section.maybeHas(sectionFilter)) {
-						continue;
-					}
-					for (int ly = 0; ly < 16; ly++) {
-						int y = sectionY + ly;
-						if (y < minY || y > maxY) {
+				long dy = y - center.getY();
+				for (int lx = 0; lx < 16; lx++) {
+					long dx = (cx << 4) + lx - center.getX();
+					for (int lz = 0; lz < 16; lz++) {
+						long dz = (cz << 4) + lz - center.getZ();
+						if (dx * dx + dy * dy + dz * dz > radiusSq) {
 							continue;
 						}
-						long dy = y - center.getY();
-						for (int lx = 0; lx < 16; lx++) {
-							long dx = (cx << 4) + lx - center.getX();
-							for (int lz = 0; lz < 16; lz++) {
-								long dz = (cz << 4) + lz - center.getZ();
-								if (dx * dx + dy * dy + dz * dz > radiusSq) {
-									continue;
-								}
-								BlockState state = section.getBlockState(lx, ly, lz);
-								cursor.set((cx << 4) + lx, y, (cz << 4) + lz);
-								if (sectionFilter.test(state) && test.test(cursor, state)) {
-									found.add(cursor.immutable());
-								}
-							}
+						BlockState state = section.getBlockState(lx, ly, lz);
+						cursor.set((cx << 4) + lx, y, (cz << 4) + lz);
+						if (sectionFilter.test(state) && test.test(cursor, state) && found != null) {
+							found.add(cursor.immutable());
 						}
 					}
 				}
 			}
 		}
-		return found;
 	}
 }

@@ -3,6 +3,7 @@ package dev.timstewart.piagent.client;
 import dev.timstewart.piagent.AgentConfig;
 import dev.timstewart.piagent.EventLog;
 import net.fabricmc.api.ClientModInitializer;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientChunkEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.loader.api.FabricLoader;
@@ -37,6 +38,7 @@ public final class PiAgentClient implements ClientModInitializer {
 			WorldEdits.tick(mc);
 		Doors.tick(mc);
 			Sightings.tick(mc);
+			Seen.tick(mc);
 			RUNNER.tick(mc);
 			if (litter != null) {
 				litter.tick(mc);
@@ -49,6 +51,7 @@ public final class PiAgentClient implements ClientModInitializer {
 			Gaze.tick(mc);
 		});
 		GAME_EVENTS.register();
+		ClientChunkEvents.CHUNK_LOAD.register(Seen::chunkLoaded);
 		BotLoginResponder.register();
 		// an agent-driven client is usually in the background; the pause menu would stop it acting
 		ClientLifecycleEvents.CLIENT_STARTED.register(mc -> mc.options.pauseOnLostFocus = false);
@@ -71,6 +74,7 @@ public final class PiAgentClient implements ClientModInitializer {
 			RUNNER.housekeeping(housekeeping);
 			litter = new Litter(RUNNER, FabricLoader.getInstance().getConfigDir().resolve("pi-agent-litter.json"));
 			Changes.load(FabricLoader.getInstance().getConfigDir().resolve("pi-agent-changes.json"));
+			Seen.load(FabricLoader.getInstance().getConfigDir().resolve("pi-agent-seen.json"));
 			server = AgentHttpServer.start(config, RUNNER, EVENTS);
 			LOG.info("pi-agent API listening on http://{}:{}", config.host(), server.port());
 		} catch (Exception e) {
