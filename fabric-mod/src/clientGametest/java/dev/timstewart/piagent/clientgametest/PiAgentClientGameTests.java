@@ -90,6 +90,8 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 			new Scenario("hand-breaking", Gathering::handBreaking),
 			new Scenario("dig-timeout-says-why", Gathering::digTimeoutSaysWhy),
 			new Scenario("dig-liquid", Gathering::digLiquid),
+			new Scenario("dig-comes-back", Gathering::digComesBack),
+			new Scenario("dig-server-refuses", Gathering::digServerRefuses),
 			new Scenario("fell-tall-birch", Gathering::fellTallBirch),
 			new Scenario("fell-oak-on-litter", Gathering::fellOakOnLitter),
 			new Scenario("fell-tree-on-rise", Gathering::fellTreeOnRise),

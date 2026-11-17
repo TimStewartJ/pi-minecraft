@@ -11,6 +11,8 @@
 		"EdgeGuardMixin",
 		"HealthChangeMixin",
 		"BiomeManagerAccessor",
+		"ClientLevelAccessor",
+		"BlockStatePredictionAccessor",
 		"BlockItemPlacement"
 	],
 	"injectors": {

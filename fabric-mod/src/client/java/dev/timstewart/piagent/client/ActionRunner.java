@@ -4,6 +4,8 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import dev.timstewart.piagent.ActionResult;
 import dev.timstewart.piagent.AgentAction;
+import dev.timstewart.piagent.client.mixin.BlockStatePredictionAccessor;
+import dev.timstewart.piagent.client.mixin.ClientLevelAccessor;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -66,6 +68,17 @@ public final class ActionRunner {
 		boolean navStarted;
 		int airTicks;
 		String brokenBlock;
+		/** dig_block: the state being broken, and the block above it when digging started (a falling one may take its place). */
+		BlockState brokenState;
+		BlockState aboveAtStart;
+		/** dig_block: the block shows air since it was last there, and whether the server has said this break happened. */
+		boolean breaking;
+		boolean breakConfirmed;
+		/** dig_block: breaks the server confirmed; the tick the block last showed again with no break confirmed (-1: none). */
+		int breaks;
+		int putBackTick = -1;
+		/** dig_block: item entities seen appearing at the block (its drops: a break the server made). */
+		java.util.Set<Integer> spotDrops;
 		Identifier collectItem;
 		/** Every drop that counts (a tag or list can yield several), and the kinds of block to mine. */
 		java.util.Set<Identifier> collectItems = java.util.Set.of();
@@ -1108,8 +1121,11 @@ public final class ActionRunner {
 			for (ItemEntity item : drops(mc.level, pos)) {
 				run.knownDrops.add(item.getId());
 			}
+			run.spotDrops = new java.util.HashSet<>(run.knownDrops);
+			run.aboveAtStart = mc.level.getBlockState(pos.above());
 		}
 		BlockState state = mc.level.getBlockState(pos);
+		boolean dropped = newDropAt(mc.level, pos, run);
 		if (run.brokenBlock == null && state.getDestroySpeed(mc.level, pos) < 0) {
 			end(mc, ActionResult.fail(dig.type(), BuiltInRegistries.BLOCK.getKey(state.getBlock()) + " at " + pos.toShortString() + " cannot be broken"));
 			return;
@@ -1130,6 +1146,15 @@ public final class ActionRunner {
 				end(mc, ActionResult.fail(dig.type(), "there is no block at " + pos.toShortString()));
 				return;
 			}
+			if (!run.breaking) {
+				run.breaking = true;
+				run.breakConfirmed = false;
+			}
+			// the client shows a block it broke as air at once; air the server has answered for, or the block's drops, is
+			// a break the server made
+			if (dropped || !predicted(mc.level, pos)) {
+				run.breakConfirmed = true;
+			}
 			if (++run.airTicks >= CONFIRM_TICKS) {
 				if (liquid) {
 					run.note = (run.note == null ? "" : run.note) + "; " + BuiltInRegistries.BLOCK.getKey(state.getBlock()).getPath() + " took its place";
@@ -1146,9 +1171,38 @@ public final class ActionRunner {
 			}
 			return;
 		}
-		// the server put the block back (or something replaced it): dig again
+		// back after it broke. A break the server refuses comes back with nothing dropped, and the server never says air
+		// there: dig again (the refusal may pass). After a break the server made, something put it back (live 2026-11-16:
+		// a penned snow golem lays snow where it stands; dug again and again for 15 s, 89 snowballs strewn): breaking it
+		// again would go on as long as that does, so it stops and says so.
+		boolean cameBack = false;
+		if (run.breaking) {
+			run.breaking = false;
+			cameBack = run.breakConfirmed || dropped || state.getBlock() != run.brokenState.getBlock();
+			run.putBackTick = cameBack ? -1 : run.tick;
+		} else if (dropped && run.putBackTick >= 0 && run.tick - run.putBackTick <= DROP_APPEAR_TICKS) {
+			// its drop came after the block was back: that was a break too
+			cameBack = true;
+		}
+		if (cameBack) {
+			run.breaks++;
+			stopDigging(mc, run);
+			JsonObject data = arrival(player, run);
+			data.addProperty("block", run.brokenBlock);
+			data.add("position", dig.position().toJson());
+			data.addProperty("cameBack", BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString());
+			run.note = (run.note == null ? "" : run.note) + "; " + backAfterBreak(mc, player, pos, state, run);
+			if (dig.pickup()) {
+				run.pickupData = data;
+				run.pickupFrom = run.tick;
+				return;
+			}
+			end(mc, ActionResult.ok(dig.type(), "broke " + run.brokenBlock + run.note, data));
+			return;
+		}
 		run.airTicks = 0;
 		run.brokenBlock = BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString();
+		run.brokenState = state;
 		if (!run.digStarted && !footing(mc, player, run, dig, pos)) {
 			return;
 		}
@@ -1298,7 +1352,7 @@ public final class ActionRunner {
 			run.pickupData.addProperty("pickedUp", !left);
 			String message = "broke " + run.brokenBlock + (run.note == null ? "" : run.note) + (left ? "; its drop is still at " + nearest.blockPosition().toShortString() : "");
 			Block dug = resolveBlock(run.brokenBlock).orElse(null);
-			if (dug != null && CropTask.isCrop(dug) && Habits.replant) {
+			if (dug != null && CropTask.isCrop(dug) && Habits.replant && !run.pickupData.has("cameBack")) {
 				boolean replanted = CropTask.replant(mc, player, pos, dug);
 				run.pickupData.addProperty("replanted", replanted);
 				message += replanted ? "; replanted it" : "; not replanted (no seed, or out of reach)";
@@ -1390,10 +1444,17 @@ public final class ActionRunner {
 	private static String digSoFar(Minecraft mc, LocalPlayer player, Running run, AgentAction.DigBlock dig) {
 		BlockPos pos = toBlockPos(dig.position());
 		BlockState state = mc.level.getBlockState(pos);
-		String name = BuiltInRegistries.BLOCK.getKey(state.getBlock()).getPath();
-		if (run.pickupData != null || state.isAir()) {
+		if (run.pickupData != null) {
 			return " picking up what it dropped";
 		}
+		String again = run.breaks > 0 ? " (broke it " + run.breaks + (run.breaks == 1 ? " time" : " times") + "; it kept coming back)" : "";
+		if (state.isAir() && run.brokenState != null) {
+			// shown broken this instant, waiting on the server's word: the block it is breaking
+			state = run.brokenState;
+		} else if (state.isAir()) {
+			return " picking up what it dropped";
+		}
+		String name = BuiltInRegistries.BLOCK.getKey(state.getBlock()).getPath();
 		if (!run.digStarted) {
 			return " before it began breaking " + name + " at " + pos.toShortString() + " (" + Math.round(Math.sqrt(player.blockPosition().distSqr(pos))) + " blocks away)";
 		}
@@ -1407,7 +1468,63 @@ public final class ActionRunner {
 		}
 		String held = player.getMainHandItem().isEmpty() ? "a bare hand" : BuiltInRegistries.ITEM.getKey(player.getMainHandItem().getItem()).getPath();
 		return " breaking " + name + " at " + pos.toShortString() + ": with " + held + (slowed.isEmpty() ? "" : " and " + String.join(" and ", slowed))
-			+ " it takes about " + (perTick <= 0 ? "forever" : Math.round(1 / (perTick * 20)) + " s");
+			+ " it takes about " + (perTick <= 0 ? "forever" : Math.round(1 / (perTick * 20)) + " s") + again;
+	}
+
+	/** Whether the block at {@code pos} shows the client's own prediction (it broke it) with no word from the server yet. */
+	private static boolean predicted(ClientLevel level, BlockPos pos) {
+		return ((BlockStatePredictionAccessor)((ClientLevelAccessor)level).piagent$predictions()).piagent$unconfirmed().containsKey(pos.asLong());
+	}
+
+	/** Whether an item entity appeared at the dug block since the last tick (each is counted once). */
+	private static boolean newDropAt(ClientLevel level, BlockPos pos, Running run) {
+		boolean found = false;
+		for (ItemEntity item : level.getEntitiesOfClass(ItemEntity.class, new net.minecraft.world.phys.AABB(pos).inflate(1), ItemEntity::isAlive)) {
+			found |= run.spotDrops.add(item.getId());
+		}
+		return found;
+	}
+
+	/**
+	 * What is known of a block back where it was just broken: whether the same block or another took its place, a
+	 * falling block from above, and who stands on it or in its space (or, with nobody there, the nearest within two
+	 * blocks). Facts only: the agent judges what put it back.
+	 */
+	private static String backAfterBreak(Minecraft mc, LocalPlayer player, BlockPos pos, BlockState state, Running run) {
+		String now = BuiltInRegistries.BLOCK.getKey(state.getBlock()).getPath();
+		boolean same = run.brokenState != null && state.getBlock() == run.brokenState.getBlock();
+		StringBuilder text = new StringBuilder(same ? "it came back right after" : now + " took its place right after");
+		List<String> facts = new java.util.ArrayList<>();
+		BlockState above = mc.level.getBlockState(pos.above());
+		if (run.aboveAtStart != null && run.aboveAtStart.getBlock() instanceof net.minecraft.world.level.block.Fallable
+			&& run.aboveAtStart.getBlock() == state.getBlock() && above.getBlock() != run.aboveAtStart.getBlock()) {
+			facts.add("the " + now + " above it fell into its place");
+		}
+		net.minecraft.world.phys.AABB space = new net.minecraft.world.phys.AABB(pos.getX() + 0.01, pos.getY(), pos.getZ() + 0.01, pos.getX() + 0.99, pos.getY() + 1.01, pos.getZ() + 0.99);
+		List<net.minecraft.world.entity.Entity> there = mc.level.getEntities(player, space, entity -> entity.isAlive() && !(entity instanceof ItemEntity)
+			&& !(entity instanceof net.minecraft.world.entity.ExperienceOrb));
+		for (net.minecraft.world.entity.Entity entity : there.subList(0, Math.min(2, there.size()))) {
+			facts.add(who(entity) + (entity.getY() > pos.getY() ? " stands on it" : " is in its space"));
+		}
+		if (there.isEmpty() && facts.isEmpty()) {
+			Vec3 center = Vec3.atCenterOf(pos);
+			mc.level.getEntitiesOfClass(net.minecraft.world.entity.LivingEntity.class, new net.minecraft.world.phys.AABB(pos).inflate(2), entity -> entity != player && entity.isAlive())
+				.stream().min(java.util.Comparator.comparingDouble(entity -> entity.distanceToSqr(center)))
+				.ifPresent(entity -> facts.add(who(entity) + " is " + Math.max(1, Math.round(Math.sqrt(entity.distanceToSqr(center)))) + " blocks from it"));
+		}
+		if (!facts.isEmpty()) {
+			text.append(" (").append(String.join("; ", facts)).append(")");
+		}
+		return text.toString();
+	}
+
+	/** A player by name, anything else as "a snow_golem" (its registry id). */
+	private static String who(Entity entity) {
+		if (entity instanceof net.minecraft.world.entity.player.Player other) {
+			return other.getGameProfile().name();
+		}
+		String id = net.minecraft.world.entity.EntityType.getKey(entity.getType()).getPath();
+		return ("aeiou".indexOf(id.charAt(0)) >= 0 ? "an " : "a ") + id;
 	}
 
 	private void end(Minecraft mc, ActionResult result) {

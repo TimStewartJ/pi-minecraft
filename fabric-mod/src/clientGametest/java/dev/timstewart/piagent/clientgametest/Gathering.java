@@ -445,6 +445,93 @@ final class Gathering {
 		s.giveOnly();
 	}
 
+	/**
+	 * A block something else puts straight back (a snow golem lays snow where it stands): it breaks once and says it
+	 * came back and what stands there, instead of breaking it again and again (live 2026-11-16: the snow under a penned
+	 * golem dug for 15 s, "timed out ... it takes about 0 s", 89 snowballs strewn about).
+	 */
+	static void digComesBack(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.clearAround(6);
+		s.giveOnly(new ItemStack(Items.STONE_SHOVEL));
+		s.command("gamerule mob_griefing true");
+		BlockPos spot = s.area.offset(2, 0, 0);
+		List<BlockPos> pen = new java.util.ArrayList<>();
+		for (int dx = -1; dx <= 1; dx++) {
+			for (int dz = -1; dz <= 1; dz++) {
+				if (dx != 0 || dz != 0) {
+					pen.add(spot.offset(dx, 0, dz));
+				}
+			}
+		}
+		try {
+			s.setBlocks(Blocks.OAK_FENCE, pen.toArray(BlockPos[]::new));
+			s.command("summon minecraft:snow_golem %d %d %d {PersistenceRequired:1b}", spot.getX(), spot.getY(), spot.getZ());
+			s.waitForBlock(spot, Blocks.SNOW);
+			String dig = "{\"type\":\"dig_block\",\"position\":" + PiAgentClientGameTests.Scenarios.posJson(spot) + ",\"timeoutMs\":15000%s}";
+			long before = System.nanoTime();
+			Api.Response dug = s.api.act(dig, ",\"pickup\":false");
+			double seconds = (System.nanoTime() - before) / 1e9;
+			PiAgentClientGameTests.LOG.info("dig the golem's snow ({} s): {}", seconds, dug.json());
+			Check.that(dug.ok() && dug.message().contains("came back") && dug.message().contains("snow_golem") && seconds < 3,
+				"dig the golem's snow (%.1f s): %s", seconds, dug.json());
+			// picking up after: the drop can lie where it cannot be got to (in the pen), which takes its few seconds
+			before = System.nanoTime();
+			Api.Response again = s.api.act(dig, "");
+			seconds = (System.nanoTime() - before) / 1e9;
+			PiAgentClientGameTests.LOG.info("dig the golem's snow, picking up ({} s): {}", seconds, again.json());
+			Check.that(again.ok() && again.message().contains("came back") && again.data().has("pickedUp") && seconds < 8,
+				"dig the golem's snow and pick up (%.1f s): %s", seconds, again.json());
+			int drops = itemsNear(s, spot, 4, Items.SNOWBALL) + s.serverCount(Items.SNOWBALL);
+			Check.that(drops < 5, "snowballs from breaking it twice: %d", drops);
+		} finally {
+			s.command("kill @e[type=minecraft:snow_golem]");
+			s.clearAround(6);
+			s.giveOnly();
+		}
+	}
+
+	/** Spots where the server refuses breaks (as a protection plugin does), and how many it refused. */
+	private static final java.util.Set<BlockPos> REFUSED = java.util.concurrent.ConcurrentHashMap.newKeySet();
+	private static final java.util.concurrent.atomic.AtomicInteger REFUSALS = new java.util.concurrent.atomic.AtomicInteger();
+	private static boolean refusing;
+
+	/**
+	 * A break the server refuses puts the block back with nothing dropped: that is no break, so it digs again (the
+	 * refusal may pass) until its time is up, not saying the block came back.
+	 */
+	static void digServerRefuses(PiAgentClientGameTests.Scenarios s) {
+		if (!refusing) {
+			refusing = true;
+			net.fabricmc.fabric.api.event.player.PlayerBlockBreakEvents.BEFORE.register((level, player, pos, state, blockEntity) -> {
+				if (REFUSED.contains(pos)) {
+					REFUSALS.incrementAndGet();
+					return false;
+				}
+				return true;
+			});
+		}
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.STONE_SHOVEL));
+		BlockPos block = s.area.offset(2, 0, 0);
+		s.setBlocks(Blocks.DIRT, block);
+		REFUSALS.set(0);
+		REFUSED.add(block.immutable());
+		try {
+			Api.Response dug = s.api.act("{\"type\":\"dig_block\",\"position\":%s,\"timeoutMs\":3000}", PiAgentClientGameTests.Scenarios.posJson(block));
+			PiAgentClientGameTests.LOG.info("dig a block the server refuses ({} refusals): {}", REFUSALS.get(), dug.json());
+			Check.that(!dug.ok() && dug.message().startsWith("timed out after 3000 ms breaking dirt at " + block.toShortString())
+				&& !dug.message().contains("came back") && !dug.message().contains("broke it"), "dig refused by the server: %s", dug.json());
+			Check.that(REFUSALS.get() >= 2, "it did not dig again after the refusal (%d tries)", REFUSALS.get());
+			Check.that(s.server.computeOnServer(srv -> srv.overworld().getBlockState(block).is(Blocks.DIRT)), "the refused dirt is gone");
+			Check.equal("dirt dropped", itemsNear(s, block, 4, Items.DIRT), 0);
+		} finally {
+			REFUSED.clear();
+			s.setBlocks(Blocks.AIR, block);
+			s.giveOnly();
+		}
+	}
+
 	/** A birch too tall to reach from the ground: pillar up the trunk's spot with dirt, then take the pillar down. */
 	static void fellTallBirch(PiAgentClientGameTests.Scenarios s) {
 		s.goToArea();

@@ -607,7 +607,7 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
     defineTool({
       name: "minecraft_dig_block",
       label: "Minecraft Dig Block",
-      description: "Break one block at the given coordinates, walking (not digging) to where it can be seen and reached, then pick up what it dropped (pickup: false leaves it). A block that cannot be seen from anywhere walkable fails, naming what is in the way. It breaks the block whatever you hold: the result says when nothing dropped (no tool that gets the drops) or a crop was not yet ripe.",
+      description: "Break one block at the given coordinates, walking (not digging) to where it can be seen and reached, then pick up what it dropped (pickup: false leaves it). A block that cannot be seen from anywhere walkable fails, naming what is in the way. It breaks the block whatever you hold: the result says when nothing dropped (no tool that gets the drops), a crop was not yet ripe, or the block was back right after it broke (and what stood there).",
       parameters: Type.Object({
         x: Type.Number(),
         y: Type.Number(),
