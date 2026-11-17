@@ -145,6 +145,8 @@ final class TreeTask implements Task {
 				trunkProblem = null;
 				trunkTicks = 0;
 				fetching = -1;
+				downTicks = 0;
+				downWalked = false;
 				fetchSkipped.clear();
 				if (free(level, base.below())) {
 					// the foot of the trunk is gone (cut by an earlier felling, which may have planted a sapling there): the rest
@@ -868,6 +870,9 @@ final class TreeTask implements Task {
 	/** Plant saplings where the trunk stood (four in a square for a trunk two wide), as many as are carried and the ground takes. */
 	private void tickReplant(Minecraft mc, LocalPlayer player) {
 		ClientLevel level = mc.level;
+		if (comingDown(mc, player)) {
+			return;
+		}
 		List<BlockPos> spots = trunkSpots.stream().filter(spot -> !planted(level, spot)).toList();
 		boolean possible = Habits.replant && sapling != null && Inventories.count(player, sapling) > 0 && sapling instanceof BlockItem item && !spots.isEmpty()
 			&& spots.stream().anyMatch(spot -> item.getBlock().defaultBlockState().canSurvive(level, spot) && level.getBlockState(spot).isAir());
@@ -899,6 +904,47 @@ final class TreeTask implements Task {
 			player.swing(InteractionHand.MAIN_HAND, player.getMainHandItem().getInteractAnimation(), false);
 		}
 	}
+
+	/**
+	 * Up on the leaves after the sweep (a log fetched from the needles of a short giant spruce, 11 blocks up in a test
+	 * run; or one block up on the needles round the trunk): back down to the ground by the trunk first, as a player comes
+	 * down to plant, rather than ending up there: by pathfinding from high up, and from a block of leaves just above the
+	 * ground by breaking it underfoot. True while on the way (a while at most, once a tree).
+	 */
+	private boolean comingDown(Minecraft mc, LocalPlayer player) {
+		if (player.getY() <= treeBase.getY() + 0.5 || downTicks > APPROACH_LIMIT_TICKS) {
+			return false;
+		}
+		Navigator nav = runner.navigator();
+		if (player.getY() > treeBase.getY() + 1.5 && nav != null && !downWalked) {
+			downTicks++;
+			phaseTicks = 0;
+			if (!navStarted) {
+				navStarted = true;
+				nav.goTo(treeBase, 2);
+				return true;
+			}
+			if (nav.poll().phase() == Navigator.Phase.RUNNING) {
+				return true;
+			}
+			cancelNav();
+			downWalked = true;
+		}
+		BlockPos under = player.blockPosition().below();
+		if (!player.onGround() || !mc.level.getBlockState(under).is(BlockTags.LEAVES)) {
+			return false;
+		}
+		downTicks++;
+		phaseTicks = 0;
+		ActionRunner.releaseMovement(mc);
+		dig(mc, player, under, !under.equals(digging));
+		digging = under;
+		return true;
+	}
+
+	private boolean downWalked;
+
+	private int downTicks;
 
 	private static boolean planted(ClientLevel level, BlockPos spot) {
 		return level.getBlockState(spot).is(BlockTags.SAPLINGS) || level.getBlockState(spot).is(Blocks.MANGROVE_PROPAGULE);
