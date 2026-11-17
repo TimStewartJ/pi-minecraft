@@ -15,9 +15,11 @@ export async function solidGround(ctx, x, z) {
       for (let dz = -ring; dz <= ring; dz++) {
         if (Math.max(Math.abs(dx), Math.abs(dz)) !== ring) continue;
         const at = `execute positioned ${x + dx * 2} 0 ${z + dz * 2} positioned over motion_blocking_no_leaves`;
-        // not on a trunk, in water or ice, and not inside a canopy (leaves where the head would be)
-        const tests = ["#minecraft:logs", "minecraft:water", "minecraft:lava", "#minecraft:leaves", "minecraft:ice"].map((block) => `~ ~-1 ~ ${block}`)
-          .concat(["~ ~ ~ #minecraft:leaves", "~ ~1 ~ #minecraft:leaves", "~ ~2 ~ #minecraft:leaves"]);
+        // not on a trunk, in water or ice, and not inside a canopy (leaves where the head would be); not on or in powder
+        // snow either: the heightmap does not stop at it, players sink into it, and the scripted player never climbs
+        // out (20261117-055443 cherry-grove-guide #2: both started in a snow basin and he stayed there all run)
+        const tests = ["#minecraft:logs", "minecraft:water", "minecraft:lava", "#minecraft:leaves", "minecraft:ice", "minecraft:powder_snow"].map((block) => `~ ~-1 ~ ${block}`)
+          .concat(["~ ~ ~ #minecraft:leaves", "~ ~1 ~ #minecraft:leaves", "~ ~2 ~ #minecraft:leaves", "~ ~ ~ minecraft:powder_snow"]);
         const bad = await Promise.all(tests.map((test) => ctx.cmd(`${at} if block ${test}`)));
         if (!bad.some((out) => /test passed/i.test(out))) return { x: x + dx * 2, z: z + dz * 2 };
       }
