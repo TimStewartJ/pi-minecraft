@@ -44,9 +44,10 @@ import net.minecraft.world.phys.Vec3;
  * blocks it would walk back over to the pillar last), and picks up what lies up there before it comes down.</li>
  * <li>Blocks are placed bottom up, nearest first, each once it has something to be placed against. A block with
  * nothing under or beside it gets temporary scaffold blocks (of what is carried, the kind that breaks fastest with the
- * tools carried): one or two bridged out to it from the side of a block near it, else a column from the ground; one
- * put up from a pillar is put up from up there, the column a block after another, and taken down from up there at the
- * end. A block too high to reach from the ground is placed from a pillar
+ * tools carried): one or two bridged out to it from the side of a block near it, else a column from the ground, else
+ * (no ground within six under it) a step of its own pillar two to four under it in a column beside it, from whose side
+ * the temporary blocks go up under it. One put up from a pillar is put up from up there, the column a block after
+ * another, and taken down from up there at the end. A block too high to reach from the ground is placed from a pillar
  * the player builds under itself; up there it steps off onto a floor (at that height or a few blocks higher, climbing
  * on) from which more of the build is in reach, works from there and holds back the blocks that would cut off its
  * walkable way back onto the pillar until it is on it again. A spot for a bottom slab or the like is stood in until it
@@ -54,8 +55,9 @@ import net.minecraft.world.phys.Vec3;
  * to on carried blocks ({@link StepDown}), which stay as scaffolding. Up high on a floor with a way down on foot (a
  * ladder, a short drop) and no pillar, a block that would cut spots of the floor off from that way is placed from its
  * side (not walled out on the eave); on a floor with no way down at all (none seen from the floor, and a walk off it by
- * pathfinding found none), what is out of reach from it is skipped at once, saying so. Climbs that put nothing in or out
- * three times running are not climbed again: what they were for is skipped, saying where they were from.</li>
+ * pathfinding found none), what is out of reach from it is skipped at once, saying so. A climb that put nothing in or
+ * out is not made again from the same spot for the same block; after three such climbs for a block, or three running
+ * with no other spot to climb from that gets it in reach, what they were for is skipped, saying where they were from.</li>
  * <li>Natural terrain or plants in the way of a block are dug out; anything else in the way is reported.</li>
  * <li>Afterwards scaffolding and pillars are taken down again and the drops around the build are picked up.</li>
  * </ul>
@@ -65,7 +67,13 @@ import net.minecraft.world.phys.Vec3;
 final class BuildTask implements Task {
 	private static final int MAX_ATTEMPTS = 2;
 	private static final int MAX_SCAFFOLD_DEPTH = 6;
-	private static final int MAX_PILLAR = 12;
+	/**
+	 * A bound on a pillar against climbing on for nothing, not the height of work: a climb stops once higher cannot help
+	 * (more than two over the block), when the blocks to climb on run out or the head hits something. At twelve the feet
+	 * could never get onto a floor twelve or more over where it stood, the castle's upper floors between their walls (game
+	 * test, floor twelve up over a pit: 15 climbs from the ground, 7 planks skipped "too high to reach, and no room to climb").
+	 */
+	private static final int MAX_PILLAR = 40;
 	private static final int DIG_LIMIT_TICKS = 200;
 	private static final int CLIMB_STALL_TICKS = 40;
 	private static final int SWEEP_LIMIT_TICKS = 200;
@@ -207,11 +215,32 @@ final class BuildTask implements Task {
 	private int idleClimbs;
 	private final List<String> idleClimbsFrom = new ArrayList<>();
 	private static final int MAX_IDLE_CLIMBS = 3;
+	/**
+	 * Climbs from the ground that put nothing in or out, by the spot they were for: where each started. One is not made
+	 * again from there for it in this build (live, 2026-11-16: the same climb from -1166, 67, -126 for -1169, 74, -129
+	 * eight times in 114 s, nothing placed); after {@link #MAX_IDLE_CLIMBS} of them for a spot it is given up.
+	 */
+	private final Map<BlockPos, Set<BlockPos>> idleFrom = new HashMap<>();
+	/** The climb from the ground going on: where it started, the spot it was for, and whether a block went in or out since. */
+	private BlockPos climbFrom;
+	private BlockPos climbFor;
+	private boolean climbGotSomewhere;
 
 	/** A block went in or out: climbing is getting somewhere. */
 	private void progressed() {
 		idleClimbs = 0;
 		idleClimbsFrom.clear();
+		climbGotSomewhere = true;
+	}
+
+	/** Off the pillar again: a climb that put nothing in or out is remembered with where it started and what for. */
+	private void climbEnded() {
+		if (climbFrom != null && !climbGotSomewhere) {
+			idleFrom.computeIfAbsent(climbFor, key -> new HashSet<>()).add(climbFrom);
+			PiAgentClient.LOG.info("pi-agent build: the climb at {} for {} put nothing in or out; not again from there for it", climbFrom.toShortString(),
+				climbFor.toShortString());
+		}
+		climbFrom = null;
 	}
 
 	private void logTimes(String how) {
@@ -617,7 +646,19 @@ final class BuildTask implements Task {
 				// nothing has support yet: build a scaffold column under the lowest one
 				Target lowest = candidates.get(0);
 				BlockPos column = supportSpot(level, player, lowest.pos());
-				if (column == null) {
+				if (column == null && scaffoldItem(player) != null) {
+					StepUp up = stepUp(level, player, lowest.pos());
+					if (up != null) {
+						PiAgentClient.LOG.info("pi-agent build: nothing to bridge from near {} and no ground within {} under it: up a pillar at {} to a step beside {}",
+							lowest.pos().toShortString(), MAX_SCAFFOLD_DEPTH, up.stand().toShortString(), up.first().toShortString());
+						supporting = lowest;
+						current = new Target(up.first(), null, scaffoldItem(player));
+						climbSpot = up.stand();
+						climbAfter = true;
+						climbNav = false;
+						climbStall = 0;
+						return go(Step.GO_CLIMB);
+					}
 					skip(lowest, noSupportWhy());
 					pending.remove(lowest);
 					return null;
@@ -1105,7 +1146,8 @@ final class BuildTask implements Task {
 			if (toPerch) {
 				return go(Step.NEXT);
 			}
-			if (climbAfter && !Reach.inReach(player, current.pos())) {
+			if (climbAfter && (!Reach.inReach(player, current.pos()) || current.block() == null && !supported(mc.level, current.pos()))) {
+				// a step's first block (nothing beside it yet) goes against the pillar's side: up to it even when in reach
 				return startClimb(player);
 			}
 			return work();
@@ -1822,7 +1864,7 @@ final class BuildTask implements Task {
 					continue;
 				}
 				BlockPos column = pos.offset(dx, 0, dz);
-				for (int dy = 0; dy <= 16; dy++) {
+				for (int dy = 0; dy <= MAX_PILLAR; dy++) {
 					BlockPos stand = column.below(dy);
 					if (!(free(level, stand) && free(level, stand.above()) && !free(level, stand.below()))) {
 						continue;
@@ -1835,7 +1877,7 @@ final class BuildTask implements Task {
 					if (toBreak && (stand.getY() + 1 >= pos.getY() || Math.hypot(dx, dz) > across)) {
 						break;
 					}
-					if (clear && !unreachable(stand, player) && !targetSpots.contains(stand.below())) {
+					if (clear && !unreachable(stand, player) && !targetSpots.contains(stand.below()) && !idleFrom.getOrDefault(pos, Set.of()).contains(stand)) {
 						// a spot higher up than a step is no nearer: getting up there is climbing too (onto a roof the build put on)
 						double score = Math.abs(dx) + Math.abs(dz) + 4 * Math.abs(stand.getY() - player.getBlockY()) + Math.sqrt(stand.distSqr(player.blockPosition())) / 4
 							+ (stand.getY() > player.getBlockY() + 1 ? 50 : 0);
@@ -1889,33 +1931,73 @@ final class BuildTask implements Task {
 	}
 
 	private ActionResult startClimb(LocalPlayer player) {
-		if (idleClimbs >= MAX_IDLE_CLIMBS) {
-			// one more would be another of the same: what the climbs were for is given up, saying where they were from
-			giveUpClimbing(Minecraft.getInstance().level);
-			return go(Step.NEXT);
+		ClientLevel level = Minecraft.getInstance().level;
+		BlockPos from = player.blockPosition();
+		boolean again = pillar.isEmpty() && idleFrom.getOrDefault(current.pos(), Set.of()).contains(from);
+		if (again || idleClimbs >= MAX_IDLE_CLIMBS) {
+			BlockPos other = pillar.isEmpty() ? otherPerch(level, player, current.pos()) : null;
+			if (other == null) {
+				// one more would be another of the same: what the climbs were for is given up, saying where they were from
+				giveUpClimbing(level);
+				return go(Step.NEXT);
+			}
+			// not the same climb again, and not giving up a block another spot to climb from gets in reach (the climbs that
+			// came to nothing may have been for other blocks)
+			idleClimbs = 0;
+			idleClimbsFrom.clear();
+			if (!other.equals(from)) {
+				PiAgentClient.LOG.info("pi-agent build: not climbing at {} for {} again: from {}", from.toShortString(), current.pos().toShortString(), other.toShortString());
+				climbSpot = other;
+				climbAfter = true;
+				climbNav = false;
+				climbStall = 0;
+				return go(Step.GO_CLIMB);
+			}
 		}
 		idleClimbs++;
-		idleClimbsFrom.add(player.blockPosition().toShortString());
+		idleClimbsFrom.add(from.toShortString());
 		climbs++;
 		climbStall = 0;
-		climbBase = player.blockPosition();
+		climbBase = from;
 		if (pillar.isEmpty()) {
 			perchedAt = Integer.MIN_VALUE;
 			perchClimbed = false;
+			climbFrom = from;
+			climbFor = current.pos();
+			climbGotSomewhere = false;
 		}
 		PiAgentClient.LOG.info("pi-agent build: climbing at {} for {}", climbBase.toShortString(), current.pos().toShortString());
 		return go(Step.CLIMB);
 	}
 
 	/**
-	 * {@link #MAX_IDLE_CLIMBS} climbs put nothing in or out: the block climbed for is skipped, or for scaffolding every
+	 * A spot to pillar up from for {@code pos} that no climb for it has come to nothing from yet, and from which it is in
+	 * reach across; null if none, or {@link #MAX_IDLE_CLIMBS} climbs for it came to nothing already.
+	 */
+	private BlockPos otherPerch(ClientLevel level, LocalPlayer player, BlockPos pos) {
+		if (idleFrom.getOrDefault(pos, Set.of()).size() >= MAX_IDLE_CLIMBS || scaffoldItem(player) == null) {
+			return null;
+		}
+		BlockPos spot = climbSpot(level, player, pos);
+		if (spot == null || pos.getY() <= spot.getY() + 1 || Math.hypot(spot.getX() - pos.getX(), spot.getZ() - pos.getZ()) > Reach.reach(player) - 0.5) {
+			return null;
+		}
+		return spot;
+	}
+
+	/**
+	 * Climbs put nothing in or out ({@link #MAX_IDLE_CLIMBS} in a row, or one from where it would climb now for the same
+	 * block), and no other spot to climb from gets it in reach: the block climbed for is skipped, or for scaffolding every
 	 * block of the plan that still has nothing to be placed against, with where the climbs started.
 	 */
 	private void giveUpClimbing(ClientLevel level) {
-		String climbed = MAX_IDLE_CLIMBS + " climbs (from " + String.join("; ", idleClimbsFrom) + ")";
-		PiAgentClient.LOG.info("pi-agent build: {} for {} placed nothing; giving it up", climbed, current.pos().toShortString());
+		Set<BlockPos> tried = idleFrom.getOrDefault(current.pos(), Set.of());
+		String climbed = idleClimbs >= MAX_IDLE_CLIMBS ? MAX_IDLE_CLIMBS + " climbs (from " + String.join("; ", idleClimbsFrom) + ")"
+			: tried.size() + (tried.size() == 1 ? " climb" : " climbs") + " for it (from " + String.join("; ", tried.stream().map(BlockPos::toShortString).toList()) + ")";
+		String elsewhere = tried.size() >= MAX_IDLE_CLIMBS ? "" : ", and no other spot to climb from gets it in reach";
+		PiAgentClient.LOG.info("pi-agent build: {} for {} placed nothing{}; giving it up", climbed, current.pos().toShortString(), elsewhere);
 		if (current.block() == null) {
-			String why = "nothing to place it against, and " + climbed + " got none of its scaffolding up"
+			String why = "nothing to place it against, and " + climbed + " got none of its scaffolding up" + elsewhere
 				+ (lastScaffoldFailure == null ? "" : " (" + lastScaffoldFailure + ")");
 			for (Target target : List.copyOf(pending)) {
 				if (!target.clear() && !supported(level, target.pos())) {
@@ -1924,10 +2006,11 @@ final class BuildTask implements Task {
 				}
 			}
 		} else {
-			skip(current, climbed + " got it neither placed nor in reach");
+			skip(current, climbed + " got it neither placed nor in reach" + elsewhere);
 			pending.remove(current);
 		}
-		progressed();
+		idleClimbs = 0;
+		idleClimbsFrom.clear();
 	}
 
 	/** Jump and place a scaffold block underfoot until the current target is in reach. */
@@ -1942,9 +2025,10 @@ final class BuildTask implements Task {
 				perchedAt = Integer.MIN_VALUE;
 				return go(Step.NEXT);
 			}
-		} else if (Reach.inReach(player, current.pos()) && player.onGround()
+		} else if (Reach.inReach(player, current.pos()) && player.onGround() && (current.block() != null || supported(level, current.pos()))
 			&& (!current.clear() || breakableFromHere(level, player, current.pos()) || player.getBlockY() > current.pos().getY())) {
-			// a block to break: once it is in sight too (up to above it), so it can step off from up there
+			// a block to break: once it is in sight too (up to above it), so it can step off from up there; a step's first
+			// block of scaffolding once the pillar's top is beside it, to be put against
 			mc.options.keyJump.setDown(false);
 			return work();
 		}
@@ -1953,7 +2037,8 @@ final class BuildTask implements Task {
 			mc.options.keyJump.setDown(false);
 			return go(Step.NEXT);
 		}
-		if (perchClimbY == Integer.MIN_VALUE && player.onGround() && feet.getY() >= current.pos().getY() && !pillar.isEmpty()) {
+		if (perchClimbY == Integer.MIN_VALUE && player.onGround() && feet.getY() >= current.pos().getY() && !pillar.isEmpty()
+			&& (current.block() != null || supported(level, current.pos()))) {
 			// as high as the block and still not in reach: step off onto what is walkable up here
 			BlockPos spot = levelSpot(level, player, current.pos());
 			if (lastStepOffY != feet.getY()) {
@@ -1968,6 +2053,11 @@ final class BuildTask implements Task {
 				fromPillar = true;
 				return go(Step.GO_CLIMB);
 			}
+		}
+		if (perchClimbY == Integer.MIN_VALUE && !current.clear() && player.onGround() && !pillar.isEmpty() && feet.getY() > current.pos().getY() + 2) {
+			// more than two over a block to place and still not in reach (too far across): higher only takes it further away
+			mc.options.keyJump.setDown(false);
+			return go(Step.NEXT);
 		}
 		if (!free(level, feet.above(2)) || pillar.size() >= MAX_PILLAR || ++climbStall > CLIMB_STALL_TICKS) {
 			mc.options.keyJump.setDown(false);
@@ -2043,6 +2133,7 @@ final class BuildTask implements Task {
 			// the last block is gone on the client a moment before the fall: settle on the ground first
 			if (player.onGround() && ++landedTicks >= LANDED_TICKS) {
 				PiAgentClient.LOG.info("pi-agent build: down a pillar of {} to {} in {} ticks", descendHeight, player.blockPosition().toShortString(), ticks - descendFrom);
+				climbEnded();
 				return go(Step.NEXT);
 			}
 			return null;
@@ -2053,6 +2144,7 @@ final class BuildTask implements Task {
 				player.blockPosition().toShortString());
 			scaffold.addAll(pillar);
 			pillar.clear();
+			climbEnded();
 			return go(Step.NEXT);
 		}
 		if (!player.onGround()) {
@@ -2227,6 +2319,9 @@ final class BuildTask implements Task {
 			if (item == null) {
 				sweepingUp = false;
 				sweepingFor = -1;
+				// no way to a drop from up here is no word on the ground: one falling past the feet from scaffolding taken down
+				// up there was passed over, and left lying under the build (game test build-up-from-step, 4 runs of 5)
+				noWayTo.clear();
 				ActionRunner.releaseMovement(mc);
 				if (runner.navigator() != null) {
 					runner.navigator().cancel();
@@ -2251,7 +2346,7 @@ final class BuildTask implements Task {
 			return finish(mc, player);
 		}
 		ItemEntity nearest = null;
-		for (ItemEntity item : mc.level.getEntitiesOfClass(ItemEntity.class, area.inflate(4), ItemEntity::isAlive)) {
+		for (ItemEntity item : mc.level.getEntitiesOfClass(ItemEntity.class, sweepBox(player), ItemEntity::isAlive)) {
 			if (!noWayTo.contains(item.getId()) && (nearest == null || item.distanceToSqr(player) < nearest.distanceToSqr(player))) {
 				nearest = item;
 			}
@@ -2281,6 +2376,16 @@ final class BuildTask implements Task {
 	/** The item the sweep is walking to, and the items it found no way to. */
 	private int sweepingFor = -1;
 	private final Set<Integer> noWayTo = new HashSet<>();
+
+	/**
+	 * Where the drops of the build lie: around it, and for a build up in the air down to the feet under it, where
+	 * scaffolding taken down up there falls (game test build-up-from-step: a dirt left lying ten under the plan's blocks
+	 * in two runs of three).
+	 */
+	private AABB sweepBox(LocalPlayer player) {
+		AABB box = area.inflate(4);
+		return player.getY() - 1 < box.minY ? box.setMinY(player.getY() - 1) : box;
+	}
 
 	private ActionResult finish(Minecraft mc, LocalPlayer player) {
 		logTimes("finished");
@@ -2479,7 +2584,54 @@ final class BuildTask implements Task {
 
 	/** Why a block with nothing to be placed against gets no scaffolding ({@link #supportSpot} found none): what was looked at. */
 	private static String noSupportWhy() {
-		return "nothing to bridge out from within 2 blocks beside or below it, and nothing within " + MAX_SCAFFOLD_DEPTH + " blocks below to build it on";
+		return "nothing to bridge out from within 2 blocks beside or below it, nothing within " + MAX_SCAFFOLD_DEPTH
+			+ " blocks below to build it on, and no column beside it open from the ground to pillar up to a step under it";
+	}
+
+	/** A step under a block: the first temporary block, under it, and the ground to put up the pillar beside that from. */
+	private record StepUp(BlockPos first, BlockPos stand) {
+	}
+
+	/**
+	 * For a block with nothing to bridge from within two and no ground within six under it (where {@link #supportSpot}
+	 * gives up; live, 2026-11-16 to 17: about 800 upper-floor planks put in by hand one per turn, a stretch at a time
+	 * from a temporary step put up under it): as a player does, its own pillar up in a column beside it to a step two to
+	 * four under it, a temporary block put against the step's side under the block, and ({@link #supportSpot} carrying on
+	 * from there) the rest on top of that up to it. The shortest step first, of equals the column nearest the player; null
+	 * if no column beside it is open from the ground to above the step (the head's room up there) within
+	 * {@link #MAX_PILLAR}.
+	 */
+	private StepUp stepUp(ClientLevel level, LocalPlayer player, BlockPos pos) {
+		for (int down = 2; down <= 4; down++) {
+			BlockPos first = pos.below(down);
+			if (!bridgeable(level, player, first)) {
+				continue;
+			}
+			BlockPos best = null;
+			for (Direction direction : Direction.Plane.HORIZONTAL) {
+				BlockPos column = first.relative(direction);
+				if (!free(level, column.above()) || !free(level, column.above(2)) || targetSpots.contains(column.above()) || targetSpots.contains(column.above(2))) {
+					continue;
+				}
+				for (int dy = 0; dy <= MAX_PILLAR; dy++) {
+					BlockPos stand = column.below(dy);
+					if (!free(level, stand) || targetSpots.contains(stand)) {
+						break;
+					}
+					if (!free(level, stand.below())) {
+						if (!unreachable(stand, player) && !targetSpots.contains(stand.below()) && level.getBlockState(stand.below()).getFluidState().isEmpty()
+							&& (best == null || stand.distSqr(player.blockPosition()) < best.distSqr(player.blockPosition()))) {
+							best = stand;
+						}
+						break;
+					}
+				}
+			}
+			if (best != null) {
+				return new StepUp(first, best);
+			}
+		}
+		return null;
 	}
 
 	/**

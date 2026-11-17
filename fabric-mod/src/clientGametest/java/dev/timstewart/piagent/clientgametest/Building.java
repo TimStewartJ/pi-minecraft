@@ -786,6 +786,116 @@ final class Building {
 		s.clearAround(16);
 	}
 
+	/**
+	 * As {@link #buildHighFloorBetweenWalls}, the floor twelve over a pit three deep under it (fifteen over its bottom),
+	 * as a castle's upper floor between its walls: the feet must get higher than twelve over the ground to get onto it
+	 * (before, a pillar went no higher than twelve: 16 climbs from the ground and 9 planks skipped "too high to reach, and
+	 * no room to climb").
+	 */
+	static void buildHighFloorBetweenWalls12(PiAgentClientGameTests.Scenarios s) {
+		highFloorOverPit(s, "build-high-floor-between-walls-12", 12);
+	}
+
+	/** The same at fourteen (the history report's floor over a pit). */
+	static void buildHighFloorBetweenWalls14(PiAgentClientGameTests.Scenarios s) {
+		highFloorOverPit(s, "build-high-floor-between-walls-14", 14);
+	}
+
+	/**
+	 * A floor of planks eight by eight {@code high} over the ground between two walls as high (its only support), over a
+	 * pit three deep, built from the ground beside it: all of it placed in one call, fewer climbs from the ground than it
+	 * has rows, no scaffolding left, no fall of more than three or hurt, within the time bound.
+	 */
+	private static void highFloorOverPit(PiAgentClientGameTests.Scenarios s, String name, int high) {
+		s.goToArea();
+		s.clearAround(16);
+		BlockPos o = s.area;
+		clearAbove(s, o, 16);
+		s.fill(Blocks.STONE_BRICKS, o.offset(2, 0, -5), o.offset(11, high, -5));
+		s.fill(Blocks.STONE_BRICKS, o.offset(2, 0, -4), o.offset(2, high, 4));
+		s.fill(Blocks.AIR, o.offset(3, -3, -4), o.offset(10, -1, 3));
+		s.giveOnly(new ItemStack(Items.OAK_PLANKS, 64), new ItemStack(Items.DIRT, 64), new ItemStack(Items.BREAD, 4));
+		s.standOn(o.offset(12, -1, 6));
+		List<BlockPos> floor = between(o.offset(3, high, -4), o.offset(10, high, 3));
+		Map<BlockPos, String> blocks = new java.util.LinkedHashMap<>();
+		floor.forEach(pos -> blocks.put(pos, "oak_planks"));
+		Api.Response[] built = new Api.Response[1];
+		int[] climbs = new int[1];
+		long ticks = buildWatching(s, name, blocks, built, climbs);
+		Check.equal("planks missing (" + built[0].message() + ")", missing(s, floor, Blocks.OAK_PLANKS).size(), 0);
+		Check.that(climbs[0] < 8, "went up from the ground %d times for 8 rows: %s", climbs[0], built[0].json());
+		Check.that(ticks <= 6000, "took %d ticks: %s", ticks, built[0].json());
+		s.ctx.waitTicks(40);
+		Check.equal("scaffolding left standing", dirtAbove(s, o.offset(-4, 0, -8), o.offset(16, high + 6, 10)), 0L);
+		long inPit = s.server.computeOnServer(srv -> BlockPos.betweenClosedStream(o.offset(3, -3, -4), o.offset(10, -1, 3)).filter(p -> srv.overworld().getBlockState(p).is(Blocks.DIRT)).count());
+		Check.equal("scaffolding left standing in the pit", inPit, 0L);
+		clearAbove(s, o, 16);
+		s.clearAround(16);
+	}
+
+	/**
+	 * Two blocks side by side ten over open ground, nothing within two blocks beside or below them and no ground within
+	 * six under them (where bridging gives up: "nothing to bridge out from within 2 blocks beside or below it, and nothing
+	 * within 6 blocks below to build it on"): as a player does, it pillars up beside the first to a step two under it,
+	 * puts temporary blocks up from the side of the step to under it, places it on top of them and the other against it,
+	 * and takes the temporary blocks and the pillar down again.
+	 */
+	static void buildUpFromStep(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.clearAround(12);
+		BlockPos o = s.area;
+		List<BlockPos> beam = List.of(o.offset(5, 10, 0), o.offset(6, 10, 0));
+		s.giveOnly(new ItemStack(Items.STONE_BRICKS, 2), new ItemStack(Items.DIRT, 32), new ItemStack(Items.BREAD, 4));
+		Map<BlockPos, String> blocks = new java.util.LinkedHashMap<>();
+		beam.forEach(pos -> blocks.put(pos, "stone_bricks"));
+		Api.Response[] built = new Api.Response[1];
+		long ticks = buildWatching(s, "build-up-from-step", blocks, built);
+		JsonObject data = built[0].data();
+		Check.that(built[0].ok() && data.get("placed").getAsInt() == 2 && data.get("skipped").getAsInt() == 0, "placed up from a step: %s", built[0].json());
+		Check.equal("blocks missing", missing(s, beam, Blocks.STONE_BRICKS), List.of());
+		Check.that(ticks <= 1600, "took %d ticks: %s", ticks, built[0].json());
+		s.ctx.waitTicks(40);
+		Check.equal("scaffolding left standing", dirtAbove(s, o.offset(-6, 0, -6), o.offset(14, 14, 6)), 0L);
+		String lying = s.server.computeOnServer(srv -> srv.overworld().getEntitiesOfClass(ItemEntity.class, new AABB(o).inflate(16), ItemEntity::isAlive).stream()
+			.map(item -> item.getItem() + " at " + item.position()).toList().toString());
+		Check.equal("dirt carried again (lying: " + lying + ")", s.serverCount(Items.DIRT), 32);
+		s.clearAround(12);
+	}
+
+	/**
+	 * A plank under the middle of a stone ceiling two thick, seven up, with two holes through the ceiling to climb in:
+	 * the one that scores best as a spot to climb from (nearest the player, five out) never gets the plank in reach, the
+	 * other (three and two out) does. Before, the same climb was made three times and the plank skipped "3 climbs (from
+	 * the same spot ×3) got it neither placed nor in reach" (live, 2026-11-16: the same climb eight times in 114 s); now a
+	 * climb that came to nothing is not made again from there for it: placed from the other hole, two climbs.
+	 */
+	static void buildClimbsElsewhere(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.clearAround(12);
+		BlockPos o = s.area;
+		s.fill(Blocks.STONE, o.offset(-6, 8, -6), o.offset(6, 9, 6));
+		s.fill(Blocks.AIR, o.offset(5, 8, 0), o.offset(5, 9, 0));
+		s.fill(Blocks.AIR, o.offset(3, 8, 2), o.offset(3, 9, 2));
+		BlockPos plank = o.offset(0, 7, 0);
+		s.giveOnly(new ItemStack(Items.OAK_PLANKS, 1), new ItemStack(Items.DIRT, 32), new ItemStack(Items.BREAD, 4));
+		s.standOn(o.offset(8, -1, 0));
+		Api.Response[] built = new Api.Response[1];
+		int[] climbs = new int[1];
+		long ticks = buildWatching(s, "build-climbs-elsewhere", Map.of(plank, "oak_planks"), built, climbs);
+		JsonObject data = built[0].data();
+		Check.that(built[0].ok() && data.get("placed").getAsInt() == 1 && data.get("skipped").getAsInt() == 0, "placed from the other hole: %s", built[0].json());
+		Check.that(climbs[0] <= 2, "went up from the ground %d times: %s", climbs[0], built[0].json());
+		Check.that(ticks <= 2400, "took %d ticks: %s", ticks, built[0].json());
+		s.ctx.waitTicks(40);
+		Check.equal("scaffolding left standing", dirtAbove(s, o.offset(-8, 0, -8), o.offset(10, 14, 8)), 0L);
+		s.clearAround(12);
+	}
+
+	/** Air from fifteen to twenty-two over the ground within {@code radius} (above what {@code clearAround} puts back). */
+	private static void clearAbove(PiAgentClientGameTests.Scenarios s, BlockPos o, int radius) {
+		s.command("fill %d %d %d %d %d %d minecraft:air", o.getX() - radius, GROUND + 15, o.getZ() - radius, o.getX() + radius, GROUND + 22, o.getZ() + radius);
+	}
+
 	/** Dirt (the scaffolding carried) standing on or over the ground in the box, server side. */
 	private static long dirtAbove(PiAgentClientGameTests.Scenarios s, BlockPos a, BlockPos b) {
 		return s.server.computeOnServer(srv -> BlockPos.betweenClosedStream(a, b).filter(p -> p.getY() >= GROUND && srv.overworld().getBlockState(p).is(Blocks.DIRT)).count());
