@@ -53,9 +53,9 @@ import net.minecraft.world.phys.Vec3;
  * gets its block. One far below where it stands that it cannot walk down to (up on a roof, a wall top) it steps down
  * to on carried blocks ({@link StepDown}), which stay as scaffolding. Up high on a floor with a way down on foot (a
  * ladder, a short drop) and no pillar, a block that would cut spots of the floor off from that way is placed from its
- * side (not walled out on the eave); on a floor with no way down at all, what is out of reach from it is skipped at once,
- * saying so. Climbs that put nothing in or out three times running are not climbed again: what they were for is
- * skipped, saying where they were from.</li>
+ * side (not walled out on the eave); on a floor with no way down at all (none seen from the floor, and a walk off it by
+ * pathfinding found none), what is out of reach from it is skipped at once, saying so. Climbs that put nothing in or out
+ * three times running are not climbed again: what they were for is skipped, saying where they were from.</li>
  * <li>Natural terrain or plants in the way of a block are dug out; anything else in the way is reported.</li>
  * <li>Afterwards scaffolding and pillars are taken down again and the drops around the build are picked up.</li>
  * </ul>
@@ -802,6 +802,8 @@ final class BuildTask implements Task {
 		}
 		if ((why.contains("could not reach") || why.contains("out of vertical reach")) && pillar.size() < MAX_PILLAR && scaffoldItem(player) != null
 			&& current.pos().getY() > player.getY() + 1) {
+			// placing walked (pathfinding) for a spot in reach of it and found none
+			noWalkFrom(mc.level, player, current.pos());
 			if (pillar.isEmpty() && stranded(mc.level, player)) {
 				// no way down from up here: not one walk down after another to pillar up from the ground
 				Target gone = scaffolding ? pending.stream().filter(target -> !target.clear()).min(Comparator.comparingInt(target -> target.pos().getY())).orElse(null) : current;
@@ -1122,6 +1124,7 @@ final class BuildTask implements Task {
 		if (stepTicks > GO_CLIMB_LIMIT_TICKS || phase == Navigator.Phase.FAILED) {
 			// a spot it cannot walk to (up on a roof, behind a wall): not chosen again in this build
 			unreachableFrom.put(climbSpot, mcPlayerY());
+			noWalkFrom(mc.level, player, climbSpot);
 			ActionRunner.releaseMovement(mc);
 			if (nav != null) {
 				nav.cancel();
@@ -1526,16 +1529,46 @@ final class BuildTask implements Task {
 	}
 
 	/**
-	 * Up high on a floor with no way down: none on foot from anywhere a walk on it gets to, and no step down on carried
-	 * blocks (no edge with something under it to put one against, or nothing carried).
+	 * Up high on a floor with no way down: the floor shows none ({@link #floorShowsNoWayDown}) and pathfinding found no
+	 * walk off it either (or there is no pathfinding).
 	 */
 	private boolean stranded(ClientLevel level, LocalPlayer player) {
+		BlockPos feet = standingAt(level, player);
+		if (!floorShowsNoWayDown(level, player)) {
+			return false;
+		}
+		// the floor shows no way down, but a walk may know one it does not (over a rim and down a stair, slabs, a ladder round
+		// a corner): stuck only once pathfinding from this floor found no way either (live, 2026-11-17: skipped as "no way
+		// down", and a move_to walked down 14 s later in 3 s)
+		return runner.navigator() == null || noWalkDown.contains(feet);
+	}
+
+	/**
+	 * Up high on a floor that shows no way down: none on foot from anywhere a walk on it gets to (a drop of three or less, a
+	 * ladder), and no step down on carried blocks (no edge with something under it to put one against, or nothing carried).
+	 */
+	private boolean floorShowsNoWayDown(ClientLevel level, LocalPlayer player) {
 		BlockPos feet = standingAt(level, player);
 		if (!upHigh(level, feet) || flood(level, feet, List.of(feet), null).stream().anyMatch(spot -> wayDownFrom(level, spot, null))) {
 			return false;
 		}
 		return scaffoldItem(player) == null || !stepDown.possible(level, player);
 	}
+
+	/**
+	 * A walk by pathfinding to {@code to} failed: on a floor that shows no way down, that floor is one with none (until the
+	 * build ends), and {@code to} is said as where it found no way to.
+	 */
+	private void noWalkFrom(ClientLevel level, LocalPlayer player, BlockPos to) {
+		if (pillar.isEmpty() && runner.navigator() != null && floorShowsNoWayDown(level, player)) {
+			noWalkDown.addAll(floorHere(level, player));
+			noWalkTo = to;
+		}
+	}
+
+	/** Spots of floors pathfinding found no way down from, and where to. */
+	private final Set<BlockPos> noWalkDown = new HashSet<>();
+	private BlockPos noWalkTo;
 
 	/**
 	 * Stranded ({@link #stranded}): a spot on this floor (the spots a walk on it gets to), to place {@code pos} from (in reach
@@ -1565,10 +1598,13 @@ final class BuildTask implements Task {
 		return flood(level, feet, List.of(feet), null);
 	}
 
+	/** What was checked to find the player stuck up on its floor ({@link #stranded}), as the reason for what it cannot reach. */
 	private String strandedWhy(ClientLevel level, LocalPlayer player) {
 		BlockPos feet = standingAt(level, player);
 		int ground = Terrain.groundY(level, feet.getX(), feet.getZ(), feet.getY() - 1, true);
-		return "out of reach: no way down from the floor the player is stuck on (every edge a drop of more than " + Footing.SAFE_DROP + ", "
+		String walk = runner.navigator() == null ? "no pathfinding to look for a walk down"
+			: "pathfinding found no walk " + (noWalkTo == null ? "off it" : "from it to " + noWalkTo.toShortString());
+		return "out of reach: no way down found from the floor the player is on (" + walk + ", every edge a drop of more than " + Footing.SAFE_DROP + ", "
 			+ (scaffoldItem(player) == null ? "no blocks carried to step down on" : "nothing under the edges to put a block against to step down on") + "), "
 			+ (ground == Integer.MIN_VALUE ? "" : (feet.getY() - ground - 1) + " blocks up ") + "at " + feet.toShortString();
 	}

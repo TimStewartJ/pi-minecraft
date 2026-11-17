@@ -250,6 +250,7 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 			new Scenario("build-off-the-eave", Building::buildOffTheEave),
 			new Scenario("build-floor-over-floor", Building::buildFloorOverFloor),
 			new Scenario("build-bridged-out", Building::buildBridgedOut),
+			new Scenario("build-down-from-rim", Building::buildDownFromRim),
 			new Scenario("build-high-floor-between-walls", Building::buildHighFloorBetweenWalls),
 			new Scenario("storey-job-keeping-eave", Building::storeyJobKeepingEave),
 			new Scenario("roof-rim-from-up-high", Building::roofRimFromUpHigh),

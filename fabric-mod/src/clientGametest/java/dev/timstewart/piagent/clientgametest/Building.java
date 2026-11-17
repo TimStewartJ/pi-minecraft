@@ -729,6 +729,36 @@ final class Building {
 	}
 
 	/**
+	 * Up on a platform nine high with a low rim round it and a stair down the outside of one side (as on a wall walk), the
+	 * plan's blocks on the ground: from the floor inside the rim no edge drops to anything and nothing under an edge takes
+	 * a block to step down on, but a walk goes over the rim and down the stair (live, 2026-11-17: skipped as "no way down
+	 * from the floor the player is stuck on", and a move_to walked down 14 s later in 3 s). None skipped as stranded; all
+	 * placed.
+	 */
+	static void buildDownFromRim(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.clearAround(18);
+		BlockPos o = s.area;
+		s.fill(Blocks.STONE_BRICKS, o.offset(5, 0, 0), o.offset(5, 7, 0));
+		s.fill(Blocks.STONE_BRICKS, o.offset(2, 8, -3), o.offset(8, 9, 3));
+		s.fill(Blocks.AIR, o.offset(3, 9, -2), o.offset(7, 9, 2));
+		for (int step = 0; step <= 8; step++) {
+			s.command("setblock %d %d %d minecraft:stone_brick_stairs[facing=west]", o.getX() + 9 + step, GROUND + 8 - step, o.getZ());
+		}
+		s.waitForBlock(o.offset(17, 0, 0), Blocks.STONE_BRICK_STAIRS);
+		s.giveOnly(new ItemStack(Items.COBBLESTONE, 3), new ItemStack(Items.DIRT, 16), new ItemStack(Items.BREAD, 4));
+		s.standOn(o.offset(5, 8, 1));
+		List<BlockPos> spots = between(o.offset(-3, 0, -1), o.offset(-3, 0, 1));
+		Map<BlockPos, String> blocks = new java.util.LinkedHashMap<>();
+		spots.forEach(pos -> blocks.put(pos, "cobblestone"));
+		Api.Response[] built = new Api.Response[1];
+		buildWatching(s, "build-down-from-rim", blocks, built);
+		Check.that(!built[0].message().contains("no way down"), "skipped as stranded: %s", built[0].json());
+		Check.equal("cobblestone missing (" + built[0].message() + ")", missing(s, spots, Blocks.COBBLESTONE), List.of());
+		s.clearAround(18);
+	}
+
+	/**
 	 * A floor of planks eight by eight, nine over open ground, between two walls (its only support) on two sides, built
 	 * from the ground: it works along at that height from its pillar and from the floor itself as it goes, rather than
 	 * coming down and climbing again for every few blocks (the castle's sessions, 2026-11-16: descending took 34% of
