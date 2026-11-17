@@ -33,12 +33,17 @@ final class Gathering {
 		BlockPos log = s.area.offset(0, 0, 150);
 		int cx = log.getX() >> 4;
 		int cz = log.getZ() >> 4;
+		// the biome at a block is read with the game's fuzzy zoom, from the 4-block cells around it: with the log on the
+		// edge of its chunk (an area x a multiple of 16) a cell of the next chunk could answer, so the dark forest goes
+		// 8 blocks either side of it in x (z and y are inside the chunk's cells)
+		int fromX = log.getX() - 8;
+		int toX = log.getX() + 8;
 		// earlier scenarios' trees are remembered too: start from nothing seen
 		Check.that(s.api.act("{\"type\":\"forget\"}").ok(), "forget before");
 		try {
 			// the server has the far chunk without the bot coming near it: no sight of it yet
-			s.command("forceload add %d %d", log.getX(), log.getZ());
-			s.command("fillbiome %d %d %d %d %d %d minecraft:dark_forest", cx << 4, GROUND - 4, cz << 4, (cx << 4) + 15, GROUND + 3, (cz << 4) + 15);
+			s.command("forceload add %d %d %d %d", fromX, cz << 4, toX, (cz << 4) + 15);
+			s.command("fillbiome %d %d %d %d %d %d minecraft:dark_forest", fromX, GROUND - 4, cz << 4, toX, GROUND + 3, (cz << 4) + 15);
 			s.server.runOnServer(srv -> srv.overworld().setBlockAndUpdate(log, Blocks.DARK_OAK_LOG.defaultBlockState()));
 			String biome = s.server.computeOnServer(srv -> srv.overworld().getBiome(log).unwrapKey().map(key -> key.identifier().getPath()).orElse("?"));
 			Check.equal("the biome there", biome, "dark_forest");
@@ -80,8 +85,8 @@ final class Gathering {
 			Check.that(!after.message().contains("at %d %d %d".formatted(log.getX(), log.getY(), log.getZ())), "after forget: %s", after.message());
 		} finally {
 			s.server.runOnServer(srv -> srv.overworld().setBlockAndUpdate(log, Blocks.AIR.defaultBlockState()));
-			s.command("fillbiome %d %d %d %d %d %d minecraft:plains", cx << 4, GROUND - 4, cz << 4, (cx << 4) + 15, GROUND + 3, (cz << 4) + 15);
-			s.command("forceload remove %d %d", log.getX(), log.getZ());
+			s.command("fillbiome %d %d %d %d %d %d minecraft:plains", fromX, GROUND - 4, cz << 4, toX, GROUND + 3, (cz << 4) + 15);
+			s.command("forceload remove %d %d %d %d", fromX, cz << 4, toX, (cz << 4) + 15);
 		}
 	}
 
