@@ -448,8 +448,13 @@ final class Tidiness {
 		Api.Response refused = s.api.act(bed);
 		Check.that(!refused.ok() && refused.message().contains("did not lie down") && !refused.message().contains("no reason"), "a bed by day: %s", refused.json());
 		// the time, to know when to come back (benches: beds tried again and again at dusk, time 11864 to 12376)
-		Check.that(refused.message().contains("(it is not dark yet: time 1") && refused.message().contains(" of 24000; in clear weather it gets dark at 12542)"),
+		Check.that(refused.message().contains("(it is not dark yet: time 1") && refused.message().contains(" of 24000; in clear weather it gets dark at 12542, about "),
 			"a bed by day says the time: %s", refused.json());
+		// and how long that is, at the game's tick rate (the tests run faster than 20 a second)
+		java.util.regex.Matcher wait = java.util.regex.Pattern.compile("time (\\d+) of 24000;.* about (\\d+) s from now\\)").matcher(refused.message());
+		float rate = s.ctx.computeOnClient(mc -> mc.level.tickRateManager().tickrate());
+		Check.that(wait.find() && Math.abs(Long.parseLong(wait.group(2)) - (12542 - Long.parseLong(wait.group(1))) / rate) <= 1,
+			"a bed by day says the wait in seconds (rate %s): %s", rate, refused.json());
 
 		s.command("time set 13000");
 		s.ctx.waitFor(mc -> mc.level.isDarkOutside(), 100);
