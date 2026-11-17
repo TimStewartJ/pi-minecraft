@@ -279,14 +279,14 @@ export class GoalStore {
   }
 
   /** Open steps of active goals whose checks the world meets now, keyed goal:step (1-based). */
-  metNow(facts: GoalFacts): Map<string, { goal: string; step: number; text: string; now: string }> {
-    const met = new Map<string, { goal: string; step: number; text: string; now: string }>();
+  metNow(facts: GoalFacts): Map<string, { goal: string; step: number; text: string; check: string; now: string }> {
+    const met = new Map<string, { goal: string; step: number; text: string; check: string; now: string }>();
     for (const goal of this.goals) {
       if (goal.status !== "active") continue;
       goal.steps.forEach((step, i) => {
         if (step.status !== "open" || !step.check) return;
         const check = evaluate(step.check, facts);
-        if (check.met === true) met.set(`${goal.name}:${i + 1}:${step.text}`, { goal: goal.name, step: i + 1, text: step.text, now: check.now });
+        if (check.met === true) met.set(`${goal.name}:${i + 1}:${step.text}`, { goal: goal.name, step: i + 1, text: step.text, check: describeCheck(step.check), now: check.now });
       });
     }
     return met;
@@ -329,7 +329,9 @@ export class StepWatch {
     const fresh = [...met].filter(([key]) => !before.has(key) && knownBefore.has(key) && !this.told.has(key));
     if (fresh.length === 0) return undefined;
     for (const [key] of fresh) this.told.add(key);
-    const lines = fresh.map(([, step]) => `step ${step.step} of your goal ${step.goal} ("${step.text}"): ${step.now}`);
+    // the check as written, not only what it measures now: "meets the check" alone was read as the step's work being
+    // done (live, Dobby 11-17: a step checked by being within 16 blocks of a spot was met on arrival, before the work)
+    const lines = fresh.map(([, step]) => `step ${step.step} of your goal ${step.goal} ("${step.text}") (as written: "${step.check}"; now: ${step.now})`);
     return `[goal] The world now meets the check of ${lines.join("; ")}. A step counts as done when you mark it (minecraft_goal step).`;
   }
 }

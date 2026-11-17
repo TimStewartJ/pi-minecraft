@@ -87,7 +87,7 @@ describe("GoalStore", () => {
     expect(watch.update(home)).toBeUndefined();
     const there = { ...home, dimension: "minecraft:the_nether" };
     expect(watch.update(there)).toBe(
-      '[goal] The world now meets the check of step 2 of your goal trip ("go there"): in the_nether. A step counts as done when you mark it (minecraft_goal step).',
+      '[goal] The world now meets the check of step 2 of your goal trip ("go there") (as written: "be in the_nether"; now: in the_nether). A step counts as done when you mark it (minecraft_goal step).',
     );
     // told once, even if it goes back and forth
     expect(watch.update(home)).toBeUndefined();
@@ -97,6 +97,14 @@ describe("GoalStore", () => {
     // a step written while its check is already met is not news (live, Dobby 11-13: "near camp" checks written at camp)
     goals.set({ name: "trip", steps: [{ text: "get a table", check: { have: "crafting_table" } }, { text: "go there", check: { dimension: "the_nether" } }, { text: "be home", check: { dimension: "overworld" } }] });
     expect(watch.update(home)).toBeUndefined();
+  });
+
+  it("restates a met check as written, so arriving is not read as the step's work being done", () => {
+    const goals = new GoalStore(undefined, () => at);
+    goals.set({ name: "tower", text: "a tower", steps: [{ text: "build the upper floor", check: { near: { x: -1219, y: 64, z: -140 }, radius: 16 } }] });
+    const watch = new StepWatch(goals);
+    expect(watch.update({ position: { x: -1300, y: 64, z: -140 } })).toBeUndefined();
+    expect(watch.update({ position: { x: -1222, y: 64, z: -140 } })).toContain('("build the upper floor") (as written: "be within 16 blocks of -1219 64 -140"; now: 3 blocks from -1219 64 -140)');
   });
 
   it("counts spend against the goal being worked on and says once when a player's limit is reached", () => {
