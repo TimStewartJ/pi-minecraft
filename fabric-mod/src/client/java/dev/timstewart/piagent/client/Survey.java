@@ -214,6 +214,8 @@ final class Survey {
 		data.add("naturalResources", natural);
 		data.add("terrain", terrain(level, player, center, r, faces, faceOres, water));
 		data.add("darkness", darkness(level, center, darkByDay, darkCovered.size() + darkOpen.size() >= MAX_DARK));
+		// as far as the land is loaded, whatever the radius: a player sees the land's kind from afar
+		data.addProperty("biomes", Seen.biomes(net.minecraft.client.Minecraft.getInstance(), level, player));
 		data.add("areas", Areas.toJson());
 		data.addProperty("blocksScanned", scanned);
 		return ActionResult.ok("survey_area", summary(structures, scatteredCount, data.getAsJsonObject("living"), r, data.getAsJsonObject("darkness")), data);

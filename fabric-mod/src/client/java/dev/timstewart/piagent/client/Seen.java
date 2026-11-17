@@ -304,4 +304,62 @@ final class Seen {
 		}
 		return text.toString();
 	}
+
+	/**
+	 * The biomes as far as the land is loaded (the view distance): the one where the player stands, each other's nearest
+	 * part with its distance and direction, and biomes seen before further off (where, and when).
+	 */
+	static String biomes(Minecraft mc, ClientLevel level, LocalPlayer player) {
+		BlockPos feet = player.blockPosition();
+		String here = biome(level.getChunkAt(feet), feet);
+		Map<String, double[]> nearest = new HashMap<>();
+		int reach = mc.options.getEffectiveRenderDistance() + 1;
+		ChunkPos at = player.chunkPosition();
+		for (int cx = at.x() - reach; cx <= at.x() + reach; cx++) {
+			for (int cz = at.z() - reach; cz <= at.z() + reach; cz++) {
+				if (!loaded(level, cx, cz)) {
+					continue;
+				}
+				LevelChunk chunk = level.getChunk(cx, cz);
+				for (int[] sample : SAMPLES) {
+					int x = (cx << 4) + sample[0];
+					int z = (cz << 4) + sample[1];
+					BlockPos pos = new BlockPos(x, chunk.getHeight(Heightmap.Types.MOTION_BLOCKING, x, z), z);
+					double distance = Math.hypot(x + 0.5 - player.getX(), z + 0.5 - player.getZ());
+					double[] best = nearest.computeIfAbsent(biome(chunk, pos), key -> new double[] {Double.MAX_VALUE, 0, 0});
+					if (distance < best[0]) {
+						best[0] = distance;
+						best[1] = x + 0.5 - player.getX();
+						best[2] = z + 0.5 - player.getZ();
+					}
+				}
+			}
+		}
+		StringBuilder text = new StringBuilder("here ").append(here);
+		List<Map.Entry<String, double[]>> around = nearest.entrySet().stream().filter(entry -> !entry.getKey().equals(here))
+			.sorted(Comparator.comparingDouble(entry -> entry.getValue()[0])).limit(12).toList();
+		if (!around.isEmpty()) {
+			text.append("; within ").append(reach * 16).append(" blocks: ");
+			text.append(String.join(", ", around.stream().map(entry -> String.format(Locale.ROOT, "%s %d %s", entry.getKey(),
+				Math.round(entry.getValue()[0]), SeenLog.compass(entry.getValue()[1], entry.getValue()[2]))).toList()));
+		}
+		String place = Changes.place(level);
+		long now = System.currentTimeMillis();
+		List<SeenLog.Found> further = new ArrayList<>();
+		for (String biome : BIOMES.kinds(place)) {
+			if (!biome.equals(here) && !nearest.containsKey(biome)) {
+				SeenLog.Found found = BIOMES.nearest(place, List.of(biome), player.getX(), player.getZ());
+				if (found != null) {
+					further.add(found);
+				}
+			}
+		}
+		further.sort(Comparator.comparingDouble(found -> found.spot().distance(player.getX(), player.getZ())));
+		if (!further.isEmpty()) {
+			text.append("; seen further off: ");
+			text.append(String.join(", ", further.stream().limit(8).map(found -> String.format(Locale.ROOT, "%s at %d %d (%s, %s)", found.kind(),
+				found.spot().x(), found.spot().z(), SeenLog.away(found.spot(), player.getX(), player.getZ()), SeenLog.ago(now - found.spot().at()))).toList()));
+		}
+		return text.toString();
+	}
 }

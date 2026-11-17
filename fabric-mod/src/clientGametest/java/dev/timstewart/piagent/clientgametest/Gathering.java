@@ -25,7 +25,8 @@ final class Gathering {
 	/**
 	 * Where a block was seen: a dark oak log in a patch of dark forest 150 blocks south, out of sight from the area, is
 	 * seen on a trip past it; back at the area find_block finds none within 48 and says where it was last seen, and in
-	 * which biome. 80 blocks off, a search of all the loaded land finds it. The harness's forget clears the memory.
+	 * which biome, and the survey names the dark forest seen further off. 80 blocks off, a search of all the loaded land
+	 * finds it and the survey has the dark forest in view. The harness's forget clears the memory.
 	 */
 	static void findBlockRemembers(PiAgentClientGameTests.Scenarios s) {
 		s.goToArea();
@@ -56,6 +57,9 @@ final class Gathering {
 			Check.that(none.message().contains(where) && none.message().contains("in dark_forest)"), "the remembered log: %s", none.message());
 			Api.Response tag = s.api.act("{\"type\":\"find_block\",\"block\":\"#logs\",\"radius\":48}");
 			Check.that(tag.message().contains("last seen: dark_oak_log at"), "the remembered log by tag: %s", tag.message());
+			String further = s.api.act("{\"type\":\"survey_area\",\"radius\":8,\"height\":4}").data().get("biomes").getAsString();
+			PiAgentClientGameTests.LOG.info("biomes from the area: {}", further);
+			Check.that(further.startsWith("here plains") && further.matches(".*seen further off: [^;]*dark_forest at -?\\d+ -?\\d+ \\(1[45]\\d blocks south.*"), "the dark forest seen further off: %s", further);
 
 			// 80 blocks off: in the loaded land, out of a radius of 48
 			s.standOn(log.offset(0, -1, -80));
@@ -63,6 +67,9 @@ final class Gathering {
 			Api.Response loaded = s.api.act("{\"type\":\"find_block\",\"block\":\"dark_oak_log\",\"radius\":512}");
 			Check.that(loaded.ok() && loaded.data().getAsJsonArray("blocks").size() == 1 && loaded.message().contains("(all the loaded land)"),
 				"the whole loaded land: %s", loaded.json());
+			String inView = s.api.act("{\"type\":\"survey_area\",\"radius\":8,\"height\":4}").data().get("biomes").getAsString();
+			PiAgentClientGameTests.LOG.info("biomes 80 blocks off: {}", inView);
+			Check.that(inView.matches("here plains; within \\d+ blocks: [^;]*dark_forest 7\\d south.*"), "the dark forest in view: %s", inView);
 
 			s.goToArea();
 			s.ctx.waitFor(mc -> mc.level.getChunk(cx, cz) instanceof EmptyLevelChunk, 200);
