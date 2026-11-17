@@ -186,6 +186,57 @@ final class Using {
 			&& block.isMaxAge(srv.overworld().getBlockState(crop)));
 	}
 
+	/**
+	 * With a shield in the off hand, as the guardian leaves it after a fight: an axe strips a log (activate_block and
+	 * use_item aimed at it), a hoe tills dirt, a shovel makes a path of grass (dobby 11-15..17: 22 axe and hoe clicks
+	 * "did nothing (pass)" for 30 hours behind a shield). An axe on a copper chest opens it and does not scrape it: the
+	 * block's own use comes first, as for any player who does not sneak. The shield stays in the off hand.
+	 */
+	static void stripAndTillWithShield(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.clearAround(6);
+		s.giveOnly(new ItemStack(Items.STONE_AXE), new ItemStack(Items.WOODEN_HOE), new ItemStack(Items.STONE_SHOVEL), new ItemStack(Items.SHIELD));
+		BlockPos log = s.area.offset(3, 0, 0);
+		BlockPos log2 = s.area.offset(3, 0, 2);
+		BlockPos dirt = s.area.offset(-3, -1, 0);
+		BlockPos grass = s.area.offset(0, -1, 3);
+		BlockPos chest = s.area.offset(-3, 0, -3);
+		try {
+			s.setBlocks(Blocks.SPRUCE_LOG, log, log2);
+			s.setBlocks(Blocks.DIRT, dirt);
+			s.command("setblock %d %d %d minecraft:exposed_copper_chest", chest.getX(), chest.getY(), chest.getZ());
+			s.ctx.waitFor(mc -> mc.level.getBlockState(chest).getBlock() != Blocks.AIR, 200);
+			Api.Response shield = s.api.act("{\"type\":\"equip_item\",\"item\":\"shield\",\"destination\":\"off-hand\"}");
+			Check.that(shield.ok(), "a shield in the off hand: %s", shield.json());
+
+			Api.Response stripped = s.api.act("{\"type\":\"activate_block\",\"position\":%s,\"item\":\"stone_axe\"}", PiAgentClientGameTests.Scenarios.posJson(log));
+			PiAgentClientGameTests.LOG.info("axe on a log, shield in the off hand: {}", stripped.json());
+			Check.that(stripped.ok() && s.server.computeOnServer(srv -> srv.overworld().getBlockState(log).is(Blocks.STRIPPED_SPRUCE_LOG)),
+				"strip the log with a shield in the off hand: %s", stripped.json());
+			Api.Response tilled = s.api.act("{\"type\":\"activate_block\",\"position\":%s,\"item\":\"wooden_hoe\",\"face\":\"up\"}", PiAgentClientGameTests.Scenarios.posJson(dirt));
+			Check.that(tilled.ok() && s.server.computeOnServer(srv -> srv.overworld().getBlockState(dirt).is(Blocks.FARMLAND)),
+				"till the dirt with a shield in the off hand: %s", tilled.json());
+			Api.Response path = s.api.act("{\"type\":\"activate_block\",\"position\":%s,\"item\":\"stone_shovel\",\"face\":\"up\"}", PiAgentClientGameTests.Scenarios.posJson(grass));
+			Check.that(path.ok() && s.server.computeOnServer(srv -> srv.overworld().getBlockState(grass).is(Blocks.DIRT_PATH)),
+				"make a path of the grass with a shield in the off hand: %s", path.json());
+			// use_item does not walk: from the middle of the area the log is in arm's reach
+			Check.that(s.api.act("{\"type\":\"move_to\",\"position\":%s,\"timeoutMs\":20000}", PiAgentClientGameTests.Scenarios.posJson(s.area)).ok(), "back to the middle");
+			Api.Response used = s.api.act("{\"type\":\"use_item\",\"item\":\"stone_axe\",\"lookAt\":{\"x\":%s,\"y\":%s,\"z\":%s}}", log2.getX() + 0.5, log2.getY() + 0.5, log2.getZ() + 0.5);
+			PiAgentClientGameTests.LOG.info("use_item axe aimed at a log, shield in the off hand: {}", used.json());
+			Check.that(used.ok() && s.server.computeOnServer(srv -> srv.overworld().getBlockState(log2).is(Blocks.STRIPPED_SPRUCE_LOG)),
+				"use_item with the axe aimed at a log strips it, shield in the off hand: %s", used.json());
+
+			Api.Response opened = s.api.act("{\"type\":\"activate_block\",\"position\":%s,\"item\":\"stone_axe\"}", PiAgentClientGameTests.Scenarios.posJson(chest));
+			Check.that(opened.ok() && opened.message().contains("opened a container screen")
+				&& s.server.computeOnServer(srv -> net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(srv.overworld().getBlockState(chest).getBlock()).getPath().equals("exposed_copper_chest")),
+				"an axe on a copper chest opens it, unscraped: %s", opened.json());
+			Check.that(s.server.computeOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).getOffhandItem().is(Items.SHIELD)), "the shield is no longer in the off hand");
+		} finally {
+			s.giveOnly();
+			s.clearAround(6);
+		}
+	}
+
 	/** A fishing rod at a pond: cast, wait for a bite, reel in a catch. */
 	static void fish(PiAgentClientGameTests.Scenarios s) {
 		s.goToArea();

@@ -598,7 +598,33 @@ final class Tidiness {
 			Check.that(s.findEvent(trip, "spawn_bed_gone") == null, "bed told gone after the trip: %s", s.findEvent(trip, "spawn_bed_gone"));
 			JsonObject after = s.api.get("/status").json().getAsJsonObject("spawnBed");
 			Check.that(after != null && !after.has("gone"), "spawnBed after the trip: %s", after);
+
+			// a bed left 200 blocks behind, out of the client's view, and come back to is not gone (dobby 11-15..17: 25 of 25
+			// told gone were false, each as the body walked 60-150 blocks off; it slept there again and died back there)
+			long away = s.lastEventSeq();
+			farAndBack(s, head, null);
+			Check.that(s.findEvent(away, "spawn_bed_gone") == null, "bed told gone after going 200 blocks off: %s", s.findEvent(away, "spawn_bed_gone"));
+			JsonObject back = s.api.get("/status").json().getAsJsonObject("spawnBed");
+			Check.that(back != null && !back.has("gone"), "spawnBed after going 200 blocks off: %s", back);
+
+			// broken by something else while near: told
+			long near = s.lastEventSeq();
+			s.setBlocks(Blocks.AIR, head, foot);
+			JsonObject broken = waitForEvent(s, near, "spawn_bed_gone");
+			Check.that(broken != null && at(broken.getAsJsonObject("position"), head), "spawn_bed_gone for a bed broken nearby: %s", broken);
+
+			// broken while it was out of view: told once it is back in view and plainly not there
+			sleepIn(s, foot, head);
+			long unseen = s.lastEventSeq();
+			farAndBack(s, head, () -> s.server.runOnServer(srv -> {
+				srv.overworld().setBlock(head, Blocks.AIR.defaultBlockState(), 2 | 16);
+				srv.overworld().setBlock(foot, Blocks.AIR.defaultBlockState(), 2 | 16);
+			}));
+			JsonObject found = waitForEvent(s, unseen, "spawn_bed_gone");
+			Check.that(found != null && at(found.getAsJsonObject("position"), head), "spawn_bed_gone for a bed broken while out of view, once back: %s", found);
 		} finally {
+			// back by the beds first: a block of a chunk the client does not hold reads as void air, not air
+			s.goToArea();
 			s.command("time set 1000");
 			s.setBlocks(Blocks.AIR, head, foot, head2, foot2);
 			s.command("kill @e[type=minecraft:item]");
@@ -695,6 +721,33 @@ final class Tidiness {
 		Check.that(slept.ok() && slept.message().contains("asleep"), "sleep in the bed at %s: %s", foot, slept.json());
 		Api.Response walked = s.api.act("{\"type\":\"move_to\",\"position\":{\"x\":%d,\"y\":%d,\"z\":%d},\"timeoutMs\":20000}", s.area.getX(), GROUND, s.area.getZ() - 2);
 		Check.that(walked.ok(), "walk away from the bed: %s", walked.json());
+	}
+
+	/**
+	 * Goes 200 blocks east of {@code bed}, out of the client's view (it drops the bed's chunk), runs {@code whileAway}
+	 * there, waits 200 ticks (nothing is told about a bed out of view), and comes back beside it until its chunk is in again.
+	 */
+	private static void farAndBack(PiAgentClientGameTests.Scenarios s, BlockPos bed, Runnable whileAway) {
+		long before = s.lastEventSeq();
+		s.command("tp @p %d %d %d", bed.getX() + 200, GROUND, bed.getZ());
+		s.ctx.waitFor(mc -> !mc.level.getChunkSource().hasChunk(bed.getX() >> 4, bed.getZ() >> 4), 600);
+		if (whileAway != null) {
+			whileAway.run();
+		}
+		s.ctx.waitTicks(200);
+		Check.that(s.findEvent(before, "spawn_bed_gone") == null, "a bed out of view told gone: %s", s.findEvent(before, "spawn_bed_gone"));
+		s.command("tp @p %d %d %d", bed.getX(), GROUND, bed.getZ() + 3);
+		s.ctx.waitFor(mc -> mc.level.getChunkSource().hasChunk(bed.getX() >> 4, bed.getZ() >> 4) && mc.player.blockPosition().distManhattan(bed.offset(0, 0, 3)) <= 1, 600);
+		s.ctx.waitTicks(200);
+	}
+
+	private static JsonObject waitForEvent(PiAgentClientGameTests.Scenarios s, long after, String type) {
+		JsonObject event = null;
+		for (int i = 0; i < 40 && event == null; i++) {
+			event = s.findEvent(after, type);
+			s.ctx.waitTicks(5);
+		}
+		return event;
 	}
 
 	private static boolean at(JsonObject position, BlockPos pos) {

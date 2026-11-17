@@ -18,7 +18,8 @@ import net.minecraft.world.phys.Vec3;
  * activate_block: walk into reach and right-click the block (doors, levers, buttons, beds...), holding a named item
  * first if given: a hoe tills, seeds plant, bone meal grows, flint and steel lights. When the click does nothing with
  * the block (a bucket on water), the item is used as the use key would (buckets aim at what the player looks at). If a
- * container screen opens it is closed again: moving items is what the container actions are for.
+ * container screen opens it is closed again: moving items is what the container actions are for. A tool's click that a
+ * shield in the off hand holds back is made again sneaking, as a player does ({@link BlockUse.SneakClick}).
  */
 final class ActivateTask implements Task {
 	private static final int SETTLE_TICKS = 4;
@@ -51,6 +52,10 @@ final class ActivateTask implements Task {
 	/** Once asleep, how long to wait for the server's word on how many must sleep (it never comes in single player). */
 	private static final int SLEEP_NOTICE_TICKS = 10;
 	private int asleepTicks;
+	/** A tool's click held back by the shield in the off hand, made again sneaking (null otherwise). */
+	private BlockUse.SneakClick sneakClick;
+	private boolean sneaked;
+	private Direction clickedFace;
 	/** Used as the use key (the click did nothing with the block): what that sent flying, watched until the deadline. */
 	private Flights flights;
 	private boolean flightsDone;
@@ -142,6 +147,11 @@ final class ActivateTask implements Task {
 							: target.relative(bed.getValue(net.minecraft.world.level.block.BedBlock.FACING));
 					}
 					result = pourAim != null ? BlockUse.use(mc, player, target, face, pourAim) : BlockUse.use(mc, player, target, face);
+					clickedFace = face;
+					if (result instanceof InteractionResult.Pass && BlockUse.shieldHoldsBack(mc.level, player, target, face)) {
+						sneakClick = new BlockUse.SneakClick(mc, target, face, BlockUse.faceCenter(target, face));
+						return null;
+					}
 					if (result instanceof InteractionResult.Pass && usedItem != null) {
 						// nothing happened with the block: use the item where the player looks (a bucket on water), on a
 						// source at its surface, since the look at the block's face can pass over it
@@ -156,6 +166,16 @@ final class ActivateTask implements Task {
 					return null;
 				}
 			}
+		}
+		if (sneakClick != null) {
+			InteractionResult again = sneakClick.tick(mc, player);
+			if (again == null) {
+				return null;
+			}
+			result = again;
+			sneakClick = null;
+			sneaked = true;
+			return null;
 		}
 		boolean nothingDone = result instanceof InteractionResult.Fail || result instanceof InteractionResult.Pass;
 		if (flights != null && !flightsDone && !nothingDone) {
@@ -208,6 +228,9 @@ final class ActivateTask implements Task {
 		if (usedItem != null) {
 			data.addProperty("usedItem", usedItem);
 			data.addProperty("usedAsUseKey", usedInAir);
+			if (sneaked) {
+				data.addProperty("sneaked", true);
+			}
 			data.addProperty("nowHolding", player.getMainHandItem().isEmpty() ? "nothing" : Inventories.id(player.getMainHandItem().getItem()));
 			if (item != null) {
 				data.addProperty("itemsUsed", heldBefore - Inventories.count(player, item));
@@ -220,6 +243,9 @@ final class ActivateTask implements Task {
 			if (usedItem != null && usedItem.endsWith("bucket") && !now.getFluidState().isEmpty() && !now.getFluidState().isSource()) {
 				hint = "; that is flowing " + BuiltInRegistries.FLUID.getKey(now.getFluidState().getType()).getPath().replace("flowing_", "")
 					+ ", not a source: a bucket only fills from a source block (find_block with source: true)";
+			}
+			if (result instanceof InteractionResult.Pass && hint.isEmpty()) {
+				hint = BlockUse.toolPassed(mc.level, player, target, clickedFace, sneaked);
 			}
 			return ActionResult.fail(action.type(), message + ": nothing happened (" + BlockUse.describe(result) + ")" + hint, data);
 		}
@@ -236,6 +262,9 @@ final class ActivateTask implements Task {
 			String state = Changes.stateString(mc.level.getBlockState(target));
 			data.addProperty("state", state);
 			message += "; it is now " + state;
+		}
+		if (sneaked) {
+			message += " (sneaking for the click: with " + Inventories.id(player.getOffhandItem().getItem()) + " in the off hand a tool changes a block only so)";
 		}
 		if (flights != null && flights.any()) {
 			data.add("flew", flights.json());
@@ -264,6 +293,9 @@ final class ActivateTask implements Task {
 	@Override
 	public void stop(Minecraft mc) {
 		reach.stop(mc);
+		if (sneakClick != null) {
+			sneakClick.stop(mc);
+		}
 		if (pour != null) {
 			pour.stop(mc, runner);
 		}

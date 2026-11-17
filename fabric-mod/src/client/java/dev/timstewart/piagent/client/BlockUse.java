@@ -6,10 +6,16 @@ import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.commands.arguments.EntityAnchorArgument;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.Holder;
+import net.minecraft.core.component.BlockTransformer;
+import net.minecraft.core.component.DataComponents;
 import net.minecraft.network.protocol.game.ServerboundMovePlayerPacket;
+import net.minecraft.util.RandomSource;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.ClipContext;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
@@ -127,6 +133,93 @@ final class BlockUse {
 			player.swing(InteractionHand.MAIN_HAND, player.getMainHandItem().getInteractAnimation(), false);
 		}
 		return result;
+	}
+
+	/**
+	 * What the item's block transformer (an axe strips or scrapes, a hoe tills, a shovel makes a path) turns the block at
+	 * {@code pos} into when used on its {@code face} side, or null when it has no change for it there. Decided as the game
+	 * does (BlockTransformer.transformBlock, 26.3): the first of its changes that allows that face and whose rule holds.
+	 */
+	static BlockState transformsTo(ClientLevel level, ItemStack stack, BlockPos pos, Direction face) {
+		Holder<BlockTransformer> transformer = stack.get(DataComponents.BLOCK_TRANSFORMER);
+		if (transformer == null) {
+			return null;
+		}
+		for (BlockTransformer.BlockTransformData change : transformer.value().transforms()) {
+			if (change.disallowedFaces().contains(face)) {
+				continue;
+			}
+			BlockState to = change.blockStateProvider().value().getOptionalState(level, RandomSource.create(), pos);
+			if (to != null) {
+				return to;
+			}
+		}
+		return null;
+	}
+
+	/**
+	 * Whether a shield (any item that blocks attacks) in the off hand is what keeps the main hand's tool from changing the
+	 * block at {@code pos}: 26.3 holds a block transformer back then unless the player sneaks
+	 * (BlockTransformer.playerHasBlockingItemUseIntent), so a raised shield never strips a log by accident. Dobby
+	 * 11-15..17: 22 axe and hoe clicks "did nothing (pass)" for 30 hours behind the shield the guardian equips for fights.
+	 */
+	static boolean shieldHoldsBack(ClientLevel level, LocalPlayer player, BlockPos pos, Direction face) {
+		return player.getOffhandItem().has(DataComponents.BLOCKS_ATTACKS) && !player.isSecondaryUseActive()
+			&& transformsTo(level, player.getMainHandItem(), pos, face) != null;
+	}
+
+	/**
+	 * The click on a block again while sneaking, as a player holds shift to use a tool past the shield in the off hand.
+	 * Only after a click without it passed: sneaking skips the block's own use (a chest opening, a door), and that use has
+	 * just done nothing. The sneak reaches the server with the player's next input, so the click waits for it.
+	 */
+	static final class SneakClick {
+		private static final int SNEAK_TICKS = 2;
+		/** A body that cannot sneak (swimming, flying) clicks anyway after this long; the result says what happened. */
+		private static final int LIMIT_TICKS = 10;
+		private final BlockPos pos;
+		private final Direction face;
+		private final Vec3 hit;
+		private int ticks;
+
+		SneakClick(Minecraft mc, BlockPos pos, Direction face, Vec3 hit) {
+			this.pos = pos;
+			this.face = face;
+			this.hit = hit;
+			mc.options.keyShift.setDown(true);
+		}
+
+		/** Null until the sneak is in; then the click's result, with the key let go. */
+		InteractionResult tick(Minecraft mc, LocalPlayer player) {
+			if (++ticks < SNEAK_TICKS || !player.isShiftKeyDown() && ticks < LIMIT_TICKS) {
+				return null;
+			}
+			InteractionResult result = use(mc, player, pos, face, hit);
+			mc.options.keyShift.setDown(false);
+			return result;
+		}
+
+		void stop(Minecraft mc) {
+			mc.options.keyShift.setDown(false);
+		}
+	}
+
+	/** What the result of a tool's click that did nothing says about why, or "" when there is nothing more to say. */
+	static String toolPassed(ClientLevel level, LocalPlayer player, BlockPos pos, Direction face, boolean sneaked) {
+		ItemStack held = player.getMainHandItem();
+		if (held.get(DataComponents.BLOCK_TRANSFORMER) == null) {
+			return "";
+		}
+		String item = Inventories.id(held.getItem());
+		if (transformsTo(level, held, pos, face) == null) {
+			return "; " + item + " has no change for this block here, used on its " + face.getName() + " side";
+		}
+		if (player.getOffhandItem().has(DataComponents.BLOCKS_ATTACKS)) {
+			return sneaked ? "; it sneaked for the click (a tool changes a block past an off-hand " + Inventories.id(player.getOffhandItem().getItem())
+				+ " only so) and still nothing happened" : "; the " + Inventories.id(player.getOffhandItem().getItem())
+				+ " in the off hand keeps a tool from changing a block unless the player sneaks";
+		}
+		return "";
 	}
 
 	static String describe(InteractionResult result) {
