@@ -231,6 +231,7 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 			new Scenario("exposed-first", Mess::exposedFirst),
 			new Scenario("trampled-farmland", Mess::trampledFarmland),
 			new Scenario("map-and-views", Mess::mapImage),
+			new Scenario("not-loaded-is-unknown", Mess::notLoadedIsUnknown),
 			new Scenario("fell-with-logs", Mess::fellWithLogs),
 			new Scenario("chosen-blocks", Mess::chosenBlocks),
 			new Scenario("dig-in-sight", Mess::digInSight),
@@ -1106,7 +1107,7 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 			Check.that(home.has("time"), "no time of day in the overworld: %s", home);
 			// on the roof of the Nether: solid bedrock underfoot wherever the world is generated
 			s.server.runOnServer(srv -> npc(srv).teleportTo(srv.getLevel(net.minecraft.world.level.Level.NETHER), 0.5, 128, 0.5, Set.of(), 0, 0, true));
-			s.ctx.waitFor(mc -> mc.player != null && mc.level != null && mc.level.dimension().equals(net.minecraft.world.level.Level.NETHER) && mc.level.hasChunk(0, 0), 1200);
+			s.ctx.waitFor(mc -> mc.player != null && mc.level != null && mc.level.dimension().equals(net.minecraft.world.level.Level.NETHER) && mc.level.getChunkSource().hasChunk(0, 0), 1200);
 			JsonObject there = s.api.get("/status").json();
 			Check.that(there.get("spawned").getAsBoolean(), "not spawned in the nether: %s", there);
 			Check.equal("dimension there", there.get("dimension").getAsString(), "minecraft:the_nether");
@@ -1161,10 +1162,11 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 			ctx.waitTicks(10);
 		}
 
+		/** The client holds the chunks within {@code radius} of {@code center} (ClientLevel.hasChunk is always true: it cannot tell). */
 		private static boolean chunksLoaded(Minecraft mc, BlockPos center, int radius) {
 			for (int dx = -radius; dx <= radius; dx++) {
 				for (int dz = -radius; dz <= radius; dz++) {
-					if (!mc.level.hasChunk((center.getX() >> 4) + dx, (center.getZ() >> 4) + dz)) {
+					if (!mc.level.getChunkSource().hasChunk((center.getX() >> 4) + dx, (center.getZ() >> 4) + dz)) {
 						return false;
 					}
 				}

@@ -57,6 +57,12 @@ final class Observer {
 		json.add("players", players(mc, player, request.maxPlayers()));
 		json.add("entities", entities(level, player, request.maxEntities()));
 		json.add("nearbyBlocks", nearbyBlocks(level, player, request.radius(), request.maxBlocks()));
+		String notLoaded = request.maxBlocks() > 0 ? Loaded.Coverage.circle(level, player.blockPosition(), request.radius()).note("within " + request.radius() + " blocks") : null;
+		if (notLoaded != null) {
+			JsonArray notes = new JsonArray();
+			notes.add("nearbyBlocks: " + notLoaded);
+			json.add("notes", notes);
+		}
 		if (mc.hitResult instanceof BlockHitResult hit && hit.getType() == HitResult.Type.BLOCK) {
 			json.add("blockAtCursor", block(level, hit.getBlockPos()));
 		}
@@ -107,7 +113,7 @@ final class Observer {
 				searched = (int) Math.min(radius, Math.sqrt(near));
 				break;
 			}
-			if (!level.hasChunk((int) chunk[0], (int) chunk[1])) {
+			if (!Loaded.chunk(level, (int) chunk[0], (int) chunk[1])) {
 				continue;
 			}
 			scanChunk(level, center, radius, level.getChunk((int) chunk[0], (int) chunk[1]), sectionFilter, (pos, state) -> {
@@ -349,7 +355,10 @@ final class Observer {
 
 	private static boolean hasAirSide(ClientLevel level, BlockPos pos) {
 		for (Direction direction : Direction.values()) {
-			if (level.getBlockState(pos.relative(direction)).isAir()) {
+			BlockPos next = pos.relative(direction);
+			BlockState state = level.getBlockState(next);
+			// a side in a chunk the client does not hold is not known to be open
+			if (state.isAir() && !Loaded.unread(level, next, state)) {
 				return true;
 			}
 		}
@@ -369,7 +378,7 @@ final class Observer {
 		List<BlockPos> found = new ArrayList<>();
 		for (int cx = (center.getX() - radius) >> 4; cx <= (center.getX() + radius) >> 4; cx++) {
 			for (int cz = (center.getZ() - radius) >> 4; cz <= (center.getZ() + radius) >> 4; cz++) {
-				if (level.hasChunk(cx, cz)) {
+				if (Loaded.chunk(level, cx, cz)) {
 					scanChunk(level, center, radius, level.getChunk(cx, cz), sectionFilter, test, found);
 				}
 			}

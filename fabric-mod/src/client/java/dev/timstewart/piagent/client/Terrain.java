@@ -76,12 +76,18 @@ final class Terrain {
 		return Integer.MIN_VALUE;
 	}
 
-	/** 2 open to the sky (a side touches sky-lit air), 1 open to a cave (dark air), 0 buried. */
+	/**
+	 * 2 open to the sky (a side touches sky-lit air), 1 open to a cave (dark air), 0 buried. A side in a chunk the client
+	 * does not hold (void air) is not known to be open.
+	 */
 	static int exposure(ClientLevel level, BlockPos pos) {
 		int best = 0;
 		for (Direction direction : Direction.values()) {
 			BlockPos next = pos.relative(direction);
 			BlockState state = level.getBlockState(next);
+			if (Loaded.unread(level, next, state)) {
+				continue;
+			}
 			if (state.isAir() || (state.canBeReplaced() && state.getFluidState().isEmpty())) {
 				if (level.getBrightness(LightLayer.SKY, next) > 0) {
 					return 2;
@@ -131,7 +137,7 @@ final class Terrain {
 				int x = centerX - radius + dx;
 				int z = centerZ - radius + dz;
 				int i = dx * size + dz;
-				if (!level.hasChunk(x >> 4, z >> 4)) {
+				if (!Loaded.column(level, x, z)) {
 					continue;
 				}
 				int y = groundY(level, x, z, centerY + SEARCH, true);

@@ -545,6 +545,8 @@ describe("FabricBackend", () => {
       status: { spawned: true, username: "npc" },
     });
     expect(observation.notes).toBeUndefined();
+    mod.observation = { ...mod.observation, notes: ["nearbyBlocks: 9 of 81 chunks within 64 blocks are not loaded"] };
+    expect((await backend.observe({ radius: 64 })).notes).toEqual(["nearbyBlocks: 9 of 81 chunks within 64 blocks are not loaded"]);
   });
 
   it("waits out the guardian: a busy action is sent again afterwards, an interrupted one carries on after a fight that went well", async () => {
