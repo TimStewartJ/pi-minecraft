@@ -95,6 +95,19 @@ final class PlanTask implements Task {
 		this.windDownAt = startedNanos + Math.max(timeout / 2, timeout - WIND_DOWN_NANOS);
 	}
 
+	/**
+	 * Not a spot of the plan still to work on (a removal already done is free: a light in a dug room is no harm to it;
+	 * a spot to fill or to keep as it is is not), nor one its worker of the moment needs.
+	 */
+	@Override
+	public boolean leavesFree(BlockPos pos) {
+		if (plan == null || plan.kept(pos) || child != null && !child.leavesFree(pos)) {
+			return false;
+		}
+		ClientLevel level = Minecraft.getInstance().level;
+		return plan.target(pos) == null || plan.removal(pos) && level != null && plan.done(level, pos);
+	}
+
 	@Override
 	public ActionResult tick(Minecraft mc, LocalPlayer player) {
 		ticks++;

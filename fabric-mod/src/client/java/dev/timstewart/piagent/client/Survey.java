@@ -23,6 +23,7 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.Leashable;
 import net.minecraft.world.entity.OwnableEntity;
+import net.minecraft.world.entity.SpawnPlacements;
 import net.minecraft.world.entity.animal.golem.AbstractGolem;
 import net.minecraft.world.entity.npc.villager.AbstractVillager;
 import net.minecraft.world.entity.player.Player;
@@ -75,6 +76,12 @@ final class Survey {
 		Map<Long, int[]> faces = new HashMap<>();
 		Map<Long, Map<String, Integer>> faceOres = new HashMap<>();
 		List<BlockPos> water = new ArrayList<>();
+		// floors where a monster could stand in the dark (block light 0): under cover (no open sky straight above) or open
+		// above; and of them, those daylight hardly reaches (sky light 7 or less), where monsters spawn by day too
+		List<Long> darkCovered = new ArrayList<>();
+		List<Long> darkOpen = new ArrayList<>();
+		List<Long> darkByDay = new ArrayList<>();
+		BlockPos.MutableBlockPos up = new BlockPos.MutableBlockPos();
 		BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
 		int scanned = 0;
 		for (int x = center.getX() - r; x <= center.getX() + r; x++) {
@@ -89,6 +96,15 @@ final class Survey {
 						continue;
 					}
 					scanned++;
+					up.set(x, y + 1, z);
+					if (darkCovered.size() + darkOpen.size() < MAX_DARK && level.getBrightness(LightLayer.BLOCK, up) == 0
+						&& !level.getBlockState(up).isCollisionShapeFullBlock(level, up)
+						&& SpawnPlacements.isSpawnPositionOk(net.minecraft.world.entity.EntityTypes.ZOMBIE, level, up)) {
+						(level.canSeeSky(up) ? darkOpen : darkCovered).add(up.asLong());
+						if (level.getBrightness(LightLayer.SKY, up) <= DAYLIGHT_SPAWN) {
+							darkByDay.add(up.asLong());
+						}
+					}
 					String path = path(state);
 					if (isMade(state, path)) {
 						if (made.size() < MAX_MADE) {
@@ -141,6 +157,21 @@ final class Survey {
 			structures.add(describe(level, player, cluster));
 		}
 		structures.sort(Comparator.comparingDouble(json -> json.get("distance").getAsDouble()));
+		for (JsonObject json : structures.subList(0, Math.min(MAX_STRUCTURES, structures.size()))) {
+			// dark floor in and on it (its top included): where monsters spawn at night, or by day too with no sky above
+			JsonObject from = json.getAsJsonObject("from");
+			JsonObject to = json.getAsJsonObject("to");
+			AABB box = new AABB(from.get("x").getAsInt(), from.get("y").getAsInt(), from.get("z").getAsInt(),
+				to.get("x").getAsInt() + 1, to.get("y").getAsInt() + 2, to.get("z").getAsInt() + 1);
+			int covered = inside(darkCovered, box);
+			int open = inside(darkOpen, box);
+			if (covered + open > 0) {
+				JsonObject dark = new JsonObject();
+				dark.addProperty("underCover", covered);
+				dark.addProperty("openAbove", open);
+				json.add("darkFloorSpots", dark);
+			}
+		}
 
 		JsonObject data = new JsonObject();
 		JsonObject at = new JsonObject();
@@ -182,12 +213,96 @@ final class Survey {
 		});
 		data.add("naturalResources", natural);
 		data.add("terrain", terrain(level, player, center, r, faces, faceOres, water));
+		data.add("darkness", darkness(level, center, darkByDay, darkCovered.size() + darkOpen.size() >= MAX_DARK));
 		data.add("areas", Areas.toJson());
 		data.addProperty("blocksScanned", scanned);
-		return ActionResult.ok("survey_area", summary(structures, scatteredCount, data.getAsJsonObject("living"), r), data);
+		return ActionResult.ok("survey_area", summary(structures, scatteredCount, data.getAsJsonObject("living"), r, data.getAsJsonObject("darkness")), data);
 	}
 
 	private static final int MAX_STRUCTURES = 12;
+	private static final int MAX_DARK = 60_000;
+	/** Sky light up to which monsters can spawn by day (the overworld's spawn light test draws 0 to 7). */
+	private static final int DAYLIGHT_SPAWN = 7;
+
+	/** How far a spot is from the middle of its group (cell: count, sums of x, y, z), squared. */
+	private static double offMiddle(int[] cell, long spot) {
+		double dx = BlockPos.getX(spot) - cell[1] / (double) cell[0];
+		double dy = BlockPos.getY(spot) - cell[2] / (double) cell[0];
+		double dz = BlockPos.getZ(spot) - cell[3] / (double) cell[0];
+		return dx * dx + dy * dy + dz * dz;
+	}
+
+	private static int inside(List<Long> spots, AABB box) {
+		int count = 0;
+		for (long spot : spots) {
+			if (box.contains(BlockPos.getX(spot) + 0.5, BlockPos.getY(spot) + 0.5, BlockPos.getZ(spot) + 0.5)) {
+				count++;
+			}
+		}
+		return count;
+	}
+
+	/**
+	 * Dark floor that daylight hardly reaches (block light 0, sky light 7 or less, room for a monster to stand: caves,
+	 * tunnels, closed rooms), where monsters spawn by day as well as by night, in groups by where it lies (each named by
+	 * its spot nearest the group's middle), nearest first; and how much of it is in spaces the bot dug. Floor dark only
+	 * at night is counted on structures (their darkFloorSpots): all open land is dark at night.
+	 */
+	private static JsonObject darkness(ClientLevel level, BlockPos center, List<Long> spots, boolean capped) {
+		Map<Long, int[]> cells = new HashMap<>();
+		int dug = 0;
+		for (long spot : spots) {
+			int x = BlockPos.getX(spot);
+			int y = BlockPos.getY(spot);
+			int z = BlockPos.getZ(spot);
+			boolean mine = Changes.dugOut(level, BlockPos.of(spot));
+			if (mine) {
+				dug++;
+			}
+			int[] cell = cells.computeIfAbsent(BlockPos.asLong(x >> 3, y >> 3, z >> 3), key -> new int[5]);
+			cell[0]++;
+			cell[1] += x;
+			cell[2] += y;
+			cell[3] += z;
+			cell[4] += mine ? 1 : 0;
+		}
+		List<JsonObject> groups = new ArrayList<>();
+		// each group's spot: the dark floor spot nearest its middle (a real one: where a torch could stand)
+		Map<Long, Long> nearest = new HashMap<>();
+		for (long spot : spots) {
+			int x = BlockPos.getX(spot);
+			int y = BlockPos.getY(spot);
+			int z = BlockPos.getZ(spot);
+			long key = BlockPos.asLong(x >> 3, y >> 3, z >> 3);
+			int[] cell = cells.get(key);
+			Long best = nearest.get(key);
+			if (best == null || offMiddle(cell, spot) < offMiddle(cell, best)) {
+				nearest.put(key, spot);
+			}
+		}
+		cells.forEach((key, cell) -> {
+			BlockPos at = BlockPos.of(nearest.get(key));
+			JsonObject item = new JsonObject();
+			item.add("around", Terrain.json(at));
+			item.addProperty("spots", cell[0]);
+			if (cell[4] > 0) {
+				item.addProperty("whereYouDug", cell[4]);
+			}
+			item.addProperty("distance", Math.round(Math.sqrt(at.distSqr(center))));
+			groups.add(item);
+		});
+		groups.sort(Comparator.comparingDouble(item -> item.get("distance").getAsDouble()));
+		JsonObject json = new JsonObject();
+		json.addProperty("darkByDay", spots.size());
+		json.addProperty("darkByDayWhereYouDug", dug);
+		JsonArray list = new JsonArray();
+		groups.stream().limit(6).forEach(list::add);
+		json.add("darkByDayAround", list);
+		if (capped) {
+			json.addProperty("capped", "counted up to " + MAX_DARK + " spots; survey a smaller area for the rest");
+		}
+		return json;
+	}
 
 	/**
 	 * The lie of the land: basins (where water would pool: craters, pits, hollows, valleys), rock showing in cliffs and caves (where stone and ore can be had without
@@ -448,7 +563,7 @@ final class Survey {
 		return json;
 	}
 
-	private static String summary(List<JsonObject> structures, int scattered, JsonObject living, int r) {
+	private static String summary(List<JsonObject> structures, int scattered, JsonObject living, int r, JsonObject darkness) {
 		StringBuilder text = new StringBuilder();
 		if (structures.isEmpty()) {
 			text.append("no blocks other than terrain and wild plants within ").append(r).append(" blocks");
@@ -473,7 +588,23 @@ final class Survey {
 				if (!json.getAsJsonArray("inAreas").isEmpty()) {
 					text.append("; in your areas ").append(json.getAsJsonArray("inAreas").asList().stream().map(e -> e.getAsString()).toList());
 				}
+				if (json.has("darkFloorSpots")) {
+					JsonObject dark = json.getAsJsonObject("darkFloorSpots");
+					text.append("; dark floor spots (block light 0) in and on it: ").append(dark.get("underCover").getAsInt()).append(" under cover, ")
+						.append(dark.get("openAbove").getAsInt()).append(" open above");
+				}
 			}
+		}
+		int dark = darkness.get("darkByDay").getAsInt();
+		if (dark > 0) {
+			int dug = darkness.get("darkByDayWhereYouDug").getAsInt();
+			text.append("\n").append(dark).append(" dark floor spots daylight hardly reaches (block light 0, sky light 7 or less, room to stand: monsters spawn there by day too)")
+				.append(dug > 0 ? ", " + dug + " of them where you dug" : "").append("; nearest groups: ")
+				.append(darkness.getAsJsonArray("darkByDayAround").asList().stream().limit(4).map(e -> {
+					JsonObject group = e.getAsJsonObject();
+					JsonObject at = group.getAsJsonObject("around");
+					return at.get("x") + " " + at.get("y") + " " + at.get("z") + " (" + group.get("spots").getAsInt() + ")";
+				}).toList());
 		}
 		if (scattered > 0) {
 			text.append("\n").append(scattered).append(" scattered single blocks of that kind (a torch, a lone block...)");
