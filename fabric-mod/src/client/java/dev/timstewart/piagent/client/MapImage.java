@@ -31,6 +31,7 @@ final class MapImage {
 	private static final int LABEL = 0xFFE8E8E8;
 	private static final int BACKGROUND = 0xFF202020;
 	private static final int UNKNOWN = 0xFF101010;
+	private static final int NOTHING = 0xFF2A3A4A;
 	private static final int PROTECT = 0xFF3080FF;
 	private static final int MINE = 0xFFFFD020;
 	private static final int PLACE = 0xFF40E060;
@@ -73,15 +74,18 @@ final class MapImage {
 		boolean ground = action.mode().equals("ground");
 		int lowest = Integer.MAX_VALUE;
 		int highest = Integer.MIN_VALUE;
+		// columns the client does not hold stay unknown; held ones with no block in the range are open air
+		boolean[] held = new boolean[size * size];
 		for (int dx = 0; dx < size; dx++) {
 			for (int dz = 0; dz < size; dz++) {
 				int x = map.minX + dx;
 				int z = map.minZ + dz;
 				int i = dx * size + dz;
 				top[i] = Integer.MIN_VALUE;
-				if (!level.hasChunk(x >> 4, z >> 4)) {
+				if (!Loaded.column(level, x, z)) {
 					continue;
 				}
+				held[i] = true;
 				for (int y = center.getY() + ABOVE; y >= center.getY() - BELOW; y--) {
 					pos.set(x, y, z);
 					BlockState state = level.getBlockState(pos);
@@ -101,7 +105,7 @@ final class MapImage {
 				int i = dx * size + dz;
 				int color;
 				if (top[i] == Integer.MIN_VALUE) {
-					color = UNKNOWN;
+					color = held[i] ? NOTHING : UNKNOWN;
 				} else if (heightMode) {
 					color = heightColor(top[i], lowest, highest);
 				} else {
@@ -183,7 +187,8 @@ final class MapImage {
 		legend.addProperty("cyan dots", "blocks you placed that are still there");
 		legend.addProperty("magenta tint", "basins: low ground water would pool in (a crater, pit, hollow; faint where it may drain beyond the view)");
 		legend.addProperty("red crosses", "blocks you put down for yourself and left");
-		legend.addProperty("black", "not loaded");
+		legend.addProperty("black", "not loaded: the client holds nothing there, not seen from here (not empty ground)");
+		legend.addProperty("slate blue", "no block from " + ABOVE + " above you to " + BELOW + " below (open air or a deep drop)");
 		if (ground) {
 			legend.addProperty("ground mode", "trees, plants and snow layers left out: the ground under them");
 		}
@@ -196,6 +201,10 @@ final class MapImage {
 			heights.addProperty("you", center.getY());
 			data.add("heights", heights);
 		}
+		Loaded.Coverage coverage = Loaded.Coverage.square(level, center, radius);
+		if (!coverage.complete()) {
+			data.add("notLoaded", coverage.toJson());
+		}
 		data.add("basins", holeList);
 		data.addProperty("changedSpots", changedHere);
 		data.add("players", players);
@@ -204,7 +213,8 @@ final class MapImage {
 		data.addProperty("image", Base64.getEncoder().encodeToString(map.png()));
 		data.addProperty("renderMs", Math.round((System.nanoTime() - started) / 100_000.0) / 10.0);
 		return ActionResult.ok(action.type(), "map of " + size + "x" + size + " blocks around " + center.toShortString() + " (" + action.mode() + ", north up, "
-			+ scale + " px per block): " + holes.size() + " basins, " + changedHere + " changed spots, " + players.size() + " players", data);
+			+ scale + " px per block): " + holes.size() + " basins, " + changedHere + " changed spots, " + players.size() + " players"
+			+ (coverage.complete() ? "" : "; black: " + coverage.note("in the map")), data);
 	}
 
 	private static JsonObject xz(int x, int z) {

@@ -86,7 +86,7 @@ final class Survey {
 		int scanned = 0;
 		for (int x = center.getX() - r; x <= center.getX() + r; x++) {
 			for (int z = center.getZ() - r; z <= center.getZ() + r; z++) {
-				if (!level.hasChunk(x >> 4, z >> 4)) {
+				if (!Loaded.column(level, x, z)) {
 					continue;
 				}
 				for (int y = Math.max(level.getMinY(), center.getY() - h); y <= Math.min(level.getMaxY(), center.getY() + h); y++) {
@@ -218,7 +218,12 @@ final class Survey {
 		data.addProperty("biomes", Seen.biomes(net.minecraft.client.Minecraft.getInstance(), level, player));
 		data.add("areas", Areas.toJson());
 		data.addProperty("blocksScanned", scanned);
-		return ActionResult.ok("survey_area", summary(structures, scatteredCount, data.getAsJsonObject("living"), r, data.getAsJsonObject("darkness")), data);
+		// what the client does not hold is not known: told, so that nothing found is not taken for nothing there
+		Loaded.Coverage coverage = Loaded.Coverage.square(level, center, r);
+		if (!coverage.complete()) {
+			data.add("notLoaded", coverage.toJson());
+		}
+		return ActionResult.ok("survey_area", summary(structures, scatteredCount, data.getAsJsonObject("living"), r, data.getAsJsonObject("darkness"), coverage), data);
 	}
 
 	private static final int MAX_STRUCTURES = 12;
@@ -613,14 +618,15 @@ final class Survey {
 		return a == b ? Integer.toString(a) : a + ".." + b;
 	}
 
-	private static String summary(List<JsonObject> structures, int scattered, JsonObject living, int r, JsonObject darkness) {
+	private static String summary(List<JsonObject> structures, int scattered, JsonObject living, int r, JsonObject darkness, Loaded.Coverage coverage) {
 		StringBuilder text = new StringBuilder();
+		String loaded = coverage.complete() ? "" : " where loaded";
 		if (structures.isEmpty()) {
-			text.append("no blocks other than terrain and wild plants within ").append(r).append(" blocks");
+			text.append("no blocks other than terrain and wild plants within ").append(r).append(" blocks").append(loaded);
 		} else {
 			text.append(structures.size()).append(" structure").append(structures.size() == 1 ? "" : "s")
 				.append(" (blocks other than terrain and wild plants, put there by people or generated with a ruin, village or mineshaft) within ")
-				.append(r).append(" blocks:");
+				.append(r).append(" blocks").append(loaded).append(":");
 			for (JsonObject json : structures.subList(0, Math.min(8, structures.size()))) {
 				JsonObject from = json.getAsJsonObject("from");
 				JsonObject to = json.getAsJsonObject("to");
@@ -669,6 +675,9 @@ final class Survey {
 		}
 		if (!living.getAsJsonArray("lookedAfterAnimals").isEmpty()) {
 			text.append("\nanimals with a name, an owner or a lead: ").append(living.getAsJsonArray("lookedAfterAnimals").asList().stream().map(e -> e.getAsString()).toList());
+		}
+		if (!coverage.complete()) {
+			text.append("\n").append(coverage.note("within " + r + " blocks"));
 		}
 		return text.toString();
 	}

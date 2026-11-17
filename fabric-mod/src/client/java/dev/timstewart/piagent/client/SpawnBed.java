@@ -6,7 +6,6 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.SectionPos;
 import net.minecraft.world.level.block.BedBlock;
 import net.minecraft.world.level.block.state.BlockState;
 
@@ -101,7 +100,9 @@ final class SpawnBed {
 			seenLevel = level;
 			missingTicks = 0;
 		}
-		if (bed == null || gone || !Changes.place(level).equals(place) || !inView(mc, level, player)) {
+		// only a chunk the client holds says the bed is gone: one out of view reads as void air (dobby 11-15..17: 25 of 25 such
+		// notices false, each as it walked 60-150 blocks off; and on coming back from another dimension before the chunk came)
+		if (bed == null || gone || !Changes.place(level).equals(place) || !Loaded.at(level, bed)) {
 			missingTicks = 0;
 			return;
 		}
@@ -140,23 +141,6 @@ final class SpawnBed {
 		String note = pendingNote;
 		pendingNote = null;
 		return note;
-	}
-
-	/**
-	 * Whether the client holds the bed's chunk as the server sent it, inside the view: only there does a block that is not
-	 * a bed say the bed is gone. The client level counts every chunk as loaded (ClientLevel.hasChunk is always true in
-	 * 26.3) and reads void air where it holds none, so the bed was told gone each time the body walked out of view of it (dobby
-	 * 11-15..17: 25 of 25 false, each as it walked 60-150 blocks off; it slept there again and died back there) and on
-	 * coming back from another dimension before the chunk came (a field bench, 3 runs on 2026-11-14).
-	 */
-	private static boolean inView(Minecraft mc, ClientLevel level, LocalPlayer player) {
-		int x = SectionPos.blockToSectionCoord(bed.getX());
-		int z = SectionPos.blockToSectionCoord(bed.getZ());
-		if (!level.getChunkSource().hasChunk(x, z)) {
-			return false;
-		}
-		int away = Math.max(Math.abs(x - SectionPos.blockToSectionCoord(player.getBlockX())), Math.abs(z - SectionPos.blockToSectionCoord(player.getBlockZ())));
-		return away < mc.options.getEffectiveRenderDistance();
 	}
 
 	private static String fact(ClientLevel level, LocalPlayer player) {

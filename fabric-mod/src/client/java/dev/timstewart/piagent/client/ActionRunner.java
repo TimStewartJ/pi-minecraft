@@ -415,7 +415,8 @@ public final class ActionRunner {
 				Optional<Block> block = Optional.ofNullable(matcher.get().single()).or(() -> Observer.nearest(level, player, matcher.get().predicate(), collect.radius(), 1)
 					.stream().findFirst().map(pos -> level.getBlockState(pos).getBlock()));
 				if (block.isEmpty()) {
-					result.complete(ActionResult.fail(collect.type(), "no " + collect.block() + " within " + collect.radius() + " blocks"));
+					result.complete(ActionResult.fail(collect.type(), "no " + collect.block() + " within " + collect.radius() + " blocks"
+						+ Loaded.unsearched(level, player.blockPosition(), collect.radius())));
 					return;
 				}
 				boolean chosen = !collect.positions().isEmpty();
@@ -435,7 +436,11 @@ public final class ActionRunner {
 					// the agent chose the blocks: they must be what it named
 					for (AgentAction.IntPos at : collect.positions()) {
 						BlockPos pos = toBlockPos(at);
-						if (!level.isLoaded(pos) || !matcher.get().test(level.getBlockState(pos))) {
+						if (!Loaded.at(level, pos)) {
+							result.complete(ActionResult.fail(collect.type(), pos.toShortString() + " is not loaded: the client holds nothing there (not seen from here)"));
+							return;
+						}
+						if (!matcher.get().test(level.getBlockState(pos))) {
 							result.complete(ActionResult.fail(collect.type(), "there is no " + collect.block() + " at " + pos.toShortString() + " (it is "
 								+ BuiltInRegistries.BLOCK.getKey(level.getBlockState(pos).getBlock()).getPath() + ")"));
 							return;
@@ -471,7 +476,8 @@ public final class ActionRunner {
 					return;
 				}
 				if (!chosen && Observer.findBlocks(level, player, block.get(), collect.radius(), 1).isEmpty()) {
-					result.complete(ActionResult.fail(collect.type(), "no " + BuiltInRegistries.BLOCK.getKey(block.get()) + " within " + collect.radius() + " blocks"));
+					result.complete(ActionResult.fail(collect.type(), "no " + BuiltInRegistries.BLOCK.getKey(block.get()) + " within " + collect.radius() + " blocks"
+						+ Loaded.unsearched(level, player.blockPosition(), collect.radius())));
 					return;
 				}
 				// where the agent's areas let it mine: a named mine area, or all of them when it keeps to mine areas
@@ -574,7 +580,8 @@ public final class ActionRunner {
 				String filters = (find.exposed() ? " exposed" : "") + (find.source() ? " source" : "");
 				String within = search.searched() < radius ? search.searched() + " blocks (time ran out before " + radius + ")"
 					: radius + " blocks" + (radius < find.radius() ? " (all the loaded land)" : "");
-				String message = "found " + blocks.size() + filters + " " + find.block() + " within " + within;
+				String message = "found " + blocks.size() + filters + " " + find.block() + " within " + within
+					+ (blocks.size() < find.count() ? Loaded.unsearched(level, player.blockPosition(), search.searched()) : "");
 				// none in range: where it was seen before, as a player would remember
 				String seen = found.isEmpty() ? Seen.note(level, player, test, search.searched()) : null;
 				result.complete(ActionResult.ok(find.type(), seen == null ? message : message + "; " + seen, data));
@@ -585,7 +592,8 @@ public final class ActionRunner {
 					&& (filter == null || BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString().equals(filter)), find.radius(), find.count());
 				JsonObject data = new JsonObject();
 				data.add("blocks", Observer.toJson(level, player, found));
-				result.complete(ActionResult.ok(find.type(), "found " + found.size() + " containers within " + find.radius() + " blocks", data));
+				result.complete(ActionResult.ok(find.type(), "found " + found.size() + " containers within " + find.radius() + " blocks"
+					+ (found.size() < find.count() ? Loaded.unsearched(level, player.blockPosition(), find.radius()) : ""), data));
 			}
 			case AgentAction.InventoryPolicy policy -> {
 				String problem = housekeeping.apply(policy.rules(), policy.tidyAt(), policy.autoTidy(), policy.reset());

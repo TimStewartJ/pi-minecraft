@@ -319,6 +319,11 @@ export class FabricBackend implements MinecraftBackend {
     };
     if (raw.game && typeof raw.game === "object") observation.game = raw.game as NonNullable<Observation["game"]>;
     if (raw.blockAtCursor && typeof raw.blockAtCursor === "object") observation.blockAtCursor = raw.blockAtCursor as Observation["blockAtCursor"];
+    // what the mod could not look at (chunks the client does not hold): not seen, rather than empty
+    if (Array.isArray(raw.notes)) {
+      const notes = raw.notes.filter((note): note is string => typeof note === "string");
+      if (notes.length > 0) observation.notes = notes;
+    }
     return observation;
   }
 

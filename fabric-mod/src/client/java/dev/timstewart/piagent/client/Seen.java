@@ -31,7 +31,6 @@ import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.ChunkAccess;
-import net.minecraft.world.level.chunk.EmptyLevelChunk;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.levelgen.Heightmap;
@@ -120,18 +119,13 @@ final class Seen {
 			ChunkPos at = mc.player.chunkPosition();
 			for (int cx = at.x() - reach; cx <= at.x() + reach; cx++) {
 				for (int cz = at.z() - reach; cz <= at.z() + reach; cz++) {
-					if (loaded(mc.level, cx, cz)) {
+					if (Loaded.chunk(mc.level, cx, cz)) {
 						queue.add(ChunkPos.pack(cx, cz));
 					}
 				}
 			}
 		}
 		return count;
-	}
-
-	/** Whether the client has a chunk's blocks (for one it does not, the level has an empty stand-in, and hasChunk says yes). */
-	static boolean loaded(ClientLevel level, int cx, int cz) {
-		return !(level.getChunk(cx, cz) instanceof EmptyLevelChunk);
 	}
 
 	/** A chunk arrived: looked over in the coming ticks. */
@@ -165,7 +159,7 @@ final class Seen {
 			while (next.hasNext() && System.nanoTime() < deadline) {
 				long key = next.next();
 				next.remove();
-				if (loaded(level, ChunkPos.getX(key), ChunkPos.getZ(key))) {
+				if (Loaded.chunk(level, ChunkPos.getX(key), ChunkPos.getZ(key))) {
 					long started = System.nanoTime();
 					lookOver(level, level.getChunk(ChunkPos.getX(key), ChunkPos.getZ(key)), place, now);
 					long took = System.nanoTime() - started;
@@ -306,7 +300,7 @@ final class Seen {
 			SeenLog.Spot spot = found.spot();
 			BlockPos pos = new BlockPos(spot.x(), spot.y(), spot.z());
 			// gone since (felled, dug, or no longer there): forgotten
-			if (!loaded(level, pos.getX() >> 4, pos.getZ() >> 4) || test.test(level.getBlockState(pos))) {
+			if (!Loaded.chunk(level, pos.getX() >> 4, pos.getZ() >> 4) || test.test(level.getBlockState(pos))) {
 				break;
 			}
 			BLOCKS.forget(place, found.kind(), spot);
@@ -343,7 +337,7 @@ final class Seen {
 		ChunkPos at = player.chunkPosition();
 		for (int cx = at.x() - reach; cx <= at.x() + reach; cx++) {
 			for (int cz = at.z() - reach; cz <= at.z() + reach; cz++) {
-				if (!loaded(level, cx, cz)) {
+				if (!Loaded.chunk(level, cx, cz)) {
 					continue;
 				}
 				LevelChunk chunk = level.getChunk(cx, cz);

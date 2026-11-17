@@ -300,6 +300,82 @@ final class Mess {
 		s.command("fill %d %d %d %d %d %d minecraft:air", stair.getX(), stair.getY() - 1, stair.getZ(), stair.getX(), stair.getY(), stair.getZ());
 	}
 
+	/**
+	 * What the client does not hold is not known, and is not told as empty ground: with the server's view at 2 chunks the
+	 * bot goes 64 blocks off a box of planks, whose chunk the client then no longer holds. The map draws it black and says
+	 * how much is not loaded, and observe notes it. survey_area made while a chunk has not come yet (dropped on the
+	 * client, as just after arriving somewhere) says so instead of "no blocks other than terrain". Back there, all is seen.
+	 */
+	static void notLoadedIsUnknown(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		freshGround(s);
+		BlockPos from = s.area.offset(4, 0, 4);
+		BlockPos to = s.area.offset(6, 2, 6);
+		s.fill(Blocks.OAK_PLANKS, from, to);
+		net.minecraft.world.level.ChunkPos box = net.minecraft.world.level.ChunkPos.containing(from);
+		int view = s.server.computeOnServer(srv -> srv.getPlayerList().getViewDistance());
+		BlockPos off = s.area.offset(0, 0, 64);
+		// every claim checked, the failures told together
+		List<String> wrong = new ArrayList<>();
+		List<String> told = new ArrayList<>();
+		try {
+			s.server.runOnServer(srv -> srv.getPlayerList().setViewDistance(2));
+			teleport(s, off);
+			s.ctx.waitFor(mc -> !mc.level.getChunkSource().hasChunk(box.x(), box.z()) && mc.level.getChunkSource().hasChunk(off.getX() >> 4, off.getZ() >> 4), 600);
+			s.ctx.waitTicks(10);
+
+			Api.Response map = s.api.act("{\"type\":\"map\",\"radius\":64}");
+			told.add("map: " + map.message());
+			if (!map.ok() || !map.data().has("notLoaded") || !map.message().contains("not loaded")) {
+				wrong.add("the map does not say what is not loaded: " + map.message() + " / " + (map.ok() ? map.data().get("notLoaded") : null));
+			}
+			JsonObject northWest = map.data().getAsJsonObject("bounds").getAsJsonObject("northWest");
+			int scale = map.data().get("pixelsPerBlock").getAsInt();
+			try {
+				java.awt.image.BufferedImage image = javax.imageio.ImageIO.read(new java.io.ByteArrayInputStream(Base64.getDecoder().decode(map.data().get("image").getAsString())));
+				int x = 26 + (from.getX() + 1 - northWest.get("x").getAsInt()) * scale + scale / 2;
+				int y = 9 + (from.getZ() + 1 - northWest.get("z").getAsInt()) * scale + scale / 2;
+				if (image.getRGB(x, y) != 0xFF101010) {
+					wrong.add("the map where the planks are is not black (not loaded) but " + Integer.toHexString(image.getRGB(x, y)));
+				}
+			} catch (java.io.IOException e) {
+				throw new AssertionError("the map does not decode", e);
+			}
+
+			Api.Response observed = s.api.post("/observe", "{\"radius\":64,\"maxBlocks\":8,\"maxEntities\":0}");
+			JsonArray notes = observed.json().getAsJsonArray("notes");
+			told.add("observe: " + notes);
+			if (notes == null || !notes.toString().contains("not loaded")) {
+				wrong.add("observe does not note what is not loaded: " + observed.json().get("notes"));
+			}
+		} finally {
+			s.server.runOnServer(srv -> srv.getPlayerList().setViewDistance(view));
+		}
+
+		BlockPos near = s.area.offset(0, 0, 20);
+		teleport(s, near);
+		s.ctx.waitFor(mc -> mc.level.getChunkSource().hasChunk(box.x(), box.z()) && mc.level.getBlockState(from).is(Blocks.OAK_PLANKS), 600);
+		s.ctx.runOnClient(mc -> mc.level.getChunkSource().drop(box));
+		Api.Response survey = s.api.act("{\"type\":\"survey_area\",\"radius\":24,\"height\":6}");
+		if (!survey.ok() || !survey.message().contains("not loaded") || !survey.data().has("notLoaded")) {
+			wrong.add("the survey does not say what is not loaded: " + survey.message());
+		}
+
+		// the server sends the chunk again only once the bot has been out of view of it
+		teleport(s, s.area.offset(0, 0, 400));
+		s.ctx.waitFor(mc -> mc.level.getChunkSource().hasChunk(s.area.getX() >> 4, (s.area.getZ() + 400) >> 4), 600);
+		s.goToArea();
+		Api.Response back = s.api.act("{\"type\":\"survey_area\",\"radius\":16,\"height\":6}");
+		Check.that(back.ok() && back.data().getAsJsonArray("structures").size() == 1 && !back.data().has("notLoaded"), "the survey back there: %s", back.message());
+		PiAgentClientGameTests.LOG.info("not-loaded-is-unknown: {} / survey: {}", told, survey.message());
+		Check.that(wrong.isEmpty(), "%s", String.join("\n", wrong));
+	}
+
+	private static void teleport(PiAgentClientGameTests.Scenarios s, BlockPos to) {
+		s.server.runOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).teleportTo(srv.overworld(), to.getX() + 0.5, GROUND, to.getZ() + 0.5, Set.of(), 0, 0, true));
+		s.ctx.waitFor(mc -> mc.player.position().distanceToSqr(to.getX() + 0.5, GROUND, to.getZ() + 0.5) < 0.01, 600);
+	}
+
 	private static void decodes(Api.Response response, int width, int height) {
 		try {
 			java.awt.image.BufferedImage image = javax.imageio.ImageIO.read(new java.io.ByteArrayInputStream(Base64.getDecoder().decode(response.data().get("image").getAsString())));
