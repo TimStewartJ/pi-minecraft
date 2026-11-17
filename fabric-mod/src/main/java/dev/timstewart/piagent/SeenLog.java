@@ -202,6 +202,6 @@ public final class SeenLog {
 	/** "N blocks west" (horizontal), or "here". */
 	public static String away(Spot spot, double fromX, double fromZ) {
 		long distance = Math.round(spot.distance(fromX, fromZ));
-		return distance < 1 ? "here" : distance + " blocks " + compass(spot.x - fromX, spot.z - fromZ);
+		return distance < 1 ? "here" : distance + (distance == 1 ? " block " : " blocks ") + compass(spot.x - fromX, spot.z - fromZ);
 	}
 }

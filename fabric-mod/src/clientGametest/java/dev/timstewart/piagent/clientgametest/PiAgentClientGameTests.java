@@ -71,6 +71,7 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 			new Scenario("observe", Scenarios::observe),
 			new Scenario("find-block", Scenarios::findBlock),
 			new Scenario("find-block-remembers", Gathering::findBlockRemembers),
+			new Scenario("seen-on-natural-land", Gathering::seenOnNaturalLand),
 			new Scenario("chat-in", Scenarios::chatIn),
 			new Scenario("chat-pointing", Scenarios::chatPointing),
 			new Scenario("chat-out", Scenarios::chatOut),
@@ -313,7 +314,10 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 		List<String> results = new ArrayList<>();
 		List<String> failures = new ArrayList<>();
 		long suiteStart = System.nanoTime();
-		try (TestDedicatedServerContext server = ctx.worldBuilder().createServer(props);
+		// -Pnatural=true: a normal world of a fixed seed instead of the superflat (for the natural-land scenarios)
+		var world = Boolean.getBoolean("piagent.gametest.natural")
+			? ctx.worldBuilder().setUseConsistentSettings(false).adjustSettings(state -> state.setSeed("8675309")) : ctx.worldBuilder();
+		try (TestDedicatedServerContext server = world.createServer(props);
 			TestDedicatedServerConnection ignored = server.connect()) {
 			ctx.waitFor(mc -> mc.player != null && mc.level != null && mc.player.onGround(), 1200);
 			Scenarios s = new Scenarios(ctx, server, new Api(ctx, agent.port(), token), token, serverChat);

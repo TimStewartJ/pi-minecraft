@@ -91,5 +91,6 @@ class SeenLogTest {
 		assertEquals("40 s ago", SeenLog.ago(40_000));
 		assertEquals("3 days ago", SeenLog.ago(3 * 24 * 60 * MIN));
 		assertEquals("here", SeenLog.away(spot, -2190, -132));
+		assertEquals("1 block east", SeenLog.away(spot, -2191, -132));
 	}
 }

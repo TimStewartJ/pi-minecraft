@@ -56,6 +56,8 @@ final class Seen {
 	private static final int MAX_QUEUE = 4096;
 	private static final int SAVE_TICKS = 600;
 	private static final int FEET_TICKS = 40;
+	private static final int LOG_BATCH = 64;
+	private static final int SETTLE_TICKS = 40;
 
 	private static final LinkedHashSet<Long> queue = new LinkedHashSet<>();
 	private static ClientLevel queuedLevel;
@@ -64,6 +66,10 @@ final class Seen {
 	private static Path file;
 	private static boolean dirty;
 	private static int clock;
+	private static int batchChunks;
+	private static int lastArrival;
+	private static long batchNanos;
+	private static long batchSlowest;
 
 	private Seen() {
 	}
@@ -137,6 +143,7 @@ final class Seen {
 		if (queue.size() < MAX_QUEUE) {
 			queue.add(chunk.getPos().pack());
 		}
+		lastArrival = clock;
 	}
 
 	static void tick(Minecraft mc) {
@@ -159,10 +166,25 @@ final class Seen {
 				long key = next.next();
 				next.remove();
 				if (loaded(level, ChunkPos.getX(key), ChunkPos.getZ(key))) {
+					long started = System.nanoTime();
 					lookOver(level, level.getChunk(ChunkPos.getX(key), ChunkPos.getZ(key)), place, now);
+					long took = System.nanoTime() - started;
+					batchChunks++;
+					batchNanos += took;
+					batchSlowest = Math.max(batchSlowest, took);
 					dirty = true;
 				}
 			}
+		}
+		// once chunks stop arriving (after joining, a teleport, a journey): how long looking them over took
+		if (batchChunks > 0 && queue.isEmpty() && clock - lastArrival > SETTLE_TICKS) {
+			if (batchChunks >= LOG_BATCH) {
+				PiAgentClient.LOG.info("pi-agent seen: looked over {} chunks in {} ms (slowest {} ms); remembering {} block and {} biome spots", batchChunks,
+					String.format(Locale.ROOT, "%.1f", batchNanos / 1e6), String.format(Locale.ROOT, "%.2f", batchSlowest / 1e6), BLOCKS.size(), BIOMES.size());
+			}
+			batchChunks = 0;
+			batchNanos = 0;
+			batchSlowest = 0;
 		}
 		// the biome where it stands (under the ground too: a cave has its own)
 		if (clock % FEET_TICKS == 0) {
@@ -295,11 +317,15 @@ final class Seen {
 		}
 		SeenLog.Spot spot = found.spot();
 		StringBuilder text = new StringBuilder("last seen: ").append(SeenLog.describe(found.kind(), spot, player.getX(), player.getZ(), now));
+		// where that biome lies nearer than the block, if it does
 		if (spot.biome() != null) {
+			BlockPos feet = player.blockPosition();
 			SeenLog.Found biome = BIOMES.nearest(place, List.of(spot.biome()), player.getX(), player.getZ());
-			if (biome != null && biome.spot().distance(player.getX(), player.getZ()) < spot.distance(player.getX(), player.getZ()) - 32) {
-				text.append("; ").append(spot.biome()).append(" nearest seen ").append(SeenLog.away(biome.spot(), player.getX(), player.getZ()))
-					.append(" (").append(SeenLog.ago(now - biome.spot().at())).append(')');
+			if (spot.biome().equals(biome(level.getChunkAt(feet), feet))) {
+				text.append("; you stand in ").append(spot.biome()).append(" now");
+			} else if (biome != null && biome.spot().distance(player.getX(), player.getZ()) < spot.distance(player.getX(), player.getZ()) - 32) {
+				text.append("; ").append(spot.biome()).append(" nearest seen at ").append(biome.spot().x()).append(' ').append(biome.spot().z()).append(" (")
+					.append(SeenLog.away(biome.spot(), player.getX(), player.getZ())).append(", ").append(SeenLog.ago(now - biome.spot().at())).append(')');
 			}
 		}
 		return text.toString();

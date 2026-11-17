@@ -85,6 +85,61 @@ final class Gathering {
 		}
 	}
 
+	/**
+	 * Natural land (-Pnatural=true runs the suite on a normal world; on the superflat this is skipped): a trip of 1,200
+	 * blocks east in hops of 150 and back. The survey names the biome here and others around or seen on the way, and
+	 * find_block for blocks not near says where they were last seen. What it said goes to the log, and the client logs how
+	 * long looking over each hop's chunks took.
+	 */
+	static void seenOnNaturalLand(PiAgentClientGameTests.Scenarios s) {
+		if (s.server.computeOnServer(srv -> srv.overworld().getChunkSource().getGenerator() instanceof net.minecraft.world.level.levelgen.FlatLevelSource)) {
+			PiAgentClientGameTests.LOG.info("seen-on-natural-land: the superflat, skipped (run with -Pnatural=true)");
+			return;
+		}
+		BlockPos start = s.server.computeOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).blockPosition());
+		for (int hop = 1; hop <= 8; hop++) {
+			toSurface(s, start.getX() + 150 * hop, start.getZ());
+		}
+		toSurface(s, start.getX(), start.getZ());
+		String biomes = s.api.act("{\"type\":\"survey_area\",\"radius\":8,\"height\":4}").data().get("biomes").getAsString();
+		PiAgentClientGameTests.LOG.info("seen-on-natural-land: biomes: {}", biomes);
+		Check.that(biomes.contains("within") || biomes.contains("seen further off"), "no other biome around or seen: %s", biomes);
+		int remembered = 0;
+		for (String block : List.of("#logs", "dark_oak_log", "spruce_log", "birch_log", "acacia_log", "sand", "red_sand", "snow", "clay", "gravel", "#ores", "mud")) {
+			Api.Response found = s.api.act("{\"type\":\"find_block\",\"block\":\"%s\",\"radius\":24}", block);
+			PiAgentClientGameTests.LOG.info("seen-on-natural-land: find_block {}: {}", block, found.message());
+			remembered += found.message().contains("last seen:") ? 1 : 0;
+		}
+		Check.that(remembered > 0, "nothing remembered beyond 24 blocks");
+	}
+
+	/** Teleports the NPC onto dry land at (x, z), or the first dry land south of it, and waits until the client has the land around. */
+	private static void toSurface(PiAgentClientGameTests.Scenarios s, int x, int startZ) {
+		BlockPos to = s.server.computeOnServer(srv -> {
+			var level = srv.overworld();
+			for (int z = startZ; ; z += 16) {
+				level.getChunk(x >> 4, z >> 4);
+				BlockPos top = level.getHeightmapPos(net.minecraft.world.level.levelgen.Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, new BlockPos(x, 0, z));
+				if (level.getBlockState(top.below()).getFluidState().isEmpty() || z > startZ + 640) {
+					return top;
+				}
+			}
+		});
+		s.server.runOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).teleportTo(srv.overworld(), to.getX() + 0.5, to.getY(), to.getZ() + 0.5, java.util.Set.of(), 0, 0, true));
+		s.ctx.waitFor(mc -> mc.player.position().distanceToSqr(to.getX() + 0.5, mc.player.getY(), to.getZ() + 0.5) < 16 && aroundLoaded(mc, to.getX() >> 4, to.getZ() >> 4), 1200);
+		s.ctx.waitTicks(100);
+	}
+
+	private static boolean aroundLoaded(net.minecraft.client.Minecraft mc, int cx, int cz) {
+		for (int dx = -4; dx <= 4; dx++) {
+			for (int dz = -4; dz <= 4; dz++) {
+				if (mc.level.getChunk(cx + dx, cz + dz) instanceof EmptyLevelChunk) {
+					return false;
+				}
+			}
+		}
+		return true;
+	}
 	/** Talking and looking things up while walking: answered at once, and the walk carries on. */
 	static void chatMidAction(PiAgentClientGameTests.Scenarios s) {
 		s.goToArea();
