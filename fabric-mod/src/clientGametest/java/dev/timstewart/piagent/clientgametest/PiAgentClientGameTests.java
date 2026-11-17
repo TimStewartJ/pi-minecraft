@@ -99,6 +99,7 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 			new Scenario("fell-tree-on-rise", Gathering::fellTreeOnRise),
 			new Scenario("fell-dark-oak", Gathering::fellDarkOak),
 			new Scenario("fell-mega-spruce", Gathering::fellMegaSpruce),
+			new Scenario("fell-short-mega-spruce", Gathering::fellShortMegaSpruce),
 			new Scenario("fell-giant-spruce-one-sapling", Gathering::fellGiantSpruceOneSapling),
 			new Scenario("fell-tall-spruce", Gathering::fellTallSpruce),
 			new Scenario("fell-hanging-spruce", Gathering::fellHangingSpruce),
