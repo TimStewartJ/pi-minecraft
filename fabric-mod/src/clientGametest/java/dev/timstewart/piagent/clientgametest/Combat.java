@@ -1530,6 +1530,130 @@ final class Combat {
 		});
 	}
 
+	/**
+	 * A zombie with an iron spear 7 blocks off, against a player in armour worth 12 with a stone sword and a shield (in the
+	 * field one killed it so: the fight was called over as the zombie drew back for its next charge, the charge then
+	 * struck twice while the reflex stood idle, and the shield never blocked). For a minute: it stays alive, keeps its
+	 * health, and is never struck while the reflex thinks the fight over.
+	 */
+	static void spearZombieShield(PiAgentClientGameTests.Scenarios s) {
+		spearFight(s, 7, 20, 8, 1200, false);
+	}
+
+	/** As {@link #spearZombieShield}, the zombie 16 blocks off: it comes in at a charge, the spear's hit as hard as it is fast. */
+	static void spearZombieCharge(PiAgentClientGameTests.Scenarios s) {
+		spearFight(s, 16, 20, 8, 1200, false);
+	}
+
+	/**
+	 * As {@link #spearZombieShield}, health 6 (at the agent's limit) and too hungry to heal: it gets away, pillaring up as
+	 * the zombie charges. A spear reaches further than an arm: up there its thrust from below must not reach it either.
+	 */
+	static void spearZombiePillar(PiAgentClientGameTests.Scenarios s) {
+		spearFight(s, 10, 6, 4, 800, false);
+	}
+
+	/**
+	 * Two zombified piglins provoked (no zombie: a neutral pack set on it, as by a stray hit in the Nether), one with a
+	 * golden spear (one in twenty carries one), one with a golden sword, against the same kit (a pack this hard can take it
+	 * low): for 40 s it lives, never struck while the reflex thinks the fight over (up a pillar the spear's thrust from
+	 * below reached a 3-high top: struck idle, it died).
+	 */
+	static void piglinSpearProvoked(PiAgentClientGameTests.Scenarios s) {
+		spearFight(s, 8, 20, 0, 800, true);
+	}
+
+	private static void spearFight(PiAgentClientGameTests.Scenarios s, double dx, float health, float floor, int ticks, boolean piglins) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.STONE_SWORD), new ItemStack(Items.SHIELD), new ItemStack(Items.DIRT, 32), new ItemStack(Items.BREAD, 8),
+			new ItemStack(Items.IRON_CHESTPLATE), new ItemStack(Items.IRON_LEGGINGS), new ItemStack(Items.LEATHER_BOOTS));
+		s.server.waitFor(srv -> PiAgentClientGameTests.Scenarios.npc(srv).getItemBySlot(net.minecraft.world.entity.EquipmentSlot.FEET).is(Items.LEATHER_BOOTS)
+			&& PiAgentClientGameTests.Scenarios.npc(srv).getArmorValue() == 12, 400);
+		s.combatNight();
+		if (health < 20) {
+			s.server.runOnServer(srv -> {
+				var npc = PiAgentClientGameTests.Scenarios.npc(srv);
+				npc.setHealth(health);
+				// no natural healing: it stays at the limit
+				npc.getFoodData().setFoodLevel(17);
+				npc.getFoodData().setSaturation(0);
+			});
+			s.ctx.waitFor(mc -> mc.player.getHealth() <= health, 100);
+			s.ctx.waitTicks(5);
+		}
+		int deaths = s.deaths();
+		long after = s.lastEventSeq();
+		float[] lowest = {health};
+		UUID[] zombie = new UUID[1];
+		java.util.List<UUID> others = new java.util.ArrayList<>();
+		s.atNormalSpeed(() -> {
+			if (piglins) {
+				zombie[0] = s.spawn(EntityTypes.ZOMBIFIED_PIGLIN, dx, 0, new ItemStack(Items.GOLDEN_SPEAR));
+				others.add(s.spawn(EntityTypes.ZOMBIFIED_PIGLIN, dx + 1, 3, new ItemStack(Items.GOLDEN_SWORD)));
+				s.server.runOnServer(srv -> {
+					for (UUID id : java.util.List.of(zombie[0], others.get(0))) {
+						if (srv.overworld().getEntity(id) instanceof net.minecraft.world.entity.monster.zombie.ZombifiedPiglin piglin) {
+							piglin.setPersistentAngerTarget(net.minecraft.world.entity.EntityReference.of(PiAgentClientGameTests.Scenarios.npc(srv)));
+							piglin.startPersistentAngerTimer();
+							piglin.setTarget(PiAgentClientGameTests.Scenarios.npc(srv));
+						}
+					}
+				});
+			} else {
+				zombie[0] = s.spawn(EntityTypes.ZOMBIE, dx, 0, new ItemStack(Items.IRON_SPEAR));
+			}
+			s.server.runOnServer(srv -> {
+				// client and server share one JVM here: the spear's default damage type may be bound to the client's registry,
+				// which the server cannot send (a real server binds its own)
+				if (srv.overworld().getEntity(zombie[0]) instanceof net.minecraft.world.entity.Mob mob) {
+					mob.getMainHandItem().set(net.minecraft.core.component.DataComponents.DAMAGE_TYPE,
+						srv.registryAccess().lookupOrThrow(net.minecraft.core.registries.Registries.DAMAGE_TYPE).getOrThrow(net.minecraft.world.damagesource.DamageTypes.SPEAR));
+				}
+			});
+			float last = s.npcHealth();
+			for (int t = 0; t < ticks && s.deaths() == deaths && s.alive(zombie[0]); t += 2) {
+				float now = s.npcHealth();
+				lowest[0] = Math.min(lowest[0], now);
+				if (now < last || t % 40 == 0) {
+					PiAgentClientGameTests.LOG.info("spear {} {}: {} health {}; {}", now < last ? "HURT" : "", t, s.guardianState(), now, spearState(s, zombie[0]));
+				}
+				last = now;
+				s.ctx.waitTicks(2);
+			}
+		});
+		java.util.List<JsonObject> ended = guardianEnds(s, after);
+		java.util.List<JsonObject> idleHurts = new java.util.ArrayList<>();
+		for (var e : s.api.get("/events?after=" + after + "&waitMs=0").json().getAsJsonArray("events")) {
+			JsonObject event = e.getAsJsonObject();
+			if (event.get("type").getAsString().equals("hurt")) {
+				PiAgentClientGameTests.LOG.info("spear hurt: {}", event);
+			}
+			if (event.get("type").getAsString().equals("hurt") && !event.get("inFight").getAsBoolean()) {
+				idleHurts.add(event);
+			}
+		}
+		PiAgentClientGameTests.LOG.info("spear zombie: lowest {} now {}; {}", lowest[0], s.npcHealth(), ended);
+		Check.equal("deaths", s.deaths(), deaths);
+		Check.that(idleHurts.isEmpty(), "struck while the reflex thought the fight over: %s; %s", idleHurts, ended);
+		Check.that(lowest[0] >= floor, "down to health %.1f against a spear, armour 12 and a shield: %s", lowest[0], ended);
+		if (health < 20) {
+			double y = s.server.computeOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).getY());
+			Check.that(y >= GROUND + 2.9 || ended.stream().anyMatch(end -> end.get("summary").getAsString().contains("pillared")), "did not pillar up: y %.1f, %s", y, ended);
+		}
+	}
+
+	private static String spearState(PiAgentClientGameTests.Scenarios s, UUID id) {
+		return s.server.computeOnServer(srv -> {
+			var npc = PiAgentClientGameTests.Scenarios.npc(srv);
+			if (!(srv.overworld().getEntity(id) instanceof net.minecraft.world.entity.monster.zombie.Zombie zombie)) {
+				return "gone";
+			}
+			return String.format(java.util.Locale.ROOT, "%.1f away, %.1f up, aggressive %s, using %s, speed %.2f, health %.0f; NPC blocking %s, using %s, y %.1f",
+				zombie.distanceTo(npc), zombie.getY() - npc.getY(), zombie.isAggressive(), zombie.isUsingItem(), zombie.getDeltaMovement().horizontalDistance() * 20,
+				zombie.getHealth(), npc.isBlocking(), npc.getUseItem().getItem(), npc.getY());
+		});
+	}
+
 	/** Every guardian_ended event after a sequence number. */
 	private static java.util.List<JsonObject> guardianEnds(PiAgentClientGameTests.Scenarios s, long after) {
 		java.util.List<JsonObject> ends = new java.util.ArrayList<>();

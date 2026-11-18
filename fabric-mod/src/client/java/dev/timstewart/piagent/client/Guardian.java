@@ -29,6 +29,7 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.ai.attributes.Attributes;
+import net.minecraft.world.item.component.AttackRange;
 import net.minecraft.world.item.component.ItemAttributeModifiers;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.player.Player;
@@ -58,10 +59,11 @@ import net.minecraft.world.phys.Vec3;
  * as interrupted, and new movement actions are refused as busy while it lasts.
  * <ul>
  * <li><b>Fight</b> melee and ranged mobs: best weapon in hand, full-strength hits, stepping back while the swing
- * recharges so a zombie never gets in range, closing in on archers.</li>
+ * recharges so a zombie never gets in range, closing in on archers; a lunge (a spear lowered, coming on) is stood against
+ * behind the shield, faced, and the lunger hit once it draws back.</li>
  * <li><b>Creepers</b>: hit and sprint away so the fuse never runs out; unarmed, keep away.</li>
  * <li><b>Escape</b> when outmatched (low health, several mobs, no weapon): pillar up three blocks with blocks carried
- * (melee mobs cannot reach up; knocked off, it starts another, and keeps to that against mobs that teleport after
+ * (melee mobs cannot reach up; higher against a tall mob or one whose weapon thrusts up; knocked off, it starts another, and keeps to that against mobs that teleport after
  * it), dig in (two down, a block overhead) from ones that climb the pillar after it, or run.</li>
  * <li><b>Out of reach</b> (flying, up on a pillar or across lava or a drop): never chased; shot with a bow or crossbow
  * carried with arrows, else a shooter is run from to cover and the body handed back.</li>
@@ -124,6 +126,11 @@ final class Guardian {
 	/** A melee mob that is chasing the player engages within this distance; any hostile right next to it does. */
 	private static final double CHASE_RADIUS = 10;
 	private static final double CONTACT_RADIUS = 3.5;
+	/**
+	 * A mob holding a weapon it charges with (a spear) draws back between charges, up to about 11 blocks (further on a
+	 * mount), and comes on again from there: while it is after the player it is in the fight this far off.
+	 */
+	private static final double CHARGE_RADIUS = 16;
 	private static final double CREEPER_RADIUS = 7;
 	/**
 	 * Running goes on until every chaser is this far behind, and keeps going through the calm ticks after that: a zombie
@@ -319,6 +326,9 @@ final class Guardian {
 	/** The shield was looked for (and put in the off-hand) this engagement, for getting away; the engagement tick a shot was last due. */
 	private boolean shieldReady;
 	private int shotDueAt = -1000;
+	/** The engagement tick a lunge was last seen coming ({@link #lunger}), and from what. */
+	private int lungeAt = -1000;
+	private Mob lungeFrom;
 	private JsonObject lastEnded;
 	private String escapeReason;
 	private int escapeSafeTicks;
@@ -773,8 +783,9 @@ final class Guardian {
 			}
 			boolean creeper = mob instanceof Creeper;
 			boolean ranged = isRanged(mob);
-			// a melee mob's attack reaches sideways only: from below it cannot hit a player standing on a pillar
-			boolean unreachable = !ranged && !creeper && (sealed || mob.getBoundingBox().maxY <= player.getBoundingBox().minY + 0.05);
+			// a melee mob's attack reaches sideways only: from below it cannot hit a player standing on a pillar, unless what it
+			// holds thrusts (a spear: its reach goes up as well; a charge at the pillar's foot struck its top from 3 below)
+			boolean unreachable = !ranged && !creeper && (sealed || mob.getBoundingBox().maxY <= player.getBoundingBox().minY + 0.05 && !thrustReaches(mob, player));
 			String defending = null;
 			if (!hurtUs && !ranged && mob instanceof Enemy) {
 				for (Player friend : friends) {
@@ -848,6 +859,70 @@ final class Guardian {
 		ItemStack held = mob.getMainHandItem();
 		return held.is(Items.BOW) || held.is(Items.CROSSBOW) || held.is(Items.TRIDENT) || RANGED.contains(EntityType.getKey(mob.getType()).toString());
 	}
+
+	/** Holds a weapon it charges with (a spear): lowered and coming on, its thrust strikes as hard as it comes fast. */
+	private static boolean chargeArmed(Mob mob) {
+		return mob.getMainHandItem().has(DataComponents.KINETIC_WEAPON);
+	}
+
+	/**
+	 * How far a charge weapon's thrust reaches from the mob's eyes, in any direction (up at a pillar's top too), by the
+	 * weapon's own reach as the game gives it to mobs; 0 for anything else (an arm's or a sword's blow reaches only
+	 * sideways, about a block past its body).
+	 */
+	private static double thrustReach(Mob mob) {
+		if (!chargeArmed(mob)) {
+			return 0;
+		}
+		AttackRange range = mob.getMainHandItem().get(DataComponents.ATTACK_RANGE);
+		return range == null ? 3.0 : range.effectiveMaxRange(mob) + range.hitboxMargin();
+	}
+
+	/** Whether its thrust gets at the player's body from where it is, at the top of a jump. */
+	private static boolean thrustReaches(Mob mob, LocalPlayer player) {
+		double reach = thrustReach(mob);
+		return reach > 0 && Math.sqrt(player.getBoundingBox().distanceToSqr(mob.getEyePosition().add(0, MOB_JUMP, 0))) <= reach;
+	}
+
+	/** How fast (blocks a second) the mob comes nearer the player, from where it was a tick ago; negative going away. */
+	private static double closing(Mob mob, LocalPlayer player) {
+		Vec3 to = player.position().subtract(mob.position()).multiply(1, 0, 1);
+		if (to.lengthSqr() < 1e-6) {
+			return 0;
+		}
+		return mob.position().subtract(mob.xo, mob.yo, mob.zo).multiply(1, 0, 1).dot(to.normalize()) * 20;
+	}
+
+	/**
+	 * The nearest mob lunging at it: a charge weapon lowered, coming on (a thrust only hurts that way), near enough that
+	 * a shield raised later would be too late: within its thrust's reach by the time a shield raised now blocks
+	 * ({@link #LUNGE_LEAD_TICKS}, at its speed, or {@link #LUNGE_SPEED} if it is only setting off). Null for none.
+	 */
+	private static Mob lunger(List<Threat> engaging, LocalPlayer player) {
+		for (Threat threat : engaging) {
+			Mob mob = threat.mob();
+			if (threat.ranged() || threat.creeper() || threat.unreachable() || !mob.isUsingItem() || !chargeArmed(mob)) {
+				continue;
+			}
+			double closing = closing(mob, player);
+			double flat = mob.position().subtract(player.position()).horizontalDistance();
+			double thrust = mob.getBbWidth() / 2 + player.getBbWidth() / 2 + thrustReach(mob);
+			// within its thrust's reach, it is a danger until plainly drawing back (what the client sees of its speed lags the server's)
+			boolean coming = flat <= thrust + LUNGE_MIN_SPEED ? closing > -LUNGE_MIN_SPEED
+				: closing >= LUNGE_MIN_SPEED && flat <= thrust + Math.max(closing, LUNGE_SPEED) * LUNGE_LEAD_TICKS / 20.0;
+			if (coming) {
+				return mob;
+			}
+		}
+		return null;
+	}
+
+	/** A lunge closing in slower than this (blocks a second) does no harm: a thrust's force comes from its speed. */
+	private static final double LUNGE_MIN_SPEED = 0.5;
+	/** A charge comes on at about this speed (blocks a second) once under way. */
+	private static final double LUNGE_SPEED = 5;
+	/** A lunge due within this many ticks: the shield goes up (it blocks a quarter of a second after it is raised). */
+	private static final int LUNGE_LEAD_TICKS = 10;
 
 	/**
 	 * How soon, at the earliest, a shooter can loose its next shot, in ticks, as a player can tell by looking at it: a
@@ -975,7 +1050,8 @@ final class Guardian {
 				boolean struckFromAbove = threat.unreachable() && threat.mob() instanceof Enderman && player.hasLineOfSight(threat.mob())
 					&& Math.sqrt(threat.mob().getBoundingBox().distanceToSqr(player.getEyePosition())) <= player.entityInteractionRange() - 0.25;
 				engages = (!threat.unreachable() || struckFromAbove)
-					&& (threat.hurtUs() || threat.distance() <= CONTACT_RADIUS || (threat.mob().isAggressive() && threat.distance() <= chase)
+					&& (threat.hurtUs() || threat.distance() <= CONTACT_RADIUS
+						|| (threat.mob().isAggressive() && threat.distance() <= (chargeArmed(threat.mob()) ? Math.max(chase, CHARGE_RADIUS) : chase))
 						// an enderman hit this fight that stands still (looked at, it freezes) is still in it
 						|| threat.mob() instanceof Enderman && hit.containsKey(threat.mob().getId()) && threat.distance() <= chase);
 			}
@@ -1050,6 +1126,8 @@ final class Guardian {
 		ateMidFight.clear();
 		shieldReady = false;
 		shotDueAt = -1000;
+		lungeAt = -1000;
+		lungeFrom = null;
 		looted = false;
 		lootFound = false;
 		lootNav = false;
@@ -1321,6 +1399,11 @@ final class Guardian {
 			shotDueAt = ticks;
 		}
 		boolean shotComing = shield && ticks - shotDueAt <= SHIELD_AFTER_TICKS;
+		if (shield && guardLunge(mc, player, engaging)) {
+			// a lunge coming (a spear lowered, coming on fast): it is stood against behind the shield, faced; walking into it adds
+			// to its force, and a swing now would lower the shield as it lands. Hit once it has passed or drawn back
+			return;
+		}
 		// a burning mob's blow can set the body alight too: it is never walked up to, only hit as it comes in, and kept off
 		// beyond its arm's reach (out of the sun it soon goes out; in it, it burns to death on its own)
 		boolean burningFoe = !threat.ranged() && !threat.unreachable() && mob.isOnFire() && !player.hasEffect(net.minecraft.world.effect.MobEffects.FIRE_RESISTANCE);
@@ -1382,6 +1465,70 @@ final class Guardian {
 			trackApproach(threat, flat);
 		}
 	}
+
+	/**
+	 * A mob lunging at it now ({@link #lunger}), or one that was a moment ago (its thrust may still land): that mob, or
+	 * null.
+	 */
+	private Mob recentLunger(List<Threat> engaging, LocalPlayer player) {
+		Mob lunger = lunger(engaging, player);
+		if (lunger != null) {
+			lungeAt = ticks;
+			lungeFrom = lunger;
+		}
+		return lungeFrom != null && lungeFrom.isAlive() && ticks - lungeAt <= SHIELD_AFTER_TICKS ? lungeFrom : null;
+	}
+
+	/** A lunge coming ({@link #recentLunger}): turned toward it, the shield up. Returns whether it did. */
+	private boolean guardLunge(Minecraft mc, LocalPlayer player, List<Threat> engaging) {
+		Mob lunger = recentLunger(engaging, player);
+		if (lunger == null || !player.getOffhandItem().is(Items.SHIELD)) {
+			return false;
+		}
+		faceShield(player, lunger, engaging);
+		raiseShield(mc, player, true);
+		return shieldUp;
+	}
+
+	/**
+	 * Turns the body (keeping the pitch) so a raised shield covers {@code toward}, and with it the other melee mobs close
+	 * enough to strike soon when one way covers them all (a shield covers a half circle: faced between them); else
+	 * {@code toward} alone.
+	 */
+	private static void faceShield(LocalPlayer player, Entity toward, List<Threat> engaging) {
+		Vec3 main = toward.position().subtract(player.position()).multiply(1, 0, 1);
+		if (main.lengthSqr() < 1e-6) {
+			return;
+		}
+		List<Vec3> ways = new ArrayList<>();
+		ways.add(main.normalize());
+		Vec3 sum = main.normalize();
+		for (Threat threat : engaging) {
+			if (threat.mob() != toward && !threat.ranged() && !threat.creeper() && !threat.unreachable() && threat.distance() <= SHIELD_COVER_DISTANCE) {
+				Vec3 way = threat.mob().position().subtract(player.position()).multiply(1, 0, 1);
+				if (way.lengthSqr() > 1e-6) {
+					ways.add(way.normalize());
+					sum = sum.add(way.normalize());
+				}
+			}
+		}
+		Vec3 face = main;
+		if (ways.size() > 1 && sum.lengthSqr() > 1e-6) {
+			Vec3 between = sum.normalize();
+			double cos = Math.cos(Math.toRadians(SHIELD_COVER_DEGREES));
+			if (ways.stream().allMatch(way -> way.dot(between) >= cos)) {
+				face = between;
+			}
+		}
+		float yaw = (float)(Mth.atan2(face.z, face.x) * Mth.RAD_TO_DEG) - 90.0F;
+		player.setYRot(yaw);
+		player.setYHeadRot(yaw);
+	}
+
+	/** Melee mobs this near are covered by the shield as well as a lunge, when one way covers them all. */
+	private static final double SHIELD_COVER_DISTANCE = 4;
+	/** A raised shield covers what comes from up to 90 degrees either side of where the body faces; a margin off that. */
+	private static final double SHIELD_COVER_DEGREES = 80;
 
 	/** Ticks in a row the way to the mob was not safe to step (lava, fire, a drop): a second of that and it is out of reach. */
 	private void trackRefused(Threat threat, boolean stepped) {
@@ -1706,12 +1853,15 @@ final class Guardian {
 
 	// ---- escaping ---------------------------------------------------------------------------------------------------
 
-	/** How high a pillar keeps these melee mobs off: {@link #PILLAR_HEIGHT}, higher for one so tall that its jump reaches over that. */
+	/**
+	 * How high a pillar keeps these melee mobs off: {@link #PILLAR_HEIGHT}, higher for one so tall that its jump reaches over
+	 * that, or holding a weapon whose thrust reaches up from its eyes over that ({@link #thrustReach}).
+	 */
 	private static int pillarHeightFor(List<Threat> engaging) {
 		double tallest = 0;
 		for (Threat threat : engaging) {
 			if (!threat.creeper() && !threat.ranged()) {
-				tallest = Math.max(tallest, threat.mob().getBbHeight());
+				tallest = Math.max(tallest, Math.max(threat.mob().getBbHeight(), threat.mob().getEyeHeight() + thrustReach(threat.mob())));
 			}
 		}
 		return Math.max(PILLAR_HEIGHT, (int)Math.ceil(tallest + MOB_JUMP));
@@ -1847,11 +1997,19 @@ final class Guardian {
 			}
 			// stand still up there; hit anything that climbs up or flies within reach
 			release(mc);
-			lowerShield(mc, player);
+			Mob lunging = recentLunger(engaging, player);
+			if (lunging != null && player.getOffhandItem().is(Items.SHIELD)) {
+				// a thrust that reaches up here (from higher ground beside it, or a pillar not yet high enough): taken on the shield
+				stopEating(mc);
+				faceShield(player, lunging, engaging);
+				raiseShield(mc, player, true);
+				return;
+			}
 			// hurt, and nothing after it can strike it up here: it eats (health comes back with the food bar full), as a player
 			// up out of reach does, before striking down at them
 			boolean struck = engaging.stream().anyMatch(threat -> !threat.unreachable() && !threat.creeper());
 			if (pillarDone && !struck && (eat != null || player.getHealth() < player.getMaxHealth() && player.canEat(false) && Inventories.bestFood(player) >= 0)) {
+				lowerShield(mc, player);
 				eatInFlight(mc, player, null);
 				return;
 			}
@@ -1861,11 +2019,18 @@ final class Guardian {
 				if (distance <= player.entityInteractionRange() - 0.25 && !threat.creeper()) {
 					player.lookAt(EntityAnchorArgument.Anchor.EYES, threat.mob().getBoundingBox().getCenter());
 					if (player.getAttackStrengthScale(0.5f) >= 0.95f) {
+						lowerShield(mc, player);
 						attack(mc, player, threat.mob());
+					} else if (!threat.unreachable()) {
+						// one that can strike it up here (climbed up, on higher ground beside it): the shield up while the swing recharges
+						raiseShield(mc, player, true);
+					} else {
+						lowerShield(mc, player);
 					}
-					break;
+					return;
 				}
 			}
+			lowerShield(mc, player);
 			return;
 		}
 		boolean displaced = Math.abs(player.getX() - (pillarBase.getX() + 0.5)) > 1.2 || Math.abs(player.getZ() - (pillarBase.getZ() + 0.5)) > 1.2;
@@ -1931,19 +2096,20 @@ final class Guardian {
 			}
 		}
 		// a melee mob at it while it builds: the shield up toward the nearest (a blocked blow neither hurts nor knocks it off the
-		// column); the feet are where the blocks go, whichever way it faces
-		Mob blowFrom = null;
+		// column); the feet are where the blocks go, whichever way it faces. A lunge coming comes first, from further off
+		Mob blowFrom = recentLunger(engaging, player);
+		Mob nearestBlow = null;
 		for (Threat threat : engaging) {
 			if (!threat.creeper() && !threat.ranged() && !threat.unreachable() && threat.distance() <= MELEE_CLOSE
-				&& (blowFrom == null || threat.distance() < blowFrom.distanceTo(player))) {
-				blowFrom = threat.mob();
+				&& (nearestBlow == null || threat.distance() < nearestBlow.distanceTo(player))) {
+				nearestBlow = threat.mob();
 			}
 		}
+		if (blowFrom == null) {
+			blowFrom = nearestBlow;
+		}
 		if (blowFrom != null && player.getOffhandItem().is(Items.SHIELD)) {
-			Vec3 to = blowFrom.position().subtract(player.position());
-			float yaw = (float)(Mth.atan2(to.z, to.x) * Mth.RAD_TO_DEG) - 90.0F;
-			player.setYRot(yaw);
-			player.setYHeadRot(yaw);
+			faceShield(player, blowFrom, engaging);
 			raiseShield(mc, player, true);
 		} else {
 			lowerShield(mc, player);
@@ -2595,8 +2761,10 @@ final class Guardian {
 		if (soonest <= (shieldUp ? SHIELD_HOLD_TICKS : SHIELD_LEAD_TICKS)) {
 			shotDueAt = ticks;
 		}
-		// a shot is due (or one is in the air): the shield stays up a moment after, for the shot just loosed
-		boolean block = !meleeClose && shield && ticks - shotDueAt <= SHIELD_AFTER_TICKS;
+		// a shot is due (or one is in the air): the shield stays up a moment after, for the shot just loosed; and a lunge coming
+		// (a spear lowered, coming on faster than a run gets away): faced behind the shield, close as it is
+		Mob lunging = shield ? recentLunger(engaging, player) : null;
+		boolean block = shield && (lunging != null || !meleeClose && ticks - shotDueAt <= SHIELD_AFTER_TICKS);
 		// a meal only while no shot can come before it is eaten (out of their range, or between their shots)
 		if (eat != null || !block && hungryInFlight(player, engaging) && flying == null && soonest >= MEAL_CLEAR_TICKS) {
 			stopNav();
@@ -2609,8 +2777,13 @@ final class Guardian {
 		if (block) {
 			// a shot is coming: shield up toward it, backing away; the run goes on between shots
 			stopNav();
-			player.lookAt(EntityAnchorArgument.Anchor.EYES, player.getEyePosition().add(shieldFacing(player, shooters, next, flying, toThreats)));
-			raiseShield(mc, player);
+			if (lunging != null) {
+				faceShield(player, lunging, engaging);
+				raiseShield(mc, player, true);
+			} else {
+				player.lookAt(EntityAnchorArgument.Anchor.EYES, player.getEyePosition().add(shieldFacing(player, shooters, next, flying, toThreats)));
+				raiseShield(mc, player);
+			}
 			if (shieldUp) {
 				mc.options.keySprint.setDown(false);
 				walkToward(mc, player, toThreats.scale(-1));
