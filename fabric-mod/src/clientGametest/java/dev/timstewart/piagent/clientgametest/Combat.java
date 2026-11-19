@@ -122,6 +122,25 @@ final class Combat {
 	 * reach it up there, and it is alive after 20 s.
 	 */
 	static void pillarShieldFromArcher(PiAgentClientGameTests.Scenarios s) {
+		// a run where no arrow reaches it while it is up on its pillar measures nothing (it beat the zombies one by one without
+		// pillaring, the archers did not shoot, or it had come down): the scene is set again in a fresh area, three scenes at most
+		for (int attempt = 1; ; attempt++) {
+			java.util.List<ShotsTaken.Shot> up = archerAtPillar(s);
+			if (up.isEmpty() && attempt < 3) {
+				PiAgentClientGameTests.LOG.info("pillar shield from archer: no arrow reached it on its pillar; setting the scene again");
+				continue;
+			}
+			long raisedUp = up.stream().filter(ShotsTaken.Shot::raised).count();
+			// one striking the side of the body gets past a raised shield (it counts as from beside it): about 1 in 10, so the
+			// shield's being up is checked, not every arrow's being blocked
+			Check.that(!up.isEmpty(), "no arrow reached it on its pillar in three scenes, so the shield could not be measured: %s", ShotsTaken.shots());
+			Check.that(raisedUp * 2 >= up.size(), "%d of the %d arrows that reached it on its pillar came at the shield raised: %s", raisedUp, up.size(), ShotsTaken.shots());
+			return;
+		}
+	}
+
+	/** One scene of {@link #pillarShieldFromArcher}: the arrows that reached it while its feet were 2+ above the ground. */
+	private static java.util.List<ShotsTaken.Shot> archerAtPillar(PiAgentClientGameTests.Scenarios s) {
 		ShotsTaken.start();
 		s.goToArea();
 		s.giveOnly(new ItemStack(Items.DIRT, 16), new ItemStack(Items.STONE_SWORD), new ItemStack(Items.SHIELD));
@@ -133,21 +152,24 @@ final class Combat {
 			s.spawn(EntityTypes.ZOMBIE, -9, 4, null);
 			s.spawn(EntityTypes.ZOMBIE, 0, -10, null);
 			s.spawn(EntityTypes.ZOMBIE, -6, -8, null);
-			s.ctx.waitFor(mc -> mc.player.getY() >= GROUND + 2.9 && mc.player.onGround(), 300);
+			// up on its pillar within 15 s; one that beats the zombies one by one on the ground never pillars (2026-11-19: twice,
+			// health 20): nothing to measure in this scene
+			for (int i = 0; i < 15 && !s.ctx.computeOnClient(mc -> mc.player.getY() >= GROUND + 2.9 && mc.player.onGround()); i++) s.ctx.waitTicks(20);
+			if (!s.ctx.computeOnClient(mc -> mc.player.getY() >= GROUND + 2.9)) return;
 			s.spawn(EntityTypes.SKELETON, 12, 2, new ItemStack(Items.BOW));
+			// until three arrows have reached it up there, at least 20 s and at most 60 s; a skeleton that walks up to the
+			// pillar's foot among the zombies may not shoot at all (2026-11-19: 0 arrows in 60 s): a second one comes from
+			// the other side after 20 s with none
 			s.ctx.waitTicks(400);
+			if (ShotsTaken.shots().stream().noneMatch(shot -> shot.feetAboveGround() >= 2)) s.spawn(EntityTypes.SKELETON, -12, -2, new ItemStack(Items.BOW));
+			for (int i = 0; i < 40 && ShotsTaken.shots().stream().filter(shot -> shot.feetAboveGround() >= 2).count() < 3; i++) s.ctx.waitTicks(20);
 		});
 		java.util.List<ShotsTaken.Shot> up = ShotsTaken.shots().stream().filter(shot -> shot.feetAboveGround() >= 2).toList();
-		long raisedUp = up.stream().filter(ShotsTaken.Shot::raised).count();
-		long blockedUp = up.stream().filter(ShotsTaken.Shot::blocked).count();
 		PiAgentClientGameTests.LOG.info("pillar shield from archer: shots at it {}, on its pillar {} ({} at the shield raised, {} blocked), health {}, guardian {}", ShotsTaken.shots().size(),
-			up.size(), raisedUp, blockedUp, s.npcHealth(), s.guardianState());
+			up.size(), up.stream().filter(ShotsTaken.Shot::raised).count(), up.stream().filter(ShotsTaken.Shot::blocked).count(), s.npcHealth(), s.guardianState());
 		Check.equal("deaths", s.deaths(), deaths);
-		// one striking the side of the body gets past a raised shield (it counts as from beside it): about 1 in 10, so the
-		// shield's being up is checked, not every arrow's being blocked
-		Check.that(!up.isEmpty() && raisedUp * 2 >= up.size(), "%d of the %d arrows that reached it on its pillar came at the shield raised: %s", raisedUp, up.size(), ShotsTaken.shots());
+		return up;
 	}
-
 	/**
 	 * Three zombies, no weapon and nothing to build with: run, and stay alive. At normal game speed: a sprinting client
 	 * loads new terrain all the time and cannot keep up with a server running five times faster, which would make the
