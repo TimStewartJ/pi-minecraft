@@ -1579,8 +1579,34 @@ public final class ActionRunner {
 					PiAgentClient.LOG.warn("pi-agent: cleaning up {} failed", run.action.type(), e);
 				}
 			}
-			run.result.complete(withSpawnBed(withHurts(mc, run, withHandBreaking(mc, run, result))));
+			run.result.complete(withLeftStanding(mc, run, withSpawnBed(withHurts(mc, run, withHandBreaking(mc, run, result)))));
 		}
+	}
+
+	/**
+	 * What the action put up only for itself and left standing (a pillar a build or a felling ran out of time on, a foothold
+	 * a walk left), added to its result: where and how tall, so the agent knows what it owes the world (it is on the litter
+	 * list for clean_up). Not for clean_up itself, which says what it took and what it could not.
+	 */
+	private static ActionResult withLeftStanding(Minecraft mc, Running run, ActionResult result) {
+		Litter litter = PiAgentClient.litter();
+		if (litter == null || run.reflex || run.action instanceof AgentAction.CleanUp || mc.level == null || mc.player == null) {
+			return result;
+		}
+		List<Litter.Entry> left = litter.here(mc.level, mc.player).stream().filter(entry -> entry.at() >= run.startedMs).toList();
+		if (left.isEmpty()) {
+			return result;
+		}
+		JsonArray columns = Litter.columns(left);
+		List<String> said = new java.util.ArrayList<>();
+		for (int i = 0; i < Math.min(3, columns.size()); i++) {
+			said.add(columns.get(i).getAsJsonObject().get("text").getAsString());
+		}
+		JsonObject data = result.data() == null ? new JsonObject() : result.data();
+		data.add("leftStanding", columns);
+		String note = "left standing what it put up only for itself: " + String.join("; ", said) + (columns.size() > 3 ? "; and " + (columns.size() - 3) + " more" : "")
+			+ " (" + left.size() + " block" + (left.size() == 1 ? "" : "s") + " in all, on the litter list: minecraft_clean_up takes them away)";
+		return new ActionResult(result.ok(), result.action(), (result.message() == null ? "" : result.message()) + "; " + note, data);
 	}
 
 	/** dig_block and collect_block took this long a call breaking by hand before it is worth a mention (a log is 3 s, dirt under 1). */

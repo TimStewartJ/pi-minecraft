@@ -156,6 +156,42 @@ final class Litter {
 		}
 	}
 
+	/**
+	 * Entries as the columns they stand in (a pillar is one, however tall), in the order the first of each comes: where each
+	 * runs from and to, how high, of what and why, and {@code text} saying so.
+	 */
+	static JsonArray columns(List<Entry> entries) {
+		java.util.Map<Long, List<Entry>> byColumn = new java.util.LinkedHashMap<>();
+		for (Entry entry : entries) {
+			byColumn.computeIfAbsent(BlockPos.asLong(entry.pos.getX(), 0, entry.pos.getZ()), key -> new ArrayList<>()).add(entry);
+		}
+		JsonArray columns = new JsonArray();
+		for (List<Entry> column : byColumn.values()) {
+			List<Entry> sorted = column.stream().sorted(Comparator.comparingInt(entry -> entry.pos.getY())).toList();
+			int start = 0;
+			for (int i = 1; i <= sorted.size(); i++) {
+				if (i < sorted.size() && sorted.get(i).pos.getY() == sorted.get(i - 1).pos.getY() + 1) {
+					continue;
+				}
+				Entry bottom = sorted.get(start);
+				Entry top = sorted.get(i - 1);
+				int height = i - start;
+				JsonObject json = new JsonObject();
+				json.add("from", new AgentAction.IntPos(bottom.pos.getX(), bottom.pos.getY(), bottom.pos.getZ()).toJson());
+				json.add("to", new AgentAction.IntPos(top.pos.getX(), top.pos.getY(), top.pos.getZ()).toJson());
+				json.addProperty("height", height);
+				json.addProperty("block", BuiltInRegistries.BLOCK.getKey(top.block).getPath());
+				json.addProperty("why", top.why);
+				json.addProperty("text", (height == 1 ? "1 block at " + bottom.pos.toShortString()
+					: "a column " + height + " high at " + bottom.pos.getX() + ", " + bottom.pos.getY() + ".." + top.pos.getY() + ", " + bottom.pos.getZ())
+					+ " (" + BuiltInRegistries.BLOCK.getKey(top.block).getPath() + ", " + top.why + ")");
+				columns.add(json);
+				start = i;
+			}
+		}
+		return columns;
+	}
+
 	/** {@code litter} for the status: how many are left, and the nearest few. */
 	JsonObject status(ClientLevel level, LocalPlayer player) {
 		List<Entry> left = here(level, player);

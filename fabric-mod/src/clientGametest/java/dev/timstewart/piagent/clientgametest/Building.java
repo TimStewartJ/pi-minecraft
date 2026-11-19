@@ -1201,6 +1201,84 @@ final class Building {
 		double y = s.server.computeOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).getY());
 		Check.that(Math.abs(y - GROUND) < 0.6, "not back on the ground: y %.2f", y);
 	}
+
+	/**
+	 * A tall pillar comes down in the time given, and one it is stopped on is said and taken away later (live Dobby
+	 * 2026-11-17: a 90 s build timed out up a pillar of planks 15 high at -1193, 73..87, -110, the 15 s it kept to come down
+	 * a fifth of what that takes by hand; the result said only "timed out", and the pillar went on the litter list only
+	 * when the build stopped). Glass to put on a stone post (not the bot's) 12 high, only planks to climb on and no axe:
+	 * three seconds a block to take down at 20 ticks a second. With 25 s it comes down in time, skipping what it has no time left for, and the
+	 * pillar is on the litter list while it stands; a build cancelled up its pillar says where and how high it left it,
+	 * and clean_up takes it away, the post and the glass the build put on staying.
+	 */
+	static void buildTallPillarDown(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.clearAround(10);
+		s.command("fill %d %d %d %d %d %d minecraft:air", s.area.getX() - 10, GROUND + 15, s.area.getZ() - 10, s.area.getX() + 10, GROUND + 30, s.area.getZ() + 10);
+		BlockPos post = s.area.offset(4, 0, 0);
+		List<BlockPos> stone = between(post, post.above(11));
+		s.setBlocks(Blocks.STONE, stone.toArray(BlockPos[]::new));
+		List<BlockPos> top = between(post.above(12), post.above(16));
+		s.giveOnly(new ItemStack(Items.GLASS, 10), new ItemStack(Items.OAK_PLANKS, 40));
+		BlockPos a = s.area.offset(-8, 0, -8);
+		BlockPos b = s.area.offset(10, 30, 8);
+		StringBuilder json = new StringBuilder("{\"type\":\"build\",\"timeoutMs\":25000,\"blocks\":[");
+		for (BlockPos pos : top) {
+			json.append(entry(pos, "glass")).append(',');
+		}
+		json.setLength(json.length() - 1);
+		json.append("]}");
+		int earlier = litterCount(s);
+		var pending = s.api.actLater(json.toString().replace("%", "%%"));
+		long planksSeen = 0;
+		int listedSeen = 0;
+		int tick = 0;
+		while (!pending.isDone()) {
+			if (tick++ % 10 == 0) {
+				planksSeen = Math.max(planksSeen, s.server.computeOnServer(srv -> BlockPos.betweenClosedStream(a, b).filter(pos -> srv.overworld().getBlockState(pos).is(Blocks.OAK_PLANKS)).count()));
+				listedSeen = Math.max(listedSeen, litterCount(s) - earlier);
+			}
+			s.ctx.waitTick();
+		}
+		Api.Response built = s.api.await(pending);
+		PiAgentClientGameTests.LOG.info("build-tall-pillar-down: {} planks up at most, {} listed at most: {}", planksSeen, listedSeen, built.json());
+		Check.that(planksSeen >= 5, "it never pillared up: %d planks at most: %s", planksSeen, built.json());
+		Check.that(!built.message().startsWith("timed out"), "ran out of time up its pillar: %s", built.json());
+		long left = s.server.computeOnServer(srv -> BlockPos.betweenClosedStream(a, b).filter(pos -> srv.overworld().getBlockState(pos).is(Blocks.OAK_PLANKS)).count());
+		Check.equal("pillar blocks left standing", left, 0L);
+		Check.that(listedSeen >= 5, "the pillar was not on the litter list while it stood (%d listed at most): %s", listedSeen, built.json());
+		Check.equal("the post's stone", missing(s, stone, Blocks.STONE), List.of());
+		double y = s.server.computeOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).getY());
+		Check.that(Math.abs(y - GROUND) < 0.6, "not back on the ground: y %.2f: %s", y, built.json());
+		Check.equal("litter listed here afterwards", litterCount(s) - earlier, 0);
+		List<BlockPos> glass = s.server.computeOnServer(srv -> top.stream().filter(pos -> srv.overworld().getBlockState(pos).is(Blocks.GLASS)).toList());
+
+		// cancelled up the pillar: the result says what it left standing, where and how high; clean_up takes it away
+		var again = s.api.actLater(json.toString().replace("%", "%%").replace("\"timeoutMs\":25000", "\"timeoutMs\":120000"));
+		s.ctx.waitFor(mc -> mc.player.getY() >= GROUND + 6 && mc.player.onGround(), 1200);
+		Api.Response cancelled = s.api.act("{\"type\":\"cancel\"}");
+		Check.that(cancelled.ok(), "cancel: %s", cancelled.json());
+		Api.Response stopped = s.api.await(again);
+		PiAgentClientGameTests.LOG.info("build-tall-pillar-down: cancelled: {}", stopped.json());
+		long standing = s.server.computeOnServer(srv -> BlockPos.betweenClosedStream(a, b).filter(pos -> srv.overworld().getBlockState(pos).is(Blocks.OAK_PLANKS)).count());
+		Check.that(standing >= 5 && stopped.message().contains("left standing what it put up only for itself: a column " + standing + " high at "),
+			"the cancelled build does not say the pillar of %d it left: %s", standing, stopped.json());
+		Check.equal("listed after the cancel", (long) (litterCount(s) - earlier), standing);
+		Api.Response cleaned = s.api.act("{\"type\":\"clean_up\",\"radius\":24,\"timeoutMs\":120000}");
+		PiAgentClientGameTests.LOG.info("build-tall-pillar-down: clean_up: {}", cleaned.json());
+		Check.that(cleaned.ok(), "clean up: %s", cleaned.json());
+		long after = s.server.computeOnServer(srv -> BlockPos.betweenClosedStream(a, b).filter(pos -> srv.overworld().getBlockState(pos).is(Blocks.OAK_PLANKS)).count());
+		Check.equal("pillar blocks left after clean_up", after, 0L);
+		Check.equal("the post's stone after clean_up", missing(s, stone, Blocks.STONE), List.of());
+		Check.equal("the build's glass after clean_up", missing(s, glass, Blocks.GLASS), List.of());
+	}
+
+	/** How many leftovers the litter list holds (in this world). */
+	private static int litterCount(PiAgentClientGameTests.Scenarios s) {
+		JsonObject litter = s.api.get("/status").json().getAsJsonObject("litter");
+		return litter == null ? 0 : litter.get("count").getAsInt();
+	}
+
 	static void findByTag(PiAgentClientGameTests.Scenarios s) {
 		s.goToArea();
 		BlockPos oak = s.area.offset(3, 0, 0);

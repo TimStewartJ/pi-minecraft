@@ -34,5 +34,11 @@ describe("requests across restarts", () => {
     expect(restartNotice({ requests: before, deaths: "Your deaths in the last 24 h: 1 death near 1 2 3 in the overworld: 5 min ago.", now: 1_000_000 + 600_000 })?.split("\n").at(-1)).toBe(
       "Your deaths in the last 24 h: 1 death near 1 2 3 in the overworld: 5 min ago.",
     );
+    // what it put down only for itself and left standing (a build cut short by the restart) is told, with where
+    const litter = { count: 15, nearest: [{ position: { x: -1193, y: 87, z: -110 }, block: "minecraft:spruce_planks", why: "build scaffolding", distance: 4 }] };
+    expect(restartNotice({ requests: [], litter, now: 0 })?.split("\n").at(-1)).toBe(
+      "Still standing from before: 15 blocks you put down only for yourself (nearest: spruce_planks at -1193 87 -110 (build scaffolding, 4 blocks away)); minecraft_clean_up takes them away.",
+    );
+    expect(restartNotice({ requests: [], litter: { count: 0, nearest: [] }, now: 0 })).toBeUndefined();
   });
 });
