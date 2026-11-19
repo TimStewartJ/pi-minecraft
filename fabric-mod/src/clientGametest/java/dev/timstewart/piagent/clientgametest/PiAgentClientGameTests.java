@@ -207,6 +207,7 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 			new Scenario("build-floating", Building::buildFloating),
 			new Scenario("build-tower", Building::buildTower),
 			new Scenario("build-tower-fast-scaffold", Building::buildTowerFastScaffold),
+			new Scenario("build-tall-pillar-down", Building::buildTallPillarDown),
 			new Scenario("build-oriented", Building::buildOriented),
 			new Scenario("build-hut-with-door", Building::buildHutWithDoor),
 			new Scenario("build-not-shut-in", Building::buildNotShutIn),

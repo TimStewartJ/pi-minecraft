@@ -432,7 +432,7 @@ async function main(): Promise<void> {
         toldRestart = true;
         void goalFacts(backend, goals, schematics).then((facts) => {
           lastFacts = facts;
-          const notice = restartNotice({ requests: requestsBefore, job: backend.status().changes?.job, goal: goals.summary(facts), deaths: deaths.describe(), now: Date.now() });
+          const notice = restartNotice({ requests: requestsBefore, job: backend.status().changes?.job, goal: goals.summary(facts), deaths: deaths.describe(), litter: backend.status().litter, now: Date.now() });
           if (!notice) return;
           logger.info("restart_notice", { requests: requestsBefore.length });
           queue.enqueue(notice, { notice: true, key: "restart" });

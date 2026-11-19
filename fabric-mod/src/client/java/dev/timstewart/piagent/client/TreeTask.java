@@ -681,6 +681,11 @@ final class TreeTask implements Task {
 		}
 		if (!level.getBlockState(place).getCollisionShape(level, place).isEmpty()) {
 			pillar.add(place);
+			// listed as it goes up: a client closed or crashed up the tree still owes it
+			Litter litter = PiAgentClient.litter();
+			if (litter != null) {
+				litter.add(level, place, level.getBlockState(place).getBlock(), "tree-felling pillar");
+			}
 			mc.options.keyJump.setDown(false);
 			climbing = false;
 			lastProgressTick = ticks;

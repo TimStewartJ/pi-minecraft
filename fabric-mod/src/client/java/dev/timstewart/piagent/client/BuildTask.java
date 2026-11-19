@@ -79,6 +79,17 @@ final class BuildTask implements Task {
 	private static final int SWEEP_LIMIT_TICKS = 200;
 	/** Stop starting new blocks this long before the timeout, so scaffolding is always taken down. */
 	private static final long WIND_DOWN_NANOS = 15_000_000_000L;
+	/**
+	 * And no later than taking down what stands of its own takes, plus this: a tall pillar of planks by hand is three seconds
+	 * a block (live Dobby 2026-11-17: a pillar 15 high at -1193, 73..87, -110 still standing when a 90 s build timed out,
+	 * the 15 s kept for coming down a fifth of what it took).
+	 */
+	private static final long TAKE_DOWN_MARGIN_NANOS = 5_000_000_000L;
+	/** Ticks each block of its own takes coming down besides breaking it: the drop onto the next one, settling, aiming. */
+	private static final int TAKE_DOWN_EXTRA_TICKS = 10;
+	/** And each one off the pillar: walking up to it. */
+	private static final int TAKE_DOWN_WALK_TICKS = 30;
+	private static final long SWEEP_END_NANOS = 1_000_000_000L;
 	/** Blocks that may be dug out of the way of a block being placed. */
 	private static final Set<String> CLEARABLE_SUFFIXES = Set.of("_leaves", "_sapling", "_flower", "_tulip", "_ore", "_mushroom");
 	private static final Set<String> CLEARABLE = Set.of("dirt", "grass_block", "coarse_dirt", "podzol", "mycelium", "rooted_dirt", "mud", "sand",
@@ -114,6 +125,10 @@ final class BuildTask implements Task {
 	private final ActionRunner runner;
 	private final AgentAction.Build action;
 	private final long windDownAt;
+	private final long startNanos;
+	private final long deadlineNanos;
+	/** Out of time: what was still to place was given up, and what it put up for itself is coming down. */
+	private boolean windingDown;
 	private final List<Target> pending = new ArrayList<>();
 	private final Map<BlockPos, Integer> attempts = new HashMap<>();
 	/**
@@ -166,7 +181,6 @@ final class BuildTask implements Task {
 	private BlockPos climbBase;
 	private boolean prepared;
 	private boolean finished;
-	private boolean finishing;
 	private int ticks;
 
 	BuildTask(ActionRunner runner, AgentAction.Build action) {
@@ -180,7 +194,58 @@ final class BuildTask implements Task {
 		this.mayClear = mayClear;
 		this.stepDown = new StepDown(runner);
 		long timeout = Math.max(1, action.timeoutMs()) * 1_000_000L;
-		this.windDownAt = System.nanoTime() + Math.max(timeout / 2, timeout - WIND_DOWN_NANOS);
+		long now = System.nanoTime();
+		this.startNanos = now;
+		this.windDownAt = now + Math.max(timeout / 2, timeout - WIND_DOWN_NANOS);
+		this.deadlineNanos = now + timeout;
+	}
+
+	/**
+	 * Time to stop starting anything new: past the wind-down, or what is left is no more than taking down what stands of
+	 * its own (with {@code more} pillar blocks yet to go up under the feet) takes, with a margin.
+	 */
+	private boolean outOfTime(ClientLevel level, LocalPlayer player, int more) {
+		long now = System.nanoTime();
+		if (now - windDownAt > 0) {
+			return true;
+		}
+		double ticks = takeDownTicks(level, player);
+		if (more > 0) {
+			Item item = scaffoldItem(player);
+			if (item instanceof net.minecraft.world.item.BlockItem block) {
+				ticks += more * (Inventories.breakTicks(player, block.getBlock().defaultBlockState()) + TAKE_DOWN_EXTRA_TICKS);
+			}
+		}
+		// breaking goes by the game's ticks, the timeout by the clock: a tick as long as they have taken so far in this build
+		double nanosPerTick = this.ticks < 40 ? 50_000_000.0 : Math.min(250_000_000.0, Math.max(10_000_000.0, (now - startNanos) / (double) this.ticks));
+		return ticks > 0 && deadlineNanos - now < TAKE_DOWN_MARGIN_NANOS + (long) (ticks * nanosPerTick);
+	}
+
+	/** Ticks taking down the pillar and scaffolding of its own that stand would take with the best tool carried. */
+	private double takeDownTicks(ClientLevel level, LocalPlayer player) {
+		double ticks = 0;
+		Set<BlockPos> counted = new HashSet<>();
+		for (BlockPos pos : java.util.stream.Stream.concat(pillar.stream(), scaffold.stream()).toList()) {
+			BlockState state = level.getBlockState(pos);
+			if (!counted.add(pos) || state.isAir()) {
+				continue;
+			}
+			ticks += Inventories.breakTicks(player, state) + TAKE_DOWN_EXTRA_TICKS + (pillar.contains(pos) ? 0 : TAKE_DOWN_WALK_TICKS);
+		}
+		return ticks;
+	}
+
+	/** Out of time: what is still to place is given up, so what it put up for itself comes down before the timeout. */
+	private void windDown(ClientLevel level, LocalPlayer player) {
+		if (!windingDown) {
+			PiAgentClient.LOG.info("pi-agent build: out of time with {} still to do; taking down {} of its own (about {} s)", pending.size(),
+				pillar.size() + scaffold.size(), Math.round(takeDownTicks(level, player) / 20));
+		}
+		windingDown = true;
+		for (Target target : pending) {
+			skip(target, "out of time");
+		}
+		pending.clear();
 	}
 
 	private final Set<BlockPos> mayClear;
@@ -495,11 +560,8 @@ final class BuildTask implements Task {
 	}
 	private ActionResult next(Minecraft mc, LocalPlayer player) {
 		ClientLevel level = mc.level;
-		if (System.nanoTime() - windDownAt > 0 && !finishing) {
-			for (Target target : pending) {
-				skip(target, "out of time");
-			}
-			pending.clear();
+		if (!pending.isEmpty() && outOfTime(level, player, 0)) {
+			windDown(level, player);
 		}
 		// drop what is already right
 		pending.removeIf(target -> {
@@ -507,6 +569,10 @@ final class BuildTask implements Task {
 			boolean done = target.clear() ? state.canBeReplaced() && state.getFluidState().isEmpty() || state.isAir() : target.done(state, attempts.containsKey(target.pos()));
 			if (done && !attempts.containsKey(target.pos())) {
 				alreadyThere++;
+			}
+			if (done && !target.clear()) {
+				// the plan's block now, whoever put it there (scaffolding of an earlier build of the same block, cut short)
+				planBlockIn(target.pos());
 			}
 			return done;
 		});
@@ -831,8 +897,10 @@ final class BuildTask implements Task {
 			progressed();
 			if (scaffolding) {
 				scaffold.add(current.pos());
+				putUpForItself(mc, current.pos());
 			} else {
 				placed++;
+				planBlockIn(current.pos());
 				pending.remove(current);
 			}
 			return go(Step.NEXT);
@@ -937,6 +1005,7 @@ final class BuildTask implements Task {
 		if (level.getBlockState(spot).is(current.block())) {
 			mc.options.keyJump.setDown(false);
 			placed++;
+			planBlockIn(spot);
 			progressed();
 			pending.remove(current);
 			return go(Step.NEXT);
@@ -1235,6 +1304,7 @@ final class BuildTask implements Task {
 		for (BlockPos pos : stepDown.placed()) {
 			if (!stepBlocks.contains(pos)) {
 				scaffold.add(pos);
+				putUpForItself(mc, pos);
 			}
 		}
 		scaffold.removeIf(pos -> stepBlocks.contains(pos) && !stepDown.placed().contains(pos));
@@ -2017,6 +2087,12 @@ final class BuildTask implements Task {
 	private ActionResult tickClimb(Minecraft mc, LocalPlayer player) {
 		ClientLevel level = mc.level;
 		BlockPos feet = player.blockPosition();
+		if (player.onGround() && outOfTime(level, player, 1)) {
+			// one more block up would not come down again in the time left: no higher
+			mc.options.keyJump.setDown(false);
+			windDown(level, player);
+			return go(Step.NEXT);
+		}
 		if (perchClimbY != Integer.MIN_VALUE) {
 			if (player.onGround() && feet.getY() >= perchClimbY) {
 				// as high as the floor to step off onto: look again from here
@@ -2107,6 +2183,7 @@ final class BuildTask implements Task {
 		}
 		if (!free(level, under)) {
 			pillar.add(under);
+			putUpForItself(mc, under);
 			climbStall = 0;
 			mc.options.keyJump.setDown(false);
 		}
@@ -2122,6 +2199,9 @@ final class BuildTask implements Task {
 			Target wanted = pending.stream().filter(target -> target.pos().equals(top)).findFirst().orElse(null);
 			boolean keep = targetSpots.contains(top) && level.getBlockState(top).is(scaffoldBlockAt(level, top)) && wanted == null;
 			if (level.getBlockState(top).isAir() || keep) {
+				if (keep) {
+					planBlockIn(top);
+				}
 				pillar.remove(pillar.size() - 1);
 				stopDigging(mc);
 				stepTicks = 0;
@@ -2315,7 +2395,7 @@ final class BuildTask implements Task {
 	/** Pick up drops lying in and around the build (from digging and scaffolding). */
 	private ActionResult tickSweep(Minecraft mc, LocalPlayer player) {
 		if (sweepingUp) {
-			ItemEntity item = stepTicks > 2 * SWEEP_LIMIT_TICKS ? null : nearestUpHere(mc, player);
+			ItemEntity item = stepTicks > 2 * SWEEP_LIMIT_TICKS || outOfTime(mc.level, player, 0) ? null : nearestUpHere(mc, player);
 			if (item == null) {
 				sweepingUp = false;
 				sweepingFor = -1;
@@ -2342,7 +2422,8 @@ final class BuildTask implements Task {
 			}
 			return null;
 		}
-		if (stepTicks > SWEEP_LIMIT_TICKS) {
+		if (stepTicks > SWEEP_LIMIT_TICKS || deadlineNanos - System.nanoTime() < SWEEP_END_NANOS) {
+			// the pickup ends in time for the build to say how it went, not with a bare timeout
 			return finish(mc, player);
 		}
 		ItemEntity nearest = null;
@@ -2503,6 +2584,27 @@ final class BuildTask implements Task {
 		Litter litter = PiAgentClient.litter();
 		if (litter != null && mc.level != null && !mc.level.getBlockState(pos).isAir()) {
 			litter.add(mc.level, pos, mc.level.getBlockState(pos).getBlock(), "build scaffolding");
+		}
+	}
+
+	/**
+	 * A block put up only for itself (a pillar's, scaffolding, a step down) goes on the litter list as it goes up, not only
+	 * when the build stops: a stop it never hears of (the client closed or crashed mid-build) still leaves it owed to the
+	 * world. One that is the plan's own block in a spot of the plan is not litter.
+	 */
+	private void putUpForItself(Minecraft mc, BlockPos pos) {
+		Target plan = planned.get(pos);
+		if (mc.level == null || (plan != null && plan.block() != null && !plan.clear() && mc.level.getBlockState(pos).is(plan.block()))) {
+			return;
+		}
+		leftStanding(mc, pos);
+	}
+
+	/** A block of the plan stands at {@code pos}: whatever the litter list said of that spot no longer holds. */
+	private static void planBlockIn(BlockPos pos) {
+		Litter litter = PiAgentClient.litter();
+		if (litter != null) {
+			litter.forget(pos);
 		}
 	}
 
@@ -2738,7 +2840,7 @@ final class BuildTask implements Task {
 			// stopped before taking its scaffolding down: the clean-up does it later
 			for (BlockPos pos : java.util.stream.Stream.concat(scaffold.stream(), pillar.stream()).toList()) {
 				if (!mc.level.getBlockState(pos).isAir()) {
-					litter.add(mc.level, pos, mc.level.getBlockState(pos).getBlock(), "build scaffolding");
+					putUpForItself(mc, pos);
 				}
 			}
 		}
