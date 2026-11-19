@@ -444,6 +444,8 @@ async function startStacks(count, tickRate, seed, structures = false) {
         name,
         logFile: path.join(stack.dir, `${role.toLowerCase()}-client.log`),
         mcRoot: client.mcRoot,
+        // bench servers are offline-mode: no signed-in account (and its access token) goes near these clients
+        accountless: true,
         // the NPC's client is the one measured and keeps every setting; the scripted player's only needs to act
         jvm: role === "NPC" ? CLIENT_JVM : SCRIPTED_PLAYER_JVM,
         launcherJvm: LIGHT_LAUNCHER_JVM,

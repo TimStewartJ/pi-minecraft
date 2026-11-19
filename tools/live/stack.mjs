@@ -8,6 +8,7 @@ import { copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSyn
 import net from "node:net";
 import path from "node:path";
 import { javaExe, root, runGradle } from "../gradle.mjs";
+import { accountlessDataHome } from "./accountless.mjs";
 
 export { root };
 export const headless = path.join(root, ".headless");
@@ -106,10 +107,10 @@ export function portInUse(port) {
   });
 }
 
-function hmcEnv() {
+function hmcEnv(dataHome = path.join(headless, "xdg", "data")) {
   return {
     ...process.env,
-    XDG_DATA_HOME: path.join(headless, "xdg", "data"),
+    XDG_DATA_HOME: dataHome,
     XDG_CONFIG_HOME: path.join(headless, "xdg", "config"),
     XDG_STATE_HOME: path.join(headless, "xdg", "state"),
     XDG_CACHE_HOME: path.join(headless, "xdg", "cache"),
@@ -260,14 +261,18 @@ export function muteClient(game) {
 /**
  * Starts the headless client as an offline player that joins `address` (`mcRoot`: see {@link prepareExtraClient}).
  * `account: true` logs in with the Microsoft account HeadlessMC has signed in instead (`name` is then ignored).
+ * `accountless: true` (the bench's clients, which only join offline-mode servers) hides HeadlessMC's signed-in accounts
+ * from the launch, so no real access token is on the game's command line ({@link accountlessDataHome}).
  * `jvm`: the game's JVM options ({@link CLIENT_JVM} or {@link SCRIPTED_PLAYER_JVM}); `launcherJvm`: the launcher's
  * ({@link LIGHT_LAUNCHER_JVM}, or none: Java's defaults).
  */
-export function startClient({ address, name, logFile, mcRoot = mcDir, account = false, jvm = CLIENT_JVM, launcherJvm = [] }) {
+export function startClient({ address, name, logFile, mcRoot = mcDir, account = false, accountless = false, jvm = CLIENT_JVM, launcherJvm = [] }) {
+  if (account && accountless) throw new Error("startClient: account and accountless exclude each other");
   muteClient(path.join(mcRoot, path.basename(gameDir)));
   const out = openSync(logFile, "w");
   const login = account ? [] : ["--offline"];
   const game = account ? [] : ["--game", `--username ${name}`];
+  const env = accountless ? hmcEnv(accountlessDataHome(mcRoot)) : hmcEnv();
   const client = spawn(
     java,
     hmcArgsWith(
@@ -276,7 +281,7 @@ export function startClient({ address, name, logFile, mcRoot = mcDir, account = 
       "launch", "fabric", MC_VERSION, "--headless", ...login, "-eula", "--server", address,
       ...game, "--jvm", jvm,
     ),
-    { env: hmcEnv(), stdio: ["ignore", out, out], detached: true, windowsHide: true },
+    { env, stdio: ["ignore", out, out], detached: true, windowsHide: true },
   );
   client.unref();
   return client;
