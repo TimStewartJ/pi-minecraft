@@ -78,6 +78,18 @@ final class Hazards {
 	 * the water to put out the fire on it, and only then safe.
 	 */
 	static void escapeLavaToWater(PiAgentClientGameTests.Scenarios s) {
+		escapeLavaToDouse(s, false);
+	}
+
+	/**
+	 * The same with a cauldron of water a few blocks west instead of the pool: out of the lava, it gets into the cauldron
+	 * (a level of its water goes on the fire) rather than burn on for seconds.
+	 */
+	static void escapeLavaToCauldron(PiAgentClientGameTests.Scenarios s) {
+		escapeLavaToDouse(s, true);
+	}
+
+	private static void escapeLavaToDouse(PiAgentClientGameTests.Scenarios s, boolean cauldron) {
 		s.goToArea();
 		s.giveOnly();
 		List<BlockPos> pool = new ArrayList<>();
@@ -86,9 +98,15 @@ final class Hazards {
 				pool.add(s.area.offset(dx, -1, dz));
 			}
 		}
-		BlockPos[] water = {s.area.offset(-2, -1, -1), s.area.offset(-2, -1, 0), s.area.offset(-2, -1, 1)};
+		BlockPos[] water = cauldron ? new BlockPos[] {s.area.offset(-2, 0, 0)} : new BlockPos[] {s.area.offset(-2, -1, -1), s.area.offset(-2, -1, 0), s.area.offset(-2, -1, 1)};
 		s.setBlocks(Blocks.LAVA, pool.toArray(BlockPos[]::new));
-		s.setBlocks(Blocks.WATER, water);
+		if (cauldron) {
+			s.server.runOnServer(srv -> srv.overworld().setBlockAndUpdate(water[0],
+				Blocks.WATER_CAULDRON.defaultBlockState().setValue(net.minecraft.world.level.block.LayeredCauldronBlock.LEVEL, 3)));
+			s.waitForBlock(water[0], Blocks.WATER_CAULDRON);
+		} else {
+			s.setBlocks(Blocks.WATER, water);
+		}
 		int deaths = s.deaths();
 		s.command("effect give %s minecraft:resistance 60 1 true", PiAgentClientGameTests.NPC);
 		s.atNormalSpeed(() -> {
@@ -100,13 +118,21 @@ final class Hazards {
 			Check.equal("outcome", ended.get("outcome").getAsString(), "safe");
 			Check.that(s.server.computeOnServer(srv -> !PiAgentClientGameTests.Scenarios.npc(srv).isInLava()), "still in the lava: %s", ended);
 			Check.that(s.server.computeOnServer(srv -> !PiAgentClientGameTests.Scenarios.npc(srv).isOnFire()), "said safe while still burning: %s", ended);
-			Check.that(ended.get("summary").getAsString().contains("put out the fire on it in the water"), "summary: %s", ended);
+			if (cauldron) {
+				net.minecraft.world.level.block.state.BlockState state = s.server.computeOnServer(srv -> srv.overworld().getBlockState(water[0]));
+				PiAgentClientGameTests.LOG.info("out of the lava to a cauldron: {} after {} s, the cauldron {}", ended.get("summary").getAsString(), ended.get("seconds"), state);
+				Check.that(state.is(Blocks.WATER_CAULDRON) && state.getValue(net.minecraft.world.level.block.LayeredCauldronBlock.LEVEL) < 3,
+					"did not get into the cauldron (%s): %s", state, ended);
+				Check.that(ended.get("seconds").getAsDouble() <= 8, "took %s s (the fire from lava burns 15 s): %s", ended.get("seconds"), ended);
+			} else {
+				Check.that(ended.get("summary").getAsString().contains("put out the fire on it in the water"), "summary: %s", ended);
+			}
 		});
 		s.command("effect clear %s", PiAgentClientGameTests.NPC);
 		s.server.runOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).clearFire());
 		Check.equal("deaths", s.deaths(), deaths);
 		s.setBlocks(Blocks.GRASS_BLOCK, pool.toArray(BlockPos[]::new));
-		s.setBlocks(Blocks.GRASS_BLOCK, water);
+		s.setBlocks(cauldron ? Blocks.AIR : Blocks.GRASS_BLOCK, water);
 	}
 
 	/**
@@ -240,6 +266,164 @@ final class Hazards {
 		Check.equal("deaths", s.deaths(), deaths);
 		s.setBlocks(Blocks.AIR, flames.toArray(BlockPos[]::new));
 		s.setBlocks(Blocks.GRASS_BLOCK, ground.toArray(BlockPos[]::new));
+	}
+
+	/**
+	 * Set alight standing idle on dry grass with no water about, a water bucket carried (a sword in hand): it empties the
+	 * bucket at its feet, the fire is out within 1.5 s, and it takes the water back up (the bucket full again, no water
+	 * left on the ground).
+	 */
+	static void douseBucket(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.IRON_SWORD), new ItemStack(Items.WATER_BUCKET));
+		int deaths = s.deaths();
+		try {
+			s.atNormalSpeed(() -> {
+				long after = s.lastEventSeq();
+				int out = ticksAlight(s, 120, null);
+				JsonObject ended = s.waitForGuardianEnd(after, 200);
+				// flowing water left by a source taken back drains away within a second or two
+				s.ctx.waitTicks(40);
+				List<BlockPos> wet = waterAround(s, 4);
+				int full = s.serverCount(Items.WATER_BUCKET);
+				int empty = s.serverCount(Items.BUCKET);
+				PiAgentClientGameTests.LOG.info("douse with a bucket: fire out after {} ticks, water buckets {}, empty buckets {}, water left {}, ended {}", out, full, empty, wet, ended);
+				Check.that(out >= 0 && out <= 30, "the fire on it burned %d ticks (-1: over 120) with a water bucket carried", out);
+				Check.that(full == 1 && empty == 0, "the water was not taken back up: %d water buckets, %d empty", full, empty);
+				Check.that(wet.isEmpty(), "water left on the ground at %s", wet);
+			});
+			Check.equal("deaths", s.deaths(), deaths);
+		} finally {
+			s.server.runOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).clearFire());
+			clearWater(s, 4);
+		}
+	}
+
+	/**
+	 * Set alight with a cauldron of water 4 blocks off (nothing else to put it out with): it gets into the cauldron (a
+	 * level of its water goes on the fire) and the fire is out within 2.5 s.
+	 */
+	static void douseCauldron(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.IRON_SWORD));
+		BlockPos cauldron = s.area.offset(4, 0, 0);
+		s.server.runOnServer(srv -> srv.overworld().setBlockAndUpdate(cauldron,
+			Blocks.WATER_CAULDRON.defaultBlockState().setValue(net.minecraft.world.level.block.LayeredCauldronBlock.LEVEL, 3)));
+		s.waitForBlock(cauldron, Blocks.WATER_CAULDRON);
+		int deaths = s.deaths();
+		try {
+			s.atNormalSpeed(() -> {
+				int out = ticksAlight(s, 120, null);
+				s.ctx.waitTicks(5);
+				net.minecraft.world.level.block.state.BlockState state = s.server.computeOnServer(srv -> srv.overworld().getBlockState(cauldron));
+				int level = state.is(Blocks.WATER_CAULDRON) ? state.getValue(net.minecraft.world.level.block.LayeredCauldronBlock.LEVEL) : 0;
+				PiAgentClientGameTests.LOG.info("douse in a cauldron: fire out after {} ticks, the cauldron {} (water level {}), at {}", out, state, level,
+					s.server.computeOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).position()));
+				Check.that(out >= 0 && out <= 50, "the fire on it burned %d ticks (-1: over 120) with a cauldron of water 4 blocks off", out);
+				Check.that(level < 3, "the cauldron's water was not used (level %d, %s): the fire went out some other way", level, state);
+			});
+			Check.equal("deaths", s.deaths(), deaths);
+		} finally {
+			s.server.runOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).clearFire());
+			s.setBlocks(Blocks.AIR, cauldron);
+		}
+	}
+
+	/** Set alight with powder snow 3 blocks off (nothing else to put it out with): it steps in and the fire is out within 2.5 s. */
+	static void dousePowderSnow(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.IRON_SWORD));
+		BlockPos snow = s.area.offset(3, 0, 0);
+		s.setBlocks(Blocks.POWDER_SNOW, snow);
+		int deaths = s.deaths();
+		try {
+			s.atNormalSpeed(() -> {
+				int out = ticksAlight(s, 120, null);
+				PiAgentClientGameTests.LOG.info("douse in powder snow: fire out after {} ticks, at {}", out,
+					s.server.computeOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).position()));
+				Check.that(out >= 0 && out <= 50, "the fire on it burned %d ticks (-1: over 120) with powder snow 3 blocks off", out);
+			});
+			Check.equal("deaths", s.deaths(), deaths);
+		} finally {
+			s.server.runOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).clearFire());
+			s.setBlocks(Blocks.AIR, snow);
+		}
+	}
+
+	/**
+	 * Raining, set alight under a small roof (open sky 2 blocks off), a water bucket carried: it steps out into the rain,
+	 * which puts the fire out, and never empties the bucket (nothing to take back up, no water put down).
+	 */
+	static void douseRainKeepsBucket(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.IRON_SWORD), new ItemStack(Items.WATER_BUCKET));
+		List<BlockPos> roof = new ArrayList<>();
+		for (int dx = -1; dx <= 1; dx++) {
+			for (int dz = -1; dz <= 1; dz++) {
+				roof.add(s.area.offset(dx, 2, dz));
+			}
+		}
+		s.setBlocks(Blocks.STONE, roof.toArray(BlockPos[]::new));
+		int deaths = s.deaths();
+		try {
+			s.command("weather rain");
+			BlockPos open = s.area.offset(2, 0, 0);
+			s.server.waitFor(srv -> srv.overworld().isRainingAt(open), 200);
+			s.ctx.waitFor(mc -> mc.level.isRainingAt(open) && !mc.level.isRainingAt(s.area) && !mc.level.isRainingAt(s.area.above()), 200);
+			s.atNormalSpeed(() -> {
+				boolean[] poured = {false};
+				int out = ticksAlight(s, 120, () -> poured[0] |= s.server.computeOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).getInventory().countItem(Items.WATER_BUCKET) != 1));
+				s.ctx.waitTicks(20);
+				List<BlockPos> wet = waterAround(s, 4);
+				PiAgentClientGameTests.LOG.info("douse in the rain: fire out after {} ticks, bucket emptied {}, water put down {}, at {}", out, poured[0], wet,
+					s.server.computeOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).position()));
+				Check.that(out >= 0 && out <= 40, "the fire on it burned %d ticks (-1: over 120) with the rain 2 blocks off", out);
+				Check.that(!poured[0] && wet.isEmpty(), "emptied its bucket with the rain 2 blocks off (water put down: %s)", wet);
+			});
+			Check.equal("deaths", s.deaths(), deaths);
+		} finally {
+			s.command("weather clear");
+			s.server.runOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).clearFire());
+			clearWater(s, 4);
+			s.setBlocks(Blocks.AIR, roof.toArray(BlockPos[]::new));
+		}
+	}
+
+	/**
+	 * Sets it alight (8 s of fire, server side) where it stands and counts the ticks until the fire on it is out; -1 if it
+	 * still burns after {@code maxTicks}. {@code each} (if any) runs every tick meanwhile.
+	 */
+	private static int ticksAlight(PiAgentClientGameTests.Scenarios s, int maxTicks, Runnable each) {
+		s.server.runOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).igniteForSeconds(8));
+		for (int t = 0; t < maxTicks; t++) {
+			if (each != null) {
+				each.run();
+			}
+			if (!s.server.computeOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).isOnFire())) {
+				return t;
+			}
+			s.ctx.waitTick();
+		}
+		return -1;
+	}
+
+	/** Water (source or flowing) on the server within {@code radius} of the area, from the ground's top block to head height. */
+	private static List<BlockPos> waterAround(PiAgentClientGameTests.Scenarios s, int radius) {
+		return s.server.computeOnServer(srv -> {
+			List<BlockPos> wet = new ArrayList<>();
+			for (BlockPos pos : BlockPos.betweenClosed(s.area.offset(-radius, -1, -radius), s.area.offset(radius, 1, radius))) {
+				if (!srv.overworld().getFluidState(pos).isEmpty()) {
+					wet.add(pos.immutable());
+				}
+			}
+			return wet;
+		});
+	}
+
+	private static void clearWater(PiAgentClientGameTests.Scenarios s, int radius) {
+		BlockPos a = s.area.offset(-radius, 0, -radius);
+		BlockPos b = s.area.offset(radius, 1, radius);
+		s.command("fill %d %d %d %d %d %d minecraft:air replace minecraft:water", a.getX(), a.getY(), a.getZ(), b.getX(), b.getY(), b.getZ());
 	}
 
 	/**

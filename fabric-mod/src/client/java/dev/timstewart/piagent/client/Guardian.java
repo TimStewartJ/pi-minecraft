@@ -433,6 +433,8 @@ final class Guardian {
 	private int fireNextCheck;
 	/** How the fire on it went out ("in the water at ..."), for the summary; set with {@link #fireWater}. */
 	private String fireDoused;
+	/** On the way into a cauldron of water from beside it: in the air then counts as out of the heat. */
+	private boolean cauldronJump;
 	/**
 	 * Alight: whether there is a way to put it out near (looked at every few ticks while it burns), and after an escape
 	 * that found none after all, the clock tick before which it is not looked for again.
@@ -604,6 +606,7 @@ final class Guardian {
 			fireRoute = null;
 			fireWater = null;
 			fireDoused = null;
+			cauldronJump = false;
 			burnWaitFrom = -1;
 			fireNextCheck = 0;
 			clearRoute = null;
@@ -1152,6 +1155,7 @@ final class Guardian {
 		fireRoute = null;
 		fireWater = null;
 		fireDoused = null;
+		cauldronJump = false;
 		bucketLeft = null;
 		burnWaitFrom = -1;
 		fireNextCheck = 0;
@@ -3338,8 +3342,9 @@ final class Guardian {
 		boolean clouded = Clouds.touching(mc.level, player.getBoundingBox(), Clouds.NEAR) != null || Clouds.inCell(mc.level, player.blockPosition())
 			|| Clouds.inCell(mc.level, player.blockPosition().above());
 		boolean safe = !lava && !overLava && !clouded && (!wet || (!player.isUnderWater() && player.getAirSupply() >= player.getMaxAirSupply()));
-		// out of lava or fire only counts standing on the ground: in the air (a jump out, a hop) it can come down in it again
-		if (safe && (player.onGround() || !wet && !escapeHot)) {
+		// out of lava or fire only counts standing on the ground: in the air (a jump out, a hop) it can come down in it again,
+		// but not on the way into a cauldron from beside it
+		if (safe && (player.onGround() || !wet && (!escapeHot || cauldronJump))) {
 			// out of it but still alight: a player runs for water, or at least away from the heat, until the fire is out
 			if (escapeHot && !wet && burning(player)) {
 				if (putOutFire(mc, player)) {
@@ -3509,6 +3514,7 @@ final class Guardian {
 	private boolean putOutFire(Minecraft mc, LocalPlayer player) {
 		ClientLevel level = mc.level;
 		boolean onlyAlight = escapeReason.equals("on fire");
+		cauldronJump = false;
 		if (bucketWater != null) {
 			// emptied a moment ago: the server has it in a tick or two
 			mc.options.keyUp.setDown(false);
@@ -3523,7 +3529,10 @@ final class Guardian {
 			}
 			return false;
 		}
-		if (ticks >= fireNextCheck) {
+		BlockPos cauldron = fireWater == null ? null : cauldronBeside(level, fireWater);
+		boolean intoCauldron = cauldron != null && (overColumn(player, fireWater) || overColumn(player, cauldron));
+		if (ticks >= fireNextCheck && !intoCauldron && (player.onGround() || fireRoute == null)) {
+			// looked for again from the ground only (mid-jump it is not where it stands), and not on the way into a cauldron
 			fireNextCheck = ticks + 10;
 			fireRoute = douseRoute(level, player);
 			fireWater = fireRoute != null ? fireRoute.get(fireRoute.size() - 1) : null;
@@ -3531,23 +3540,27 @@ final class Guardian {
 			if (fireRoute == null && kind.equals("escape") && !onlyAlight && hotWithin(level, player.blockPosition(), FIRE_CLEARANCE)) {
 				fireRoute = escapeRoute(level, player, SAFE_SPOT_RADIUS, pos -> standDry(level, pos) && !hotWithin(level, pos, FIRE_CLEARANCE), false);
 			}
+			cauldron = fireWater == null ? null : cauldronBeside(level, fireWater);
+			intoCauldron = cauldron != null && (overColumn(player, fireWater) || overColumn(player, cauldron));
 		}
 		// water a step or two away is as quick as the bucket and leaves nothing to take back
 		if ((fireWater == null || fireRoute.size() > 3) && pourAtFeet(mc, player)) {
 			return true;
 		}
-		BlockPos cauldron = fireWater == null ? null : cauldronBeside(level, fireWater);
-		if (cauldron != null && player.blockPosition().equals(fireWater)) {
-			// beside the cauldron: a jump in, as a player gets into one
+		cauldronJump = intoCauldron;
+		if (intoCauldron) {
+			// beside the cauldron: a jump up onto its rim; from the rim, in: the opening is a quarter block wider than the body,
+			// so it steps at the middle a little at a time (a walk's stride would carry it over the hole onto the far rim)
 			escapeSafeTicks = 0;
 			Vec3 to = Vec3.atBottomCenterOf(cauldron);
 			float yaw = (float)(Mth.atan2(to.z - player.getZ(), to.x - player.getX()) * Mth.RAD_TO_DEG) - 90.0F;
 			player.setYRot(yaw);
 			player.setYHeadRot(yaw);
 			player.setXRot(0);
-			mc.options.keyUp.setDown(true);
+			boolean onRim = player.onGround() && player.blockPosition().getY() > cauldron.getY();
+			mc.options.keyUp.setDown(!onRim || player.getDeltaMovement().horizontalDistance() < CAULDRON_STEP);
 			mc.options.keySprint.setDown(false);
-			mc.options.keyJump.setDown(player.onGround());
+			mc.options.keyJump.setDown(player.onGround() && !onRim);
 			return true;
 		}
 		if (fireRoute == null || fireRoute.size() < 2) {
@@ -3580,6 +3593,8 @@ final class Guardian {
 
 	/** A bucket emptied at the feet is waited on (and taken back up) this many ticks at most. */
 	private static final int BUCKET_TICKS = 10;
+	/** On a cauldron's rim it steps in only below this speed (blocks a tick): a stride then is under the 0.15 the opening leaves. */
+	private static final double CAULDRON_STEP = 0.04;
 	/** An escape for the fire on it that found no way to put it out after all: not tried again for this long. */
 	private static final int DOUSE_HOLD_TICKS = 40;
 
@@ -3607,6 +3622,12 @@ final class Guardian {
 			return "in a cauldron of water";
 		}
 		return null;
+	}
+
+	/** Feet in a block's column, from its level to a jump above it. */
+	private static boolean overColumn(LocalPlayer player, BlockPos pos) {
+		BlockPos feet = player.blockPosition();
+		return feet.getX() == pos.getX() && feet.getZ() == pos.getZ() && feet.getY() >= pos.getY() && feet.getY() <= pos.getY() + 1;
 	}
 
 	/** A cauldron with water in it right beside a spot, at its feet; null if none. */
