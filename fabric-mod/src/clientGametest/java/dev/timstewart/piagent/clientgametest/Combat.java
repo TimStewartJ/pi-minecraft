@@ -116,6 +116,39 @@ final class Combat {
 	}
 
 	/**
+	 * Four zombies at night, with dirt, a stone sword and a shield: it pillars up (a pack of four), and a skeleton with a
+	 * bow comes along while it is up there with the zombies at its pillar's foot: the zombies below wait while the
+	 * skeleton's arrows come at the shield raised (a pillar keeps off blows, not shots): at least half of the arrows that
+	 * reach it up there, and it is alive after 20 s.
+	 */
+	static void pillarShieldFromArcher(PiAgentClientGameTests.Scenarios s) {
+		ShotsTaken.start();
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.DIRT, 16), new ItemStack(Items.STONE_SWORD), new ItemStack(Items.SHIELD));
+		s.combatNight();
+		int deaths = s.deaths();
+		s.atNormalSpeed(() -> {
+			// far enough off that the pillar is up before they get there (from 6-8 blocks they knocked it off the column at times)
+			s.spawn(EntityTypes.ZOMBIE, 10, 0, null);
+			s.spawn(EntityTypes.ZOMBIE, -9, 4, null);
+			s.spawn(EntityTypes.ZOMBIE, 0, -10, null);
+			s.spawn(EntityTypes.ZOMBIE, -6, -8, null);
+			s.ctx.waitFor(mc -> mc.player.getY() >= GROUND + 2.9 && mc.player.onGround(), 300);
+			s.spawn(EntityTypes.SKELETON, 12, 2, new ItemStack(Items.BOW));
+			s.ctx.waitTicks(400);
+		});
+		java.util.List<ShotsTaken.Shot> up = ShotsTaken.shots().stream().filter(shot -> shot.feetAboveGround() >= 2).toList();
+		long raisedUp = up.stream().filter(ShotsTaken.Shot::raised).count();
+		long blockedUp = up.stream().filter(ShotsTaken.Shot::blocked).count();
+		PiAgentClientGameTests.LOG.info("pillar shield from archer: shots at it {}, on its pillar {} ({} at the shield raised, {} blocked), health {}, guardian {}", ShotsTaken.shots().size(),
+			up.size(), raisedUp, blockedUp, s.npcHealth(), s.guardianState());
+		Check.equal("deaths", s.deaths(), deaths);
+		// one striking the side of the body gets past a raised shield (it counts as from beside it): about 1 in 10, so the
+		// shield's being up is checked, not every arrow's being blocked
+		Check.that(!up.isEmpty() && raisedUp * 2 >= up.size(), "%d of the %d arrows that reached it on its pillar came at the shield raised: %s", raisedUp, up.size(), ShotsTaken.shots());
+	}
+
+	/**
 	 * Three zombies, no weapon and nothing to build with: run, and stay alive. At normal game speed: a sprinting client
 	 * loads new terrain all the time and cannot keep up with a server running five times faster, which would make the
 	 * zombies (simulated by the server) faster than the player.
@@ -937,6 +970,7 @@ final class Combat {
 	 * the shield whenever a bolt can come and runs between volleys: alive after 45 s, with half its health or more.
 	 */
 	static void crossbowPackRetreat(PiAgentClientGameTests.Scenarios s) {
+		ShotsTaken.start();
 		s.goToArea();
 		s.giveOnly(new ItemStack(Items.STONE_SWORD), new ItemStack(Items.SHIELD), new ItemStack(Items.BREAD, 8));
 		s.combatNight();
@@ -957,6 +991,59 @@ final class Combat {
 			"the reflex only started once a bolt hit: %s", started);
 		Check.that(flight[0].blocked, "the shield never went up while getting away: %s", flight[0]);
 		Check.that(s.npcHealth() >= 10, "health %.1f after 45 s of the pack: %s", s.npcHealth(), flight[0]);
+	}
+
+	/**
+	 * As the live NPC died to a pillager patrol on its way to bed (2026-11-18: 15 armour, a shield held, its reflex
+	 * settings a pack limit of 3 and escape by pillar; it pillared up in the open, was shot there with the shield down,
+	 * and was hit 7 times getting away): walking across open ground in iron armour with an iron sword, a shield held,
+	 * blocks and bread, four pillagers with crossbows come at it from ahead and ahead on both sides, 14-18 blocks off.
+	 * Its own settings decide that it gets away and how (a pillar); what is tested is the shield there: up across the
+	 * shots due while it stands on its pillar (a pillar keeps off blows, not shots), so most of the bolts that reach it
+	 * up there are taken on the shield; and alive after 45 s, with half its health or more.
+	 */
+	static void crossbowAmbushWalking(PiAgentClientGameTests.Scenarios s) {
+		ShotsTaken.start();
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.IRON_SWORD), new ItemStack(Items.SHIELD), new ItemStack(Items.BREAD, 8), new ItemStack(Items.COBBLESTONE, 32),
+			new ItemStack(Items.IRON_CHESTPLATE), new ItemStack(Items.IRON_HELMET), new ItemStack(Items.IRON_LEGGINGS), new ItemStack(Items.IRON_BOOTS));
+		s.server.waitFor(srv -> PiAgentClientGameTests.Scenarios.npc(srv).getItemBySlot(net.minecraft.world.entity.EquipmentSlot.FEET).is(Items.IRON_BOOTS), 400);
+		s.server.runOnServer(srv -> {
+			var npc = PiAgentClientGameTests.Scenarios.npc(srv);
+			var inventory = npc.getInventory();
+			for (int i = 0; i < inventory.getContainerSize(); i++) {
+				if (inventory.getItem(i).is(Items.SHIELD)) {
+					inventory.setItem(i, ItemStack.EMPTY);
+				}
+			}
+			npc.setItemSlot(net.minecraft.world.entity.EquipmentSlot.OFFHAND, new ItemStack(Items.SHIELD));
+		});
+		s.ctx.waitFor(mc -> mc.player.getOffhandItem().is(Items.SHIELD), 100);
+		s.combatNight();
+		Check.that(s.api.act("{\"type\":\"reflex_policy\",\"fleeFromPackOf\":3,\"escape\":\"pillar\"}").ok(), "the live NPC's reflex settings");
+		int deaths = s.deaths();
+		long after = s.lastEventSeq();
+		Flight[] flight = new Flight[1];
+		s.atNormalSpeed(() -> {
+			BlockPos far = s.area.offset(40, 0, 0);
+			CompletableFuture<HttpResponse<String>> walk = s.api.actLater("{\"type\":\"move_to\",\"position\":{\"x\":%d,\"y\":%d,\"z\":%d},\"timeoutMs\":60000}",
+				far.getX(), far.getY(), far.getZ());
+			s.ctx.waitTicks(10);
+			s.spawn(EntityTypes.PILLAGER, 15, -9, new ItemStack(Items.CROSSBOW));
+			s.spawn(EntityTypes.PILLAGER, 18, 2, new ItemStack(Items.CROSSBOW));
+			s.spawn(EntityTypes.PILLAGER, 14, 8, new ItemStack(Items.CROSSBOW));
+			s.spawn(EntityTypes.PILLAGER, 8, 13, new ItemStack(Items.CROSSBOW));
+			flight[0] = watchFlight(s, 900, deaths);
+			PiAgentClientGameTests.LOG.info("crossbow ambush walk: {}", s.api.await(walk).json());
+		});
+		java.util.List<ShotsTaken.Shot> up = ShotsTaken.shots().stream().filter(shot -> shot.feetAboveGround() >= 2).toList();
+		long blockedUp = up.stream().filter(ShotsTaken.Shot::blocked).count();
+		PiAgentClientGameTests.LOG.info("crossbow ambush: {} health {}; shots at it {}, on its pillar {} ({} blocked); ended {}", flight[0], s.npcHealth(),
+			ShotsTaken.shots().size(), up.size(), blockedUp, s.findEvent(after, "guardian_ended"));
+		Check.equal("deaths", s.deaths(), deaths);
+		Check.that(flight[0].states().contains("pillar"), "it did not pillar up (its escape setting): %s", flight[0]);
+		Check.that(!up.isEmpty() && blockedUp * 2 >= up.size(), "%d of the %d bolts that reached it on its pillar were taken on the shield: %s", blockedUp, up.size(), flight[0]);
+		Check.that(s.npcHealth() >= 10, "health %.1f after 45 s of the patrol: %s", s.npcHealth(), flight[0]);
 	}
 
 	/**

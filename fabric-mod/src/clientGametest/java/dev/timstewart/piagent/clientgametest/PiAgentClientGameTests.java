@@ -148,6 +148,8 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 			new Scenario("fight-interrupts-actions", Combat::fightInterruptsActions),
 			new Scenario("neutral-attackers", Combat::neutralAttackers),
 			new Scenario("crossbow-pack-retreat", Combat::crossbowPackRetreat),
+			new Scenario("crossbow-ambush-walking", Combat::crossbowAmbushWalking),
+			new Scenario("pillar-shield-from-archer", Combat::pillarShieldFromArcher),
 			new Scenario("crossbow-flight-eats", Combat::crossbowFlightEats),
 			new Scenario("fight-eats-to-heal", Combat::fightEatsToHeal),
 			new Scenario("blaze-pack-retreat", Combat::blazePackRetreat),

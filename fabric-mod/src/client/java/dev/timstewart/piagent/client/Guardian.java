@@ -198,6 +198,13 @@ final class Guardian {
 	private static final int SHIELD_AFTER_TICKS = 8;
 	/** Two shooters this far apart (seen from the player) or more are faced in between. */
 	private static final double SHIELD_SPREAD_DEGREES = 70;
+	/**
+	 * Standing still behind the shield (on its pillar), the shots due are all faced at once, across their middle, while
+	 * they come from at most this far apart. A raised shield covers a half circle, but a bolt counts as coming from the
+	 * point on the body it strikes: one striking the side of the body from 45 degrees off the way it faces counts as
+	 * from beside it (after a hit through a raised shield from in front, the server put it 92 to 120 degrees off).
+	 */
+	private static final double SHIELD_SPAN_DEGREES = 80;
 	private static final int PILLAR_HEIGHT = 3;
 	/**
 	 * A mob beside the pillar jumps at it (its way to the player ends there): its top comes up about a block and a quarter
@@ -640,6 +647,7 @@ final class Guardian {
 			hardestHit = Math.max(hardestHit, lastHealth - now);
 			hitHard = true;
 			lastHurtTick = ticks;
+			logHit(player, lastHealth - now);
 		}
 		lastHealth = now;
 		if (hitHard && mode == Mode.FIGHT || hitHard && mode == Mode.CREEPER) {
@@ -1531,6 +1539,37 @@ final class Guardian {
 
 	/** Melee mobs this near are covered by the shield as well as a lunge, when one way covers them all. */
 	private static final double SHIELD_COVER_DISTANCE = 4;
+
+	/**
+	 * With a shield, standing still (on its pillar, or while the blocks go in under it): while a shot can come from the
+	 * shooters that see it (one due within half a second, or one in the air heading for it, and a moment after), it is
+	 * faced across them ({@link #shieldAcross}) with the shield up. True while it does that.
+	 */
+	private boolean shieldFromShots(Minecraft mc, LocalPlayer player, List<Threat> engaging) {
+		if (!player.getOffhandItem().is(Items.SHIELD)) {
+			return false;
+		}
+		List<Mob> shooters = new ArrayList<>();
+		Vec3 toward = Vec3.ZERO;
+		for (Threat threat : engaging) {
+			if (threat.ranged() && !threat.creeper() && threat.mob().hasLineOfSight(player)) {
+				shooters.add(threat.mob());
+				toward = toward.add(threat.mob().position().subtract(player.position()).multiply(1, 0, 1));
+			}
+		}
+		Mob next = nextShooter(shooters, player);
+		int soonest = !incomingAll(mc.level, player).isEmpty() ? 0 : next == null ? Integer.MAX_VALUE : shotIn(next);
+		if (soonest <= (shieldUp ? SHIELD_HOLD_TICKS : SHIELD_LEAD_TICKS)) {
+			shotDueAt = ticks;
+		}
+		if (ticks - shotDueAt > SHIELD_AFTER_TICKS) {
+			return false;
+		}
+		player.lookAt(EntityAnchorArgument.Anchor.EYES, player.getEyePosition().add(shieldAcross(mc.level, player, shooters, toward)));
+		raiseShield(mc, player, true);
+		return true;
+	}
+
 	/** A raised shield covers what comes from up to 90 degrees either side of where the body faces; a margin off that. */
 	private static final double SHIELD_COVER_DEGREES = 80;
 
@@ -2021,6 +2060,10 @@ final class Guardian {
 			for (Threat threat : engaging) {
 				double distance = Math.sqrt(threat.mob().getBoundingBox().distanceToSqr(player.getEyePosition()));
 				if (distance <= player.entityInteractionRange() - 0.25 && !threat.creeper()) {
+					if (threat.unreachable() && shieldFromShots(mc, player, engaging)) {
+						// one below that cannot strike it waits: a shot due from a shooter comes first
+						return;
+					}
 					player.lookAt(EntityAnchorArgument.Anchor.EYES, threat.mob().getBoundingBox().getCenter());
 					if (player.getAttackStrengthScale(0.5f) >= 0.95f) {
 						lowerShield(mc, player);
@@ -2034,7 +2077,10 @@ final class Guardian {
 					return;
 				}
 			}
-			lowerShield(mc, player);
+			// shooters at it up here (a pillar keeps off blows, not shots): behind the shield while one can come
+			if (!shieldFromShots(mc, player, engaging)) {
+				lowerShield(mc, player);
+			}
 			return;
 		}
 		boolean displaced = Math.abs(player.getX() - (pillarBase.getX() + 0.5)) > 1.2 || Math.abs(player.getZ() - (pillarBase.getZ() + 0.5)) > 1.2;
@@ -2115,7 +2161,8 @@ final class Guardian {
 		if (blowFrom != null && player.getOffhandItem().is(Items.SHIELD)) {
 			faceShield(player, blowFrom, engaging);
 			raiseShield(mc, player, true);
-		} else {
+		} else if (!shieldFromShots(mc, player, engaging)) {
+			// no blow and no shot coming
 			lowerShield(mc, player);
 		}
 		// an angry enderman within 4 blocks is looked in the eyes (it teleports away) before the blocks go in; the blocks go
@@ -2854,32 +2901,81 @@ final class Guardian {
 
 	/**
 	 * An arrow, bolt, fireball or the like in the air, not its own, heading for the player: passing within a block and a
-	 * half of it in the next second. The nearest such, or null.
+	 * half of it in the next second, flying straight on. The nearest such, or null.
 	 */
 	private static Projectile incoming(ClientLevel level, LocalPlayer player) {
 		Vec3 body = player.getBoundingBox().getCenter();
 		Projectile nearest = null;
 		for (Projectile projectile : level.getEntitiesOfClass(Projectile.class, player.getBoundingBox().inflate(SHIELD_RANGE), Entity::isAlive)) {
-			Vec3 velocity = projectile.getDeltaMovement();
-			if (projectile.getOwner() == player || velocity.lengthSqr() < 0.01) {
-				continue;
-			}
-			Vec3 to = body.subtract(projectile.position());
-			double along = to.dot(velocity) / velocity.lengthSqr();
-			if (along < 0 || along > 20) {
-				continue;
-			}
-			if (to.subtract(velocity.scale(along)).length() <= 1.5 && (nearest == null || projectile.distanceToSqr(player) < nearest.distanceToSqr(player))) {
+			if (projectile.getOwner() != player && straightAt(projectile, body)
+				&& (nearest == null || projectile.distanceToSqr(player) < nearest.distanceToSqr(player))) {
 				nearest = projectile;
 			}
 		}
 		return nearest;
 	}
 
+	/** Every shot in the air heading for the player ({@link #headingFor}: as it flies, dropping), nearest first. */
+	private static List<Projectile> incomingAll(ClientLevel level, LocalPlayer player) {
+		Vec3 body = player.getBoundingBox().getCenter();
+		List<Projectile> result = new ArrayList<>();
+		for (Projectile projectile : level.getEntitiesOfClass(Projectile.class, player.getBoundingBox().inflate(SHIELD_RANGE), Entity::isAlive)) {
+			if (projectile.getOwner() != player && headingFor(projectile, body)) {
+				result.add(projectile);
+			}
+		}
+		result.sort((a, b) -> Double.compare(a.distanceToSqr(player), b.distanceToSqr(player)));
+		return result;
+	}
+
+	/** Whether a shot in the air, flying straight on, passes within a block and a half of {@code body} in the next second. */
+	private static boolean straightAt(Projectile projectile, Vec3 body) {
+		Vec3 velocity = projectile.getDeltaMovement();
+		if (velocity.lengthSqr() < 0.01) {
+			return false;
+		}
+		Vec3 to = body.subtract(projectile.position());
+		double along = to.dot(velocity) / velocity.lengthSqr();
+		return along >= 0 && along <= 20 && to.subtract(velocity.scale(along)).length() <= 1.5;
+	}
+
 	/**
-	 * Which way to hold the shield: against a shot in the air; else at the shooter that can shoot soonest, or, when
-	 * another that can shoot within the second stands too far off to its side for a shield (it covers a half circle), in
-	 * between them; else toward the threats.
+	 * Whether a shot in the air passes within a block and a half of {@code body} soon: flying straight on (a fireball),
+	 * or along the curve an arrow, bolt or trident flies, dropping by its gravity and slowing a hundredth each tick. A
+	 * crossbow or bow aims high to make up for the drop, so its shot is seen coming as soon as it is loosed, not only once
+	 * it comes down at the body.
+	 */
+	private static boolean headingFor(Projectile projectile, Vec3 body) {
+		if (straightAt(projectile, body)) {
+			return true;
+		}
+		Vec3 velocity = projectile.getDeltaMovement();
+		double gravity = projectile.getGravity();
+		if (velocity.lengthSqr() < 0.01 || gravity <= 0) {
+			return false;
+		}
+		Vec3 at = projectile.position();
+		for (int tick = 0; tick < 30; tick++) {
+			Vec3 next = at.add(velocity);
+			Vec3 step = next.subtract(at);
+			double t = Mth.clamp(body.subtract(at).dot(step) / step.lengthSqr(), 0, 1);
+			if (body.distanceTo(at.add(step.scale(t))) <= 1.5) {
+				return true;
+			}
+			if (next.y < body.y - 4 || t < 1 && body.subtract(next).dot(step) < 0) {
+				// fallen past it, or flown past it
+				return false;
+			}
+			at = next;
+			velocity = velocity.scale(0.99).subtract(0, gravity, 0);
+		}
+		return false;
+	}
+
+	/**
+	 * Which way to hold the shield while getting away: against a shot in the air; else at the shooter that can shoot
+	 * soonest, or, when another that can shoot within the second stands too far off to its side for a shield (it covers
+	 * a half circle), in between them; else toward the threats.
 	 */
 	private Vec3 shieldFacing(LocalPlayer player, List<Mob> shooters, Mob next, Projectile flying, Vec3 toThreats) {
 		if (flying != null) {
@@ -2906,6 +3002,138 @@ final class Guardian {
 		// at the height of the next one: looking along the ground ahead, the crosshair could rest on a block
 		Vec3 flat = sum.normalize().scale(Math.max(1, new Vec3(toNext.x, 0, toNext.z).length()));
 		return new Vec3(flat.x, toNext.y, flat.z);
+	}
+
+	/**
+	 * Which way to hold the shield standing still (on its pillar, or while the blocks go in under it): across the middle
+	 * of the shots that can come soonest, taken in turn while they all fit within {@link #SHIELD_SPAN_DEGREES}: first the
+	 * shots in the air heading for it ({@link #headingFor}: one loosed by another shooter is still coming when the next
+	 * is due), then the shooters by how soon each can shoot (within the second). Toward the threats when none can. The
+	 * crosshair is kept off blocks ({@link #pitchOffBlocks}).
+	 */
+	private Vec3 shieldAcross(ClientLevel level, LocalPlayer player, List<Mob> shooters, Vec3 toThreats) {
+		List<double[]> ways = new ArrayList<>();
+		for (Projectile flying : incomingAll(level, player)) {
+			Vec3 from = flying.getDeltaMovement().scale(-1);
+			if (from.horizontalDistanceSqr() < 1e-4) {
+				from = flying.position().subtract(player.position());
+			}
+			ways.add(new double[] {Math.atan2(from.z, from.x), -1, flying.distanceTo(player)});
+		}
+		List<Mob> due = new ArrayList<>();
+		for (Mob shooter : shooters) {
+			if (shooter.distanceTo(player) <= shotRange(shooter) && shotIn(shooter) <= SHIELD_HOLD_TICKS) {
+				due.add(shooter);
+			}
+		}
+		due.sort((a, b) -> shotIn(a) != shotIn(b) ? Integer.compare(shotIn(a), shotIn(b)) : Double.compare(a.distanceTo(player), b.distanceTo(player)));
+		for (Mob shooter : due) {
+			Vec3 to = shooter.position().subtract(player.position());
+			ways.add(new double[] {Math.atan2(to.z, to.x), shotIn(shooter), shooter.distanceTo(player)});
+		}
+		ways.sort((a, b) -> a[1] != b[1] ? Double.compare(a[1], b[1]) : Double.compare(a[2], b[2]));
+		double yaw;
+		if (ways.isEmpty()) {
+			if (toThreats.horizontalDistanceSqr() < 1e-6) {
+				return Vec3.directionFromRotation(player.getXRot(), player.getYRot());
+			}
+			yaw = Math.atan2(toThreats.z, toThreats.x);
+		} else {
+			// the widest set of the soonest that one way covers, faced across its middle
+			List<Double> covered = new ArrayList<>();
+			double middle = ways.get(0)[0];
+			for (double[] way : ways) {
+				covered.add(way[0]);
+				double[] arc = arc(covered);
+				if (arc[1] > Math.toRadians(SHIELD_SPAN_DEGREES)) {
+					covered.remove(covered.size() - 1);
+					continue;
+				}
+				middle = arc[0] + arc[1] / 2;
+			}
+			yaw = middle;
+		}
+		Mob first = due.isEmpty() ? null : due.get(0);
+		double pitch = 0;
+		if (first != null) {
+			Vec3 to = first.getEyePosition().subtract(player.getEyePosition());
+			pitch = -Math.atan2(to.y, Math.max(1, to.horizontalDistance()));
+		}
+		float yawDegrees = (float)(yaw * Mth.RAD_TO_DEG) - 90.0F;
+		return Vec3.directionFromRotation(pitchOffBlocks(level, player, yawDegrees, (float)Math.toDegrees(pitch)), yawDegrees);
+	}
+
+	/**
+	 * The smallest arc of the circle that holds every one of {@code angles} (radians): where it starts, going the way the
+	 * angles grow, and how wide it is.
+	 */
+	private static double[] arc(List<Double> angles) {
+		double bestStart = angles.get(0);
+		double bestWidth = Double.MAX_VALUE;
+		for (double start : angles) {
+			double width = 0;
+			for (double other : angles) {
+				double d = other - start;
+				d -= Math.floor(d / (2 * Math.PI)) * 2 * Math.PI;
+				width = Math.max(width, d);
+			}
+			if (width < bestWidth) {
+				bestWidth = width;
+				bestStart = start;
+			}
+		}
+		return new double[] {bestStart, bestWidth};
+	}
+
+	/**
+	 * A pitch near {@code preferred} (degrees, as the game counts it: up is negative) at which the crosshair, faced that
+	 * way, rests on no block within reach: a shield only blocks across the level, so which way it looks up or down does
+	 * not matter to it, but with the crosshair on a block the use key is not held (it would open a door or a chest when
+	 * the shield came down). Looking at a shooter down a slope, or past a wall's edge, it looks higher instead.
+	 */
+	private static float pitchOffBlocks(ClientLevel level, LocalPlayer player, float yaw, float preferred) {
+		for (float pitch : new float[] {preferred, Math.min(preferred, 0) - 20, -45, -70}) {
+			if (!blockAlong(level, player, pitch, yaw)) {
+				return pitch;
+			}
+		}
+		return preferred;
+	}
+
+	private static boolean blockAlong(ClientLevel level, LocalPlayer player, float pitch, float yaw) {
+		Vec3 eye = player.getEyePosition();
+		Vec3 end = eye.add(Vec3.directionFromRotation(pitch, yaw).scale(player.blockInteractionRange() + 1));
+		BlockHitResult hit = level.clip(new net.minecraft.world.level.ClipContext(eye, end, net.minecraft.world.level.ClipContext.Block.OUTLINE,
+			net.minecraft.world.level.ClipContext.Fluid.NONE, player));
+		return hit.getType() != HitResult.Type.MISS;
+	}
+
+	/**
+	 * A hit taken mid-fight, logged with what the shield was doing and where the shooters stood off the way it faced
+	 * (degrees, positive to its right). A bolt also gets through a raised shield when it strikes the side of the body (it
+	 * counts as from where it strikes), which the server alone can tell.
+	 */
+	private void logHit(LocalPlayer player, float amount) {
+		DamageSource source = player.getLastDamageSource();
+		Vec3 facing = Vec3.directionFromRotation(0, player.getYHeadRot());
+		List<String> around = new ArrayList<>();
+		for (Shooter shooter : shooters.values()) {
+			Mob mob = shooter.mob();
+			if (!mob.isAlive() || mob.distanceTo(player) > ATTACKER_RADIUS) {
+				continue;
+			}
+			around.add(String.format(Locale.ROOT, "%.0f deg %.1f m shot in %d%s", offFacing(facing, mob.position().subtract(player.position())), mob.distanceTo(player),
+				shotIn(mob), mob.hasLineOfSight(player) ? "" : " unseen"));
+		}
+		PiAgentClient.LOG.info("pi-agent guardian: hit -{} in {} ({}); shield {}, {}{}; shooters {}", String.format(Locale.ROOT, "%.1f", amount), mode.name().toLowerCase(Locale.ROOT),
+			source == null ? "?" : source.getMsgId(), shieldUp ? player.isBlocking() ? "up" : "rising" : "down", player.onGround() ? "on the ground" : "in the air",
+			player.isSprinting() ? " at a sprint" : "", around);
+	}
+
+	/** Degrees from {@code facing} to {@code to} on the level, positive to the right. */
+	private static double offFacing(Vec3 facing, Vec3 to) {
+		double a = Math.toDegrees(Math.atan2(to.z, to.x) - Math.atan2(facing.z, facing.x));
+		return Mth.wrapDegrees(a);
 	}
 
 	/** How far a shooter can hit from: a fireball flies on until it hits something, arrows and tridents drop. */
