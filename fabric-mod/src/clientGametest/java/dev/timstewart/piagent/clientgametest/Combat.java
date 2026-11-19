@@ -1050,11 +1050,28 @@ final class Combat {
 	 * without trading blows with it (each can set it alight again), and lives.
 	 */
 	static void burningZombieDawn(PiAgentClientGameTests.Scenarios s) {
+		burningZombie(s, true);
+	}
+
+	/**
+	 * Morning, a zombie burning in the sun coming at it, nothing in its hands and no armor (its fists knock the zombie
+	 * back but take many blows to kill it), no water about: it is hit as it comes in and kept beyond its arm's reach (its
+	 * bare-handed blow sets the body alight), so it is never set alight, at most one blow lands, and the zombie dies.
+	 */
+	static void burningZombieKeepOff(PiAgentClientGameTests.Scenarios s) {
+		burningZombie(s, false);
+	}
+
+	private static void burningZombie(PiAgentClientGameTests.Scenarios s, boolean alight) {
 		s.goToArea();
-		s.giveOnly(new ItemStack(Items.IRON_SWORD), new ItemStack(Items.IRON_CHESTPLATE), new ItemStack(Items.IRON_HELMET), new ItemStack(Items.IRON_LEGGINGS),
-			new ItemStack(Items.IRON_BOOTS));
-		s.server.waitFor(srv -> PiAgentClientGameTests.Scenarios.npc(srv).getItemBySlot(net.minecraft.world.entity.EquipmentSlot.FEET).is(Items.IRON_BOOTS), 400);
-		BlockPos[] water = {s.area.offset(-4, -1, -1), s.area.offset(-4, -1, 0), s.area.offset(-4, -1, 1)};
+		if (alight) {
+			s.giveOnly(new ItemStack(Items.IRON_SWORD), new ItemStack(Items.IRON_CHESTPLATE), new ItemStack(Items.IRON_HELMET), new ItemStack(Items.IRON_LEGGINGS),
+				new ItemStack(Items.IRON_BOOTS));
+			s.server.waitFor(srv -> PiAgentClientGameTests.Scenarios.npc(srv).getItemBySlot(net.minecraft.world.entity.EquipmentSlot.FEET).is(Items.IRON_BOOTS), 400);
+		} else {
+			s.giveOnly();
+		}
+		BlockPos[] water = alight ? new BlockPos[] {s.area.offset(-4, -1, -1), s.area.offset(-4, -1, 0), s.area.offset(-4, -1, 1)} : new BlockPos[0];
 		s.setBlocks(net.minecraft.world.level.block.Blocks.WATER, water);
 		s.combatNight();
 		s.command("time set 1000");
@@ -1064,27 +1081,36 @@ final class Combat {
 		int[] burnTicks = {0};
 		int[] ignitions = {0};
 		int[] zombieHits = {0};
+		int[] zombieAlightNear = {0};
 		boolean[] zombieAlive = {true};
 		try {
 			s.atNormalSpeed(() -> {
-				UUID zombie = s.spawn(EntityTypes.ZOMBIE, 2, 0, null);
+				UUID zombie = s.spawn(EntityTypes.ZOMBIE, alight ? 2 : 6, 0, null);
 				// the sun lights it at random, 1 in 25 a tick (lit after 8 to 34 ticks in 4 runs): 100 ticks unlit is about
 				// 1 in 60, as in a full suite run; so it is set alight at once, and the sun keeps it burning
 				s.server.runOnServer(srv -> srv.overworld().getEntity(zombie).igniteForSeconds(8));
 				s.server.waitFor(srv -> srv.overworld().getEntity(zombie) != null && srv.overworld().getEntity(zombie).isOnFire(), 100);
-				s.server.runOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).igniteForSeconds(8));
+				if (alight) {
+					s.server.runOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).igniteForSeconds(8));
+				}
 				boolean was = false;
 				int lastHit = s.server.computeOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).getLastHurtByMobTimestamp());
 				for (int t = 0; t < 600 && s.deaths() == deaths; t++) {
-					boolean burning = s.server.computeOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).isOnFire());
-					int[] hit = s.server.computeOnServer(srv -> {
+					// the NPC's fire, the time of the last blow a mob landed on it and whether that mob is the zombie, the zombie
+					// alight within 3 blocks of it
+					int[] now = s.server.computeOnServer(srv -> {
 						net.minecraft.server.level.ServerPlayer npc = PiAgentClientGameTests.Scenarios.npc(srv);
-						return new int[] {npc.getLastHurtByMobTimestamp(), npc.getLastHurtByMob() != null && npc.getLastHurtByMob().getUUID().equals(zombie) ? 1 : 0};
+						net.minecraft.world.entity.Entity mob = srv.overworld().getEntity(zombie);
+						return new int[] {npc.isOnFire() ? 1 : 0, npc.getLastHurtByMobTimestamp(),
+							npc.getLastHurtByMob() != null && npc.getLastHurtByMob().getUUID().equals(zombie) ? 1 : 0,
+							mob != null && mob.isAlive() && mob.isOnFire() && mob.distanceTo(npc) <= 3 ? 1 : 0};
 					});
-					if (hit[0] != lastHit && hit[1] == 1) {
+					boolean burning = now[0] == 1;
+					if (now[1] != lastHit && now[2] == 1) {
 						zombieHits[0]++;
 					}
-					lastHit = hit[0];
+					lastHit = now[1];
+					zombieAlightNear[0] += now[3];
 					if (burning) {
 						burnTicks[0]++;
 						ignitions[0] += was ? 0 : 1;
@@ -1098,20 +1124,22 @@ final class Combat {
 					s.ctx.waitTick();
 				}
 				zombieAlive[0] = s.alive(zombie);
-				PiAgentClientGameTests.LOG.info("burning zombie: first fire out after {} ticks, {} ticks alight in {} burns, hit by the zombie {} times, zombie alive {}, health {}, ended {}",
-					firstBurn[0], burnTicks[0], ignitions[0], zombieHits[0], zombieAlive[0], s.npcHealth(), s.findEvent(after, "guardian_ended"));
+				PiAgentClientGameTests.LOG.info("burning zombie: first fire out after {} ticks, {} ticks alight in {} burns, hit by the zombie {} times, the zombie alight within 3 blocks {} ticks, zombie alive {}, health {}, ended {}",
+					firstBurn[0], burnTicks[0], ignitions[0], zombieHits[0], zombieAlightNear[0], zombieAlive[0], s.npcHealth(), s.findEvent(after, "guardian_ended"));
 			});
 			Check.equal("deaths", s.deaths(), deaths);
-			Check.that(firstBurn[0] >= 0 && firstBurn[0] <= 50, "the fire on it burned %d ticks before it went out (%d ticks alight in all)", firstBurn[0], burnTicks[0]);
-			// kept off the burning zombie's blows: alight only the once the test set it, the zombie dealt with
-			Check.that(ignitions[0] == 1 && zombieHits[0] <= 1, "set alight %d times (the test did it once), hit by the burning zombie %d times", ignitions[0], zombieHits[0]);
+			if (alight) {
+				Check.that(firstBurn[0] >= 0 && firstBurn[0] <= 50, "the fire on it burned %d ticks before it went out (%d ticks alight in all)", firstBurn[0], burnTicks[0]);
+			}
+			// kept off the burning zombie's blows: alight only as often as the test set it, the zombie dealt with
+			Check.that(ignitions[0] == (alight ? 1 : 0) && zombieHits[0] <= 1, "set alight %d times (the test did it %d times), hit by the burning zombie %d times",
+				ignitions[0], alight ? 1 : 0, zombieHits[0]);
 			Check.that(!zombieAlive[0], "the burning zombie is still alive after 30 s");
 		} finally {
 			s.server.runOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).clearFire());
 			s.setBlocks(net.minecraft.world.level.block.Blocks.GRASS_BLOCK, water);
 		}
 	}
-
 	/** What the body did over a fight: ate while getting away (food went up), blocked with the shield, lowest health. */
 	private record Flight(boolean ateInFlight, boolean blocked, float lowest, String states) {
 	}
