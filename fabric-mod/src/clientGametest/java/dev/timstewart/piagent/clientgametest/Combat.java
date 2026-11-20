@@ -1169,6 +1169,251 @@ final class Combat {
 	}
 
 	/**
+	 * As the live NPC died to skeletons in a cave (2026-11-20 11:09Z): digging a one-wide tunnel in iron armour with a shield
+	 * held, an iron sword, a bow, blocks and bread, its reflex settings flee at health 6, when shot at health 10, a pack of 3 and
+	 * escape by pillar, it opened a hole up into a large dark cave at the end of its tunnel, zombies and skeletons in it,
+	 * pillared up into the cave, ran from its pillar across the cave away from them (deeper in, 38 blocks), shot in the back
+	 * with the shield down, and died in 22 s. The cave here is that cave, block for block (air or solid, from its Baritone
+	 * cache: {@code scenes/cave-skeleton.txt}), its tunnel and the passage it came along open; it walks in to the tunnel's end,
+	 * and three skeletons with bows, six zombies, a creeper and a spider in the cave come after it, on hard (the live
+	 * server's). Its settings decide that it gets away; what is tested is how: alive after 60 s, never down to its own
+	 * flee-at-health limit (6). The guardian of 23c9cda fails it 4 times in 10 (run12 cave-skeleton-2-report.md): it runs on
+	 * request only ({@code -Ponly=cave-skeletons}) until a guardian passes it.
+	 */
+	static void caveSkeletons(PiAgentClientGameTests.Scenarios s) {
+		ShotsTaken.start();
+		s.goToArea();
+		Scene cave = Scene.load("/scenes/cave-skeleton.txt");
+		// the scene's (x, y, z) of the end of its tunnel, where it stood digging, goes to the area; the scene's bottom a block
+		// above the superflat's ground, under a stone floor, a stone roof over it
+		int ox = s.area.getX() + 1273;
+		int oz = s.area.getZ() + 172;
+		int oy = GROUND + 1 - cave.y0;
+		BlockPos stand = new BlockPos(ox - 1241, oy - 27, oz - 162);
+		BlockPos dig = new BlockPos(ox - 1273, oy - 26, oz - 172);
+		s.server.runOnServer(srv -> {
+			var level = srv.overworld();
+			var stone = net.minecraft.world.level.block.Blocks.STONE.defaultBlockState();
+			var air = net.minecraft.world.level.block.Blocks.AIR.defaultBlockState();
+			for (int y = cave.y0 - 1; y <= cave.y0 + cave.ys; y++) {
+				for (int z = cave.z0 - 1; z <= cave.z0 + cave.zs; z++) {
+					for (int x = cave.x0 - 1; x <= cave.x0 + cave.xs; x++) {
+						level.setBlock(new BlockPos(ox + x, oy + y, oz + z), cave.air(x, y, z) ? air : stone, 2);
+					}
+				}
+			}
+			// its tunnel as it was dug, to the hole it opened at its end into the cave (closed again since: the cache has that block)
+			for (int[] cell : new int[][] {{-1270, -168}, {-1271, -168}, {-1272, -168}, {-1273, -168}, {-1273, -169}, {-1273, -170}, {-1273, -171}, {-1273, -172}}) {
+				for (int y = -26; y <= -25; y++) {
+					level.setBlock(new BlockPos(ox + cell[0], oy + y, oz + cell[1]), air, 2);
+				}
+			}
+			level.setBlock(new BlockPos(ox - 1273, oy - 24, oz - 172), air, 2);
+			// the way it came to the tunnel from where it came down into the cave (it walked it without digging; the cache has blocks
+			// put since in it): a passage one wide, two high
+			var floor = net.minecraft.world.level.block.Blocks.STONE.defaultBlockState();
+			for (int x = -1269; x <= -1241; x++) {
+				level.setBlock(new BlockPos(ox + x, oy - 27, oz - 168), floor, 2);
+				level.setBlock(new BlockPos(ox + x, oy - 26, oz - 168), air, 2);
+				level.setBlock(new BlockPos(ox + x, oy - 25, oz - 168), air, 2);
+			}
+			for (int z = -167; z <= -162; z++) {
+				level.setBlock(new BlockPos(ox - 1241, oy - 27, oz + z), floor, 2);
+				level.setBlock(new BlockPos(ox - 1241, oy - 26, oz + z), air, 2);
+				level.setBlock(new BlockPos(ox - 1241, oy - 25, oz + z), air, 2);
+			}
+			PiAgentClientGameTests.Scenarios.npc(srv).teleportTo(level, stand.getX() + 0.5, stand.getY() + 1, stand.getZ() + 0.5, Set.of(), 180, 0, true);
+		});
+		try {
+			s.standOn(stand);
+			s.giveOnly(new ItemStack(Items.IRON_SWORD), new ItemStack(Items.SHIELD), new ItemStack(Items.BOW), new ItemStack(Items.ARROW, 16),
+				new ItemStack(Items.BREAD, 8), new ItemStack(Items.COBBLED_DEEPSLATE, 64),
+				new ItemStack(Items.IRON_CHESTPLATE), new ItemStack(Items.IRON_HELMET), new ItemStack(Items.IRON_LEGGINGS), new ItemStack(Items.IRON_BOOTS));
+			s.server.waitFor(srv -> PiAgentClientGameTests.Scenarios.npc(srv).getItemBySlot(net.minecraft.world.entity.EquipmentSlot.FEET).is(Items.IRON_BOOTS), 400);
+			s.server.runOnServer(srv -> {
+				var npc = PiAgentClientGameTests.Scenarios.npc(srv);
+				var inventory = npc.getInventory();
+				for (int i = 0; i < inventory.getContainerSize(); i++) {
+					if (inventory.getItem(i).is(Items.SHIELD)) {
+						inventory.setItem(i, ItemStack.EMPTY);
+					}
+				}
+				npc.setItemSlot(net.minecraft.world.entity.EquipmentSlot.OFFHAND, new ItemStack(Items.SHIELD));
+			});
+			s.ctx.waitFor(mc -> mc.player.getOffhandItem().is(Items.SHIELD), 100);
+			s.combatNight();
+			Check.that(s.api.act("{\"type\":\"reflex_policy\",\"fleeAtHealth\":6,\"fleeWhenShotAtHealth\":10,\"fleeFromPackOf\":3,\"escape\":\"pillar\"}").ok(),
+				"the live NPC's reflex settings");
+			// a creeper's blast still hurts; the cave stays as it is
+			s.command("gamerule mob_griefing false");
+			// the live server's difficulty: its hits on the NPC in iron (15 points) were a zombie's 2.2 and a spider's 1.4, which are
+			// hard's 4.5 and 3 (normal's 3 and 2 come to 1.4 and 0.9 through that armour)
+			s.command("difficulty hard");
+			int deaths = s.deaths();
+			// it walks from where the live NPC came down into the cave, along the cave's south side and its tunnel, to the end it was
+			// digging at, under the hole (the way it came; the live NPC's last two moves)
+			Api.Response walked = s.api.act("{\"type\":\"move_to\",\"position\":%s,\"timeoutMs\":90000}", PiAgentClientGameTests.Scenarios.posJson(dig));
+			Check.that(walked.ok() && s.ctx.computeOnClient(mc -> mc.player.blockPosition().distManhattan(dig) <= 1), "did not walk to the end of its tunnel: %s", walked.json());
+			long after = s.lastEventSeq();
+			Flight[] flight = new Flight[1];
+			s.atNormalSpeed(() -> {
+				// in the cave above and around the hole, as the live NPC's were (a creeper 7 blocks off in the fight before; within 24
+				// blocks 4 zombies and 2 skeletons, one 11 blocks off, when it began; 6 zombies, 3 skeletons, the creeper and a spider
+				// within 64 when it died), all after it
+				int[][] skeletons = {{-1267, -181}, {-1279, -185}, {-1298, -186}};
+				int[][] zombies = {{-1266, -176}, {-1277, -179}, {-1284, -177}, {-1290, -183}, {-1256, -180}, {-1305, -186}};
+				for (int[] at : skeletons) {
+					caveMob(s, cave, ox, oy, oz, EntityTypes.SKELETON, at, new ItemStack(Items.BOW));
+				}
+				for (int[] at : zombies) {
+					caveMob(s, cave, ox, oy, oz, EntityTypes.ZOMBIE, at, null);
+				}
+				caveMob(s, cave, ox, oy, oz, EntityTypes.CREEPER, new int[] {-1269, -178}, null);
+				caveMob(s, cave, ox, oy, oz, EntityTypes.SPIDER, new int[] {-1294, -180}, null);
+				// back in its tunnel: the part dug through the rock, from under the hole to where the passage it came along meets the cave
+				flight[0] = watchFlight(s, 1200, deaths, p -> {
+					int x = net.minecraft.util.Mth.floor(p.x) - ox;
+					int y = net.minecraft.util.Mth.floor(p.y + 0.01) - oy;
+					int z = net.minecraft.util.Mth.floor(p.z) - oz;
+					return y == -26 && (x == -1273 && z >= -171 && z <= -169 || z == -168 && x >= -1273 && x <= -1265);
+				});
+			});
+			net.minecraft.world.phys.Vec3 at = s.server.computeOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).position());
+			long through = ShotsTaken.shots().stream().filter(shot -> !shot.blocked()).count();
+			PiAgentClientGameTests.LOG.info("cave skeletons: {} health {}; shots at it {}, {} got through; at scene {} {} {}; ended {}", flight[0], s.npcHealth(),
+				ShotsTaken.shots().size(), through, Math.round(at.x - ox), Math.round(at.y - oy), Math.round(at.z - oz), s.findEvent(after, "guardian_ended"));
+			Check.equal("deaths", s.deaths(), deaths);
+			Check.that(s.findEvent(after, "guardian_started") != null, "the reflex never started");
+			// whether it went back into its tunnel when it ran is logged (marked), not checked: on 5ff6a52 it ran deeper into the cave in
+			// most runs and survived; going back along the way it came (tried 2026-11-20) got it cornered where that way ended (run12
+			// cave-skeleton-report.md)
+			Check.that(flight[0].lowest() >= 6, "health down to %.1f in the cave (now %.1f): %s", flight[0].lowest(), s.npcHealth(), flight[0]);
+		} finally {
+			s.command("difficulty normal");
+			s.command("kill @e[type=!minecraft:player]");
+			s.server.runOnServer(srv -> {
+				var level = srv.overworld();
+				var air = net.minecraft.world.level.block.Blocks.AIR.defaultBlockState();
+				for (int y = cave.y0 - 1; y <= cave.y0 + cave.ys; y++) {
+					for (int z = cave.z0 - 1; z <= cave.z0 + cave.zs; z++) {
+						for (int x = cave.x0 - 1; x <= cave.x0 + cave.xs; x++) {
+							level.setBlock(new BlockPos(ox + x, oy + y, oz + z), air, 2);
+						}
+					}
+				}
+			});
+			s.command("kill @e[type=minecraft:item]");
+		}
+	}
+
+	/** A mob of the cave scene on the floor of its column nearest the bottom, after the NPC. */
+	private static void caveMob(PiAgentClientGameTests.Scenarios s, Scene cave, int ox, int oy, int oz,
+		net.minecraft.world.entity.EntityType<? extends net.minecraft.world.entity.Mob> type, int[] at, ItemStack held) {
+		int feet = cave.floor(at[0], at[1]);
+		Check.that(feet != Integer.MIN_VALUE, "no floor in the scene at %d %d", at[0], at[1]);
+		s.server.runOnServer(srv -> {
+			var level = srv.overworld();
+			var mob = type.create(level, net.minecraft.world.entity.EntitySpawnReason.COMMAND);
+			mob.snapTo(ox + at[0] + 0.5, oy + feet, oz + at[1] + 0.5, 0, 0);
+			mob.setPersistenceRequired();
+			if (held != null) {
+				mob.setItemSlot(net.minecraft.world.entity.EquipmentSlot.MAINHAND, held.copy());
+			}
+			level.addFreshEntity(mob);
+			mob.setTarget(PiAgentClientGameTests.Scenarios.npc(srv));
+		});
+	}
+
+	/** Terrain from a scene file: air or solid per block, in the scene's own coordinates. */
+	private record Scene(int x0, int z0, int y0, int xs, int zs, int ys, boolean[] open) {
+		static Scene load(String resource) {
+			try (var in = Combat.class.getResourceAsStream(resource)) {
+				java.util.List<String> lines = new java.io.BufferedReader(new java.io.InputStreamReader(Check.notNull(in, "no %s", resource),
+					java.nio.charset.StandardCharsets.UTF_8)).lines().filter(line -> !line.startsWith("# ")).toList();
+				int[] head = java.util.Arrays.stream(lines.get(0).trim().split(" ")).mapToInt(Integer::parseInt).toArray();
+				boolean[] open = new boolean[head[3] * head[4] * head[5]];
+				for (int i = 0; i < head[4] * head[5]; i++) {
+					String row = lines.get(1 + i);
+					for (int x = 0; x < head[3]; x++) {
+						open[i * head[3] + x] = row.charAt(x) != '#';
+					}
+				}
+				return new Scene(head[0], head[1], head[2], head[3], head[4], head[5], open);
+			} catch (java.io.IOException e) {
+				throw new AssertionError(resource, e);
+			}
+		}
+
+		boolean air(int x, int y, int z) {
+			if (x < x0 || x >= x0 + xs || y < y0 || y >= y0 + ys || z < z0 || z >= z0 + zs) {
+				return false;
+			}
+			return open[((y - y0) * zs + (z - z0)) * xs + (x - x0)];
+		}
+
+		/** The lowest feet height in a column with solid below and room for a body; MIN_VALUE if none. */
+		int floor(int x, int z) {
+			for (int y = y0 + 1; y < y0 + ys - 1; y++) {
+				if (!air(x, y - 1, z) && air(x, y, z) && air(x, y + 1, z)) {
+					return y;
+				}
+			}
+			return Integer.MIN_VALUE;
+		}
+	}
+
+	/**
+	 * Walking out through a doorway in a long wall onto open ground (low on health, a wooden sword), two skeletons come at
+	 * it from ahead, a little to one side: with no cover near ahead or to the sides it would run across the open under
+	 * their arrows; the way it came, back through the doorway, puts the wall between them. It gets behind the wall.
+	 */
+	static void archerBackThroughDoor(PiAgentClientGameTests.Scenarios s) {
+		ShotsTaken.start();
+		s.goToArea();
+		s.clearAround(24);
+		s.giveOnly(new ItemStack(Items.WOODEN_SWORD));
+		s.combatNight();
+		// a wall 3 high from 18 north to 18 south, 3 blocks east of the area, with a doorway 2 high at its middle
+		java.util.List<BlockPos> wall = new java.util.ArrayList<>();
+		for (int z = -18; z <= 18; z++) {
+			for (int y = 0; y < 3; y++) {
+				if (z != 0 || y == 2) {
+					wall.add(s.area.offset(3, y, z));
+				}
+			}
+		}
+		try {
+			s.setBlocks(net.minecraft.world.level.block.Blocks.STONE, wall.toArray(BlockPos[]::new));
+			// out through the doorway and a few steps on, south-east
+			BlockPos out = s.area.offset(8, 0, 5);
+			Api.Response walked = s.api.act("{\"type\":\"move_to\",\"position\":%s,\"timeoutMs\":30000}", PiAgentClientGameTests.Scenarios.posJson(out));
+			Check.that(walked.ok(), "did not walk out through the doorway: %s", walked.json());
+			s.server.runOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).setHealth(5));
+			s.ctx.waitFor(mc -> mc.player.getHealth() <= 5, 100);
+			int deaths = s.deaths();
+			long after = s.lastEventSeq();
+			boolean[] behindWall = {false};
+			s.atNormalSpeed(() -> {
+				s.spawn(EntityTypes.SKELETON, 16, -6, new ItemStack(Items.BOW));
+				s.spawn(EntityTypes.SKELETON, 18, 4, new ItemStack(Items.BOW));
+				for (int waited = 0; waited < 600 && s.deaths() == deaths && !behindWall[0]; waited += 5) {
+					net.minecraft.world.phys.Vec3 at = s.ctx.computeOnClient(mc -> mc.player.position());
+					behindWall[0] = at.x - s.area.getX() < 2.7;
+					s.ctx.waitTicks(5);
+				}
+			});
+			JsonObject ended = s.findEvent(after, "guardian_ended");
+			PiAgentClientGameTests.LOG.info("archer back through door: behind the wall {}, health {}, shots at it {}; ended {}", behindWall[0], s.npcHealth(),
+				ShotsTaken.shots().size(), ended);
+			Check.equal("deaths", s.deaths(), deaths);
+			Check.that(behindWall[0], "it never got back behind the wall while running from the skeletons: %s", ended);
+		} finally {
+			s.command("kill @e[type=minecraft:skeleton]");
+			s.setBlocks(net.minecraft.world.level.block.Blocks.AIR, wall.toArray(BlockPos[]::new));
+		}
+	}
+
+	/**
 	 * Two pillagers with crossbows, health 8 and food 10 (no healing below 18), a stone sword, a shield and bread: it
 	 * gets away (shot at with little health), behind the shield while a bolt can come, and eats between their shots on
 	 * the way rather than running on with nothing to heal it: alive after 45 s, with more health than it started with.
@@ -1352,11 +1597,17 @@ final class Combat {
 		}
 	}
 	/** What the body did over a fight: ate while getting away (food went up), blocked with the shield, lowest health, ticks in water getting away. */
-	private record Flight(boolean ateInFlight, boolean blocked, float lowest, String states, int wetTicks) {
+	private record Flight(boolean ateInFlight, boolean blocked, float lowest, String states, int wetTicks, boolean marked) {
 	}
 
 	/** Watches the NPC for up to {@code ticks} (or until it dies), every 5 ticks. */
 	private static Flight watchFlight(PiAgentClientGameTests.Scenarios s, int ticks, int deaths) {
+		return watchFlight(s, ticks, deaths, at -> false);
+	}
+
+	/** {@link #watchFlight(PiAgentClientGameTests.Scenarios, int, int)}, noting whether it was ever at a spot {@code mark} accepts while getting away. */
+	private static Flight watchFlight(PiAgentClientGameTests.Scenarios s, int ticks, int deaths, java.util.function.Predicate<net.minecraft.world.phys.Vec3> mark) {
+		boolean marked = false;
 		boolean ate = false;
 		boolean blocked = false;
 		float lowest = 20;
@@ -1367,6 +1618,7 @@ final class Combat {
 			String state = s.guardianState();
 			states.add(state);
 			boolean away = state.equals("flee") || state.equals("cover");
+			marked |= away && mark.test(s.ctx.computeOnClient(mc -> mc.player.position()));
 			float[] now = s.ctx.computeOnClient(mc -> new float[] {mc.player.getFoodData().getFoodLevel(), mc.player.getHealth(), mc.player.isBlocking() ? 1 : 0,
 				mc.player.isInWater() ? 1 : 0, (float)mc.player.getX(), (float)mc.player.getZ()});
 			ate |= away && now[0] > lastFood;
@@ -1380,7 +1632,7 @@ final class Combat {
 			}
 			s.ctx.waitTicks(5);
 		}
-		return new Flight(ate, blocked, lowest, String.join(",", states), wet);
+		return new Flight(ate, blocked, lowest, String.join(",", states), wet, marked);
 	}
 
 	private static net.minecraft.world.entity.Entity findClient(net.minecraft.client.Minecraft mc, UUID uuid) {

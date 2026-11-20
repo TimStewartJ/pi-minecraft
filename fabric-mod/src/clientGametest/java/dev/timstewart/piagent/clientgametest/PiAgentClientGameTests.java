@@ -65,6 +65,12 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 	record Scenario(String name, Body body) {
 	}
 
+	/**
+	 * Scenarios that measure a failure no guardian handles yet (each says why): run only when named with {@code -Ponly},
+	 * not in the whole suite.
+	 */
+	static final Set<String> ON_REQUEST = Set.of("cave-skeletons");
+
 	static List<Scenario> scenarios() {
 		return List.of(
 			new Scenario("status", Scenarios::status),
@@ -151,6 +157,8 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 			new Scenario("crossbow-ambush-walking", Combat::crossbowAmbushWalking),
 			new Scenario("crossbow-open-retreat", Combat::crossbowOpenRetreat),
 			new Scenario("crossbow-patrol-open", Combat::crossbowPatrolOpen),
+			new Scenario("cave-skeletons", Combat::caveSkeletons),
+			new Scenario("archer-back-through-door", Combat::archerBackThroughDoor),
 			new Scenario("pillar-shield-from-archer", Combat::pillarShieldFromArcher),
 			new Scenario("crossbow-flight-eats", Combat::crossbowFlightEats),
 			new Scenario("fight-eats-to-heal", Combat::fightEatsToHeal),
@@ -369,7 +377,7 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 				ctx.waitFor(mc -> Math.abs(mc.level.tickRateManager().tickrate() - tickRate) < 0.01f, 100);
 				LOG.info("running at tick rate {}", tickRate);
 			}
-			List<Scenario> once = scenarios().stream().filter(sc -> only.isEmpty() || only.contains(sc.name())).toList();
+			List<Scenario> once = scenarios().stream().filter(sc -> only.isEmpty() ? !ON_REQUEST.contains(sc.name()) : only.contains(sc.name())).toList();
 			// -Prepeat=8 runs the selection that many times over (for flaky scenarios)
 			List<Scenario> selected = new ArrayList<>();
 			for (int round = Math.max(1, Integer.getInteger("piagent.gametest.repeat", 1)); round > 0; round--) {
