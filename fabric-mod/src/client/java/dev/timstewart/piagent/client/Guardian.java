@@ -2140,7 +2140,7 @@ final class Guardian {
 					return;
 				}
 				// running gets no further from what teleports after it than a new pillar does: it tries again as long as it takes
-				if ((pillarTries < PILLAR_TRIES || teleportersOnly(engaging)) && canPillar(level, player, pillarHeightFor(engaging))) {
+				if ((pillarTries < PILLAR_TRIES || teleportersOnly(level, engaging)) && canPillar(level, player, pillarHeightFor(engaging))) {
 					// start again where it landed (or a few steps on, out of their reach): running gets nowhere against what
 					// knocked it there
 					pillarWithRoom(mc, player, engaging);
@@ -2148,10 +2148,12 @@ final class Guardian {
 				}
 			}
 			// knocked off once too often, or blocked: run instead (from what teleports after it running gets nowhere: a new pillar)
-			if (teleportersOnly(engaging) && canPillar(level, player, pillarHeightFor(engaging))) {
+			if (teleportersOnly(level, engaging) && canPillar(level, player, pillarHeightFor(engaging))) {
 				pillarWithRoom(mc, player, engaging);
 				return;
 			}
+			PiAgentClient.LOG.info("pi-agent guardian: pillar {} at {} of {} blocks; running ({} engaging, teleporters only {})", displaced ? "knocked off" : "stalled",
+				Math.max(0, pillarTop - pillarBase.getY() + 1), pillarHeight, engaging.size(), teleportersOnly(level, engaging));
 			lowerShield(mc, player);
 			startFlee();
 			return;
@@ -2214,12 +2216,27 @@ final class Guardian {
 		}
 	}
 
-	/** Every melee mob after it teleports to it (endermen): running gains no ground on them. */
-	private static boolean teleportersOnly(List<Threat> engaging) {
+	/**
+	 * Every melee mob after it teleports to it (endermen): running gains no ground on them. With none of them engaging this
+	 * moment (teleported off, or below it), the mobs it is getting away from decide: a pillar stalled then, it ran from
+	 * them, was caught at once and died (2026-11-20, endermen-pack-survives 1 in 20).
+	 */
+	private boolean teleportersOnly(ClientLevel level, List<Threat> engaging) {
 		boolean any = false;
 		for (Threat threat : engaging) {
 			if (!threat.creeper() && !threat.ranged()) {
 				if (!(threat.mob() instanceof Enderman)) {
+					return false;
+				}
+				any = true;
+			}
+		}
+		if (any) {
+			return true;
+		}
+		for (int id : fledFrom) {
+			if (level.getEntity(id) instanceof Mob mob && mob.isAlive() && !(mob instanceof Creeper) && !isRanged(mob)) {
+				if (!(mob instanceof Enderman)) {
 					return false;
 				}
 				any = true;
