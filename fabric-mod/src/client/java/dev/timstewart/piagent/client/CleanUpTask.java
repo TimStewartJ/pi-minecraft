@@ -29,6 +29,11 @@ final class CleanUpTask implements Task {
 	private static final int STALL_TICKS = 200;
 	private static final int SWEEP_TICKS = 120;
 	private static final double SWEEP_RADIUS = 6;
+	/**
+	 * A block or drop this much further off than the radius (carried away from it: teleported, respawned, swept off by
+	 * water) is left for later, not walked back to: the radius is where the clean-up was asked for.
+	 */
+	private static final double LEFT_BEHIND_SLACK = 8;
 
 	private final ActionRunner runner;
 	private final Litter litter;
@@ -56,6 +61,18 @@ final class CleanUpTask implements Task {
 	public ActionResult tick(Minecraft mc, LocalPlayer player) {
 		if (sweeping) {
 			return tickSweep(mc, player);
+		}
+		if (target != null && leftBehind(player, Vec3.atCenterOf(target.pos()))) {
+			// carried away from it while going there: left for later, with the others out of the radius now
+			PiAgentClient.LOG.info("pi-agent clean_up: {} is {} blocks off now, out of the {}-block radius: left for later", target.pos().toShortString(),
+				Math.round(Math.sqrt(target.pos().distSqr(player.blockPosition()))), action.radius());
+			stopDigging(mc);
+			reach.stop(mc);
+			if (stepOff != null && runner.navigator() != null) {
+				runner.navigator().cancel();
+			}
+			stepOff = null;
+			target = null;
 		}
 		if (target != null && !mc.level.getBlockState(target.pos()).is(target.block())) {
 			removed.add(target);
@@ -178,6 +195,12 @@ final class CleanUpTask implements Task {
 		return best;
 	}
 
+	/** Whether {@code at} is out of the radius by more than {@link #LEFT_BEHIND_SLACK}: the player was carried away from it. */
+	private boolean leftBehind(LocalPlayer player, Vec3 at) {
+		double far = action.radius() + LEFT_BEHIND_SLACK;
+		return at.distanceToSqr(player.position()) > far * far;
+	}
+
 	/** The block right under the player's feet column, below its feet. */
 	private static boolean underfoot(LocalPlayer player, BlockPos pos) {
 		BlockPos feet = player.blockPosition();
@@ -232,7 +255,7 @@ final class CleanUpTask implements Task {
 		for (Litter.Entry entry : removed) {
 			// what fell into water below is left there: diving after a block is not worth drowning for
 			for (ItemEntity item : mc.level.getEntitiesOfClass(ItemEntity.class, new AABB(entry.pos()).inflate(SWEEP_RADIUS),
-					item -> item.isAlive() && !(item.isInWater() && item.getY() < player.getY() - 1))) {
+					item -> item.isAlive() && !(item.isInWater() && item.getY() < player.getY() - 1) && !leftBehind(player, item.position()))) {
 				if (dropped.contains(item.getItem().getItem()) && (nearest == null || item.distanceToSqr(player) < nearest.distanceToSqr(player))) {
 					nearest = item;
 				}

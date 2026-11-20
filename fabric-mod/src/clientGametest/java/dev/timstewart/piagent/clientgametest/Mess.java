@@ -649,6 +649,53 @@ final class Mess {
 		}
 	}
 
+	/**
+	 * A pillar of its own 10 blocks off and the idle clean-up reflex on its way to it: carried 100 blocks away then
+	 * (teleported here; a respawn, a portal or a current does the same), it leaves that pillar for later rather than walk
+	 * all the way back to it: within 1 s the clean-up has ended, it stays where it was put, and the pillar is still listed
+	 * as its own (not forgotten as taken away). Before: the clean-up walked back ('Path goes for 99.0 blocks'), and the
+	 * harness's goToArea had to cancel it (9111a66).
+	 */
+	static void cleanUpLeftBehind(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		freshGround(s);
+		s.giveOnly();
+		BlockPos pillar = s.area.offset(10, 0, 0);
+		BlockPos away = s.area.offset(0, 0, 100);
+		try {
+			for (int y = 0; y < 4; y++) {
+				s.setBlocks(Blocks.DIRT, pillar.above(y));
+				addLitter(s, pillar.above(y), Blocks.DIRT, "escape pillar");
+			}
+			boolean started = false;
+			for (int t = 0; t < 1200 && !started; t += 2) {
+				s.ctx.waitTicks(2);
+				com.google.gson.JsonElement running = s.api.get("/status").json().get("currentAction");
+				started = running != null && !running.isJsonNull() && running.getAsString().equals("clean_up");
+			}
+			Check.that(started, "the idle clean-up never started on the pillar 10 blocks off");
+			s.server.runOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).teleportTo(srv.overworld(), away.getX() + 0.5, GROUND, away.getZ() + 0.5, Set.of(), 0, 0, true));
+			s.ctx.waitFor(mc -> mc.player.position().distanceToSqr(away.getX() + 0.5, GROUND, away.getZ() + 0.5) < 0.01, 200);
+			double farthest = 0;
+			String action = null;
+			for (int t = 0; t < 200; t += 5) {
+				s.ctx.waitTicks(5);
+				farthest = Math.max(farthest, s.ctx.computeOnClient(mc -> Math.sqrt(mc.player.position().distanceToSqr(away.getX() + 0.5, GROUND, away.getZ() + 0.5))));
+				if (t == 20) {
+					com.google.gson.JsonElement running = s.api.get("/status").json().get("currentAction");
+					action = running == null || running.isJsonNull() ? null : running.getAsString();
+				}
+			}
+			PiAgentClientGameTests.LOG.info("clean-up left behind: running 1 s after {}, farthest from where it was put {}", action, String.format("%.1f", farthest));
+			Check.that(!"clean_up".equals(action), "still cleaning up 1 s after being carried 100 blocks away from the pillar");
+			Check.that(farthest < 2, "walked %.1f blocks off from where it was put, back toward the pillar 100 blocks away", farthest);
+			JsonObject litter = s.api.get("/status").json().getAsJsonObject("litter");
+			Check.that(litter != null && litter.get("count").getAsInt() >= 4, "the pillar left behind is no longer listed as its own: %s", litter);
+		} finally {
+			s.command("fill %d %d %d %d %d %d minecraft:air", pillar.getX(), GROUND, pillar.getZ(), pillar.getX(), GROUND + 3, pillar.getZ());
+		}
+	}
+
 	/** Lists a block as put down only for itself, as the bot's own placing code does (the test sets the block). */
 	private static void addLitter(PiAgentClientGameTests.Scenarios s, BlockPos pos, Block block, String why) {
 		s.ctx.runOnClient(mc -> {
