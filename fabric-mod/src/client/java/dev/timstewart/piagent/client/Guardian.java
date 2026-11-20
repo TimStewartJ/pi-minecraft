@@ -2760,6 +2760,8 @@ final class Guardian {
 		shieldWalkAt = -1;
 		runUntil = 0;
 		dodgeHeading = null;
+		// the tick count starts over with each engagement: a side chosen in an earlier one would hold until it caught up
+		dodgeFrom = ticks;
 	}
 
 	/**
@@ -2828,7 +2830,9 @@ final class Guardian {
 			}
 		}
 		if ((!hideFrom.isEmpty() || engaging.stream().anyMatch(Threat::ranged)) && toThreats.lengthSqr() > 1e-6) {
-			if (coverDir == null || ticks - coverAt >= 10) {
+			// chosen afresh twice a second, and at once when the way chosen meets water or a wall within 3 blocks (knocked aside, or the
+			// pack moved round)
+			if (coverDir == null || ticks - coverAt >= 10 || !clearWay(mc.level, player, coverDir, 3)) {
 				Vec3 away = toThreats.scale(-1);
 				Vec3 cover = hideFrom.isEmpty() ? null : coverDirection(mc.level, player, hideFrom, away);
 				String decision;
@@ -2840,7 +2844,7 @@ final class Guardian {
 					// no cover near: across the line of fire of those in sight (not with a melee mob close behind: it would catch
 					// up), and not into water (a swimmer is slow, and sinks) or a wall
 					boolean across = !shooters.isEmpty() && !meleeClose(engaging);
-					if (across && ticks - dodgeFrom >= DODGE_TICKS) {
+					if (across && (ticks - dodgeFrom >= DODGE_TICKS || ticks < dodgeFrom)) {
 						dodgeSide = -dodgeSide;
 						dodgeFrom = ticks;
 					}
@@ -2857,8 +2861,11 @@ final class Guardian {
 						turn = openWay(mc.level, player, from, away, 0);
 					}
 					if (Double.isNaN(turn)) {
-						coverDir = away.normalize();
-						decision = "straight away (no cover near, no open way)";
+						// hemmed in (water, walls) within a few blocks every way off from them: out onto dry ground, whichever way
+						// that is nearest, before anything else
+						Vec3 dry = dryStep(mc.level, player, away);
+						coverDir = dry != null ? dry : away.normalize();
+						decision = dry != null ? "turned " + Math.round(turned(away, dry)) + " degrees to stay on dry ground" : "straight away (no cover near, no open way)";
 					} else {
 						if (across && turn != 0) {
 							dodgeSide = turn > 0 ? 1 : -1;
@@ -2917,7 +2924,8 @@ final class Guardian {
 			}
 			if (shieldUp) {
 				mc.options.keySprint.setDown(false);
-				walkToward(mc, player, toThreats.scale(-1));
+				// from shooters, down off a ledge as high as its pillar too (a 3-block drop does not hurt), behind the shield
+				walkToward(mc, player, toThreats.scale(-1), lunging == null ? 4 : 3);
 				fleeFrom = player.position();
 				fleeCheck = ticks;
 				if (lunging == null) {
@@ -2956,8 +2964,10 @@ final class Guardian {
 		}
 		boolean running = runAway(mc, player, toThreats);
 		if (running && player.onGround() && !player.isInWater() && player.isSprinting() && !player.horizontalCollision
-			&& Footing.safeToJump(mc.level, player, Vec3.directionFromRotation(0, player.getYRot())) && !cloudOverJump(mc.level, player)) {
-			// jumping at a sprint is faster than a sprint: a pack that keeps up with one falls behind
+			&& Footing.safeToJump(mc.level, player, Vec3.directionFromRotation(0, player.getYRot())) && !cloudOverJump(mc.level, player)
+			&& (coverDir == null || clearWay(mc.level, player, Vec3.directionFromRotation(0, player.getYRot()), 4))) {
+			// jumping at a sprint is faster than a sprint: a pack that keeps up with one falls behind (not from shooters with
+			// water or a wall within the jump's reach: it would carry it on in)
 			mc.options.keyJump.setDown(true);
 		}
 		if (ticks - fleeCheck >= 20) {
@@ -3320,13 +3330,18 @@ final class Guardian {
 
 	/** Presses the movement keys (relative to where the player faces) that take it along {@code direction}, if that way is safe. */
 	private static void walkToward(Minecraft mc, LocalPlayer player, Vec3 direction) {
+		walkToward(mc, player, direction, 3);
+	}
+
+	/** {@link #walkToward(Minecraft, LocalPlayer, Vec3)}, stepping down as far as {@code depth} allows ({@link #safeToward(ClientLevel, LocalPlayer, Vec3, int)}). */
+	private static void walkToward(Minecraft mc, LocalPlayer player, Vec3 direction, int depth) {
 		mc.options.keyUp.setDown(false);
 		mc.options.keyDown.setDown(false);
 		mc.options.keyLeft.setDown(false);
 		mc.options.keyRight.setDown(false);
 		mc.options.keyJump.setDown(false);
 		Vec3 flat = direction.multiply(1, 0, 1);
-		if (flat.lengthSqr() < 1.0e-6 || !safeToward(mc.level, player, flat)) {
+		if (flat.lengthSqr() < 1.0e-6 || !safeToward(mc.level, player, flat, depth)) {
 			return;
 		}
 		flat = flat.normalize();
@@ -3397,7 +3412,7 @@ final class Guardian {
 			for (boolean step : new boolean[] {true, false}) {
 				for (double turn : turns) {
 					Vec3 dir = flat.yRot((float)Math.toRadians(turn));
-					if (dir.dot(flatAway) > -0.01 && (!step || safeToward(level, player, dir)) && clearWay(level, player, dir, distance)) {
+					if (dir.dot(flatAway) > -0.01 && (!step || safeToward(level, player, dir, 4)) && clearWay(level, player, dir, distance)) {
 						return turn;
 					}
 				}
@@ -3409,6 +3424,20 @@ final class Guardian {
 	/** Degrees from {@code from} to {@code to}, seen from above. */
 	private static double turned(Vec3 from, Vec3 to) {
 		return Math.toDegrees(Math.atan2(from.x * to.z - from.z * to.x, from.x * to.x + from.z * to.z));
+	}
+
+	/** The way nearest straight {@code away}, all round, whose next block and a half is {@link #clearWay clear}; null if none. */
+	private static Vec3 dryStep(ClientLevel level, LocalPlayer player, Vec3 away) {
+		Vec3 flat = new Vec3(away.x, 0, away.z).normalize();
+		for (int turn = 0; turn <= 180; turn += 30) {
+			for (int sign : new int[] {1, -1}) {
+				Vec3 dir = flat.yRot((float)Math.toRadians(sign * turn));
+				if (clearWay(level, player, dir, 1.5)) {
+					return dir;
+				}
+			}
+		}
+		return null;
 	}
 
 	/**
@@ -4989,6 +5018,11 @@ final class Guardian {
 	 * three blocks down (a wall is fine: the step just does not happen).
 	 */
 	static boolean safeToward(ClientLevel level, LocalPlayer player, Vec3 direction) {
+		return safeToward(level, player, direction, 3);
+	}
+
+	/** {@link #safeToward(ClientLevel, LocalPlayer, Vec3)}, finding ground up to {@code depth} blocks under the feet (4: a 3-block drop, which does not hurt). */
+	static boolean safeToward(ClientLevel level, LocalPlayer player, Vec3 direction, int depth) {
 		Vec3 flat = direction.multiply(1, 0, 1);
 		if (flat.lengthSqr() < 1.0e-6) {
 			return true;
@@ -5001,7 +5035,7 @@ final class Guardian {
 				return false;
 			}
 			boolean ground = false;
-			for (int dy = 0; dy <= 3 && !ground; dy++) {
+			for (int dy = 0; dy <= depth && !ground; dy++) {
 				BlockPos pos = feet.below(dy);
 				if (hazard(level, pos)) {
 					return false;
