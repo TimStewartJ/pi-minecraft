@@ -60,8 +60,19 @@ final class ShotsTaken {
 				synchronized (ShotsTaken.class) {
 					shots.add(shot);
 				}
-				PiAgentClientGameTests.LOG.info("shot at the NPC: {} ({} off the way it faces, shield {}), {} above the ground, guardian {}", shot.blocked() ? "blocked" : "got through",
-					Math.round(angle), raised ? "up" : player.isUsingItem() ? "rising" : "down", String.format("%.1f", shot.feetAboveGround()), shot.mode());
+				// where it flew in from (against its flight), off the way the head faces: a shot that strikes the side of the body counts
+				// as from where it strikes, not from where it was loosed
+				Vec3 flight = source.getDirectEntity().getDeltaMovement().scale(-1);
+				double flownFrom = flight.horizontalDistanceSqr() < 1e-6 ? Double.NaN
+					: Math.toDegrees(Math.acos(Mth.clamp(new Vec3(flight.x, 0, flight.z).normalize().dot(Vec3.directionFromRotation(0, player.getYHeadRot())), -1, 1)));
+				// where it struck, from the middle of the body: ahead, to the right, up (blocks); its speed; the shooter's distance
+				Vec3 head = Vec3.directionFromRotation(0, player.getYHeadRot());
+				Vec3 rel = from == null ? Vec3.ZERO : from.subtract(player.getBoundingBox().getCenter());
+				String struck = String.format(java.util.Locale.ROOT, "struck at %.2f ahead %.2f right %.2f up, %.2f a tick, from %.1f off", rel.dot(head),
+					rel.x * -head.z + rel.z * head.x, rel.y, flight.length(), source.getEntity() == null ? Double.NaN : source.getEntity().distanceTo(player));
+				PiAgentClientGameTests.LOG.info("shot at the NPC: {} ({} off the way it faces, flown in from {} off, body turned {} off the head; shield {}), {} above the ground, guardian {}; {}",
+					shot.blocked() ? "blocked" : "got through", Math.round(angle), Math.round(flownFrom), Math.round(Math.abs(Mth.wrapDegrees(player.getYRot() - player.getYHeadRot()))),
+					raised ? "up" : player.isUsingItem() ? "rising" : "down", String.format("%.1f", shot.feetAboveGround()), shot.mode(), struck);
 			}
 			return true;
 		});

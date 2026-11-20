@@ -2902,7 +2902,9 @@ final class Guardian {
 		// shield never comes down; or it stands where it cannot step off, up on its pillar): it runs for a while instead
 		double apart = center.subtract(player.position()).horizontalDistance();
 		boolean breakOut = ticks < runUntil;
-		boolean block = shield && (lunging != null || !meleeClose && !breakOut && ticks - shotDueAt <= SHIELD_AFTER_TICKS);
+		// a shot in the air coming at it keeps the shield up, a break-out run too: lowered then, the shot lands (a pack of
+		// fliers' volley, 2026-11-20: the shield came down between its second and third fireball, which set it alight)
+		boolean block = shield && (lunging != null || !meleeClose && (!breakOut || flying != null) && ticks - shotDueAt <= SHIELD_AFTER_TICKS);
 		// a meal only while no shot can come before it is eaten (out of their range, or between their shots)
 		if (eat != null || !block && hungryInFlight(player, engaging) && flying == null && soonest >= MEAL_CLEAR_TICKS) {
 			stopNav();
@@ -3010,13 +3012,15 @@ final class Guardian {
 
 	/**
 	 * An arrow, bolt, fireball or the like in the air, not its own, heading for the player: passing within a block and a
-	 * half of it in the next second, flying straight on. The nearest such, or null.
+	 * half of it in the next second, flying straight on, with the body going on as it moves now (running across the line
+	 * of fire, it runs into a shot that would have passed by where it was). The nearest such, or null.
 	 */
 	private static Projectile incoming(ClientLevel level, LocalPlayer player) {
 		Vec3 body = player.getBoundingBox().getCenter();
+		Vec3 moving = player.getDeltaMovement().multiply(1, 0, 1);
 		Projectile nearest = null;
 		for (Projectile projectile : level.getEntitiesOfClass(Projectile.class, player.getBoundingBox().inflate(SHIELD_RANGE), Entity::isAlive)) {
-			if (projectile.getOwner() != player && straightAt(projectile, body)
+			if (projectile.getOwner() != player && (straightAt(projectile, body, Vec3.ZERO) || straightAt(projectile, body, moving))
 				&& (nearest == null || projectile.distanceToSqr(player) < nearest.distanceToSqr(player))) {
 				nearest = projectile;
 			}
@@ -3039,13 +3043,22 @@ final class Guardian {
 
 	/** Whether a shot in the air, flying straight on, passes within a block and a half of {@code body} in the next second. */
 	private static boolean straightAt(Projectile projectile, Vec3 body) {
+		return straightAt(projectile, body, Vec3.ZERO);
+	}
+
+	/** {@link #straightAt(Projectile, Vec3)}, the body going on at {@code moving} blocks a tick. */
+	private static boolean straightAt(Projectile projectile, Vec3 body, Vec3 moving) {
 		Vec3 velocity = projectile.getDeltaMovement();
 		if (velocity.lengthSqr() < 0.01) {
 			return false;
 		}
+		Vec3 relative = velocity.subtract(moving);
+		if (relative.lengthSqr() < 0.01) {
+			return false;
+		}
 		Vec3 to = body.subtract(projectile.position());
-		double along = to.dot(velocity) / velocity.lengthSqr();
-		return along >= 0 && along <= 20 && to.subtract(velocity.scale(along)).length() <= 1.5;
+		double along = to.dot(relative) / relative.lengthSqr();
+		return along >= 0 && along <= 20 && to.subtract(relative.scale(along)).length() <= 1.5;
 	}
 
 	/**
@@ -3082,13 +3095,86 @@ final class Guardian {
 	}
 
 	/**
+	 * Which way to face shots in the air with the shield. The game counts a shot as blocked when the point it strikes lies
+	 * within a right angle of the way the head faces. One that passes close by the body's side strikes it there, level
+	 * with the middle or a little behind: outside the half circle the shield covers when faced at where the shot came
+	 * from (2026-11-20, a pack of fliers: struck 0.07 to 0.35 behind the middle, 0.63 to 0.73 to the side, flown in 0 to 12
+	 * degrees off the face; every shot that got through a raised shield was such a graze, about 1 in 15). So it faces
+	 * across the middle of where the shots coming in will strike and of where they come from (the next from there strikes
+	 * the front): a graze then strikes within the half circle, and so does a shot straight at it. Straight back along the
+	 * shot when that is where they all strike, or they strike too far round the body for one half circle.
+	 */
+	private static Vec3 strikeFacing(LocalPlayer player, Projectile flying, List<Projectile> others) {
+		Vec3 back = flying.getDeltaMovement().normalize().scale(-1);
+		Vec3 flatBack = new Vec3(back.x, 0, back.z);
+		if (flatBack.lengthSqr() < 1e-4) {
+			return back;
+		}
+		List<Double> ways = new ArrayList<>();
+		ways.add(Math.atan2(flatBack.z, flatBack.x));
+		List<Projectile> coming = new ArrayList<>(others);
+		if (!coming.contains(flying)) {
+			coming.add(flying);
+		}
+		for (Projectile shot : coming) {
+			Vec3 at = strikeWay(player, shot);
+			if (at != null) {
+				ways.add(Math.atan2(at.z, at.x));
+			}
+		}
+		double[] arc = arc(ways);
+		if (arc[1] < Math.toRadians(STRIKE_TURN_DEGREES) || arc[1] > Math.toRadians(2 * STRIKE_COVER_DEGREES)) {
+			return back;
+		}
+		double middle = arc[0] + arc[1] / 2;
+		return new Vec3(Math.cos(middle), back.y, Math.sin(middle)).normalize();
+	}
+
+	/**
+	 * Which way (level, from the body's middle) a shot flying straight on will strike the body, or null if it passes by:
+	 * where it comes from when it comes at the front; to the side, a little behind the middle, when it passes close by the
+	 * side (the hit test reaches {@link #STRIKE_REACH} out from the middle).
+	 */
+	private static Vec3 strikeWay(LocalPlayer player, Projectile flying) {
+		Vec3 relative = flying.getDeltaMovement().subtract(player.getDeltaMovement()).multiply(1, 0, 1);
+		if (relative.lengthSqr() < 1e-4) {
+			return null;
+		}
+		Vec3 dir = relative.normalize();
+		Vec3 to = flying.position().subtract(player.getBoundingBox().getCenter()).multiply(1, 0, 1);
+		double along = -to.dot(dir);
+		if (along < 0) {
+			return null;
+		}
+		// from the body's middle to where the shot passes nearest it
+		Vec3 nearest = to.add(dir.scale(along));
+		double off = nearest.length();
+		if (off > STRIKE_REACH) {
+			return null;
+		}
+		if (off < STRIKE_SIDE) {
+			return dir.scale(-1);
+		}
+		return nearest.normalize().add(dir.scale(0.15)).normalize();
+	}
+
+	/** How far from the body's middle a passing shot still strikes it (0.6 the body's half width and the hit test's margin, and fireballs struck up to 0.73 out). */
+	private static final double STRIKE_REACH = 0.8;
+	/** A shot passing this close or closer to the body's middle strikes its front. */
+	private static final double STRIKE_SIDE = 0.45;
+	/** Shots coming in that strike within this of where they come from need no turn. */
+	private static final double STRIKE_TURN_DEGREES = 40;
+	/** Turned to meet where shots strike, each must strike within this of the way it faces. */
+	private static final double STRIKE_COVER_DEGREES = 80;
+
+	/**
 	 * Which way to hold the shield while getting away: against a shot in the air; else at the shooter that can shoot
 	 * soonest, or, when another that can shoot within the second stands too far off to its side for a shield (it covers
 	 * a half circle), in between them; else toward the threats.
 	 */
 	private Vec3 shieldFacing(LocalPlayer player, List<Mob> shooters, Mob next, Projectile flying, Vec3 toThreats) {
 		if (flying != null) {
-			return flying.getDeltaMovement().normalize().scale(-1);
+			return strikeFacing(player, flying, incomingAll((ClientLevel)player.level(), player));
 		}
 		if (next == null) {
 			return new Vec3(toThreats.x, 0, toThreats.z);
