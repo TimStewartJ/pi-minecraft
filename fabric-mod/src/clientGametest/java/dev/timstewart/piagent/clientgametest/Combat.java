@@ -328,7 +328,7 @@ final class Combat {
 	 */
 	static void pickUpInterrupted(PiAgentClientGameTests.Scenarios s) {
 		s.goToArea();
-		s.clearAround(24);
+		s.clearAround(20);
 		s.giveOnly(new ItemStack(Items.STONE_SWORD));
 		s.combatNight();
 		s.command("summon minecraft:item %d.5 %d %d.5 {Item:{id:\"minecraft:coal\",count:2},Motion:[0.0,0.0,0.0]}", s.area.getX() + 2, GROUND, s.area.getZ());
@@ -551,6 +551,7 @@ final class Combat {
 
 	/** Low on health with dirt carried and a skeleton shooting: a pillar is no shelter from arrows, so it runs instead. */
 	static void lowHealthArcherRuns(PiAgentClientGameTests.Scenarios s) {
+		ShotsTaken.start();
 		s.goToArea();
 		s.giveOnly(new ItemStack(Items.WOODEN_SWORD), new ItemStack(Items.DIRT, 16));
 		s.combatNight();
@@ -560,6 +561,8 @@ final class Combat {
 		s.atNormalSpeed(() -> {
 			s.spawn(EntityTypes.SKELETON, 10, 0, new ItemStack(Items.BOW));
 			JsonObject ended = s.waitForGuardianEnd(after, 1200);
+			PiAgentClientGameTests.LOG.info("low-health archer: {} shots reached it ({} blocked), health {}; ended {}", ShotsTaken.shots().size(),
+				ShotsTaken.shots().stream().filter(ShotsTaken.Shot::blocked).count(), s.npcHealth(), ended);
 			Check.that(!ended.get("outcome").getAsString().equals("sheltered"), "pillared up under arrows: %s", ended);
 		});
 		int dirtPlaced = s.server.computeOnServer(srv -> {
@@ -1069,6 +1072,73 @@ final class Combat {
 	}
 
 	/**
+	 * As the live NPC was shot down by a pillager patrol on open ground (2026-11-20: iron armour and a shield, its reflex
+	 * settings flee at health 6, when shot at health 10, a pack of 3 and escape by pillar; it backed away behind the
+	 * raised shield with all of them 7-11 blocks off and was hit 8 times in 25 s, and later fled into water): three
+	 * pillagers with crossbows 11-14 blocks off on open grass, a pond straight behind it, a short wall off to one side.
+	 * Its settings decide that it gets away; what is tested is how: alive after 60 s with half its health or more, and
+	 * not in the water while they shoot at it.
+	 */
+	static void crossbowOpenRetreat(PiAgentClientGameTests.Scenarios s) {
+		openRetreat(s, 3);
+	}
+
+	/** The same with six pillagers (the live patrol was seven): no shield-walk keeps them all off. */
+	static void crossbowPatrolOpen(PiAgentClientGameTests.Scenarios s) {
+		openRetreat(s, 6);
+	}
+
+	private static void openRetreat(PiAgentClientGameTests.Scenarios s, int pillagers) {
+		ShotsTaken.start();
+		s.goToArea();
+		s.clearAround(20);
+		// the pond straight behind (away from the shooters), two deep, and a wall three high off to the left behind
+		s.fill(net.minecraft.world.level.block.Blocks.WATER, s.area.offset(-12, -2, -7), s.area.offset(-3, -1, 7));
+		s.fill(net.minecraft.world.level.block.Blocks.COBBLESTONE, s.area.offset(-3, 0, 8), s.area.offset(-3, 2, 10));
+		try {
+			s.giveOnly(new ItemStack(Items.IRON_SWORD), new ItemStack(Items.SHIELD), new ItemStack(Items.BREAD, 8), new ItemStack(Items.COBBLESTONE, 32),
+				new ItemStack(Items.IRON_CHESTPLATE), new ItemStack(Items.IRON_HELMET), new ItemStack(Items.IRON_LEGGINGS), new ItemStack(Items.IRON_BOOTS));
+			s.server.waitFor(srv -> PiAgentClientGameTests.Scenarios.npc(srv).getItemBySlot(net.minecraft.world.entity.EquipmentSlot.FEET).is(Items.IRON_BOOTS), 400);
+			s.server.runOnServer(srv -> {
+				var npc = PiAgentClientGameTests.Scenarios.npc(srv);
+				var inventory = npc.getInventory();
+				for (int i = 0; i < inventory.getContainerSize(); i++) {
+					if (inventory.getItem(i).is(Items.SHIELD)) {
+						inventory.setItem(i, ItemStack.EMPTY);
+					}
+				}
+				npc.setItemSlot(net.minecraft.world.entity.EquipmentSlot.OFFHAND, new ItemStack(Items.SHIELD));
+			});
+			s.ctx.waitFor(mc -> mc.player.getOffhandItem().is(Items.SHIELD), 100);
+			s.combatNight();
+			Check.that(s.api.act("{\"type\":\"reflex_policy\",\"fleeAtHealth\":6,\"fleeWhenShotAtHealth\":10,\"fleeFromPackOf\":3,\"escape\":\"pillar\"}").ok(),
+				"the live NPC's reflex settings");
+			int deaths = s.deaths();
+			long after = s.lastEventSeq();
+			Flight[] flight = new Flight[1];
+			s.atNormalSpeed(() -> {
+				s.spawn(EntityTypes.PILLAGER, 11, -4, new ItemStack(Items.CROSSBOW));
+				s.spawn(EntityTypes.PILLAGER, 14, 1, new ItemStack(Items.CROSSBOW));
+				s.spawn(EntityTypes.PILLAGER, 12, 5, new ItemStack(Items.CROSSBOW));
+				for (int i = 3; i < pillagers; i++) {
+					s.spawn(EntityTypes.PILLAGER, 13 + i % 2, -6 + 3 * i, new ItemStack(Items.CROSSBOW));
+				}
+				flight[0] = watchFlight(s, 1200, deaths);
+			});
+			long through = ShotsTaken.shots().stream().filter(shot -> !shot.blocked()).count();
+			PiAgentClientGameTests.LOG.info("crossbow open retreat: {} health {}; shots at it {}, {} got through; ended {}", flight[0], s.npcHealth(),
+				ShotsTaken.shots().size(), through, s.findEvent(after, "guardian_ended"));
+			Check.equal("deaths", s.deaths(), deaths);
+			Check.that(s.findEvent(after, "guardian_started") != null, "the reflex never started");
+			Check.that(flight[0].wetTicks() <= 20, "%d ticks in the water while getting away from them: %s", flight[0].wetTicks(), flight[0]);
+			Check.that(s.npcHealth() >= 10, "health %.1f after 60 s of the patrol: %s", s.npcHealth(), flight[0]);
+		} finally {
+			s.command("kill @e[type=minecraft:pillager]");
+			s.clearAround(20);
+		}
+	}
+
+	/**
 	 * Two pillagers with crossbows, health 8 and food 10 (no healing below 18), a stone sword, a shield and bread: it
 	 * gets away (shot at with little health), behind the shield while a bolt can come, and eats between their shots on
 	 * the way rather than running on with nothing to heal it: alive after 45 s, with more health than it started with.
@@ -1126,6 +1196,7 @@ final class Combat {
 	 * with the shield on the way: alive after 30 s, never down to 3 health.
 	 */
 	static void blazePackRetreat(PiAgentClientGameTests.Scenarios s) {
+		ShotsTaken.start();
 		s.goToArea();
 		s.giveOnly(new ItemStack(Items.IRON_SWORD), new ItemStack(Items.SHIELD), new ItemStack(Items.BOW), new ItemStack(Items.ARROW, 32), new ItemStack(Items.BREAD, 8),
 			new ItemStack(Items.IRON_CHESTPLATE), new ItemStack(Items.IRON_HELMET), new ItemStack(Items.IRON_LEGGINGS), new ItemStack(Items.IRON_BOOTS));
@@ -1148,7 +1219,8 @@ final class Combat {
 			s.spawn(EntityTypes.BLAZE, 12, -1, null);
 			flight[0] = watchFlight(s, 600, deaths);
 		});
-		PiAgentClientGameTests.LOG.info("blaze pack: {} health {}", flight[0], s.npcHealth());
+		PiAgentClientGameTests.LOG.info("blaze pack: {} health {}; {} shots reached it ({} blocked)", flight[0], s.npcHealth(), ShotsTaken.shots().size(),
+			ShotsTaken.shots().stream().filter(ShotsTaken.Shot::blocked).count());
 		Check.equal("deaths", s.deaths(), deaths);
 		Check.that(flight[0].lowest > 3, "down to health %.1f: %s", flight[0].lowest, flight[0]);
 	}
@@ -1249,8 +1321,8 @@ final class Combat {
 			s.setBlocks(net.minecraft.world.level.block.Blocks.GRASS_BLOCK, water);
 		}
 	}
-	/** What the body did over a fight: ate while getting away (food went up), blocked with the shield, lowest health. */
-	private record Flight(boolean ateInFlight, boolean blocked, float lowest, String states) {
+	/** What the body did over a fight: ate while getting away (food went up), blocked with the shield, lowest health, ticks in water getting away. */
+	private record Flight(boolean ateInFlight, boolean blocked, float lowest, String states, int wetTicks) {
 	}
 
 	/** Watches the NPC for up to {@code ticks} (or until it dies), every 5 ticks. */
@@ -1258,23 +1330,27 @@ final class Combat {
 		boolean ate = false;
 		boolean blocked = false;
 		float lowest = 20;
+		int wet = 0;
 		int lastFood = s.ctx.computeOnClient(mc -> mc.player.getFoodData().getFoodLevel());
 		java.util.Set<String> states = new java.util.LinkedHashSet<>();
 		for (int t = 0; t < ticks && s.deaths() == deaths; t += 5) {
 			String state = s.guardianState();
 			states.add(state);
 			boolean away = state.equals("flee") || state.equals("cover");
-			float[] now = s.ctx.computeOnClient(mc -> new float[] {mc.player.getFoodData().getFoodLevel(), mc.player.getHealth(), mc.player.isBlocking() ? 1 : 0});
+			float[] now = s.ctx.computeOnClient(mc -> new float[] {mc.player.getFoodData().getFoodLevel(), mc.player.getHealth(), mc.player.isBlocking() ? 1 : 0,
+				mc.player.isInWater() ? 1 : 0, (float)mc.player.getX(), (float)mc.player.getZ()});
 			ate |= away && now[0] > lastFood;
 			blocked |= away && now[2] > 0;
+			wet += !state.equals("idle") && now[3] > 0 ? 5 : 0;
 			lowest = Math.min(lowest, now[1]);
 			lastFood = (int)now[0];
 			if (t % 20 == 0) {
-				PiAgentClientGameTests.LOG.info("flight {}: {} food {} health {} blocking {}", t, state, now[0], now[1], now[2] > 0);
+				PiAgentClientGameTests.LOG.info("flight {}: {} food {} health {} blocking {} water {} at {} {}", t, state, now[0], now[1], now[2] > 0, now[3] > 0,
+					Math.round(now[4] - s.area.getX()), Math.round(now[5] - s.area.getZ()));
 			}
 			s.ctx.waitTicks(5);
 		}
-		return new Flight(ate, blocked, lowest, String.join(",", states));
+		return new Flight(ate, blocked, lowest, String.join(",", states), wet);
 	}
 
 	private static net.minecraft.world.entity.Entity findClient(net.minecraft.client.Minecraft mc, UUID uuid) {

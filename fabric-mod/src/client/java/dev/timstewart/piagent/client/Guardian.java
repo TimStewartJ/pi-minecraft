@@ -205,6 +205,29 @@ final class Guardian {
 	 * from beside it (after a hit through a raised shield from in front, the server put it 92 to 120 degrees off).
 	 */
 	private static final double SHIELD_SPAN_DEGREES = 80;
+	/**
+	 * Getting away from shooters in sight with no cover near: it runs this far off straight away, to one side and then
+	 * the other, changing sides this often. A mob aims an arrow or bolt at where the body is as it looses (it does not
+	 * lead): run straight away, the shot comes along the line it runs and lands; run across that line, the body has
+	 * moved a block or more aside by the time a shot from 8 blocks or more gets there.
+	 */
+	private static final double DODGE_DEGREES = 45;
+	private static final int DODGE_TICKS = 30;
+	/** The heading it runs side to side about is kept while straight away stays within this of it. */
+	private static final double DODGE_HEADING_DEGREES = 30;
+	/** Running from shooters, a way is open when this far of it is free at head height, with nothing harmful and no water underfoot. */
+	private static final double OPEN_WAY = 6;
+	/**
+	 * Walking behind the shield getting away: after this long without a break (a gap of more than this many ticks between)
+	 * it checks that it got at least this far further from the threats; if not, it runs (across their line of fire with
+	 * no cover near) this long before the shield may go up again, or, Baritone finding it a way (down off its pillar),
+	 * this long.
+	 */
+	private static final int SHIELD_WALK_TICKS = 40;
+	private static final int SHIELD_WALK_GAP = 10;
+	private static final double SHIELD_WALK_GAIN = 1.5;
+	private static final int BREAK_OUT_TICKS = 30;
+	private static final int BREAK_OUT_NAV_TICKS = 40;
 	private static final int PILLAR_HEIGHT = 3;
 	/**
 	 * A mob beside the pillar jumps at it (its way to the player ends there): its top comes up about a block and a quarter
@@ -284,6 +307,18 @@ final class Guardian {
 	private int coverAt;
 	/** The last cover decision logged (logged when it changes). */
 	private String coverLogged;
+	/** Running across the shooters' line of fire: the side (1 or -1) it runs to now, since when, and the heading it runs side to side about. */
+	private int dodgeSide = 1;
+	private int dodgeFrom;
+	private Vec3 dodgeHeading;
+	/**
+	 * Getting away behind the shield: since when it has walked behind it without a break (-1: not), how far it was from
+	 * the threats then, when it last did; and until when it runs instead.
+	 */
+	private int shieldWalkAt = -1;
+	private double shieldWalkApart;
+	private int shieldUpAt;
+	private int runUntil;
 	private int calmTicks;
 	private boolean weaponChosen;
 	private boolean fled;
@@ -2722,6 +2757,9 @@ final class Guardian {
 		coverDir = null;
 		coverAt = 0;
 		coverLogged = null;
+		shieldWalkAt = -1;
+		runUntil = 0;
+		dodgeHeading = null;
 	}
 
 	/**
@@ -2729,7 +2767,9 @@ final class Guardian {
 	 * hazards), which outpaces a zombie and a pillager; when that gets stuck, Baritone's run-away goal finds a walkable way
 	 * out for a few seconds. With a shield,
 	 * a shooter about to loose at it is faced with the shield up while it walks away backwards; low on health (or too
-	 * hungry to sprint) it eats on the way, unless a melee mob is close behind.
+	 * hungry to sprint) it eats on the way, unless a melee mob is close behind. From shooters it runs for cover, or with
+	 * none near across their line of fire, side to side, and not into water; walking behind the shield that gets it no
+	 * further from them (a pack's shots come one after another) gives way to a run.
 	 */
 	private void tickFlee(Minecraft mc, LocalPlayer player, List<Threat> engaging) {
 		if (mode == Mode.FLEE && pillarWanted && player.onGround() && canPillar(mc.level, player, pillarHeightFor(engaging))
@@ -2787,13 +2827,49 @@ final class Guardian {
 				hideFrom.add(threat.mob());
 			}
 		}
-		if (!hideFrom.isEmpty() && toThreats.lengthSqr() > 1e-6) {
+		if ((!hideFrom.isEmpty() || engaging.stream().anyMatch(Threat::ranged)) && toThreats.lengthSqr() > 1e-6) {
 			if (coverDir == null || ticks - coverAt >= 10) {
 				Vec3 away = toThreats.scale(-1);
-				coverDir = coverDirection(mc.level, player, hideFrom, away);
+				Vec3 cover = hideFrom.isEmpty() ? null : coverDirection(mc.level, player, hideFrom, away);
+				String decision;
+				if (cover != null) {
+					coverDir = cover;
+					double turned = turned(away, cover);
+					decision = Math.abs(turned) < 1 ? "straight away to cover" : "turned " + Math.round(turned) + " degrees for cover";
+				} else {
+					// no cover near: across the line of fire of those in sight (not with a melee mob close behind: it would catch
+					// up), and not into water (a swimmer is slow, and sinks) or a wall
+					boolean across = !shooters.isEmpty() && !meleeClose(engaging);
+					if (across && ticks - dodgeFrom >= DODGE_TICKS) {
+						dodgeSide = -dodgeSide;
+						dodgeFrom = ticks;
+					}
+					// side to side about a heading kept while straight away stays within a right angle of it: taken afresh
+					// each time, the pack following behind one side and then the other turned the run round in a wide circle
+					if (dodgeHeading == null || dodgeHeading.dot(away.normalize()) < Math.cos(Math.toRadians(DODGE_HEADING_DEGREES))) {
+						dodgeHeading = new Vec3(away.x, 0, away.z).normalize();
+					}
+					Vec3 from = across ? dodgeHeading : away;
+					double turn = openWay(mc.level, player, from, away, across ? dodgeSide : 0);
+					if (Double.isNaN(turn) && across) {
+						// no way across open: any way off from them that is
+						from = away;
+						turn = openWay(mc.level, player, from, away, 0);
+					}
+					if (Double.isNaN(turn)) {
+						coverDir = away.normalize();
+						decision = "straight away (no cover near, no open way)";
+					} else {
+						if (across && turn != 0) {
+							dodgeSide = turn > 0 ? 1 : -1;
+						}
+						coverDir = new Vec3(from.x, 0, from.z).normalize().yRot((float)Math.toRadians(turn));
+						decision = turn == 0 ? "straight away (no cover near)"
+							: across && Math.abs(turn) == DODGE_DEGREES ? "turned " + Math.round(turned(away, coverDir)) + " degrees across their line of fire (no cover near)"
+							: "turned " + Math.round(turned(away, coverDir)) + " degrees, open ground (no cover near)";
+					}
+				}
 				coverAt = ticks;
-				double turned = Math.toDegrees(Math.atan2(away.x * coverDir.z - away.z * coverDir.x, away.x * coverDir.x + away.z * coverDir.z));
-				String decision = Math.abs(turned) < 1 ? "straight away (no cover near)" : "turned " + Math.round(turned) + " degrees for cover";
 				if (!decision.equals(coverLogged)) {
 					coverLogged = decision;
 					PiAgentClient.LOG.info("pi-agent guardian: running from {} shooter(s), {}", hideFrom.size(), decision);
@@ -2815,7 +2891,11 @@ final class Guardian {
 		// a shot is due (or one is in the air): the shield stays up a moment after, for the shot just loosed; and a lunge coming
 		// (a spear lowered, coming on faster than a run gets away): faced behind the shield, close as it is
 		Mob lunging = shield ? recentLunger(engaging, player) : null;
-		boolean block = shield && (lunging != null || !meleeClose && ticks - shotDueAt <= SHIELD_AFTER_TICKS);
+		// walking behind the shield that has got it no further from them (shots come one after another from a pack, so the
+		// shield never comes down; or it stands where it cannot step off, up on its pillar): it runs for a while instead
+		double apart = center.subtract(player.position()).horizontalDistance();
+		boolean breakOut = ticks < runUntil;
+		boolean block = shield && (lunging != null || !meleeClose && !breakOut && ticks - shotDueAt <= SHIELD_AFTER_TICKS);
 		// a meal only while no shot can come before it is eaten (out of their range, or between their shots)
 		if (eat != null || !block && hungryInFlight(player, engaging) && flying == null && soonest >= MEAL_CLEAR_TICKS) {
 			stopNav();
@@ -2840,6 +2920,21 @@ final class Guardian {
 				walkToward(mc, player, toThreats.scale(-1));
 				fleeFrom = player.position();
 				fleeCheck = ticks;
+				if (lunging == null) {
+					if (shieldWalkAt < 0 || ticks - shieldUpAt > SHIELD_WALK_GAP) {
+						shieldWalkAt = ticks;
+						shieldWalkApart = apart;
+					} else if (ticks - shieldWalkAt >= SHIELD_WALK_TICKS) {
+						if (apart - shieldWalkApart < SHIELD_WALK_GAIN) {
+							runUntil = ticks + BREAK_OUT_TICKS;
+							PiAgentClient.LOG.info("pi-agent guardian: {} s behind the shield got it {} blocks further off: running", SHIELD_WALK_TICKS / 20,
+								String.format(Locale.ROOT, "%.1f", apart - shieldWalkApart));
+						}
+						shieldWalkAt = ticks;
+						shieldWalkApart = apart;
+					}
+					shieldUpAt = ticks;
+				}
 				return;
 			}
 		}
@@ -2874,6 +2969,10 @@ final class Guardian {
 				release(mc);
 				nav.runAway(BlockPos.containing(center), 24);
 				fleeNav = true;
+				if (breakOut) {
+					// a way down or round found for it: taken before the shield goes up again
+					runUntil = ticks + BREAK_OUT_NAV_TICKS;
+				}
 			}
 		}
 	}
@@ -3247,7 +3346,7 @@ final class Guardian {
 	/**
 	 * Of the ways within a right angle of straight away from the shooters, the one nearest straight away whose spot 4, 7 or
 	 * 10 blocks out (walkable: within 3 blocks of the height it stands at) none of them can see: a wall, a tree, a rise
-	 * between them. Straight away when nothing nearby gives cover.
+	 * between them. Null when nothing nearby gives cover.
 	 */
 	static Vec3 coverDirection(net.minecraft.client.multiplayer.ClientLevel level, LocalPlayer player, List<Mob> shooters, Vec3 away) {
 		Vec3 flat = new Vec3(away.x, 0, away.z).normalize();
@@ -3279,7 +3378,37 @@ final class Guardian {
 				}
 			}
 		}
-		return flat;
+		return null;
+	}
+
+	/**
+	 * Running from shooters with no cover near: how many degrees off {@code from} to run, the first way {@link #clearWay
+	 * clear} for {@link #OPEN_WAY} blocks (else half that) and no nearer them than a right angle off straight
+	 * {@code away} of: across their line of fire to {@code side} (1 or -1), then to the other side, straight on, then
+	 * wider; with {@code side} 0, straight on first, then wider and wider to either side. NaN when none is open.
+	 */
+	private static double openWay(ClientLevel level, LocalPlayer player, Vec3 from, Vec3 away, int side) {
+		double[] turns = side == 0 ? new double[] {0, 30, -30, 60, -60, 90, -90}
+			: new double[] {side * DODGE_DEGREES, -side * DODGE_DEGREES, 0, side * 2 * DODGE_DEGREES, -side * 2 * DODGE_DEGREES};
+		Vec3 flat = new Vec3(from.x, 0, from.z).normalize();
+		Vec3 flatAway = new Vec3(away.x, 0, away.z).normalize();
+		// a way it can step along first; up where it cannot step anywhere (its pillar), a way open below it; then half as far
+		for (double distance : new double[] {OPEN_WAY, OPEN_WAY / 2}) {
+			for (boolean step : new boolean[] {true, false}) {
+				for (double turn : turns) {
+					Vec3 dir = flat.yRot((float)Math.toRadians(turn));
+					if (dir.dot(flatAway) > -0.01 && (!step || safeToward(level, player, dir)) && clearWay(level, player, dir, distance)) {
+						return turn;
+					}
+				}
+			}
+		}
+		return Double.NaN;
+	}
+
+	/** Degrees from {@code from} to {@code to}, seen from above. */
+	private static double turned(Vec3 from, Vec3 to) {
+		return Math.toDegrees(Math.atan2(from.x * to.z - from.z * to.x, from.x * to.x + from.z * to.z));
 	}
 
 	/**
@@ -3305,17 +3434,35 @@ final class Guardian {
 		return Double.NaN;
 	}
 
-	/** Whether a straight run that far that way meets nothing at head height and no lava or fire underfoot. */
+	/**
+	 * Whether a straight run that far that way meets nothing at head height, no lava or fire underfoot, and no water (with
+	 * shooters about a swim is slow going in the open, and it sinks).
+	 */
 	private static boolean clearWay(ClientLevel level, LocalPlayer player, Vec3 dir, double distance) {
 		for (double along = 0.5; along <= distance; along += 0.5) {
 			Vec3 at = player.position().add(dir.scale(along));
 			BlockPos head = BlockPos.containing(at.x, player.getY() + 1.2, at.z);
 			BlockPos feet = BlockPos.containing(at.x, player.getY() + 0.01, at.z);
-			if (!level.getBlockState(head).getCollisionShape(level, head).isEmpty() || hazard(level, feet) || hazard(level, feet.below())) {
+			if (!level.getBlockState(head).getCollisionShape(level, head).isEmpty() || hazard(level, feet) || hazard(level, feet.below()) || waterUnder(level, feet)) {
 				return false;
 			}
 		}
 		return true;
+	}
+
+	/** Whether the first thing at or under {@code feet}, within 5 blocks down, is water (not something solid to stand on). */
+	private static boolean waterUnder(ClientLevel level, BlockPos feet) {
+		for (int dy = 0; dy <= 5; dy++) {
+			BlockPos pos = feet.below(dy);
+			BlockState state = level.getBlockState(pos);
+			if (state.getFluidState().is(FluidTags.WATER)) {
+				return true;
+			}
+			if (!state.getCollisionShape(level, pos).isEmpty()) {
+				return false;
+			}
+		}
+		return false;
 	}
 
 	// ---- eating -----------------------------------------------------------------------------------------------------

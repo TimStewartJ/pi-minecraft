@@ -202,7 +202,13 @@ player's hands do, and the agent plans around it (`Guardian.java`).
   loaded is held a second before it is shot, so the shield goes up half a second after), and runs between
   shots; not with a melee mob within 6 blocks. A crossbow mob loads only within 8 blocks of its target: a pack left
   behind stops shooting, while one kept up with shoots a bolt every second or so, and a shield misses some of those
-  (one that grazes the top or side of the body counts as from beside it). Low on health (10 or less) or too hungry to sprint (food 6 or less), it
+  (one that grazes the top or side of the body counts as from beside it). Two seconds behind the shield that got it
+  less than 1.5 blocks further from them (a pack's shots come one after another, so the shield never came down; or up
+  on its pillar, where it cannot step off) give way to a run of 1.5 s (2 s when Baritone has to find it a way down).
+  From shooters in sight with no cover near it runs 45 degrees off straight away, changing sides every 1.5 s (about a
+  heading kept while straight away stays within 30 degrees of it, so the pack following behind does not turn it round
+  in a circle): a mob aims at where the body is as it looses, so a shot along the line it runs lands, one across it misses. With shooters
+  about it does not run (nor take cover) through water within 6 blocks: a swimmer is slow and sinks. Low on health (10 or less) or too hungry to sprint (food 6 or less), it
   eats on the way, walking on, once no shot can come before the meal is eaten (out of their range or sight, or between
   their shots) and no melee mob is within 6 blocks (`ateWhileGettingAway`). With an archer or a trident-throwing
   drowned among them it never pillars (a pillar is no shelter from arrows), and one that hits it on a pillar sends it
