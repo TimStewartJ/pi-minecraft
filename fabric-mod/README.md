@@ -209,7 +209,7 @@ player's hands do, and the agent plans around it (`Guardian.java`).
   From shooters in sight with no cover near it runs 45 degrees off straight away, changing sides every 1.5 s (about a
   heading kept while straight away stays within 30 degrees of it, so the pack following behind does not turn it round
   in a circle): a mob aims at where the body is as it looses, so a shot along the line it runs lands, one across it misses. With shooters
-  about it does not run (nor take cover) through water within 6 blocks: a swimmer is slow and sinks (hemmed in, it steps
+  about it does not run (nor take cover) through water within 6 blocks, nor along a shore a block off it (a hit's knockback puts it in): a swimmer is slow and sinks (hemmed in, it steps
   whichever way keeps it on dry ground; it does not jump at a sprint toward water or a wall within 4 blocks, and picks a
   new way at once when the one it runs meets either within 3). Low on health (10 or less) or too hungry to sprint (food 6 or less), it
   eats on the way, walking on, once no shot can come before the meal is eaten (out of their range or sight, or between

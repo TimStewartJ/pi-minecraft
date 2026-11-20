@@ -3432,7 +3432,7 @@ final class Guardian {
 		for (int turn = 0; turn <= 180; turn += 30) {
 			for (int sign : new int[] {1, -1}) {
 				Vec3 dir = flat.yRot((float)Math.toRadians(sign * turn));
-				if (clearWay(level, player, dir, 1.5)) {
+				if (clearWay(level, player, dir, 1.5, false)) {
 					return dir;
 				}
 			}
@@ -3468,11 +3468,20 @@ final class Guardian {
 	 * shooters about a swim is slow going in the open, and it sinks).
 	 */
 	private static boolean clearWay(ClientLevel level, LocalPlayer player, Vec3 dir, double distance) {
+		return clearWay(level, player, dir, distance, true);
+	}
+
+	/** {@link #clearWay(ClientLevel, LocalPlayer, Vec3, double)}; with {@code shore} false, water beside the way does not count. */
+	private static boolean clearWay(ClientLevel level, LocalPlayer player, Vec3 dir, double distance, boolean shore) {
+		// water a block to either side counts too: running along a shore under fire, a hit's knockback put it in (2026-11-19 test)
+		Vec3 side = new Vec3(-dir.z, 0, dir.x).normalize();
 		for (double along = 0.5; along <= distance; along += 0.5) {
 			Vec3 at = player.position().add(dir.scale(along));
 			BlockPos head = BlockPos.containing(at.x, player.getY() + 1.2, at.z);
 			BlockPos feet = BlockPos.containing(at.x, player.getY() + 0.01, at.z);
-			if (!level.getBlockState(head).getCollisionShape(level, head).isEmpty() || hazard(level, feet) || hazard(level, feet.below()) || waterUnder(level, feet)) {
+			if (!level.getBlockState(head).getCollisionShape(level, head).isEmpty() || hazard(level, feet) || hazard(level, feet.below()) || waterUnder(level, feet)
+				|| shore && waterUnder(level, BlockPos.containing(at.add(side).x, player.getY() + 0.01, at.add(side).z))
+				|| shore && waterUnder(level, BlockPos.containing(at.subtract(side).x, player.getY() + 0.01, at.subtract(side).z))) {
 				return false;
 			}
 		}

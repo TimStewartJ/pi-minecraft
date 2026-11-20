@@ -14,7 +14,26 @@ import net.minecraft.world.phys.Vec3;
  * stood up off the ground then (on a pillar). Each is logged with the shield's state.
  */
 final class ShotsTaken {
-	record Shot(boolean blocked, boolean raised, double feetAboveGround) {
+	/** {@code mode}: what the guardian (the client's combat reflex) was doing as the shot struck ("pillar", "flee", ...). */
+	record Shot(boolean blocked, boolean raised, double feetAboveGround, String mode) {
+	}
+
+	/** The guardian's mode now (client and server run in one process here), read through reflection: the test is in another package. */
+	static String guardianMode() {
+		try {
+			Class<?> client = Class.forName("dev.timstewart.piagent.client.PiAgentClient");
+			java.lang.reflect.Method get = client.getDeclaredMethod("guardian");
+			get.setAccessible(true);
+			Object guardian = get.invoke(null);
+			if (guardian == null) {
+				return "none";
+			}
+			java.lang.reflect.Field mode = guardian.getClass().getDeclaredField("mode");
+			mode.setAccessible(true);
+			return String.valueOf(mode.get(guardian)).toLowerCase(java.util.Locale.ROOT);
+		} catch (ReflectiveOperationException e) {
+			return "unknown";
+		}
 	}
 
 	private static final List<Shot> shots = new ArrayList<>();
@@ -37,12 +56,12 @@ final class ShotsTaken {
 					angle = Math.toDegrees(Math.acos(Mth.clamp(to.dot(Vec3.directionFromRotation(0, player.getYHeadRot())), -1, 1)));
 				}
 				boolean raised = player.getItemBlockingWith() != null;
-				Shot shot = new Shot(raised && angle <= 90, raised, player.getY() - PiAgentClientGameTests.GROUND);
+				Shot shot = new Shot(raised && angle <= 90, raised, player.getY() - PiAgentClientGameTests.GROUND, guardianMode());
 				synchronized (ShotsTaken.class) {
 					shots.add(shot);
 				}
-				PiAgentClientGameTests.LOG.info("shot at the NPC: {} ({} off the way it faces, shield {}), {} above the ground", shot.blocked() ? "blocked" : "got through",
-					Math.round(angle), raised ? "up" : player.isUsingItem() ? "rising" : "down", String.format("%.1f", shot.feetAboveGround()));
+				PiAgentClientGameTests.LOG.info("shot at the NPC: {} ({} off the way it faces, shield {}), {} above the ground, guardian {}", shot.blocked() ? "blocked" : "got through",
+					Math.round(angle), raised ? "up" : player.isUsingItem() ? "rising" : "down", String.format("%.1f", shot.feetAboveGround()), shot.mode());
 			}
 			return true;
 		});

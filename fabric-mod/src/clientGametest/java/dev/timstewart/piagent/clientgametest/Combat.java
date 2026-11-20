@@ -1024,10 +1024,40 @@ final class Combat {
 	 * and was hit 7 times getting away): walking across open ground in iron armour with an iron sword, a shield held,
 	 * blocks and bread, four pillagers with crossbows come at it from ahead and ahead on both sides, 14-18 blocks off.
 	 * Its own settings decide that it gets away and how (a pillar); what is tested is the shield there: up across the
-	 * shots due while it stands on its pillar (a pillar keeps off blows, not shots), so most of the bolts that reach it
-	 * up there are taken on the shield; and alive after 45 s, with half its health or more.
+	 * shots due while it stands on its pillar (a pillar keeps off blows, not shots), so at least half of the bolts that reach
+	 * it up there while it keeps to its pillar (the guardian's pillar mode; once it runs it steps off) come at the shield
+	 * raised, of 3 or more; and alive after 45 s, with half its health or more.
 	 */
 	static void crossbowAmbushWalking(PiAgentClientGameTests.Scenarios s) {
+		// a scene where fewer than 3 bolts reach it while it stands on its pillar (it left the pillar for a run after the first,
+		// or the patrol shot little) measures too little of the shield: set again a little way off, three scenes at most
+		BlockPos home = s.area;
+		try {
+			for (int attempt = 1; ; attempt++) {
+				java.util.List<ShotsTaken.Shot> up = ambushScene(s);
+				if (up.size() < 3 && attempt < 3) {
+					PiAgentClientGameTests.LOG.info("crossbow ambush: {} bolt(s) reached it on its pillar; setting the scene again", up.size());
+					s.command("kill @e[type=minecraft:pillager]");
+					for (int i = 0; i < 60 && !"idle".equals(s.guardianState()); i++) {
+						s.ctx.waitTicks(5);
+					}
+					s.area = home.offset(0, 0, 64 * attempt);
+					continue;
+				}
+				long raisedUp = up.stream().filter(ShotsTaken.Shot::raised).count();
+				// one striking the side of the body gets past a raised shield (it counts as from beside it): about 1 in 10, so the
+				// shield's being up is checked, not every bolt's being blocked
+				Check.that(up.size() >= 3, "only %d bolts reached it on its pillar in three scenes, too few to measure the shield: %s", up.size(), ShotsTaken.shots());
+				Check.that(raisedUp * 2 >= up.size(), "%d of the %d bolts that reached it on its pillar came at the shield raised: %s", raisedUp, up.size(), ShotsTaken.shots());
+				return;
+			}
+		} finally {
+			s.area = home;
+		}
+	}
+
+	/** One scene of {@link #crossbowAmbushWalking}: the bolts that reached it while the guardian was in its pillar mode. */
+	private static java.util.List<ShotsTaken.Shot> ambushScene(PiAgentClientGameTests.Scenarios s) {
 		ShotsTaken.start();
 		s.goToArea();
 		s.giveOnly(new ItemStack(Items.IRON_SWORD), new ItemStack(Items.SHIELD), new ItemStack(Items.BREAD, 8), new ItemStack(Items.COBBLESTONE, 32),
@@ -1061,14 +1091,14 @@ final class Combat {
 			flight[0] = watchFlight(s, 900, deaths);
 			PiAgentClientGameTests.LOG.info("crossbow ambush walk: {}", s.api.await(walk).json());
 		});
-		java.util.List<ShotsTaken.Shot> up = ShotsTaken.shots().stream().filter(shot -> shot.feetAboveGround() >= 2).toList();
-		long blockedUp = up.stream().filter(ShotsTaken.Shot::blocked).count();
-		PiAgentClientGameTests.LOG.info("crossbow ambush: {} health {}; shots at it {}, on its pillar {} ({} blocked); ended {}", flight[0], s.npcHealth(),
-			ShotsTaken.shots().size(), up.size(), blockedUp, s.findEvent(after, "guardian_ended"));
+		java.util.List<ShotsTaken.Shot> up = ShotsTaken.shots().stream().filter(shot -> shot.mode().equals("pillar") && shot.feetAboveGround() >= 2).toList();
+		PiAgentClientGameTests.LOG.info("crossbow ambush: {} health {}; shots at it {}, on its pillar in pillar mode {} ({} at the shield raised, {} blocked); ended {}", flight[0], s.npcHealth(),
+			ShotsTaken.shots().size(), up.size(), up.stream().filter(ShotsTaken.Shot::raised).count(), up.stream().filter(ShotsTaken.Shot::blocked).count(),
+			s.findEvent(after, "guardian_ended"));
 		Check.equal("deaths", s.deaths(), deaths);
 		Check.that(flight[0].states().contains("pillar"), "it did not pillar up (its escape setting): %s", flight[0]);
-		Check.that(!up.isEmpty() && blockedUp * 2 >= up.size(), "%d of the %d bolts that reached it on its pillar were taken on the shield: %s", blockedUp, up.size(), flight[0]);
 		Check.that(s.npcHealth() >= 10, "health %.1f after 45 s of the patrol: %s", s.npcHealth(), flight[0]);
+		return up;
 	}
 
 	/**
