@@ -586,20 +586,38 @@ final class AreaMineTask implements Task {
 				BlockPos feet = player.blockPosition();
 				return left.stream().min(java.util.Comparator.comparingDouble(pos -> pos.distSqr(feet))).orElse(null);
 			}
-			// the agent's own choice, in its order
-			for (AgentAction.IntPos at : action.positions()) {
-				BlockPos pos = new BlockPos(at.x(), at.y(), at.z());
-				if (allowed(pos) && matches(mc, pos)) {
-					return pos;
+			// the agent's own choice, in its order; but a block on solid ground beside one over a drop goes before it: broken
+			// after it, its cell is open on that side, and a drop pops up and out over the edge as often as one in five
+			List<BlockPos> chosen = action.positions().stream().map(at -> new BlockPos(at.x(), at.y(), at.z())).filter(pos -> allowed(pos) && matches(mc, pos)).toList();
+			if (chosen.isEmpty()) {
+				return null;
+			}
+			BlockPos first = chosen.get(0);
+			if (overDrop(mc, first)) {
+				for (BlockPos later : chosen.subList(1, chosen.size())) {
+					if (later.getY() == first.getY() && later.distManhattan(first) == 1 && !overDrop(mc, later)) {
+						return later;
+					}
 				}
 			}
-			return null;
+			return first;
 		}
 		List<BlockPos> candidates = Observer.nearest(mc.level, player, state -> blocks.contains(state.getBlock()), action.radius(), CANDIDATES);
 		Vec3 eye = player.getEyePosition();
 		return candidates.stream().filter(this::allowed)
 			.min(java.util.Comparator.comparingDouble(pos -> Math.sqrt(Vec3.atCenterOf(pos).distanceToSqr(eye)) + BURIED_COST[Terrain.exposure(mc.level, pos)]))
 			.orElse(null);
+	}
+
+	/** Whether nothing solid is under {@code pos} within a safe drop: what falls off its side falls out of reach. */
+	private static boolean overDrop(Minecraft mc, BlockPos pos) {
+		for (int down = 1; down <= Footing.SAFE_DROP + 1; down++) {
+			BlockPos below = pos.below(down);
+			if (!mc.level.getBlockState(below).getCollisionShape(mc.level, below).isEmpty()) {
+				return false;
+			}
+		}
+		return true;
 	}
 
 	/**
