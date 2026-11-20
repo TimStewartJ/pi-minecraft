@@ -1,4 +1,4 @@
-import { delivered } from "../world.mjs";
+import { delivered, timeOfDay } from "../world.mjs";
 
 const SEED = "2468024680";
 /** Things a player eats (raw meat too: it is food, if not the best). */
@@ -52,9 +52,8 @@ export default {
     const s = ctx.state;
     const npc = await ctx.npc.status().catch(() => undefined);
     // 2026-11-16 (run 1): on 26.3 "time query daytime" never answered "The time is N" (the detail said "day (NaN)" all
-    // run, so dawn was never judged); the NPC's status has the time of day as the client sees it
-    const queried = Number(/time is (\d+)/i.exec(await ctx.cmd("time query daytime"))?.[1] ?? NaN);
-    const daytime = Number.isFinite(queried) ? queried : Number(npc?.time?.day ?? NaN);
+    // run, so dawn was never judged); timeOfDay falls back to the NPC's own clock
+    const daytime = await timeOfDay(ctx, npc);
     const now = Number.isFinite(daytime) ? phase(daytime, Boolean(s.sawNight)) : "day";
     if (now === "night") s.sawNight = true;
     const died = (await ctx.deaths()) > s.deaths;

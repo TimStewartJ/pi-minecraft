@@ -164,6 +164,16 @@ export async function dimensionOf(ctx, name) {
   return /"([a-z0-9_:]+)"/.exec(out)?.[1];
 }
 
+/**
+ * The overworld's time of day (0-23999). On 26.3 "time query daytime" never answered "The time is N" (2026-11-16), so
+ * when it gives no number this falls back to the NPC's own clock, its status time.day (the time of day as its client
+ * sees it); NaN when neither has one.
+ */
+export async function timeOfDay(ctx, npc) {
+  const queried = Number(/time is (\d+)/i.exec(await ctx.cmd("time query daytime"))?.[1] ?? NaN);
+  return Number.isFinite(queried) ? queried : Number(npc?.time?.day ?? NaN);
+}
+
 /** The nearest generated structure of a kind (minecraft:stronghold...) from an offset, as absolute { x, z }; undefined when none is found. */
 export async function locateStructure(ctx, structure, dx = 0, dz = 0) {
   const out = await ctx.cmd(`execute positioned ${at(ctx, dx, 0, dz)} run locate structure ${structure}`, 120_000);
