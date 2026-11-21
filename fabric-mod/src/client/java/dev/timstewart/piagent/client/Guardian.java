@@ -66,7 +66,9 @@ import net.minecraft.world.phys.Vec3;
  * (melee mobs cannot reach up; higher against a tall mob or one whose weapon thrusts up; knocked off, it starts another, and keeps to that against mobs that teleport after
  * it), dig in (two down, a block overhead) from ones that climb the pillar after it, or run.</li>
  * <li><b>Out of reach</b> (flying, up on a pillar or across lava or a drop): never chased; shot with a bow or crossbow
- * carried with arrows, else a shooter is run from to cover and the body handed back.</li>
+ * carried with arrows, else a shooter is run from to cover and the body handed back. Up where no step takes it off (a
+ * pillar higher than a harmless drop), it does not run: behind the shield while a shot can come, it walls itself in on the
+ * shooters' side between their shots.</li>
  * <li><b>Hazards</b> (lava, fire, drowning, a knock out over lava, a lingering cloud that harms) come first, mid-fight
  * too: out along a way it can swim or climb, standing still once on dry ground (past a cloud's edge by the room its
  * growth needs). Alight (a burning mob's blow, a burning arrow) with water, rain, powder snow or a cauldron of water a
@@ -394,6 +396,8 @@ final class Guardian {
 	/** This engagement: arrows shot at each kind of mob, what it took cover from, how often it had to get out of lava or fire mid-fight. */
 	private final Map<String, Integer> shots = new LinkedHashMap<>();
 	private final Set<String> tookCoverFrom = new java.util.LinkedHashSet<>();
+	/** Blocks put up this engagement to wall itself in from shooters where it could not step off ({@link #wallOff}). */
+	private int walled;
 	private final Map<String, Integer> hazardsMidFight = new LinkedHashMap<>();
 	private int coverTicks;
 	/** Ran for cover and found none: handed back to the agent, and shooters out of reach leave the reflex alone until this clock tick. */
@@ -421,6 +425,25 @@ final class Guardian {
 	private final Map<Integer, Integer> loadedAt = new HashMap<>();
 	private static final int UNLOADED = -1;
 	private static final int UNKNOWN = Integer.MIN_VALUE;
+	/**
+	 * Shots seen leaving a mob (a projectile first seen near the mob that owns it): the clock tick of its last, and the
+	 * shortest gap seen between two of its shots. A mob that keeps its weapon raised between throws (a trident held ready)
+	 * shows nothing before the next: that comes at its own pace, no sooner than that gap after the last.
+	 */
+	private final Map<Integer, Integer> shotSeenAt = new HashMap<>();
+	private final Map<Integer, Integer> shotGap = new HashMap<>();
+	private final Set<Integer> projectilesSeen = new java.util.HashSet<>();
+	/** Shots closer together than this (several loosed at once) are one shot. */
+	private static final int SAME_SHOT_TICKS = 5;
+	/**
+	 * Up where no step takes it off ({@link #noWayOff}), as of the last scan; and the block it stood in when it found that
+	 * so: still there, it still is, whatever it has walled itself in with since (a block put beside is no way down).
+	 */
+	private boolean stuckUp;
+	private BlockPos stuckAt;
+	/** Clock tick of the last block put up by {@link #wallOff}: a player's held right click puts one every 4 ticks. */
+	private int wallPlacedAt = Integer.MIN_VALUE / 2;
+	private static final int WALL_PLACE_TICKS = 4;
 	private static final int SHOOTER_MEMORY_TICKS = 200;
 	private static final int SHOOTER_REPORT_TICKS = 1200;
 	/** Shooters it took cover from: left alone while idle, unless they hurt it again, until this clock tick (outlives the engagement). */
@@ -814,6 +837,16 @@ final class Guardian {
 		double radius = attackers.isEmpty() && aimers.isEmpty() && attacker == null ? SCAN_RADIUS : ATTACKER_RADIUS;
 		// shut in by blocks all round (dug in under a block overhead): nothing's blow gets at it
 		boolean sealed = sealedIn(level, player);
+		if (noWayOff(level, player)) {
+			stuckAt = standingIn(player);
+		} else if (stuckAt != null) {
+			BlockPos at = standingIn(player);
+			if (at.getX() != stuckAt.getX() || at.getZ() != stuckAt.getZ() || at.getY() < stuckAt.getY() || at.getY() > stuckAt.getY() + 1) {
+				stuckAt = null;
+			}
+		}
+		stuckUp = stuckAt != null;
+		watchShots(level, player);
 		for (Mob mob : level.getEntitiesOfClass(Mob.class, player.getBoundingBox().inflate(radius), m -> m.isAlive() && (m instanceof Enemy || provokedAt.containsKey(m.getId())))) {
 			if (mob.getMainHandItem().is(Items.CROSSBOW)) {
 				crossbows.add(mob.getId());
@@ -865,7 +898,9 @@ final class Guardian {
 
 	/**
 	 * {@link #ticksToShot}, knowing more of a loaded crossbow: one seen being loaded {@code n} ticks ago cannot shoot for
-	 * another {@link #CROSSBOW_HOLD_TICKS} minus {@code n}.
+	 * another {@link #CROSSBOW_HOLD_TICKS} minus {@code n}. One that has kept its weapon raised since its last shot (a
+	 * trident held ready between throws: it looks ready all along) shoots at its own pace: not before the shortest gap
+	 * seen between its shots has passed since the last ({@link #watchShots}).
 	 */
 	private int shotIn(Mob mob) {
 		int ticks = ticksToShot(mob);
@@ -873,7 +908,41 @@ final class Guardian {
 		if (ticks == 0 && mob.getMainHandItem().is(Items.CROSSBOW) && loaded != UNKNOWN && loaded != UNLOADED) {
 			return Math.max(0, CROSSBOW_HOLD_TICKS - (clock - loaded));
 		}
+		if (ticks == 0 && paced(mob)) {
+			return Math.max(0, shotSeenAt.get(mob.getId()) + shotGap.get(mob.getId()) - clock);
+		}
 		return ticks;
+	}
+
+	/** Whether its next shot can be told from its pace alone: raised since its last shot, with a gap between two of them seen. */
+	private boolean paced(Mob mob) {
+		Integer last = shotSeenAt.get(mob.getId());
+		return last != null && shotGap.containsKey(mob.getId()) && mob.isUsingItem() && mob.getTicksUsingItem() > clock - last;
+	}
+
+	/** Notes the shots leaving mobs about ({@link #shotSeenAt}, {@link #shotGap}), as a player sees each one go. */
+	private void watchShots(ClientLevel level, LocalPlayer player) {
+		for (Projectile projectile : level.getEntitiesOfClass(Projectile.class, player.getBoundingBox().inflate(ATTACKER_RADIUS), Entity::isAlive)) {
+			if (!projectilesSeen.add(projectile.getId())) {
+				continue;
+			}
+			// just loosed: first seen within a few blocks of its owner (one flying in from further off was loosed out of sight)
+			if (projectile.getOwner() instanceof Mob owner && projectile.distanceTo(owner) < 4) {
+				Integer last = shotSeenAt.get(owner.getId());
+				if (last != null && clock - last < SAME_SHOT_TICKS) {
+					continue;
+				}
+				shotSeenAt.put(owner.getId(), clock);
+				if (last != null) {
+					shotGap.merge(owner.getId(), clock - last, Math::min);
+				}
+			}
+		}
+		if (clock % 100 == 0) {
+			projectilesSeen.removeIf(id -> level.getEntity(id) == null);
+			shotSeenAt.keySet().removeIf(id -> !(level.getEntity(id) instanceof Mob mob) || !mob.isAlive());
+			shotGap.keySet().retainAll(shotSeenAt.keySet());
+		}
 	}
 
 	/** The mob behind the latest damage (the archer for an arrow), within the last two seconds. */
@@ -1018,6 +1087,10 @@ final class Guardian {
 		}
 		Integer until = outOfReachUntil.get(mob.getId());
 		if (until != null && until > clock) {
+			return true;
+		}
+		if (stuckUp) {
+			// up where no step takes it off (its pillar's top): nothing out of arm's length can be closed in on from here
 			return true;
 		}
 		double above = mob.getBoundingBox().minY - player.getY();
@@ -1185,6 +1258,7 @@ final class Guardian {
 		approachTicks = 0;
 		shots.clear();
 		tookCoverFrom.clear();
+		walled = 0;
 		hazardsMidFight.clear();
 		outOfReachUntil.clear();
 		refusedTicks = 0;
@@ -1474,6 +1548,17 @@ final class Guardian {
 		if (threat.outOfReach()) {
 			// flying, or up where no step gets within arm's length: chasing it only leads into the open (or the lava)
 			if (shooting) {
+				if (holdFire(mc, player, engaging)) {
+					return;
+				}
+				if (stuckUp && !archery.drawing() && wallOff(mc, player, engaging)) {
+					return;
+				}
+				if (!archery.drawing() && pacedShotSoon(player, engaging)) {
+					// not enough time to draw before the next one comes: waits for the shot to pass
+					release(mc);
+					return;
+				}
 				tickShoot(mc, player, mob);
 				return;
 			}
@@ -1587,7 +1672,7 @@ final class Guardian {
 		List<Mob> shooters = new ArrayList<>();
 		Vec3 toward = Vec3.ZERO;
 		for (Threat threat : engaging) {
-			if (threat.ranged() && !threat.creeper() && threat.mob().hasLineOfSight(player)) {
+			if (threat.ranged() && !threat.creeper() && inSight(threat.mob(), player)) {
 				shooters.add(threat.mob());
 				toward = toward.add(threat.mob().position().subtract(player.position()).multiply(1, 0, 1));
 			}
@@ -1607,6 +1692,151 @@ final class Guardian {
 
 	/** A raised shield covers what comes from up to 90 degrees either side of where the body faces; a margin off that. */
 	private static final double SHIELD_COVER_DEGREES = 80;
+
+	/**
+	 * Whether a shooter has it in sight. Up where no step takes it off, it is any line from the shooter's eyes to its eyes,
+	 * the top of its head or the middle of its body ({@link #exposedTo}): what it sees of the shooter here lags the
+	 * server's a little, and an arrow is aimed at the body.
+	 */
+	private boolean inSight(Mob mob, LocalPlayer player) {
+		return mob.hasLineOfSight(player) || stuckUp && exposedTo(mob, player);
+	}
+
+	private static boolean exposedTo(Mob mob, LocalPlayer player) {
+		Vec3 from = mob.getEyePosition();
+		for (Vec3 to : new Vec3[] {player.getBoundingBox().getCenter(), player.getEyePosition().add(0, 0.2, 0)}) {
+			if (player.level().clip(new net.minecraft.world.level.ClipContext(from, to, net.minecraft.world.level.ClipContext.Block.COLLIDER,
+				net.minecraft.world.level.ClipContext.Fluid.NONE, mob)).getType() == HitResult.Type.MISS) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * How soon a shot can come at it, in ticks: 0 with one in the air heading for it, else the soonest of the shooters
+	 * that see it, within their range ({@link #shotIn}); {@link Integer#MAX_VALUE} for none.
+	 */
+	private int soonestShot(ClientLevel level, LocalPlayer player, List<Threat> engaging) {
+		if (!incomingAll(level, player).isEmpty()) {
+			return 0;
+		}
+		List<Mob> shooters = new ArrayList<>();
+		for (Threat threat : engaging) {
+			if (threat.ranged() && !threat.creeper() && inSight(threat.mob(), player)) {
+				shooters.add(threat.mob());
+			}
+		}
+		Mob next = nextShooter(shooters, player);
+		return next == null ? Integer.MAX_VALUE : shotIn(next);
+	}
+
+	/**
+	 * Shooting back with a shield in the off-hand: the shield comes first. A draw is let go (the arrow flies short) when a
+	 * shot is due, and the shield is up across the shooters until it has passed ({@link #shieldFromShots}). True while it
+	 * is.
+	 */
+	private boolean holdFire(Minecraft mc, LocalPlayer player, List<Threat> engaging) {
+		if (!player.getOffhandItem().is(Items.SHIELD)) {
+			return false;
+		}
+		if (archery.drawing()) {
+			if (soonestShot(mc.level, player, engaging) > SHIELD_LEAD_TICKS) {
+				return false;
+			}
+			stopDrawing(mc, player);
+		}
+		if (shieldFromShots(mc, player, engaging)) {
+			release(mc);
+			return true;
+		}
+		lowerShield(mc, player);
+		return false;
+	}
+
+	/**
+	 * With a shield: a shooter that sees it, whose pace is known ({@link #paced}), shoots again before a bow begun now
+	 * would be drawn and the shield back up.
+	 */
+	private boolean pacedShotSoon(LocalPlayer player, List<Threat> engaging) {
+		if (!player.getOffhandItem().is(Items.SHIELD)) {
+			return false;
+		}
+		for (Threat threat : engaging) {
+			Mob mob = threat.mob();
+			if (threat.ranged() && paced(mob) && inSight(mob, player) && mob.distanceTo(player) <= shotRange(mob)
+				&& shotIn(mob) < Archery.FULL_DRAW_TICKS + SHIELD_LEAD_TICKS) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Up where no step takes it off, between shots: walls itself in on the side of a shooter that sees it (the soonest to
+	 * shoot first), a block at a time as a player builds out from a pillar's top: one beside the block it stands on, one on
+	 * that at its feet, one on that at its head; then the side across, while the shooter still sees it past the first. Out
+	 * of their sight they cannot shoot it. True while it is at that (a block put, or the next due within a held right
+	 * click's repeat).
+	 */
+	private boolean wallOff(Minecraft mc, LocalPlayer player, List<Threat> engaging) {
+		ClientLevel level = mc.level;
+		BlockPos feet = standingIn(player);
+		List<Mob> seeing = new ArrayList<>();
+		for (Threat threat : engaging) {
+			if (threat.ranged() && !threat.creeper() && inSight(threat.mob(), player)) {
+				seeing.add(threat.mob());
+			}
+		}
+		seeing.sort((a, b) -> shotIn(a) != shotIn(b) ? Integer.compare(shotIn(a), shotIn(b)) : Double.compare(a.distanceTo(player), b.distanceTo(player)));
+		for (Mob shooter : seeing) {
+			Vec3 to = shooter.position().subtract(player.position());
+			boolean alongX = Math.abs(to.x) >= Math.abs(to.z);
+			Direction xSide = to.x > 0 ? Direction.EAST : Direction.WEST;
+			Direction zSide = to.z > 0 ? Direction.SOUTH : Direction.NORTH;
+			for (Direction side : alongX ? new Direction[] {xSide, zSide} : new Direction[] {zSide, xSide}) {
+				BlockPos beside = feet.relative(side);
+				BlockPos[] cells = {beside.below(), beside, beside.above()};
+				BlockPos[] against = {feet.below(), beside.below(), beside};
+				Direction[] faces = {side, Direction.UP, Direction.UP};
+				for (int i = 0; i < cells.length; i++) {
+					if (solid(level, cells[i])) {
+						continue;
+					}
+					if (!level.getBlockState(cells[i]).canBeReplaced() || !solid(level, against[i])
+						|| !level.getEntitiesOfClass(net.minecraft.world.entity.LivingEntity.class, new AABB(cells[i])).isEmpty()) {
+						break;
+					}
+					int slot = shelterBlock(player, 1);
+					if (slot < 0) {
+						return false;
+					}
+					if (clock - wallPlacedAt < WALL_PLACE_TICKS) {
+						// the next as soon as a held right click puts it
+						return true;
+					}
+					wallPlacedAt = clock;
+					holdForPlacing(mc, player, slot);
+					Vec3 hit = Vec3.atCenterOf(against[i]).add(faces[i].getStepX() * 0.5, faces[i].getStepY() * 0.5, faces[i].getStepZ() * 0.5);
+					player.lookAt(EntityAnchorArgument.Anchor.EYES, hit);
+					mc.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, new BlockHitResult(hit, faces[i], against[i], false));
+					player.swing(InteractionHand.MAIN_HAND, player.getMainHandItem().getInteractAnimation(), false);
+					// the weapon goes back in hand when it fights again
+					weaponChosen = false;
+					if (solid(level, cells[i])) {
+						walled++;
+						Litter litter = PiAgentClient.litter();
+						if (litter != null) {
+							litter.add(level, cells[i], level.getBlockState(cells[i]).getBlock(), "escape shelter");
+						}
+						PiAgentClient.LOG.info("pi-agent guardian: walling itself in against the {} at {}", name(shooter), cells[i].toShortString());
+					}
+					return true;
+				}
+			}
+		}
+		return false;
+	}
 
 	/** Ticks in a row the way to the mob was not safe to step (lava, fire, a drop): a second of that and it is out of reach. */
 	private void trackRefused(Threat threat, boolean stepped) {
@@ -2810,7 +3040,7 @@ final class Guardian {
 					return;
 				}
 			}
-			if (engaging.stream().noneMatch(threat -> threat.mob().hasLineOfSight(player))) {
+			if (!stuckUp && engaging.stream().noneMatch(threat -> threat.mob().hasLineOfSight(player))) {
 				// behind cover: stay there until they lose interest, eating if it needs to
 				stopNav();
 				release(mc);
@@ -2820,6 +3050,34 @@ final class Guardian {
 				}
 				return;
 			}
+		}
+		if (stuckUp && engaging.stream().anyMatch(Threat::ranged)) {
+			// up where no step takes it off (a pillar higher than a harmless drop): a run gets nowhere there and only lowers the
+			// shield (2026-11-21: on its pillar by a lake, it ran on the spot from trident drowned, the shield down between, and
+			// died). It stands behind the shield across the shooters while a shot can come, and walls itself in on their side
+			// between shots: a shield wears out (a trident blocked on hard takes 13 of its 336)
+			stopNav();
+			release(mc);
+			if (eat != null && soonestShot(mc.level, player, engaging) <= SHIELD_LEAD_TICKS) {
+				// a meal is not finished before the shot lands: the shield comes first
+				stopEating(mc);
+			}
+			if (eat == null && shieldFromShots(mc, player, engaging)) {
+				return;
+			}
+			if (eat == null) {
+				lowerShield(mc, player);
+				if (wallOff(mc, player, engaging)) {
+					return;
+				}
+			}
+			// between their shots, with time for a meal before the next (or none sees it), it eats if it needs to
+			if (eat != null || hungryInFlight(player, engaging) && soonestShot(mc.level, player, engaging) >= MEAL_CLEAR_TICKS) {
+				eatInFlight(mc, player, null);
+			}
+			return;
+		}
+		if (mode == Mode.COVER) {
 			if (++coverTicks > COVER_TICKS) {
 				coverFailed = true;
 				handBackUntil = clock + COVER_TICKS;
@@ -4958,6 +5216,9 @@ final class Guardian {
 			parts.add(coverFailed ? "ran for cover from " + from + " it could not reach, found none within " + COVER_TICKS / 20 + " s and handed back"
 				: "took cover from " + from + " it could not reach");
 		}
+		if (walled > 0) {
+			parts.add("walled itself in from the shots up where it could not step off, " + walled + " block" + (walled > 1 ? "s" : "") + " (litter, for the clean-up)");
+		}
 		if (!shots.isEmpty()) {
 			List<String> shot = new ArrayList<>();
 			shots.forEach((name, count) -> shot.add(count + " arrow" + (count > 1 ? "s" : "") + " at " + aMob(name)));
@@ -5165,5 +5426,49 @@ final class Guardian {
 	private static boolean hazard(ClientLevel level, BlockPos pos) {
 		BlockState state = level.getBlockState(pos);
 		return state.getFluidState().is(FluidTags.LAVA) || HAZARDS.contains(BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString()) || Clouds.inCell(level, pos);
+	}
+
+	/**
+	 * Standing where no step takes it off: every way round that is open is a drop deeper than a harmless one (3 blocks) or a
+	 * hazard (the top of a pillar higher than that, a spire); a side walled off is no way, but shut in on every side it is
+	 * not up anywhere. Running gets nowhere from there, and nothing out of arm's length can be closed in on.
+	 */
+	static boolean noWayOff(ClientLevel level, LocalPlayer player) {
+		if (!player.onGround() || player.isInWater() || player.isInLava()) {
+			return false;
+		}
+		BlockPos at = standingIn(player);
+		boolean open = false;
+		for (int dx = -1; dx <= 1; dx++) {
+			for (int dz = -1; dz <= 1; dz++) {
+				BlockPos feet = at.offset(dx, 0, dz);
+				if (dx == 0 && dz == 0 || !passable(level, feet) || !passable(level, feet.above()) || hazard(level, feet) || hazard(level, feet.above())) {
+					// a wall (or a hazard) is no step off
+					continue;
+				}
+				open = true;
+				for (int dy = 1; dy <= 4; dy++) {
+					BlockPos pos = feet.below(dy);
+					if (hazard(level, pos)) {
+						break;
+					}
+					BlockState state = level.getBlockState(pos);
+					if (!state.getCollisionShape(level, pos).isEmpty() || !state.getFluidState().isEmpty()) {
+						return false;
+					}
+				}
+			}
+		}
+		// shut in on every side (a shaft, a hole it dug in): nothing to step off, but not up anywhere either
+		return open;
+	}
+
+	/** The cell its feet are in, as the block it stands on has it (at the edge of a pillar's top, the top's). */
+	static BlockPos standingIn(LocalPlayer player) {
+		return player.onGround() ? player.getOnPos().above() : player.blockPosition();
+	}
+
+	private static boolean passable(ClientLevel level, BlockPos pos) {
+		return level.getBlockState(pos).getCollisionShape(level, pos).isEmpty();
 	}
 }

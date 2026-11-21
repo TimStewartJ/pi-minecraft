@@ -1414,6 +1414,128 @@ final class Combat {
 	}
 
 	/**
+	 * As the live NPC died to trident drowned (2026-11-21 12:55Z, hard): up on its escape pillar (feet 6 above the ground
+	 * there) beside a lake at night, a zombie at the pillar's foot, health 12 and food 17 (no healing), in iron armour
+	 * (15 points) with a shield in the off-hand, an iron sword in hand, a bow and 3 arrows, a few blocks, stone tools and no
+	 * food, its reflex settings flee at health 6, when shot at health 10, a pack of 3 and escape by pillar: drowned with
+	 * tridents in the lake 18-24 blocks off come for it. A trident through that armour takes 7.7, so two kill it from 12; a
+	 * shield blocks about 26 of them before it breaks. It lives through 60 s of it and is never down to 3. The guardian of
+	 * 7f7519c failed 9 of 10 (died in 5, down to 1.3 or less in 4 more): on the pillar's top it ran on the spot from them,
+	 * and shot back, with the shield down; with the fix it walls itself in on their side and was at 12 in 10 of 10 (run12
+	 * trident-pillar-report.md).
+	 */
+	static void pillarTridentDrowned(PiAgentClientGameTests.Scenarios s) {
+		underFireOnColumn(s, "pillar trident drowned", 6, true, 12, 17, 3, new ItemStack[] {new ItemStack(Items.IRON_SWORD), new ItemStack(Items.STONE_PICKAXE),
+			new ItemStack(Items.STONE_AXE), new ItemStack(Items.BOW), new ItemStack(Items.ARROW, 3), new ItemStack(Items.COBBLESTONE, 5), new ItemStack(Items.DIRT, 8),
+			new ItemStack(Items.TORCH, 28), new ItemStack(Items.POISONOUS_POTATO)}, () -> java.util.List.of(
+				// a zombie at the pillar's foot, waiting (it cannot reach up there), and the drowned out in the lake
+				s.spawn(EntityTypes.ZOMBIE, -1, 1, null),
+				s.spawn(EntityTypes.DROWNED, 22, 4, new ItemStack(Items.TRIDENT)),
+				s.spawn(EntityTypes.DROWNED, 18, -9, new ItemStack(Items.TRIDENT))));
+	}
+
+	/**
+	 * Up on a one-wide scaffold column (feet 8 above the ground), as when building something tall, in iron armour with a
+	 * shield in the off-hand, an iron sword and the cobblestone it builds with, health 20 on hard, the live NPC's reflex
+	 * settings: two skeletons 14-16 blocks off come for it at night. No step takes it off up there; it lives through 60 s
+	 * and is never down to 10. The guardian of 7f7519c failed 6 of 10 (died in 2), running on the spot up there with the
+	 * shield down between shots; with the fix 10 of 10, lowest 16.9.
+	 */
+	static void scaffoldSkeletons(PiAgentClientGameTests.Scenarios s) {
+		underFireOnColumn(s, "scaffold skeletons", 8, false, 20, 20, 10, new ItemStack[] {new ItemStack(Items.IRON_SWORD), new ItemStack(Items.IRON_PICKAXE),
+			new ItemStack(Items.COBBLESTONE, 32)}, () -> java.util.List.of(
+				s.spawn(EntityTypes.SKELETON, 14, -3, new ItemStack(Items.BOW)),
+				s.spawn(EntityTypes.SKELETON, -6, 15, new ItemStack(Items.BOW))));
+	}
+
+	/**
+	 * Stands it on a one-wide dirt column {@code height} blocks high (a lake 3 deep from 3 blocks east of it on, 26 wide,
+	 * with {@code lake}), with {@code kit}, iron armour (15 points) and a shield in the off-hand, at night on hard with the
+	 * live NPC's reflex settings (flee at health 6, when shot at health 10, from a pack of 3, by pillar), {@code health} and
+	 * {@code food}; then {@code spawn}s mobs after it and watches it for 60 s: it lives, and its health stays above
+	 * {@code floor}.
+	 */
+	private static void underFireOnColumn(PiAgentClientGameTests.Scenarios s, String label, int height, boolean lake, float health, int food, float floor,
+		ItemStack[] kit, java.util.function.Supplier<java.util.List<UUID>> spawn) {
+		ShotsTaken.start();
+		s.goToArea();
+		s.clearAround(20);
+		BlockPos lakeFrom = s.area.offset(3, -3, -13);
+		BlockPos lakeTo = s.area.offset(30, -1, 13);
+		java.util.List<BlockPos> column = new java.util.ArrayList<>();
+		for (int y = 0; y < height; y++) {
+			column.add(s.area.offset(0, y, 0));
+		}
+		try {
+			if (lake) {
+				s.fill(net.minecraft.world.level.block.Blocks.WATER, lakeFrom, lakeTo);
+			}
+			s.setBlocks(net.minecraft.world.level.block.Blocks.DIRT, column.toArray(BlockPos[]::new));
+			s.standOn(s.area.offset(0, height - 1, 0));
+			s.giveOnly(kit);
+			s.server.runOnServer(srv -> {
+				var npc = PiAgentClientGameTests.Scenarios.npc(srv);
+				npc.setItemSlot(net.minecraft.world.entity.EquipmentSlot.HEAD, new ItemStack(Items.IRON_HELMET));
+				npc.setItemSlot(net.minecraft.world.entity.EquipmentSlot.CHEST, new ItemStack(Items.IRON_CHESTPLATE));
+				npc.setItemSlot(net.minecraft.world.entity.EquipmentSlot.LEGS, new ItemStack(Items.IRON_LEGGINGS));
+				npc.setItemSlot(net.minecraft.world.entity.EquipmentSlot.FEET, new ItemStack(Items.IRON_BOOTS));
+				npc.setItemSlot(net.minecraft.world.entity.EquipmentSlot.OFFHAND, new ItemStack(Items.SHIELD));
+			});
+			s.ctx.waitFor(mc -> mc.player.getOffhandItem().is(Items.SHIELD) && mc.player.getArmorValue() == 15, 100);
+			// the first of the kit in hand, picked as the player does (selected on the server alone, the client would not tell it of
+			// its next pick)
+			s.ctx.runOnClient(mc -> mc.player.getInventory().setSelectedSlot(0));
+			s.combatNight();
+			Check.that(s.api.act("{\"type\":\"reflex_policy\",\"fleeAtHealth\":6,\"fleeWhenShotAtHealth\":10,\"fleeFromPackOf\":3,\"escape\":\"pillar\"}").ok(),
+				"the live NPC's reflex settings");
+			s.command("difficulty hard");
+			s.server.runOnServer(srv -> {
+				var npc = PiAgentClientGameTests.Scenarios.npc(srv);
+				npc.setHealth(health);
+				npc.getFoodData().setFoodLevel(food);
+			});
+			s.ctx.waitFor(mc -> mc.player.getHealth() <= health, 100);
+			int deaths = s.deaths();
+			long after = s.lastEventSeq();
+			Flight[] flight = new Flight[1];
+			s.atNormalSpeed(() -> {
+				java.util.List<UUID> mobs = spawn.get();
+				s.server.runOnServer(srv -> {
+					var npc = PiAgentClientGameTests.Scenarios.npc(srv);
+					for (UUID id : mobs) {
+						if (srv.overworld().getEntity(id) instanceof net.minecraft.world.entity.Mob mob) {
+							mob.setTarget(npc);
+						}
+					}
+				});
+				flight[0] = watchFlight(s, 1200, deaths);
+			});
+			String top = s.server.computeOnServer(srv -> {
+				StringBuilder put = new StringBuilder();
+				for (BlockPos pos : BlockPos.betweenClosed(s.area.offset(-1, height - 1, -1), s.area.offset(1, height + 1, 1))) {
+					if (!srv.overworld().getBlockState(pos).isAir() && (pos.getX() != s.area.getX() || pos.getZ() != s.area.getZ())) {
+						put.append(' ').append(pos.getX() - s.area.getX()).append(',').append(pos.getY() - GROUND).append(',').append(pos.getZ() - s.area.getZ());
+					}
+				}
+				var off = PiAgentClientGameTests.Scenarios.npc(srv).getOffhandItem();
+				return "blocks beside the top:" + put + "; off-hand " + (off.isEmpty() ? "none" : off.getItem() + " worn " + off.getDamageValue() + "/" + off.getMaxDamage());
+			});
+			long through = ShotsTaken.shots().stream().filter(shot -> !shot.blocked()).count();
+			PiAgentClientGameTests.LOG.info("{}: {} lowest {} health {}; {}; shots at it {}, {} got through {}; ended {}", label, flight[0], flight[0].lowest(), s.npcHealth(), top,
+				ShotsTaken.shots().size(), through, ShotsTaken.shots(), s.findEvent(after, "guardian_ended"));
+			Check.equal("deaths", s.deaths(), deaths);
+			Check.that(flight[0].lowest() > floor, "health down to %.1f (now %.1f): %s", flight[0].lowest(), s.npcHealth(), flight[0]);
+		} finally {
+			s.command("difficulty normal");
+			s.command("kill @e[type=!minecraft:player]");
+			if (lake) {
+				s.command("fill %d %d %d %d %d %d minecraft:dirt", lakeFrom.getX(), lakeFrom.getY(), lakeFrom.getZ(), lakeTo.getX(), lakeTo.getY() - 1, lakeTo.getZ());
+				s.command("fill %d %d %d %d %d %d minecraft:grass_block", lakeFrom.getX(), lakeTo.getY(), lakeFrom.getZ(), lakeTo.getX(), lakeTo.getY(), lakeTo.getZ());
+			}
+			s.clearAround(20);
+		}
+	}
+	/**
 	 * Two pillagers with crossbows, health 8 and food 10 (no healing below 18), a stone sword, a shield and bread: it
 	 * gets away (shot at with little health), behind the shield while a bolt can come, and eats between their shots on
 	 * the way rather than running on with nothing to heal it: alive after 45 s, with more health than it started with.

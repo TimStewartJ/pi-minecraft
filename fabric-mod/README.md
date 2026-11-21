@@ -134,7 +134,11 @@ player's hands do, and the agent plans around it (`Guardian.java`).
   the shield while one draws or holds a loaded crossbow from afar, and near it through the last half second before its
   shot: an archer backs off as it draws, so the sprint seldom gets there first). With a shield, a shot due within half a
   second or one in the air heading for it keeps the shield up until 8 ticks after (the arrow loosed is still in the air
-  when the bow comes down): no swing or sprint lowers it meanwhile. Melee mobs it cannot get closer to are left alone for a while.
+  when the bow comes down): no swing or sprint lowers it meanwhile. A shooter that keeps its weapon raised between shots (a
+  trident held ready) shows nothing before the next: that comes at its own pace, the shortest gap seen between two of its
+  shots after the last one seen leaving it, and until two have been seen it is taken as due all along. Shooting back with a
+  shield, the bow comes down for a shot due (the arrow flies short), and a draw is not begun when one whose pace is known
+  shoots again before the bow would be drawn. Melee mobs it cannot get closer to are left alone for a while.
 - **Endermen:** with a shield, it stands its ground behind the shield toward the enderman (its blow, about 4 through iron
   every second, is blocked and pushes it back) and lowers it for a full-strength hit only within 12 ticks after the blow
   of every enderman within 6 blocks, so the shield is up again before the next can land (it is effective a quarter of a
@@ -160,6 +164,17 @@ player's hands do, and the agent plans around it (`Guardian.java`).
   with no wall or lava in it), stays there and hands back (outcome `took_cover`; that shooter is then left to the agent
   for a minute unless it hurts the player again; no cover within 10 s also hands back). A shooter that hurt it stays
   engaged while it can see the player, tracked up to 64 blocks (a ghast shoots from that far). The summary says what it shot and took cover from.
+  Up where no step takes it off (every open way round a drop deeper than 3 blocks, a walled side no way, though shut in
+  all round is not up: a pillar higher than that, a scaffold column; once found so it stays so while it stands in that
+  column, its own blocks round it being no way down) nothing out of arm's length is in reach and it does not run: behind
+  the shield across the shooters while a shot can come, and between their shots (before it shoots back) it walls itself
+  in on the side of a shooter that sees it, a block every 4 ticks as a held right click puts them, with blocks it builds
+  with (beside the block it stands on, then at its feet and its head; then the side across while that shooter still sees
+  it), so they lose sight of it: a shield wears out (a trident blocked on hard takes 13 of its 336). A meal goes in
+  between their shots when it fits before the next (or none sees it). Up there a shooter sees it, for the shield and the
+  walls, by any line from its eyes to the eyes, the top of the head or the middle of the body (what the client sees lags
+  the server a little, and an arrow is aimed at the body). The blocks go on the litter list (escape shelter) and the
+  summary counts them.
   Shooters that were at it (seen shooting or hurting it in the last 10 s) and are now out of its sight still count
   toward the pack limit (`gotAwayBecause` says how many of the pack shoot from out of sight). A fight that ends with
   such shooters still about, alive and within 64 blocks, is not "clear": outcome `lost_sight`, the summary naming them

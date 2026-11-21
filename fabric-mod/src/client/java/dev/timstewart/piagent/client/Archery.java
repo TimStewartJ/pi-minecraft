@@ -23,7 +23,7 @@ final class Archery {
 	private static final double ARROW_DRAG = 0.99;
 	private static final double ARROW_GRAVITY = 0.05;
 	/** A bow is fully drawn after 20 ticks; a couple more for the server to agree. */
-	private static final int FULL_DRAW_TICKS = 22;
+	static final int FULL_DRAW_TICKS = 22;
 
 	/** A bow (or crossbow) being drawn by this user. */
 	private boolean drawing;
