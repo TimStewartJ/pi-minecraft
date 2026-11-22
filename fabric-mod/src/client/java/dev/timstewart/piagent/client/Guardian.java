@@ -321,6 +321,9 @@ final class Guardian {
 	private double shieldWalkApart;
 	private int shieldUpAt;
 	private int runUntil;
+	/** Getting away from shooters, running or behind the shield: since when it last checked its gain on them (-1: not), and how far off it was then. */
+	private int gainAt = -1;
+	private double gainApart;
 	private int calmTicks;
 	private boolean weaponChosen;
 	private boolean fled;
@@ -441,6 +444,20 @@ final class Guardian {
 	 */
 	private boolean stuckUp;
 	private BlockPos stuckAt;
+	/**
+	 * On the ground, getting away from shooters on their feet that keep up with it (behind the shield it got no further
+	 * off) with blocks to build with: the block it stands in, where it stands its ground behind the shield and walls itself
+	 * in on their side between their shots ({@link #wallOff}) rather than run with its back to them. Kept while it stays in
+	 * that block (a later fight there takes up where this one left off); null when not.
+	 */
+	private BlockPos standAt;
+	/** Ticks standing its ground in a shooter's sight with nothing left to wall; stands taken this engagement. */
+	private int standOpenTicks;
+	private int stands;
+	/** In their sight this long (between shots) with its walls up and nothing more to put, it runs again. */
+	private static final int STAND_OPEN_TICKS = 40;
+	/** Stands taken in one engagement, after which it runs as before. */
+	private static final int STAND_TRIES = 3;
 	/** Clock tick of the last block put up by {@link #wallOff}: a player's held right click puts one every 4 ticks. */
 	private int wallPlacedAt = Integer.MIN_VALUE / 2;
 	private static final int WALL_PLACE_TICKS = 4;
@@ -775,7 +792,7 @@ final class Guardian {
 				eatInFlight(mc, player, mode == Mode.FLEE ? fleeAway : null);
 				return;
 			}
-			if (mode == Mode.FLEE && fleeAway != null) {
+			if (mode == Mode.FLEE && fleeAway != null && standAt == null) {
 				// keep the pace up while the chasers fall behind: stopping at the edge lets them close straight back in
 				stopNav();
 				runAway(mc, player, fleeAway);
@@ -846,6 +863,12 @@ final class Guardian {
 			}
 		}
 		stuckUp = stuckAt != null;
+		if (standAt != null) {
+			BlockPos at = standingIn(player);
+			if (at.getX() != standAt.getX() || at.getZ() != standAt.getZ() || Math.abs(at.getY() - standAt.getY()) > 1) {
+				standAt = null;
+			}
+		}
 		watchShots(level, player);
 		for (Mob mob : level.getEntitiesOfClass(Mob.class, player.getBoundingBox().inflate(radius), m -> m.isAlive() && (m instanceof Enemy || provokedAt.containsKey(m.getId())))) {
 			if (mob.getMainHandItem().is(Items.CROSSBOW)) {
@@ -1259,6 +1282,8 @@ final class Guardian {
 		shots.clear();
 		tookCoverFrom.clear();
 		walled = 0;
+		stands = 0;
+		standOpenTicks = 0;
 		hazardsMidFight.clear();
 		outOfReachUntil.clear();
 		refusedTicks = 0;
@@ -1364,6 +1389,12 @@ final class Guardian {
 		Threat first = pick(engaging);
 		if (outmatched) {
 			engaging.forEach(threat -> fledFrom.add(threat.mob().getId()));
+			if (mode != Mode.FLEE && standAt != null && shotAt && !meleeClose(engaging) && !shootersAllRound(player, engaging)) {
+				// still where it stood its ground from shooters (behind the walls it put up there): it takes up its stand again
+				// rather than build up out of its walls into their sight
+				startFlee();
+				return;
+			}
 			if (mode != Mode.FLEE && !player.onGround() && !player.isInWater() && !player.isInLava() && !player.onClimbable() && !Policy.escape.equals("run")
 				&& (!shotAt || Policy.escape.equals("pillar"))) {
 				// knocked up into the air by a blow: whether a pillar can go up here is seen once it lands, not from mid-air
@@ -1666,6 +1697,15 @@ final class Guardian {
 	 * faced across them ({@link #shieldAcross}) with the shield up. True while it does that.
 	 */
 	private boolean shieldFromShots(Minecraft mc, LocalPlayer player, List<Threat> engaging) {
+		return shieldFromShots(mc, player, engaging, false);
+	}
+
+	/**
+	 * {@link #shieldFromShots(Minecraft, LocalPlayer, List)}; {@code between}: down as soon as no shot is due within half a
+	 * second (not kept up for one due within the second), so the gaps between a pack's shots are long enough to put a block
+	 * in (a raised shield blocks a quarter of a second after it goes up again).
+	 */
+	private boolean shieldFromShots(Minecraft mc, LocalPlayer player, List<Threat> engaging, boolean between) {
 		if (!player.getOffhandItem().is(Items.SHIELD)) {
 			return false;
 		}
@@ -1679,7 +1719,7 @@ final class Guardian {
 		}
 		Mob next = nextShooter(shooters, player);
 		int soonest = !incomingAll(mc.level, player).isEmpty() ? 0 : next == null ? Integer.MAX_VALUE : shotIn(next);
-		if (soonest <= (shieldUp ? SHIELD_HOLD_TICKS : SHIELD_LEAD_TICKS)) {
+		if (soonest <= (shieldUp && !between ? SHIELD_HOLD_TICKS : SHIELD_LEAD_TICKS)) {
 			shotDueAt = ticks;
 		}
 		if (ticks - shotDueAt > SHIELD_AFTER_TICKS) {
@@ -1773,11 +1813,11 @@ final class Guardian {
 	}
 
 	/**
-	 * Up where no step takes it off, between shots: walls itself in on the side of a shooter that sees it (the soonest to
-	 * shoot first), a block at a time as a player builds out from a pillar's top: one beside the block it stands on, one on
-	 * that at its feet, one on that at its head; then the side across, while the shooter still sees it past the first. Out
-	 * of their sight they cannot shoot it. True while it is at that (a block put, or the next due within a held right
-	 * click's repeat).
+	 * Up where no step takes it off, or standing its ground ({@link #standAt}), between shots: walls itself in on the side
+	 * of a shooter that sees it (the soonest to shoot first), a block at a time as a player builds out from a pillar's top:
+	 * one beside the block it stands on (where that is not solid already), one on that at its feet, one on that at its head;
+	 * then the side across, while the shooter still sees it past the first. Out of their sight they cannot shoot it. True
+	 * while it is at that (a block put, or the next due within a held right click's repeat).
 	 */
 	private boolean wallOff(Minecraft mc, LocalPlayer player, List<Threat> engaging) {
 		ClientLevel level = mc.level;
@@ -1834,6 +1874,110 @@ final class Guardian {
 					return true;
 				}
 			}
+		}
+		return false;
+	}
+
+	/**
+	 * Whether it can stand its ground here rather than run from shooters that keep up with it: on dry ground with a shield
+	 * in the off-hand and blocks to wall itself in with, nothing that strikes close by, and every shooter in its sight
+	 * on its feet on dry ground (a wall at its own level keeps that one's sight off; one flying or swimming comes over or
+	 * round it), a few times an engagement.
+	 */
+	private boolean canStand(LocalPlayer player, List<Threat> engaging) {
+		if (stuckUp || stands >= STAND_TRIES || !player.onGround() || player.isInWater() || !player.getOffhandItem().is(Items.SHIELD)
+			|| shelterBlock(player, 2) < 0 || meleeClose(engaging) || shootersAllRound(player, engaging) || !backToWall(player)) {
+			return false;
+		}
+		for (Threat threat : engaging) {
+			Mob mob = threat.mob();
+			if (threat.ranged() && mob.hasLineOfSight(player) && (!mob.onGround() || mob.isInWater())) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/**
+	 * Something solid at head height beside the block it stands in (a wall, the step of a slope, a cliff): its back to that,
+	 * fewer sides are left to wall. Out in the open a pack walks round its walls faster than they go up and shoots it from
+	 * the side up close (four pillagers on open grass: hit through the shield from 1 block off), so there it runs as before.
+	 */
+	private static boolean backToWall(LocalPlayer player) {
+		BlockPos head = standingIn(player).above();
+		for (Direction side : Direction.Plane.HORIZONTAL) {
+			if (solid((ClientLevel)player.level(), head.relative(side))) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Shooters with a line to it spread wider round it than a shield covers (a pack come round its walls and up close):
+	 * standing there, some always shoot it from behind, so it runs as before.
+	 */
+	private static boolean shootersAllRound(LocalPlayer player, List<Threat> engaging) {
+		List<Double> ways = new ArrayList<>();
+		for (Threat threat : engaging) {
+			Mob mob = threat.mob();
+			if (threat.ranged() && !threat.creeper() && (mob.hasLineOfSight(player) || exposedTo(mob, player))) {
+				Vec3 to = mob.position().subtract(player.position());
+				if (to.horizontalDistanceSqr() > 1e-4) {
+					ways.add(Math.atan2(to.z, to.x));
+				}
+			}
+		}
+		return ways.size() > 1 && arc(ways)[1] > Math.toRadians(2 * SHIELD_COVER_DEGREES);
+	}
+
+	/** A shield in the off-hand worn through half of its durability. */
+	private static boolean shieldWorn(LocalPlayer player) {
+		ItemStack shield = player.getOffhandItem();
+		return shield.is(Items.SHIELD) && shield.isDamageableItem() && shield.getDamageValue() * 2 >= shield.getMaxDamage();
+	}
+
+	/** Standing its ground where it stands ({@link #standAt}), with why. */
+	private void standHere(LocalPlayer player, String why) {
+		standAt = standingIn(player);
+		standOpenTicks = 0;
+		stands++;
+		gainAt = -1;
+		shieldWalkAt = -1;
+		PiAgentClient.LOG.info("pi-agent guardian: {}: standing its ground, walling itself in on their side between shots", why);
+	}
+
+	/** Standing its ground: steps back to the middle of its block when off it (a block put beside goes in only clear of the body). */
+	private static void keepToCell(Minecraft mc, LocalPlayer player, BlockPos cell) {
+		Vec3 to = new Vec3(cell.getX() + 0.5 - player.getX(), 0, cell.getZ() + 0.5 - player.getZ());
+		if (to.horizontalDistance() > 0.15) {
+			walkToward(mc, player, to);
+			mc.options.keyJump.setDown(false);
+		}
+	}
+
+	/**
+	 * Standing its ground: a shooter within arm's length (come up to its walls) is struck between shots, the best weapon in
+	 * hand, once the swing has recharged. True while it is at that.
+	 */
+	private boolean strikeShooter(Minecraft mc, LocalPlayer player, List<Threat> engaging) {
+		for (Threat threat : engaging) {
+			Mob mob = threat.mob();
+			if (!threat.ranged() || threat.creeper() || !player.hasLineOfSight(mob)
+				|| Math.sqrt(mob.getBoundingBox().distanceToSqr(player.getEyePosition())) > player.entityInteractionRange() - 0.25) {
+				continue;
+			}
+			int weapon = Inventories.bestWeapon(player);
+			if (weapon >= 0 && Inventories.weaponScore(player.getInventory().getItem(weapon)) > Inventories.weaponScore(player.getMainHandItem())) {
+				Inventories.holdInMainHand(mc, player, weapon);
+				return true;
+			}
+			player.lookAt(EntityAnchorArgument.Anchor.EYES, mob.getBoundingBox().getCenter());
+			if (player.getAttackStrengthScale(0.5f) >= 0.95f) {
+				attack(mc, player, mob);
+				PiAgentClient.LOG.info("pi-agent guardian: struck the {} at its walls", name(mob));
+			}
+			return true;
 		}
 		return false;
 	}
@@ -2342,9 +2486,15 @@ final class Guardian {
 					return;
 				}
 			}
-			// shooters at it up here (a pillar keeps off blows, not shots): behind the shield while one can come
-			if (!shieldFromShots(mc, player, engaging)) {
+			// shooters at it up here (a pillar keeps off blows, not shots): behind the shield while one can come; a shield wears
+			// out (a pack of three crossbows wore one through in a minute on a pillar 3 high), so once it is half worn it walls
+			// itself in on their side between their shots too, as up where no step takes it off
+			boolean worn = shieldWorn(player);
+			if (!shieldFromShots(mc, player, engaging, worn)) {
 				lowerShield(mc, player);
+				if (worn) {
+					wallOff(mc, player, engaging);
+				}
 			}
 			return;
 		}
@@ -3005,6 +3155,7 @@ final class Guardian {
 		coverAt = 0;
 		coverLogged = null;
 		shieldWalkAt = -1;
+		gainAt = -1;
 		runUntil = 0;
 		dodgeHeading = null;
 		// the tick count starts over with each engagement: a side chosen in an earlier one would hold until it caught up
@@ -3051,23 +3202,49 @@ final class Guardian {
 				return;
 			}
 		}
-		if (stuckUp && engaging.stream().anyMatch(Threat::ranged)) {
+		if (standAt != null && (meleeClose(engaging) || player.isInWater() || !player.getOffhandItem().is(Items.SHIELD) || shootersAllRound(player, engaging))) {
+			// something that strikes came close (walls do not keep it off), no shield to stand behind, or shooters all round it
+			// (come round its walls): on as before
+			if (shootersAllRound(player, engaging)) {
+				PiAgentClient.LOG.info("pi-agent guardian: shooters all round it where it stood: running");
+			}
+			standAt = null;
+		}
+		boolean standing = standAt != null && !stuckUp;
+		if ((stuckUp || standing) && engaging.stream().anyMatch(Threat::ranged)) {
 			// up where no step takes it off (a pillar higher than a harmless drop): a run gets nowhere there and only lowers the
 			// shield (2026-11-21: on its pillar by a lake, it ran on the spot from trident drowned, the shield down between, and
 			// died). It stands behind the shield across the shooters while a shot can come, and walls itself in on their side
-			// between shots: a shield wears out (a trident blocked on hard takes 13 of its 336)
+			// between shots: a shield wears out (a trident blocked on hard takes 13 of its 336). The same where it stands its
+			// ground on the ground (standAt): shooters that keep up with a run shoot it in the back
 			stopNav();
 			release(mc);
+			if (standing) {
+				// nothing to run after once they lose sight of it
+				fleeAway = null;
+				keepToCell(mc, player, standAt);
+			}
 			if (eat != null && soonestShot(mc.level, player, engaging) <= SHIELD_LEAD_TICKS) {
 				// a meal is not finished before the shot lands: the shield comes first
 				stopEating(mc);
 			}
-			if (eat == null && shieldFromShots(mc, player, engaging)) {
+			if (eat == null && shieldFromShots(mc, player, engaging, standing)) {
 				return;
 			}
 			if (eat == null) {
 				lowerShield(mc, player);
+				if (standing && strikeShooter(mc, player, engaging)) {
+					return;
+				}
 				if (wallOff(mc, player, engaging)) {
+					standOpenTicks = 0;
+					return;
+				}
+				if (standing && engaging.stream().anyMatch(threat -> threat.ranged() && inSight(threat.mob(), player)) && ++standOpenTicks > STAND_OPEN_TICKS) {
+					// still in their sight with nothing more to wall (from higher ground, say): it runs again
+					PiAgentClient.LOG.info("pi-agent guardian: still in their sight with its walls up: running");
+					standAt = null;
+					runUntil = ticks + BREAK_OUT_TICKS;
 					return;
 				}
 			}
@@ -3177,6 +3354,27 @@ final class Guardian {
 		// shield never comes down; or it stands where it cannot step off, up on its pillar): it runs for a while instead
 		double apart = center.subtract(player.position()).horizontalDistance();
 		boolean breakOut = ticks < runUntil;
+		// getting away from shooters (running, or behind the shield) that get it no further from them in a while: they keep up
+		// with it, or it is hemmed in where it runs (2026-11-22: three pillagers kept within 2-8 blocks of it in a hollow for
+		// 45 s, and shot it dead in the back as it ran). It stands its ground instead, where it can
+		if (engaging.stream().anyMatch(Threat::ranged) && !meleeClose) {
+			if (gainAt < 0) {
+				gainAt = ticks;
+				gainApart = apart;
+			} else if (ticks - gainAt >= SHIELD_WALK_TICKS) {
+				if (apart - gainApart < SHIELD_WALK_GAIN && canStand(player, engaging)) {
+					standHere(player, String.format(Locale.ROOT, "%d s getting away got it %.1f blocks further off", (ticks - gainAt) / 20, apart - gainApart));
+					return;
+				}
+				// no gain, but not where it can stand this moment (in the air at a jump, say): the next moments are checked too
+				if (apart - gainApart >= SHIELD_WALK_GAIN || ticks - gainAt >= 2 * SHIELD_WALK_TICKS) {
+					gainAt = ticks;
+					gainApart = apart;
+				}
+			}
+		} else {
+			gainAt = -1;
+		}
 		// a shot in the air coming at it keeps the shield up, a break-out run too: lowered then, the shot lands (a pack of
 		// fliers' volley, 2026-11-20: the shield came down between its second and third fireball, which set it alight)
 		boolean block = shield && (lunging != null || !meleeClose && (!breakOut || flying != null) && ticks - shotDueAt <= SHIELD_AFTER_TICKS);
@@ -3196,8 +3394,16 @@ final class Guardian {
 				faceShield(player, lunging, engaging);
 				raiseShield(mc, player, true);
 			} else {
-				player.lookAt(EntityAnchorArgument.Anchor.EYES, player.getEyePosition().add(shieldFacing(player, shooters, next, flying, toThreats)));
-				raiseShield(mc, player);
+				// the shield blocks across the level, whichever way it looks up or down: looked at with the crosshair off blocks, so
+				// it goes up (on a block the use key would work that block instead; down in a hollow the way to a shooter below
+				// crossed the ground in reach, and it ran on with the shield down, shot again and again: 2026-11-22)
+				Vec3 face = shieldFacing(player, shooters, next, flying, toThreats);
+				float yaw = (float)(Mth.atan2(face.z, face.x) * Mth.RAD_TO_DEG) - 90.0F;
+				float pitch = pitchOffBlocks(mc.level, player, yaw, (float)(-Mth.atan2(face.y, Math.max(1e-3, face.horizontalDistance())) * Mth.RAD_TO_DEG));
+				player.setYRot(yaw);
+				player.setYHeadRot(yaw);
+				player.setXRot(pitch);
+				raiseShield(mc, player, !blockAlong(mc.level, player, pitch, yaw));
 			}
 			if (shieldUp) {
 				mc.options.keySprint.setDown(false);
@@ -3211,6 +3417,14 @@ final class Guardian {
 						shieldWalkApart = apart;
 					} else if (ticks - shieldWalkAt >= SHIELD_WALK_TICKS) {
 						if (apart - shieldWalkApart < SHIELD_WALK_GAIN) {
+							if (canStand(player, engaging)) {
+								// they keep up with it: a run gets no further either, only with its back to them and the shield down
+								// between (2026-11-22: three pillagers kept within 2-8 blocks of it for 45 s, and shot it dead in the
+								// back). It stands its ground here and walls itself in on their side between their shots
+								standHere(player, String.format(Locale.ROOT, "%d s behind the shield got it %.1f blocks further off", SHIELD_WALK_TICKS / 20,
+									apart - shieldWalkApart));
+								return;
+							}
 							runUntil = ticks + BREAK_OUT_TICKS;
 							PiAgentClient.LOG.info("pi-agent guardian: {} s behind the shield got it {} blocks further off: running", SHIELD_WALK_TICKS / 20,
 								String.format(Locale.ROOT, "%.1f", apart - shieldWalkApart));
@@ -3343,10 +3557,14 @@ final class Guardian {
 	 * it comes down at the body.
 	 */
 	private static boolean headingFor(Projectile projectile, Vec3 body) {
+		Vec3 velocity = projectile.getDeltaMovement();
+		if (body.subtract(projectile.position()).dot(velocity) <= 0) {
+			// flying away from it: one the shield turned back (it bounces off toward where it came from, slowly), or one gone by
+			return false;
+		}
 		if (straightAt(projectile, body)) {
 			return true;
 		}
-		Vec3 velocity = projectile.getDeltaMovement();
 		double gravity = projectile.getGravity();
 		if (velocity.lengthSqr() < 0.01 || gravity <= 0) {
 			return false;
@@ -5217,7 +5435,7 @@ final class Guardian {
 				: "took cover from " + from + " it could not reach");
 		}
 		if (walled > 0) {
-			parts.add("walled itself in from the shots up where it could not step off, " + walled + " block" + (walled > 1 ? "s" : "") + " (litter, for the clean-up)");
+			parts.add("walled itself in from the shots, " + walled + " block" + (walled > 1 ? "s" : "") + " (litter, for the clean-up)");
 		}
 		if (!shots.isEmpty()) {
 			List<String> shot = new ArrayList<>();

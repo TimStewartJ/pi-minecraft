@@ -188,7 +188,10 @@ player's hands do, and the agent plans around it (`Guardian.java`).
   while it builds and standing on top (a pillar keeps off blows, not shots), faced across the middle of the shots due
   soonest that fit within 80 degrees (a bolt counts as coming from the point of the body it strikes: one from much more
   than 45 degrees off the way the shield faces can strike the body's side and get through), a shot already in the air
-  first (an arrow or bolt is followed along its dropping curve, so it is seen coming as soon as it is loosed); and an
+  first (an arrow or bolt is followed along its dropping curve, so it is seen coming as soon as it is loosed); on top,
+  once the shield is half worn (three crossbows wore one through in a minute on a pillar 3 high), it also walls itself
+  in on their side between their shots, as up where no step takes it off, the shield then down as soon as none is due
+  within half a second; and an
   angry enderman within 4 blocks is looked in the eyes so it teleports
   away), else sprint away, jumping as it sprints on open ground (a pillager patrol keeps up with a plain sprint), and
   keep going until every chaser is 20 blocks behind.
@@ -215,12 +218,33 @@ player's hands do, and the agent plans around it (`Guardian.java`).
   can come within half a second (a loaded crossbow, a bow drawn, a shooter lit up to fire, or an arrow, bolt or fireball
   in the air heading for it; shooters spread wider than the shield covers are faced in between; a crossbow seen being
   loaded is held a second before it is shot, so the shield goes up half a second after), and runs between
-  shots; not with a melee mob within 6 blocks. A crossbow mob loads only within 8 blocks of its target: a pack left
+  shots; not with a melee mob within 6 blocks. It looks the shield's way with the crosshair off blocks (looking higher
+  when the look at a shooter below crosses the ground within reach: a shield blocks across the level whatever the pitch,
+  and with the crosshair on a block the use key would work the block instead; down in a hollow that kept the shield
+  down while it was shot again and again). A shot flying away from it (one the shield turned back, which bounces off
+  slowly toward where it came from) is not one coming at it: faced, it turned the shield away from the shooters. A
+  crossbow mob loads only within 8 blocks of its target: a pack left
   behind stops shooting, while one kept up with shoots a bolt every second or so, and a shield misses some of those
   (one that grazes the top or side of the body counts as from beside it). Two seconds behind the shield that got it
   less than 1.5 blocks further from them (a pack's shots come one after another, so the shield never came down; or up
-  on its pillar, where it cannot step off) give way to a run of 1.5 s (2 s when Baritone has to find it a way down);
+  on its pillar, where it cannot step off) give way to a stand where it can (below), else a run of 1.5 s (2 s when Baritone has to find it a way down);
   behind the shield from shooters it also steps down off a 3-block drop (its pillar's: no fall damage), the shield up.
+  Getting away from shooters (running or behind the shield) that got it less than 1.5 blocks further from them in 2 s
+  (they keep up with it, or it is hemmed in where it runs: three pillagers kept within 2-8 blocks of it in a hollow for
+  45 s and shot it dead in the back as it ran), with a shield, blocks it builds with, on dry ground, something solid at
+  head height beside it (a wall, a slope's step, a cliff: out in the open a pack walks round its walls faster than they
+  go up and shoots it from the side up close), no melee mob within
+  6 blocks and every shooter in its sight on its feet on dry ground (a wall at its own level keeps that one's sight off;
+  one flying or swimming comes over or round it), and the shooters with a line to it not spread wider round it than the
+  shield covers, it stands its ground in the block it stands in, as up where no step
+  takes it off: behind the shield across them while a shot can come (down again as soon as none is due within half a
+  second, so a pack's gaps fit a block), a shooter come within arm's length struck between shots, and walled in on their
+  side between their shots (a shooter seen eye to eye, as it sees; the blocks on the litter list, counted in the summary). Still
+  in their sight with nothing more to wall for 2 s of their shots' gaps (from higher ground), it runs again (three stands
+  an engagement); something that strikes coming within 6 blocks, the shield gone, or the shooters come round it wider
+  than the shield covers, ends the stand. It keeps to that
+  block across engagements while it stays in it (a later fight there from shooters takes the stand up again, not a
+  pillar out of its walls), and once none sees it, it stays there rather than run on.
   From shooters in sight with no cover near it runs 45 degrees off straight away, changing sides every 1.5 s (about a
   heading kept while straight away stays within 30 degrees of it, so the pack following behind does not turn it round
   in a circle): a mob aims at where the body is as it looses, so a shot along the line it runs lands, one across it misses. With shooters

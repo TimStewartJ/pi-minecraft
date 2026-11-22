@@ -1449,6 +1449,105 @@ final class Combat {
 	}
 
 	/**
+	 * As the live NPC died to three pillagers close by in a hollow (2026-11-22 00:12Z, hard: iron armour, a shield held,
+	 * an iron sword, a bow, blocks and food, health 20, its reflex settings flee at health 6, when shot at health 10, a pack
+	 * of 3 and escape by pillar): they kept within 2-8 blocks of it while it ran for 45 s, and 7 bolts got through, most
+	 * with the shield rising or down, in the air at a sprint, three in the back. The hollow is that one, block for block
+	 * (air or solid, from its Baritone cache: {@code scenes/pillager-hollow.txt}): a floor 12 by 6 some 16 blocks down,
+	 * a cliff on its east side, a shelf 8 up on its north, a slope up its west side and a ramp out to the south. It stands
+	 * where it died, in a nook at the floor's north-west corner, at a chest set in the wall and under a block jutting over
+	 * its head (the live NPC was at a chest when they came, and ran rather than pillared); three pillagers with crossbows 6-7
+	 * blocks off across the floor come for it. Its settings decide that it gets away; what is tested is how: alive after 60
+	 * s, never down to its own flee-at-health limit (6). The guardian of 34b21a7 failed 9 of 10 (6 died): run in the back
+	 * with the shield down (its look at a shooter below crossed the ground in reach, so the shield stayed down), or turned
+	 * away from them on its pillar by its own blocked bolts bouncing back; with the fix 10 of 10, lowest 7.5 (run12
+	 * pillager-close-report.md).
+	 */
+	static void pillagerTrioClose(PiAgentClientGameTests.Scenarios s) {
+		ShotsTaken.start();
+		s.goToArea();
+		Scene hollow = Scene.load("/scenes/pillager-hollow.txt");
+		// the scene's (x, z) where it died goes to the area; the scene's bottom on the superflat's ground
+		int ox = s.area.getX() + 1128;
+		int oz = s.area.getZ() + 126;
+		int oy = GROUND - hollow.y0;
+		BlockPos nook = new BlockPos(ox - 1128, oy + 48, oz - 126);
+		s.server.runOnServer(srv -> {
+			var level = srv.overworld();
+			var stone = net.minecraft.world.level.block.Blocks.STONE.defaultBlockState();
+			var air = net.minecraft.world.level.block.Blocks.AIR.defaultBlockState();
+			for (int y = hollow.y0; y < hollow.y0 + hollow.ys; y++) {
+				for (int z = hollow.z0; z < hollow.z0 + hollow.zs; z++) {
+					for (int x = hollow.x0; x < hollow.x0 + hollow.xs; x++) {
+						level.setBlock(new BlockPos(ox + x, oy + y, oz + z), hollow.air(x, y, z) ? air : stone, 2);
+					}
+				}
+			}
+			// a chest set in the wall north of the nook, and a block over its head against the walls north and east of it
+			level.setBlock(nook.above().north(), net.minecraft.world.level.block.Blocks.CHEST.defaultBlockState()
+				.setValue(net.minecraft.world.level.block.ChestBlock.FACING, net.minecraft.core.Direction.SOUTH), 2);
+			level.setBlock(nook.above(3), stone, 2);
+		});
+		try {
+			s.waitForBlock(nook.above().north(), net.minecraft.world.level.block.Blocks.CHEST);
+			s.standOn(nook);
+			s.giveOnly(new ItemStack(Items.IRON_SWORD), new ItemStack(Items.BOW), new ItemStack(Items.ARROW, 16), new ItemStack(Items.COBBLESTONE, 64),
+				new ItemStack(Items.BAKED_POTATO, 12));
+			s.server.runOnServer(srv -> {
+				var npc = PiAgentClientGameTests.Scenarios.npc(srv);
+				npc.setItemSlot(net.minecraft.world.entity.EquipmentSlot.HEAD, new ItemStack(Items.IRON_HELMET));
+				npc.setItemSlot(net.minecraft.world.entity.EquipmentSlot.CHEST, new ItemStack(Items.IRON_CHESTPLATE));
+				npc.setItemSlot(net.minecraft.world.entity.EquipmentSlot.LEGS, new ItemStack(Items.IRON_LEGGINGS));
+				npc.setItemSlot(net.minecraft.world.entity.EquipmentSlot.FEET, new ItemStack(Items.IRON_BOOTS));
+				npc.setItemSlot(net.minecraft.world.entity.EquipmentSlot.OFFHAND, new ItemStack(Items.SHIELD));
+			});
+			s.ctx.waitFor(mc -> mc.player.getOffhandItem().is(Items.SHIELD) && mc.player.getArmorValue() == 15, 100);
+			s.ctx.runOnClient(mc -> mc.player.getInventory().setSelectedSlot(0));
+			s.combatNight();
+			Check.that(s.api.act("{\"type\":\"reflex_policy\",\"fleeAtHealth\":6,\"fleeWhenShotAtHealth\":10,\"fleeFromPackOf\":3,\"escape\":\"pillar\"}").ok(),
+				"the live NPC's reflex settings");
+			s.command("difficulty hard");
+			int deaths = s.deaths();
+			long after = s.lastEventSeq();
+			Flight[] flight = new Flight[1];
+			s.atNormalSpeed(() -> {
+				// on the floor south-east of the nook, as the live three stood 4-6 blocks off when the first bolt hit it
+				for (int[] at : new int[][] {{-1124, -122}, {-1121, -124}, {-1125, -120}}) {
+					caveMob(s, hollow, ox, oy, oz, EntityTypes.PILLAGER, at, new ItemStack(Items.CROSSBOW));
+				}
+				flight[0] = watchFlight(s, 1200, deaths);
+			});
+			net.minecraft.world.phys.Vec3 at = s.server.computeOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).position());
+			String shield = s.server.computeOnServer(srv -> {
+				var off = PiAgentClientGameTests.Scenarios.npc(srv).getOffhandItem();
+				return off.isEmpty() ? "none" : off.getItem() + " worn " + off.getDamageValue() + "/" + off.getMaxDamage();
+			});
+			long through = ShotsTaken.shots().stream().filter(shot -> !shot.blocked()).count();
+			PiAgentClientGameTests.LOG.info("pillager trio close: {} lowest {} health {}; off-hand {}; shots at it {}, {} got through {}; at scene {} {} {}; ended {}", flight[0],
+				flight[0].lowest(), s.npcHealth(), shield, ShotsTaken.shots().size(), through, ShotsTaken.shots(), Math.round(at.x - ox), Math.round(at.y - oy), Math.round(at.z - oz),
+				s.findEvent(after, "guardian_ended"));
+			Check.equal("deaths", s.deaths(), deaths);
+			Check.that(s.findEvent(after, "guardian_started") != null, "the reflex never started");
+			Check.that(flight[0].lowest() > 6, "health down to %.1f (now %.1f): %s", flight[0].lowest(), s.npcHealth(), flight[0]);
+		} finally {
+			s.command("difficulty normal");
+			s.command("kill @e[type=!minecraft:player]");
+			s.server.runOnServer(srv -> {
+				var level = srv.overworld();
+				var air = net.minecraft.world.level.block.Blocks.AIR.defaultBlockState();
+				for (int y = hollow.y0; y <= hollow.y0 + hollow.ys + 4; y++) {
+					for (int z = hollow.z0 - 1; z <= hollow.z0 + hollow.zs; z++) {
+						for (int x = hollow.x0 - 1; x <= hollow.x0 + hollow.xs; x++) {
+							level.setBlock(new BlockPos(ox + x, oy + y, oz + z), air, 2);
+						}
+					}
+				}
+			});
+			s.goToArea();
+			s.command("kill @e[type=minecraft:item]");
+		}
+	}
+	/**
 	 * Stands it on a one-wide dirt column {@code height} blocks high (a lake 3 deep from 3 blocks east of it on, 26 wide,
 	 * with {@code lake}), with {@code kit}, iron armour (15 points) and a shield in the off-hand, at night on hard with the
 	 * live NPC's reflex settings (flee at health 6, when shot at health 10, from a pack of 3, by pillar), {@code health} and
