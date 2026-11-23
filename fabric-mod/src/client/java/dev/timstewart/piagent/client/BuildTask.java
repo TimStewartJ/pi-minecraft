@@ -59,7 +59,8 @@ import net.minecraft.world.phys.Vec3;
  * out is not made again from the same spot for the same block; after three such climbs for a block, or three running
  * with no other spot to climb from that gets it in reach, what they were for is skipped, saying where they were from.</li>
  * <li>Natural terrain or plants in the way of a block are dug out; anything else in the way is reported.</li>
- * <li>Afterwards scaffolding and pillars are taken down again and the drops around the build are picked up.</li>
+ * <li>Afterwards scaffolding and pillars are taken down again and the drops around the build are picked up (one lying where
+ * no body fits, as under a block of the build, from a spot within pickup reach of it).</li>
  * </ul>
  * Fails up front, building nothing, when the inventory lacks the materials (spots already right need none). Block
  * orientation (stairs, logs) follows how the player happens to face; place those singly if it matters.
@@ -2408,18 +2409,7 @@ final class BuildTask implements Task {
 				}
 				return go(Step.DESCEND);
 			}
-			Navigator nav = runner.navigator();
-			if (Guardian.safeToward(mc.level, player, item.position().subtract(player.position())) && !Footing.wallAhead(mc.level, player, item.position())) {
-				ActionRunner.walkToward(mc, player, item.position(), 0.2);
-			} else if (nav != null && sweepingFor == item.getId() && nav.poll().phase() == Navigator.Phase.FAILED) {
-				// no walkable way to it up here: the rest first, it stays lying
-				noWayTo.add(item.getId());
-				sweepingFor = -1;
-			} else if (nav != null && (sweepingFor != item.getId() || nav.poll().phase() != Navigator.Phase.RUNNING)) {
-				sweepingFor = item.getId();
-				nav.allowGapJumps(true);
-				nav.goTo(item.blockPosition(), 1);
-			}
+			toward(mc, player, item, true);
 			return null;
 		}
 		if (stepTicks > SWEEP_LIMIT_TICKS || deadlineNanos - System.nanoTime() < SWEEP_END_NANOS) {
@@ -2435,28 +2425,104 @@ final class BuildTask implements Task {
 		if (nearest == null) {
 			return finish(mc, player);
 		}
-		Vec3 to = nearest.position();
-		if (Math.abs(to.y - player.getY()) < 1.2 && Guardian.safeToward(mc.level, player, to.subtract(player.position())) && !Footing.wallAhead(mc.level, player, to)) {
-			ActionRunner.walkToward(mc, player, to, 0.2);
-			return null;
-		}
-		Navigator nav = runner.navigator();
-		if (nav != null && sweepingFor == nearest.getId() && nav.poll().phase() == Navigator.Phase.FAILED) {
-			// no walkable way to it (down off a roof, past a drop): the rest first, it stays lying
-			noWayTo.add(nearest.getId());
-			sweepingFor = -1;
-			return null;
-		}
-		if (nav != null && (sweepingFor != nearest.getId() || nav.poll().phase() != Navigator.Phase.RUNNING)) {
-			sweepingFor = nearest.getId();
-			nav.goTo(nearest.blockPosition(), 1);
-		}
+		toward(mc, player, nearest, false);
 		return null;
+	}
+
+	/**
+	 * One tick of going to pick {@code item} up. Straight at it when a body fits where it lies, at about the height of the
+	 * feet with ground all the way and no wall between; one lying where no body fits (sealed in under a block of the build,
+	 * in a crack) from a spot it is within the game's pickup reach of, by pathfinding, as a player steps round to the side
+	 * it can be reached from rather than pushing at the block over it (live, 2026-11-22: a cobblestone sealed under the log
+	 * just placed on a castle tower's ring, 28 over the ground, pushed at for two seconds until it went over the ring's
+	 * corner); with no such spot near it, it stays lying. The straight walk's keys are let go as pathfinding takes over.
+	 */
+	private void toward(Minecraft mc, LocalPlayer player, ItemEntity item, boolean gapJumps) {
+		ClientLevel level = mc.level;
+		Vec3 to = item.position();
+		boolean open = Pocket.free(level, BlockPos.containing(to.x, to.y + 1, to.z));
+		if (open && Math.abs(to.y - player.getY()) < 1.2 && Guardian.safeToward(level, player, to.subtract(player.position())) && !Footing.wallAhead(level, player, to)) {
+			ActionRunner.walkToward(mc, player, to, 0.2);
+			return;
+		}
+		List<BlockPos> spots = open ? List.of() : pickUpSpots(level, player, item);
+		if (!open) {
+			BlockPos feet = BlockPos.containing(player.getX(), player.getY() + 0.5, player.getZ());
+			if (spots.contains(feet) && player.onGround()) {
+				// on a spot it can be reached from: into the middle of it, where it is within reach
+				if (runner.navigator() != null) {
+					runner.navigator().cancel();
+				}
+				sweepingFor = -1;
+				onSpotTicks = onSpotFor == item.getId() ? onSpotTicks + 1 : 0;
+				onSpotFor = item.getId();
+				if (onSpotTicks > ON_SPOT_TICKS) {
+					PiAgentClient.LOG.info("pi-agent build: leaving the drop at {} lying: not picked up from {}", item.blockPosition().toShortString(), feet.toShortString());
+					ActionRunner.releaseMovement(mc);
+					noWayTo.add(item.getId());
+					return;
+				}
+				ActionRunner.walkToward(mc, player, new Vec3(feet.getX() + 0.5, player.getY(), feet.getZ() + 0.5), 0.05);
+				return;
+			}
+		}
+		ActionRunner.releaseMovement(mc);
+		Navigator nav = runner.navigator();
+		if (!open && spots.isEmpty() || nav != null && sweepingFor == item.getId() && nav.poll().phase() == Navigator.Phase.FAILED) {
+			// no walkable way to it (down off a roof, past a drop), or nowhere near it to pick it up from: the rest first, it
+			// stays lying
+			PiAgentClient.LOG.info("pi-agent build: leaving the drop at {} lying: {}", item.blockPosition().toShortString(),
+				!open && spots.isEmpty() ? "nowhere near it to pick it up from" : "no way to it");
+			noWayTo.add(item.getId());
+			sweepingFor = -1;
+			return;
+		}
+		if (nav != null && (sweepingFor != item.getId() || nav.poll().phase() != Navigator.Phase.RUNNING)) {
+			sweepingFor = item.getId();
+			nav.allowGapJumps(gapJumps);
+			if (open) {
+				nav.goTo(item.blockPosition(), 1);
+			} else {
+				PiAgentClient.LOG.info("pi-agent build: a drop at {} lies where no body fits: to it from {} spot(s), the nearest {}", item.blockPosition().toShortString(),
+					spots.size(), spots.get(0).toShortString());
+				nav.goToAny(spots);
+			}
+		}
+	}
+
+	/**
+	 * Where a player can stand to pick {@code item} up: room for the body over something to stand on (a slab's top
+	 * too), and the body there within the game's pickup reach of it (a block sideways, half a block up or down). The
+	 * feet's block, as pathfinding counts it (over a bottom slab, the block above it); nearest the item first.
+	 */
+	private static List<BlockPos> pickUpSpots(ClientLevel level, LocalPlayer player, ItemEntity item) {
+		AABB box = item.getBoundingBox();
+		BlockPos at = item.blockPosition();
+		double half = player.getBbWidth() / 2;
+		List<BlockPos> spots = new ArrayList<>();
+		for (BlockPos feet : BlockPos.betweenClosed(at.offset(-2, -1, -2), at.offset(2, 2, 2))) {
+			BlockPos below = feet.below();
+			net.minecraft.world.phys.shapes.VoxelShape ground = level.getBlockState(below).getCollisionShape(level, below);
+			if (ground.isEmpty() || ground.max(Direction.Axis.Y) > 1 || !Pocket.free(level, feet) || !Pocket.free(level, feet.above())) {
+				continue;
+			}
+			double y = below.getY() + ground.max(Direction.Axis.Y);
+			AABB body = new AABB(feet.getX() + 0.5 - half, y, feet.getZ() + 0.5 - half, feet.getX() + 0.5 + half, y + player.getBbHeight(), feet.getZ() + 0.5 + half);
+			if (body.inflate(1, 0.5, 1).intersects(box)) {
+				spots.add(feet.immutable());
+			}
+		}
+		spots.sort(Comparator.comparingDouble(spot -> Vec3.atBottomCenterOf(spot).distanceToSqr(item.position())));
+		return spots;
 	}
 
 	/** The item the sweep is walking to, and the items it found no way to. */
 	private int sweepingFor = -1;
 	private final Set<Integer> noWayTo = new HashSet<>();
+	/** The item it stands on a spot to pick up from, and for how long (past {@link #ON_SPOT_TICKS} it is left lying). */
+	private int onSpotFor = -1;
+	private int onSpotTicks;
+	private static final int ON_SPOT_TICKS = 40;
 
 	/**
 	 * Where the drops of the build lie: around it, and for a build up in the air down to the feet under it, where

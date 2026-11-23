@@ -891,6 +891,156 @@ final class Building {
 		s.clearAround(12);
 	}
 
+	/**
+	 * The top of a castle tower 28 over the ground, as the live NPC stood on it (2026-11-22 23:51Z, from its Baritone cache:
+	 * {@code scenes/castle-tower-top.txt}): a corbelled ring of stone bricks and bottom slabs two wide round a hollow middle,
+	 * the drop to the ground on both sides of it. With the live NPC's kit (iron tools and armour, a shield, stone bricks,
+	 * cobblestone, logs, slabs), on the live server's difficulty, it puts the four slabs at its feet's height that it put
+	 * just before, then a log in a corner at that height with nothing beside or under it (the build tool's way, one block,
+	 * only air), as live. Live it placed the log and fell to its death (28 blocks) as the build ended: the temporary block
+	 * the log went on was taken down into a cell sealed by the log, and it pushed at that drop round the ring's corner until
+	 * it went over. The log placed, no fall of more than three blocks, not hurt, still up on the tower, no scaffolding left
+	 * standing and nothing it put down left lying (before: the sealed drop left lying in 33 of 35, after pushing at it; run12
+	 * build-fall-report.md).
+	 */
+	static void buildHighOnTower(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		TowerScene tower = TowerScene.load("/scenes/castle-tower-top.txt");
+		// the tower's middle over the area; the scene's bottom layer on the superflat's ground
+		int ox = s.area.getX() + 1203;
+		int oz = s.area.getZ() + 102;
+		int oy = GROUND - tower.y0;
+		java.util.function.IntFunction<java.util.function.IntFunction<java.util.function.IntFunction<BlockPos>>> at = x -> y -> z -> new BlockPos(ox + x, oy + y, oz + z);
+		BlockPos log = at.apply(-1206).apply(93).apply(-105);
+		AABB box = new AABB(ox + tower.x0 - 6, GROUND - 1, oz + tower.z0 - 6, ox + tower.x0 + tower.xs + 6, oy + tower.y0 + tower.ys + 4, oz + tower.z0 + tower.zs + 6);
+		try {
+			s.server.runOnServer(srv -> {
+				var level = srv.overworld();
+				for (int y = tower.y0; y < tower.y0 + tower.ys + 4; y++) {
+					for (int z = tower.z0 - 6; z < tower.z0 + tower.zs + 6; z++) {
+						for (int x = tower.x0 - 6; x < tower.x0 + tower.xs + 6; x++) {
+							level.setBlock(new BlockPos(ox + x, oy + y, oz + z), tower.block(x, y, z), 2);
+						}
+					}
+				}
+			});
+			s.command("kill @e[type=minecraft:item]");
+			s.waitForBlock(at.apply(-1206).apply(92).apply(-106), Blocks.STONE_BRICKS);
+			s.waitForBlock(at.apply(-1204).apply(92).apply(-107), Blocks.STONE_BRICK_SLAB);
+			java.util.function.Function<String, net.minecraft.world.item.Item> item = id -> net.minecraft.core.registries.BuiltInRegistries.ITEM
+				.getValue(net.minecraft.resources.Identifier.withDefaultNamespace(id));
+			// what the live NPC carried (picked up again where it died)
+			s.giveOnly(new ItemStack(Items.IRON_PICKAXE), new ItemStack(Items.STONE_PICKAXE), new ItemStack(Items.WOODEN_AXE), new ItemStack(Items.STONE_SHOVEL),
+				new ItemStack(Items.WOODEN_SHOVEL), new ItemStack(Items.IRON_SWORD), new ItemStack(Items.BOW), new ItemStack(Items.ARROW, 4), new ItemStack(Items.SHIELD),
+				new ItemStack(Items.SHEARS), new ItemStack(Items.WOODEN_HOE), new ItemStack(Items.COBBLESTONE, 27), new ItemStack(Items.STONE_BRICKS, 64),
+				new ItemStack(Items.STONE_BRICKS, 25), new ItemStack(Items.COBBLESTONE_WALL, 2), new ItemStack(item.apply("poplar_wood"), 9),
+				new ItemStack(item.apply("poplar_log"), 4), new ItemStack(Items.STONE_BRICK_SLAB, 6), new ItemStack(Items.TORCH, 14), new ItemStack(Items.STICK, 27),
+				new ItemStack(Items.BAKED_POTATO, 5), new ItemStack(item.apply("white_bed")), new ItemStack(Items.WHEAT_SEEDS), new ItemStack(Items.LEATHER_CHESTPLATE),
+				new ItemStack(Items.GOLDEN_LEGGINGS), new ItemStack(Items.IRON_HELMET), new ItemStack(Items.IRON_CHESTPLATE), new ItemStack(Items.IRON_LEGGINGS),
+				new ItemStack(Items.IRON_BOOTS));
+			s.standOn(at.apply(-1202).apply(92).apply(-105));
+			s.server.waitFor(srv -> PiAgentClientGameTests.Scenarios.npc(srv).getItemBySlot(net.minecraft.world.entity.EquipmentSlot.FEET).is(Items.IRON_BOOTS), 400);
+			s.server.runOnServer(srv -> {
+				var inventory = PiAgentClientGameTests.Scenarios.npc(srv).getInventory();
+				for (int i = 0; i < inventory.getContainerSize(); i++) {
+					if (inventory.getItem(i).is(Items.SHIELD)) {
+						inventory.setItem(i, ItemStack.EMPTY);
+					}
+				}
+				PiAgentClientGameTests.Scenarios.npc(srv).setItemSlot(net.minecraft.world.entity.EquipmentSlot.OFFHAND, new ItemStack(Items.SHIELD));
+			});
+			s.ctx.waitFor(mc -> mc.player.getOffhandItem().is(Items.SHIELD), 100);
+			s.command("difficulty hard");
+			s.standOn(at.apply(-1202).apply(92).apply(-105));
+			int deaths = s.deaths();
+			long after = s.lastEventSeq();
+			double[] fallen = new double[1];
+			double[] lowest = {Double.MAX_VALUE};
+			Api.Response[] built = new Api.Response[1];
+			// the live server is across the internet: about 60 ms there and back
+			s.ctx.runOnClient(mc -> PiAgentClientGameTests.Scenarios.lag(mc, 30));
+			s.atNormalSpeed(() -> {
+				// the slabs it put in at its feet's height just before, one call each, as live
+				for (int[] slab : new int[][] {{-1202, -105}, {-1204, -99}, {-1203, -99}, {-1202, -99}}) {
+					BlockPos pos = at.apply(slab[0]).apply(93).apply(slab[1]);
+					Api.Response placed = s.place(pos, "stone_brick_slab");
+					PiAgentClientGameTests.LOG.info("build-high-on-tower: slab at scene {} {} {}: {}", slab[0], 93, slab[1], placed.json());
+				}
+				java.util.concurrent.CompletableFuture<java.net.http.HttpResponse<String>> pending = s.api.actLater(
+					"{\"type\":\"build\",\"parts\":[{\"x\":%d,\"y\":%d,\"z\":%d,\"block\":\"poplar_log[axis=y]\",\"only\":\"air\"}],\"limit\":64,\"timeoutMs\":30000}",
+					log.getX(), log.getY(), log.getZ());
+				// and on after it ends: live the fall began as the build ended
+				for (int afterwards = 0; !pending.isDone() || afterwards++ < 60;) {
+					fallen[0] = Math.max(fallen[0], s.server.computeOnServer(srv -> (double)PiAgentClientGameTests.Scenarios.npc(srv).fallDistance));
+					lowest[0] = Math.min(lowest[0], s.server.computeOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).getY()));
+					s.ctx.waitTick();
+				}
+				built[0] = s.api.await(pending);
+			});
+			net.minecraft.world.phys.Vec3 end = s.server.computeOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).position());
+			String lying = s.server.computeOnServer(srv -> srv.overworld().getEntitiesOfClass(ItemEntity.class, box, ItemEntity::isAlive).stream()
+				.map(entity -> entity.getItem() + " at scene %.1f %.1f %.1f".formatted(entity.getX() - ox, entity.getY() - oy, entity.getZ() - oz)).toList().toString());
+			long cobble = s.server.computeOnServer(srv -> BlockPos.betweenClosedStream(box).filter(p -> srv.overworld().getBlockState(p).is(Blocks.COBBLESTONE)).count());
+			PiAgentClientGameTests.LOG.info("build-high-on-tower: {}; fell {}, lowest scene y {}, ends at scene {} {} {}, health {}, lying {}, cobblestone standing {}",
+				built[0].json(), fallen[0], lowest[0] - oy, end.x - ox, end.y - oy, end.z - oz, s.npcHealth(), lying, cobble);
+			Check.equal("deaths", s.deaths(), deaths);
+			Check.that(fallen[0] <= 3.5, "fell %.1f blocks (lowest scene y %.1f): %s", fallen[0], lowest[0] - oy, built[0].json());
+			JsonObject hurt = s.findEvent(after, "hurt");
+			Check.that(hurt == null, "hurt: %s; %s", hurt, built[0].json());
+			Check.that(s.server.computeOnServer(srv -> srv.overworld().getBlockState(log).is(item.apply("poplar_log") instanceof net.minecraft.world.item.BlockItem block
+				? block.getBlock() : Blocks.AIR)), "the log is not there: %s", built[0].json());
+			Check.that(end.y - oy >= 92, "not up on the tower: at scene y %.1f", end.y - oy);
+			Check.equal("scaffolding left standing", cobble, 0L);
+			Check.equal("dropped items lying (" + lying + ")", lying, "[]");
+		} finally {
+			s.ctx.runOnClient(mc -> PiAgentClientGameTests.Scenarios.lag(mc, 0));
+			s.command("difficulty normal");
+			s.command("kill @e[type=minecraft:item]");
+			s.server.runOnServer(srv -> {
+				var level = srv.overworld();
+				var air = Blocks.AIR.defaultBlockState();
+				for (int y = tower.y0; y < tower.y0 + tower.ys + 4; y++) {
+					for (int z = tower.z0 - 6; z < tower.z0 + tower.zs + 6; z++) {
+						for (int x = tower.x0 - 6; x < tower.x0 + tower.xs + 6; x++) {
+							level.setBlock(new BlockPos(ox + x, oy + y, oz + z), air, 2);
+						}
+					}
+				}
+			});
+			s.clearAround(16);
+		}
+	}
+
+	/** Blocks of a scene file: {@code .} air, {@code #} stone bricks, {@code !} a bottom slab of them, {@code t} a torch; in the scene's own coordinates. */
+	private record TowerScene(int x0, int z0, int y0, int xs, int zs, int ys, char[] cells) {
+		static TowerScene load(String resource) {
+			try (var in = Building.class.getResourceAsStream(resource)) {
+				List<String> lines = new java.io.BufferedReader(new java.io.InputStreamReader(Check.notNull(in, "no %s", resource),
+					java.nio.charset.StandardCharsets.UTF_8)).lines().filter(line -> !line.startsWith("# ")).toList();
+				int[] head = java.util.Arrays.stream(lines.get(0).trim().split(" ")).mapToInt(Integer::parseInt).toArray();
+				char[] cells = new char[head[3] * head[4] * head[5]];
+				for (int i = 0; i < head[4] * head[5]; i++) {
+					lines.get(1 + i).getChars(0, head[3], cells, i * head[3]);
+				}
+				return new TowerScene(head[0], head[1], head[2], head[3], head[4], head[5], cells);
+			} catch (java.io.IOException e) {
+				throw new AssertionError(resource, e);
+			}
+		}
+
+		net.minecraft.world.level.block.state.BlockState block(int x, int y, int z) {
+			if (x < x0 || x >= x0 + xs || y < y0 || y >= y0 + ys || z < z0 || z >= z0 + zs) {
+				return Blocks.AIR.defaultBlockState();
+			}
+			return switch (cells[((y - y0) * zs + (z - z0)) * xs + (x - x0)]) {
+				case '#' -> Blocks.STONE_BRICKS.defaultBlockState();
+				case '!' -> Blocks.STONE_BRICK_SLAB.defaultBlockState();
+				case 't' -> Blocks.TORCH.defaultBlockState();
+				default -> Blocks.AIR.defaultBlockState();
+			};
+		}
+	}
+
 	/** Air from fifteen to twenty-two over the ground within {@code radius} (above what {@code clearAround} puts back). */
 	private static void clearAbove(PiAgentClientGameTests.Scenarios s, BlockPos o, int radius) {
 		s.command("fill %d %d %d %d %d %d minecraft:air", o.getX() - radius, GROUND + 15, o.getZ() - radius, o.getX() + radius, GROUND + 22, o.getZ() + radius);

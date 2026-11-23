@@ -301,6 +301,7 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 			new Scenario("build-high-floor-between-walls-14", Building::buildHighFloorBetweenWalls14),
 			new Scenario("build-up-from-step", Building::buildUpFromStep),
 			new Scenario("build-climbs-elsewhere", Building::buildClimbsElsewhere),
+			new Scenario("build-high-on-tower", Building::buildHighOnTower),
 			new Scenario("storey-job-keeping-eave", Building::storeyJobKeepingEave),
 			new Scenario("roof-rim-from-up-high", Building::roofRimFromUpHigh),
 			new Scenario("step-down-into-room", Building::stepDownIntoRoom),
@@ -1185,6 +1186,52 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 
 		static ServerPlayer npc(MinecraftServer server) {
 			return Check.notNull(server.getPlayerList().getPlayerByName(NPC), "%s is not on the server", NPC);
+		}
+
+		/**
+		 * Holds everything the client sends and receives for {@code ms} milliseconds each way, in order, as a server across
+		 * the internet does (0 takes it away again).
+		 */
+		static void lag(Minecraft mc, int ms) {
+			net.minecraft.network.Connection connection = mc.getConnection().getConnection();
+			try {
+				for (java.lang.reflect.Field field : net.minecraft.network.Connection.class.getDeclaredFields()) {
+					if (io.netty.channel.Channel.class.isAssignableFrom(field.getType())) {
+						field.setAccessible(true);
+						io.netty.channel.ChannelPipeline pipeline = ((io.netty.channel.Channel)field.get(connection)).pipeline();
+						if (pipeline.get("pi_test_lag") != null) {
+							pipeline.remove("pi_test_lag");
+						}
+						if (ms > 0) {
+							pipeline.addFirst("pi_test_lag", new io.netty.channel.ChannelDuplexHandler() {
+								@Override
+								public void channelRead(io.netty.channel.ChannelHandlerContext ctx, Object msg) {
+									ctx.executor().schedule(() -> ctx.fireChannelRead(msg), ms, java.util.concurrent.TimeUnit.MILLISECONDS);
+								}
+
+								@Override
+								public void channelReadComplete(io.netty.channel.ChannelHandlerContext ctx) {
+									ctx.executor().schedule(() -> ctx.fireChannelReadComplete(), ms, java.util.concurrent.TimeUnit.MILLISECONDS);
+								}
+
+								@Override
+								public void write(io.netty.channel.ChannelHandlerContext ctx, Object msg, io.netty.channel.ChannelPromise promise) {
+									ctx.executor().schedule(() -> ctx.write(msg, promise), ms, java.util.concurrent.TimeUnit.MILLISECONDS);
+								}
+
+								@Override
+								public void flush(io.netty.channel.ChannelHandlerContext ctx) {
+									ctx.executor().schedule(() -> ctx.flush(), ms, java.util.concurrent.TimeUnit.MILLISECONDS);
+								}
+							});
+						}
+						return;
+					}
+				}
+			} catch (IllegalAccessException e) {
+				throw new AssertionError("the connection's channel", e);
+			}
+			throw new AssertionError("no channel on the connection");
 		}
 
 		/** Stops or resumes the client reading its connection (what the server sends waits, then comes all at once). */
