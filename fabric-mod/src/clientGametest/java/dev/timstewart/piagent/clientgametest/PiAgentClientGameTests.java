@@ -69,7 +69,7 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 	 * Scenarios that measure a failure no guardian handles yet (each says why): run only when named with {@code -Ponly},
 	 * not in the whole suite.
 	 */
-	static final Set<String> ON_REQUEST = Set.of("cave-skeletons");
+	static final Set<String> ON_REQUEST = Set.of("cave-skeletons", "pillager-far-flank");
 
 	static List<Scenario> scenarios() {
 		return List.of(
@@ -162,6 +162,7 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 			new Scenario("pillar-trident-drowned", Combat::pillarTridentDrowned),
 			new Scenario("scaffold-skeletons", Combat::scaffoldSkeletons),
 			new Scenario("pillager-trio-close", Combat::pillagerTrioClose),
+			new Scenario("pillager-far-flank", Combat::pillagerFarFlank),
 		new Scenario("zombie-trio-sunrise", Combat::zombieTrioSunrise),
 			new Scenario("pillar-shield-from-archer", Combat::pillarShieldFromArcher),
 			new Scenario("crossbow-flight-eats", Combat::crossbowFlightEats),

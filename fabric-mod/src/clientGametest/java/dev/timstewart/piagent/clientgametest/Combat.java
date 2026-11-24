@@ -1360,6 +1360,16 @@ final class Combat {
 			}
 			return Integer.MIN_VALUE;
 		}
+
+		/** The lowest feet height in a column with solid below and open sky's room above (4 clear: not a pocket under the ground); MIN_VALUE if none. */
+		int ground(int x, int z) {
+			for (int y = y0 + 1; y < y0 + ys - 4; y++) {
+				if (!air(x, y - 1, z) && air(x, y, z) && air(x, y + 1, z) && air(x, y + 2, z) && air(x, y + 3, z)) {
+					return y;
+				}
+			}
+			return Integer.MIN_VALUE;
+		}
 	}
 
 	/**
@@ -1546,6 +1556,150 @@ final class Combat {
 			s.goToArea();
 			s.command("kill @e[type=minecraft:item]");
 		}
+	}
+
+	/**
+	 * As the live NPC died to pillagers on a wooded hillside (2026-11-24 19:27-19:29Z, hard: iron armour, a shield held, a
+	 * stone sword, a bow, 10 arrows, 18 cobblestone and 7 baked potatoes, health 20, its reflex settings flee at health 6,
+	 * when shot at health 10, a pack of 3 and escape by pillar): it had gone at a camp of pillagers, killed two, three were
+	 * left, and it ran north up a shelf of the hillside with one of them 1-13 blocks off and the others 11-39 blocks off to
+	 * either side of it; bolt after bolt hit it with its shield raised toward the nearest (the others 20-75 degrees off the
+	 * way it faced), it walled itself in on one side, came out and was shot dead at 60 s. The hillside is that one, block
+	 * for block (air or solid, leaves solid too, from its Baritone cache: {@code scenes/pillager-hillside.txt}): a shelf at
+	 * y 78-81 between tree-covered rises west and east. It stands at the shelf's north end, 7 blocks from where it died;
+	 * pillagers with crossbows south of it with a line to it: one 6 blocks off, and three more 15, 26 and 29 blocks off,
+	 * spread 60 degrees round it, their crossbows loaded (as the live ones had loaded when it went at them; a pillager
+	 * loads only within 8 blocks, and a loaded one shoots as soon as it sees its target, from however far). Its settings
+	 * decide that it gets away (a pillar where it has room, as here); what is tested is how: alive after 60 s, never down
+	 * to its own flee-at-health limit (6). The guardian of 4007075 fails it 2 times in 10, 1 dead (run12 far-shooter-report.md: on its
+	 * pillar with the four 5-7 blocks round it, bolts get through the raised shield from 95-145 degrees off, it walls one
+	 * block, and when the shield breaks it runs off into them); walling in up there from the first shot, or staying to wall
+	 * in once hurt, kept it in their range and did worse. It runs on request only ({@code -Ponly=pillager-far-flank}) until a
+	 * guardian passes it.
+	 */
+	static void pillagerFarFlank(PiAgentClientGameTests.Scenarios s) {
+		ShotsTaken.start();
+		s.goToArea();
+		Scene hill = Scene.load("/scenes/pillager-hillside.txt");
+		// the scene's (x, z) where it stands goes to the area; the scene's bottom on the superflat's ground
+		int sx = -1048;
+		int sz = -125;
+		int ox = s.area.getX() - sx;
+		int oz = s.area.getZ() - sz;
+		int oy = GROUND - hill.y0;
+		int feet = hill.ground(sx, sz);
+		BlockPos stand = new BlockPos(ox + sx, oy + feet - 1, oz + sz);
+		s.server.runOnServer(srv -> {
+			var level = srv.overworld();
+			var stone = net.minecraft.world.level.block.Blocks.STONE.defaultBlockState();
+			var air = net.minecraft.world.level.block.Blocks.AIR.defaultBlockState();
+			for (int y = hill.y0; y < hill.y0 + hill.ys; y++) {
+				for (int z = hill.z0; z < hill.z0 + hill.zs; z++) {
+					for (int x = hill.x0; x < hill.x0 + hill.xs; x++) {
+						level.setBlock(new BlockPos(ox + x, oy + y, oz + z), hill.air(x, y, z) ? air : stone, 2);
+					}
+				}
+			}
+		});
+		try {
+			s.waitForBlock(stand, net.minecraft.world.level.block.Blocks.STONE);
+			s.standOn(stand);
+			s.giveOnly(new ItemStack(Items.STONE_SWORD), new ItemStack(Items.BOW), new ItemStack(Items.ARROW, 10), new ItemStack(Items.COBBLESTONE, 18),
+				new ItemStack(Items.BAKED_POTATO, 7));
+			s.server.runOnServer(srv -> {
+				var npc = PiAgentClientGameTests.Scenarios.npc(srv);
+				npc.setItemSlot(net.minecraft.world.entity.EquipmentSlot.HEAD, new ItemStack(Items.IRON_HELMET));
+				npc.setItemSlot(net.minecraft.world.entity.EquipmentSlot.CHEST, new ItemStack(Items.IRON_CHESTPLATE));
+				npc.setItemSlot(net.minecraft.world.entity.EquipmentSlot.LEGS, new ItemStack(Items.IRON_LEGGINGS));
+				npc.setItemSlot(net.minecraft.world.entity.EquipmentSlot.FEET, new ItemStack(Items.IRON_BOOTS));
+				npc.setItemSlot(net.minecraft.world.entity.EquipmentSlot.OFFHAND, new ItemStack(Items.SHIELD));
+			});
+			s.ctx.waitFor(mc -> mc.player.getOffhandItem().is(Items.SHIELD) && mc.player.getArmorValue() == 15, 100);
+			s.ctx.runOnClient(mc -> mc.player.getInventory().setSelectedSlot(0));
+			s.combatNight();
+			Check.that(s.api.act("{\"type\":\"reflex_policy\",\"fleeAtHealth\":6,\"fleeWhenShotAtHealth\":10,\"fleeFromPackOf\":3,\"escape\":\"pillar\"}").ok(),
+				"the live NPC's reflex settings");
+			s.command("difficulty hard");
+			int deaths = s.deaths();
+			long after = s.lastEventSeq();
+			Flight[] flight = new Flight[1];
+			s.atNormalSpeed(() -> {
+				hillPillager(s, hill, ox, oy, oz, -1048, -119, false);
+				hillPillager(s, hill, ox, oy, oz, -1057, -113, true);
+				hillPillager(s, hill, ox, oy, oz, -1039, -101, true);
+				hillPillager(s, hill, ox, oy, oz, -1052, -96, true);
+				flight[0] = watchFlight(s, 1200, deaths);
+			});
+			net.minecraft.world.phys.Vec3 at = s.server.computeOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).position());
+			String shield = s.server.computeOnServer(srv -> {
+				var off = PiAgentClientGameTests.Scenarios.npc(srv).getOffhandItem();
+				return off.isEmpty() ? "none" : off.getItem() + " worn " + off.getDamageValue() + "/" + off.getMaxDamage();
+			});
+			long through = ShotsTaken.shots().stream().filter(shot -> !shot.blocked()).count();
+			PiAgentClientGameTests.LOG.info("pillager far flank: {} lowest {} health {}; off-hand {}; shots at it {}, {} got through {}; at scene {} {} {}; ended {}", flight[0],
+				flight[0].lowest(), s.npcHealth(), shield, ShotsTaken.shots().size(), through, ShotsTaken.shots(), Math.round(at.x - ox), Math.round(at.y - oy), Math.round(at.z - oz),
+				guardianEnds(s, after));
+			Check.equal("deaths", s.deaths(), deaths);
+			Check.that(s.findEvent(after, "guardian_started") != null, "the reflex never started");
+			Check.that(flight[0].lowest() > 6, "health down to %.1f (now %.1f): %s", flight[0].lowest(), s.npcHealth(), flight[0]);
+		} finally {
+			s.command("difficulty normal");
+			s.command("kill @e[type=!minecraft:player]");
+			s.server.runOnServer(srv -> {
+				var level = srv.overworld();
+				var air = net.minecraft.world.level.block.Blocks.AIR.defaultBlockState();
+				for (int y = hill.y0; y <= hill.y0 + hill.ys + 4; y++) {
+					for (int z = hill.z0 - 1; z <= hill.z0 + hill.zs; z++) {
+						for (int x = hill.x0 - 1; x <= hill.x0 + hill.xs; x++) {
+							level.setBlock(new BlockPos(ox + x, oy + y, oz + z), air, 2);
+						}
+					}
+				}
+			});
+			s.goToArea();
+			s.command("kill @e[type=minecraft:item]");
+		}
+	}
+
+	/**
+	 * A pillager with a crossbow on the hillside scene's ground at {@code (x, z)}, after the NPC; {@code loaded}: its crossbow
+	 * loaded and its attack ready (one that loaded within 8 blocks of the NPC earlier and fell behind: it shoots as soon as it
+	 * sees it, from however far).
+	 */
+	private static void hillPillager(PiAgentClientGameTests.Scenarios s, Scene hill, int ox, int oy, int oz, int x, int z, boolean loaded) {
+		int feet = hill.ground(x, z);
+		Check.that(feet != Integer.MIN_VALUE, "no ground in the scene at %d %d", x, z);
+		s.server.runOnServer(srv -> {
+			var level = srv.overworld();
+			var mob = EntityTypes.PILLAGER.create(level, net.minecraft.world.entity.EntitySpawnReason.COMMAND);
+			mob.snapTo(ox + x + 0.5, oy + feet, oz + z + 0.5, 180, 0);
+			mob.setPersistenceRequired();
+			ItemStack crossbow = new ItemStack(Items.CROSSBOW);
+			if (loaded) {
+				crossbow.set(net.minecraft.core.component.DataComponents.CHARGED_PROJECTILES,
+					net.minecraft.world.item.component.ChargedProjectiles.ofNonEmpty(java.util.List.of(new ItemStack(Items.ARROW))));
+			}
+			mob.setItemSlot(net.minecraft.world.entity.EquipmentSlot.MAINHAND, crossbow);
+			level.addFreshEntity(mob);
+			mob.setTarget(PiAgentClientGameTests.Scenarios.npc(srv));
+			if (loaded) {
+				try {
+					for (var wrapped : mob.getGoalSelector().getAvailableGoals()) {
+						if (wrapped.getGoal() instanceof net.minecraft.world.entity.ai.goal.RangedCrossbowAttackGoal<?> goal) {
+							java.lang.reflect.Field state = net.minecraft.world.entity.ai.goal.RangedCrossbowAttackGoal.class.getDeclaredField("crossbowState");
+							state.setAccessible(true);
+							for (Object value : state.getType().getEnumConstants()) {
+								if (((Enum<?>)value).name().equals("READY_TO_ATTACK")) {
+									state.set(goal, value);
+								}
+							}
+						}
+					}
+				} catch (ReflectiveOperationException e) {
+					throw new AssertionError("a pillager's crossbow goal", e);
+				}
+			}
+		});
 	}
 
 	/**
