@@ -138,10 +138,23 @@ player's hands do, and the agent plans around it (`Guardian.java`).
   trident held ready) shows nothing before the next: that comes at its own pace, the shortest gap seen between two of its
   shots after the last one seen leaving it, and until two have been seen it is taken as due all along. Shooting back with a
   shield, the bow comes down for a shot due (the arrow flies short), and a draw is not begun when one whose pace is known
-  shoots again before the bow would be drawn. Melee mobs it cannot get closer to are left alone for a while.
+  shoots again before the bow would be drawn. Melee mobs it cannot get closer to are left alone for a while. With a
+  shield, the shield comes down for a hit only when no melee mob's blow can land before it is back up (it blocks a quarter
+  of a second after it goes up): none whose reach (its body grown by 0.83 across the level, what it closes meanwhile at the
+  pace it comes on, and half a block more for what the client sees of it late) takes in the body, or each such one struck
+  within the last 12 ticks (a melee mob strikes at most once a second); after 3 s with no such moment it hits in its
+  target's own window, or when its target has not struck for 2 s. So a zombie coming on is hit as it comes within the
+  sword's reach (beyond its own), and one at it is hit just after its blow on the shield. Meanwhile the shield is up, turned
+  to cover the others within 4 blocks too when one way covers them all, and one that could land a blow but is out of the
+  sword's reach (round a corner, below a step) is waited for behind it. No bow is drawn while a melee mob on its feet that
+  can get at it is within 6 blocks (it would be there before the bow is drawn, the shield down). The shield goes up with
+  the crosshair on any block but one that does something when used (one that opens a menu, or whose kind has a use of
+  its own: a door, a chest, a bed; the use key would work it if blocking stopped): in a low room every look meets a block
+  within reach, which kept the shield down.
 - **Endermen:** with a shield, it stands its ground behind the shield toward the enderman (its blow, about 4 through iron
   every second, is blocked and pushes it back) and lowers it for a full-strength hit only within 12 ticks after the blow
-  of every enderman within 6 blocks, so the shield is up again before the next can land (it is effective a quarter of a
+  of every enderman within 6 blocks (and of any other melee mob that could land one meanwhile: the rule of Fight), so the
+  shield is up again before the next can land (it is effective a quarter of a
   second after it goes up); after 3 s with no such moment it hits in its target's own window, or when its target has not
   struck for 2 s (looked at, an enderman stands frozen). One it hit this fight stays in the fight while within 10 blocks,
   frozen or not. Another angry one within 4
@@ -213,7 +226,13 @@ player's hands do, and the agent plans around it (`Guardian.java`).
   knocked it off a pillar 2 s before; ran for cover instead`); with `escape` "pillar" it pillars as before. What it is getting away from still
   counts toward the pack while alive until it has got away, so it does not turn back to fight the one still in range (a
   shooter aiming from afar, or the faster chasers once a jumping sprint left the rest behind) with the rest of the pack
-  about (counted while within 64 blocks, a member at that edge turned it between fight and flight every second). Getting away from shooters with a
+  about (counted while within 64 blocks, a member at that edge turned it between fight and flight every second). Getting away
+  with a shield from a melee mob that could land a blow before a shield lowered then would be back up (see Fight: at its
+  heels, a baby zombie keeps up with a sprint, or the way out is hemmed in), it faces that one behind the shield (turned to
+  cover the others close by too) and walks away backwards (a blocked blow pushes it back), and strikes it with the best
+  weapon when the sword is charged and no blow can land before the shield is back up (the hit pushes it back too); the run
+  goes on once none is that close (2026-11-24: running from zombies with the shield down, it was hit in the back until it
+  was alight, and burned to death). Getting away from shooters with a
   shield carried (put in the off-hand), it faces the next shot with the shield up and walks away backwards whenever one
   can come within half a second (a loaded crossbow, a bow drawn, a shooter lit up to fire, or an arrow, bolt or fireball
   in the air heading for it; shooters spread wider than the shield covers are faced in between; a crossbow seen being
@@ -460,7 +479,7 @@ equipping and placing, crafting (2x2, then at a placed table), a chest, dropping
 reflex), attacking and retreating, a lever, respawning after death, and disconnecting. More scenarios pit the guardian against
 real mobs at night on normal difficulty with nobody driving: a zombie (wooden sword), a creeper (no explosion), a
 skeleton with a bow (with and without a shield), a zombie whose drop is picked up afterwards, four zombies with dirt and a shield and a skeleton coming along once it is up on its pillar (at least half the arrows up there come at the shield raised), three zombies with only dirt (pillars up and stays up a game minute; knocked off the pillar mid-fight, it pillars up again and says by what), calm endermen with their eyes at its eye height left calm while it looks at a player in front of one and walks toward another, the End's kit against one angry enderman (killed behind the shield, health 14 or more, no arrows) and two at once (alive a minute, health 6 or more), three zombies with nothing (runs
-and stays alive), a zombie on a narrow platform 6 up (won without falling), digging and collecting where a fall would
+and stays alive), a zombie on a narrow platform 6 up (won without falling), a zombie villager, a baby zombie and a zombie alight at sunrise on hard in the 2-high room the live NPC sleeps in (from its Baritone cache, its door open; iron and a shield, its reflex settings: alive a minute, never down to 6), digging and collecting where a fall would
 hurt (the block under its feet on a ledge 7 up broken from beside it, a lone block 7 up refused with the drop named, the
 top of a pillar still dug; dirt overhanging a 7-block drop collected without stepping on it; walking with a run-up down
 into a notch in a 7-high rim, open on the far side, and stopping there; a plan's spot dug from the rim of an 8-deep hole beside a wall, with a drop lying behind the wall, staying on the rim; the top of a real quarry with a hollow in it dug as a job without a fall), a skeleton on a pillar in a lava moat (no bow: takes cover behind a wall; a bow: shoots it down; the agent's `attack_entity` on one that stands still: shot dead with a bow, and without one a failure within seconds saying it is out of reach and no bow is carried), a skeleton shooting from out of sight (reported `lost_sight`, not gone; a second hidden one makes a pack of two with it), a walk into a sealed box (fails saying where it stopped, how far it came and has left, and the stone in the way), a ghast 4 up (shot down with a bow), five drowned, one with a trident (gets away, and does not turn back to fight the trident thrower with the pack still about), four crossbow pillagers on open ground (taken up as they aim, before the first bolt; got away from behind the shield, half its health or more left after 45 s), four more coming at it from ahead on a walk, in iron armour with the live NPC's settings (a pack of 3, escape by pillar: it pillars up, and at least half the bolts that reach it up there are taken on the shield), three on open grass with a pond straight behind it and the same kit and settings (gets away without going into the water, half its health or more after 60 s; six of them likewise), two of them at health 8 and food 10 (eats between their shots on the way and ends with more health), four blazes with the Nether kit at health 10 (gets away blocking the fireballs, never down to 3), a won fight at health 10 and food 10 (eats on to food 18), into a lava pool mid-fight (out at once, wins), knocked into a lava pool mid-dig (out and on to a spot with no lava in or beside it; the dig ends interrupted), a creeper five down a shaft it cannot climb out of (left alone within seconds and not taken up again; the agent's walk runs; taken up again once put nearer), a deep lava pool walled by a too-high rim with one low gap (swims to the gap), lava lake split by a one-wide strip (stays on the strip), and a walk the guardian interrupts (chat still

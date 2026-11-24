@@ -471,10 +471,10 @@ final class Guardian {
 	}
 	/** This engagement: the mobs it gave up on, where they were and why, for the report. */
 	private final List<JsonObject> leftAlone = new ArrayList<>();
-	/** Melee mobs (endermen) and the clock tick they last swung an arm, as a player sees a blow coming or blocked. */
+	/** Melee mobs and the clock tick they last swung an arm, as a player sees a blow coming or blocked. */
 	private final Map<Integer, Integer> swungAt = new HashMap<>();
 	private final Set<Integer> swinging = new java.util.HashSet<>();
-	/** The clock tick of its last swing at an enderman: the shield comes down for a blow only between theirs, unless that starves it. */
+	/** The clock tick of its last swing at a melee mob it holds a shield against: the shield comes down for a blow only between theirs, unless that starves it. */
 	private int struckAt;
 	/** This engagement: where it was knocked off its pillar and by what, for the report. */
 	private final List<String> knockedOff = new ArrayList<>();
@@ -1508,8 +1508,9 @@ final class Guardian {
 		}
 		double reach = player.entityInteractionRange() - 0.25;
 		double distance = Math.sqrt(mob.getBoundingBox().distanceToSqr(player.getEyePosition()));
-		// an arrow never hits an enderman (it teleports away from it): a bow is no use against one
-		boolean shooting = threat.outOfReach() && !threat.creeper() && !(mob instanceof Enderman) && rangedWeapon(player) >= 0;
+		// an arrow never hits an enderman (it teleports away from it): a bow is no use against one; nor while a melee mob that can
+		// get at it is close (it is there before the bow is drawn, the shield down)
+		boolean shooting = threat.outOfReach() && !threat.creeper() && !(mob instanceof Enderman) && rangedWeapon(player) >= 0 && !meleeNear(mc.level, engaging);
 		if (!shooting) {
 			stopDrawing(mc, player);
 			if (player.getMainHandItem().is(Items.BOW) || player.getMainHandItem().is(Items.CROSSBOW)) {
@@ -1561,13 +1562,20 @@ final class Guardian {
 		boolean burningFoe = !threat.ranged() && !threat.unreachable() && mob.isOnFire() && !player.hasEffect(net.minecraft.world.effect.MobEffects.FIRE_RESISTANCE);
 		if (distance <= reach && player.hasLineOfSight(mob)) {
 			player.lookAt(EntityAnchorArgument.Anchor.EYES, mob.getBoundingBox().getCenter());
-			if (ready && !shotComing) {
+			// with a shield, it comes down for a hit only when no melee mob's blow can land before it is back up (each strikes at
+			// most once a second: just after its blow, or while none is near enough)
+			if (ready && !shotComing && (!shield || strikeWindow(player, engaging, threat))) {
 				lowerShield(mc, player);
 				attack(mc, player, mob);
+				struckAt = clock;
 				return;
 			}
-			// while the swing recharges: shield up, and out of its reach (a zombie's arm is shorter than a sword); one below
-			// the feet cannot strike, and a step back could be off the top of a pillar
+			// while the swing recharges (or a blow could land meanwhile): shield up, turned to cover the others close by too, and
+			// out of its reach (a zombie's arm is shorter than a sword); one below the feet cannot strike, and a step back could be
+			// off the top of a pillar
+			if (shield) {
+				faceShield(player, mob, engaging);
+			}
 			raiseShield(mc, player);
 			if (ledge != null) {
 				moveAwayFrom(mc, player, ledge);
@@ -1611,6 +1619,15 @@ final class Guardian {
 		if (threat.ranged() && shield && (shotComing || mob.isUsingItem() && flat > 6)) {
 			raiseShield(mc, player);
 			trackRefused(threat, approach(mc, player, toMob, false));
+			trackApproach(threat, flat);
+			return;
+		}
+		Threat coming = shield ? blowComing(player, engaging) : null;
+		if (coming != null) {
+			// one that could land a blow before a shield lowered now is back up (come round a corner, or past the sword's reach
+			// below a step): the shield stays up toward it, and it is waited for (it comes to the sword)
+			faceShield(player, coming.mob(), engaging);
+			raiseShield(mc, player);
 			trackApproach(threat, flat);
 			return;
 		}
@@ -2011,7 +2028,7 @@ final class Guardian {
 			}
 			return;
 		}
-		if (inReach && ready && strikeWindow(engaging, mob)) {
+		if (inReach && ready && strikeWindow(player, engaging, threat)) {
 			lowerShield(mc, player);
 			attack(mc, player, mob);
 			struckAt = clock;
@@ -2042,32 +2059,78 @@ final class Guardian {
 	/** Endermen this near can land a blow while the shield is down (one 6 blocks off closes in within the quarter second the shield takes to go up again). */
 	private static final double ENDERMAN_DANGER_DISTANCE = 6;
 	/**
-	 * After an enderman's blow its next comes 20 ticks later at the soonest; the shield, back up the tick after a hit,
+	 * After a melee mob's blow its next comes 20 ticks later at the soonest; the shield, back up the tick after a hit,
 	 * blocks 5 ticks after that: a hit up to this many ticks after its blow is safe.
 	 */
 	private static final int STRIKE_AFTER_BLOW_TICKS = 12;
-	/** An enderman strikes at most once a second. */
-	private static final int ENDERMAN_BLOW_TICKS = 20;
-	/** This long without a hit (endermen taking turns, so one is always due) and it strikes in its target's own window. */
+	/** A melee mob strikes at most once a second. */
+	private static final int BLOW_TICKS = 20;
+	/** This long without a hit (mobs taking turns, so one is always due) and it strikes in its target's own window. */
 	private static final int STRIKE_STARVED_TICKS = 60;
+	/** A melee mob's blow reaches this far past its body and the player's, across the level (its body grown by a little under a block). */
+	private static final double MOB_ARM = 0.83;
+	/** A shield lowered for a hit is back up and blocking this many ticks later (raised the tick after, it blocks after 5). */
+	private static final int SHIELD_BACK_TICKS = 6;
+	/** What the client sees of a mob lags the server a little: this much is added to its reach. */
+	private static final double BLOW_MARGIN = 0.5;
 
 	/**
-	 * Whether a hit now is safe from enderman blows: every enderman near enough to strike (the target among them) struck
-	 * lately, so none can strike again before the shield is back up. A target seen to strike lately is enough once it has
-	 * gone {@link #STRIKE_STARVED_TICKS} without a hit; one in reach that has never struck at all is no danger either then.
+	 * Whether a melee mob could land a blow before a shield lowered now is back up: within its reach of the body (its reach
+	 * is a box round its own, so it is measured along the level's axes), with what it closes in that time at the pace it
+	 * comes on now. One below the feet (up on a pillar) cannot.
 	 */
-	private boolean strikeWindow(List<Threat> engaging, Mob target) {
-		Integer own = swungAt.get(target.getId());
-		boolean ownOpen = own != null && clock - own <= STRIKE_AFTER_BLOW_TICKS;
+	private static boolean blowSoon(LocalPlayer player, Threat threat) {
+		if (threat.ranged() || threat.creeper() || threat.unreachable()) {
+			return false;
+		}
+		Mob mob = threat.mob();
+		AABB body = player.getBoundingBox();
+		AABB its = mob.getBoundingBox();
+		if (its.minY >= body.maxY) {
+			// up over its head: a blow reaches across, not down
+			return false;
+		}
+		double apart = Math.max(Math.abs(mob.getX() - player.getX()), Math.abs(mob.getZ() - player.getZ()));
+		double reach = mob.getBbWidth() / 2 + player.getBbWidth() / 2 + MOB_ARM;
+		return apart <= reach + Math.max(0, closing(mob, player)) * SHIELD_BACK_TICKS / 20.0 + BLOW_MARGIN;
+	}
+
+	/** Whether a melee mob could land a blow while the shield is down: an enderman within 6 blocks, another within {@link #blowSoon}. */
+	private static boolean canStrike(LocalPlayer player, Threat threat) {
+		if (threat.mob() instanceof Enderman) {
+			return !threat.unreachable() && threat.distance() <= ENDERMAN_DANGER_DISTANCE;
+		}
+		return blowSoon(player, threat);
+	}
+
+	/** A melee mob that could land a blow before a shield lowered now is back up ({@link #canStrike}), the nearest, or null. */
+	private static Threat blowComing(LocalPlayer player, List<Threat> engaging) {
+		for (Threat threat : engaging) {
+			if (canStrike(player, threat)) {
+				return threat;
+			}
+		}
+		return null;
+	}
+
+	/**
+	 * Whether a hit now is safe from melee blows: every melee mob that could land one while the shield is down ({@link
+	 * #canStrike}: the target among them) struck lately, so none can strike again before the shield is back up. A target
+	 * seen to strike lately is enough once it has gone {@link #STRIKE_STARVED_TICKS} without a hit; one in reach that has
+	 * never struck at all is no danger either then. A target that cannot land a blow in that time needs no window of its own.
+	 */
+	private boolean strikeWindow(LocalPlayer player, List<Threat> engaging, Threat target) {
+		Integer own = swungAt.get(target.mob().getId());
+		boolean ownOpen = own != null && clock - own <= STRIKE_AFTER_BLOW_TICKS || !(target.mob() instanceof Enderman) && !canStrike(player, target);
 		if (clock - struckAt > STRIKE_STARVED_TICKS) {
-			// not one blow from it for two seconds (frozen while looked at, or never yet at the player): not striking now either
-			return ownOpen || own == null || clock - own > 2 * ENDERMAN_BLOW_TICKS;
+			// not one blow from it for three seconds (frozen while looked at, or never yet at the player): not striking now either
+			return ownOpen || own == null || clock - own > 2 * BLOW_TICKS;
 		}
 		if (!ownOpen) {
 			return false;
 		}
 		for (Threat threat : engaging) {
-			if (threat.mob() != target && threat.mob() instanceof Enderman && !threat.unreachable() && threat.distance() <= ENDERMAN_DANGER_DISTANCE) {
+			if (threat.mob() != target.mob() && canStrike(player, threat)) {
 				Integer at = swungAt.get(threat.mob().getId());
 				if (at == null || clock - at > STRIKE_AFTER_BLOW_TICKS) {
 					return false;
@@ -2103,11 +2166,11 @@ final class Guardian {
 	/** An enderman stared at by the player it is after teleports away when nearer than 4 blocks (feet to feet); a little less, as it moves. */
 	private static final double STARE_AWAY_DISTANCE = 3.8;
 
-	/** Notes when an enderman about starts a swing of its arm (a blow at someone), as a player sees it. */
+	/** Notes when a melee mob about starts a swing of its arm (a blow at someone), as a player sees it. */
 	private void watchSwings(List<Threat> threats) {
 		Set<Integer> now = new java.util.HashSet<>();
 		for (Threat threat : threats) {
-			if (threat.mob() instanceof Enderman && threat.mob().isSwinging()) {
+			if (!threat.ranged() && !threat.creeper() && threat.mob().isSwinging()) {
 				now.add(threat.mob().getId());
 				if (!swinging.contains(threat.mob().getId())) {
 					swungAt.put(threat.mob().getId(), clock);
@@ -3341,6 +3404,12 @@ final class Guardian {
 		fleeAway = toThreats;
 		boolean meleeClose = meleeClose(engaging);
 		boolean shield = player.getOffhandItem().is(Items.SHIELD);
+		Threat heels = shield ? blowComing(player, engaging) : null;
+		if (heels != null && guardHeels(mc, player, engaging, heels, toThreats)) {
+			// a melee mob at its heels (one as fast as a run, a baby zombie, or the way out hemmed in): with its back to it, every
+			// blow lands (2026-11-24: hit in the back running from zombies, the shield down, until it was alight and burned)
+			return;
+		}
 		Mob next = nextShooter(shooters, player);
 		Projectile flying = incoming(mc.level, player);
 		int soonest = Math.min(next == null ? Integer.MAX_VALUE : shotIn(next), flying == null ? Integer.MAX_VALUE : 0);
@@ -3479,6 +3548,43 @@ final class Guardian {
 	}
 
 	/**
+	 * Getting away with a melee mob that could land a blow before a shield lowered now is back up ({@link #blowComing}):
+	 * faced behind the shield (turned to cover the others close by too), backing away from them (a blocked blow pushes it
+	 * back), and struck with the best weapon when it is charged, in reach, and no blow can land before the shield is back up
+	 * ({@link #strikeWindow}: the hit pushes it back too); the run goes on once none is that close. False when the shield
+	 * cannot go up here (the crosshair on a block that does something when used): it runs on.
+	 */
+	private boolean guardHeels(Minecraft mc, LocalPlayer player, List<Threat> engaging, Threat heels, Vec3 toThreats) {
+		stopNav();
+		stopEating(mc);
+		Mob mob = heels.mob();
+		player.lookAt(EntityAnchorArgument.Anchor.EYES, mob.getBoundingBox().getCenter());
+		double reach = player.entityInteractionRange() - 0.25;
+		boolean inReach = Math.sqrt(mob.getBoundingBox().distanceToSqr(player.getEyePosition())) <= reach && player.hasLineOfSight(mob);
+		int weapon = Inventories.bestWeapon(player);
+		if (weapon >= 0 && Inventories.weaponScore(player.getInventory().getItem(weapon)) > Inventories.weaponScore(player.getMainHandItem())) {
+			Inventories.holdInMainHand(mc, player, weapon);
+		}
+		if (inReach && player.getAttackStrengthScale(0.5f) >= 0.95f && strikeWindow(player, engaging, heels)) {
+			release(mc);
+			lowerShield(mc, player);
+			attack(mc, player, mob);
+			struckAt = clock;
+			return true;
+		}
+		faceShield(player, mob, engaging);
+		raiseShield(mc, player);
+		if (!shieldUp) {
+			return false;
+		}
+		mc.options.keySprint.setDown(false);
+		walkToward(mc, player, toThreats.scale(-1));
+		fleeFrom = player.position();
+		fleeCheck = ticks;
+		return true;
+	}
+
+	/**
 	 * Whether a jump at a sprint from here would put the head into a harmful cloud hanging over the way (one left on top
 	 * of the pillar it got down from): it runs on under it instead, its body below the cloud. Out of such a cloud a moment
 	 * before, the sprint's jumps took it back in, hurt again (and again: three times, dying, in the test of it).
@@ -3497,6 +3603,12 @@ final class Guardian {
 	/** A melee mob (or a creeper) close enough to catch up with a body that stops sprinting. */
 	private static boolean meleeClose(List<Threat> engaging) {
 		return engaging.stream().anyMatch(threat -> !threat.ranged() && threat.distance() < MELEE_CLOSE);
+	}
+
+	/** A melee mob on its feet within {@link #MELEE_CLOSE} that can get at it: a bow drawn now would still be drawing when it got there. */
+	private static boolean meleeNear(ClientLevel level, List<Threat> engaging) {
+		return engaging.stream().anyMatch(threat -> !threat.ranged() && !threat.creeper() && !threat.unreachable() && threat.distance() < MELEE_CLOSE
+			&& !hovering(level, threat.mob()));
 	}
 
 	/**
@@ -4123,16 +4235,18 @@ final class Guardian {
 	// ---- shield and loot --------------------------------------------------------------------------------------------
 
 	/**
-	 * Blocks with a shield in the off-hand, like holding the use key. Not while the crosshair is on a block: the use key
-	 * would open a door or chest there if blocking stopped.
+	 * Blocks with a shield in the off-hand, like holding the use key. Not while the crosshair is on a block that does
+	 * something when used (a door, a chest, a bed: the use key would work it if blocking stopped); on any other block (a wall,
+	 * the floor, the ceiling of a low room) the use key does nothing but raise the shield.
 	 */
 	private void raiseShield(Minecraft mc, LocalPlayer player) {
 		raiseShield(mc, player, false);
 	}
 
-	/** {@code overBlock}: even with the crosshair on a block (building a pillar: the block underfoot, where a use would put a block anyway). */
+	/** {@code overBlock}: even with the crosshair on a block that does something when used (building a pillar: the block underfoot, where a use would put a block anyway). */
 	private void raiseShield(Minecraft mc, LocalPlayer player, boolean overBlock) {
-		if (!player.getOffhandItem().is(Items.SHIELD) || !overBlock && (mc.hitResult != null && mc.hitResult.getType() == HitResult.Type.BLOCK)) {
+		if (!player.getOffhandItem().is(Items.SHIELD) || !overBlock && mc.hitResult instanceof BlockHitResult hit && hit.getType() == HitResult.Type.BLOCK
+			&& usable(mc.level, hit.getBlockPos())) {
 			lowerShield(mc, player);
 			return;
 		}
@@ -4152,6 +4266,29 @@ final class Guardian {
 		if (player.isUsingItem() && mc.gameMode != null) {
 			mc.gameMode.releaseUsingItem(player);
 		}
+	}
+
+	/** Block kinds and whether they do something when used, by the block's own code ({@link #usable}). */
+	private static final Map<Class<?>, Boolean> USABLE = new java.util.concurrent.ConcurrentHashMap<>();
+
+	/**
+	 * Whether the block does something when used with the use key: it opens a menu (a chest, a furnace, a crafting table),
+	 * or its kind has use of its own (a door, a bed, a lever); a plain block (stone, planks, stairs) does nothing.
+	 */
+	static boolean usable(ClientLevel level, BlockPos pos) {
+		BlockState state = level.getBlockState(pos);
+		return state.getMenuProvider(level, pos) != null || USABLE.computeIfAbsent(state.getBlock().getClass(), Guardian::hasOwnUse);
+	}
+
+	private static boolean hasOwnUse(Class<?> kind) {
+		for (Class<?> type = kind; type != null && type != net.minecraft.world.level.block.state.BlockBehaviour.class; type = type.getSuperclass()) {
+			for (java.lang.reflect.Method method : type.getDeclaredMethods()) {
+				if (method.getName().equals("useWithoutItem") || method.getName().equals("useItemOn")) {
+					return true;
+				}
+			}
+		}
+		return false;
 	}
 
 	/** An item that turned up near the player since the fight began (a mob's drop), or null. */

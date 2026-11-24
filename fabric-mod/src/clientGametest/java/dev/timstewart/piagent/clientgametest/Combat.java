@@ -1547,6 +1547,164 @@ final class Combat {
 			s.command("kill @e[type=minecraft:item]");
 		}
 	}
+
+	/**
+	 * As the live NPC died to a zombie villager and two zombies at sunrise (2026-11-24 08:39Z, hard), where it was: just
+	 * up from its bed in the room it sleeps in by its castle (2 high), its door open onto a stepped passage up south to the
+	 * courtyard, block for block (air or solid, from its Baritone cache: {@code scenes/zombie-sunrise.txt}; a door is solid
+	 * there). Its kit as then: iron armour (15 points), a shield in the off-hand, an iron sword in hand, a bow and arrows,
+	 * cobblestone and food, health 20, its reflex settings flee at health 6, when shot at health 10, a pack of 3 and escape
+	 * by pillar. A zombie villager comes at it down the passage from 9 blocks, a baby zombie (one was by where it died) and a
+	 * zombie from the courtyard 14-17 blocks off, all alight (the sun keeps those in the open burning). Through iron on hard
+	 * each blow takes 2.2, and a burning one's sets it alight. Its settings decide whether it fights or gets away; what is
+	 * tested is how: alive after 60 s, never down to its own flee-at-health limit (6). The guardian of 0dc608d ran from the
+	 * three with the shield down, the baby zombie at its back the whole way (it keeps up with a sprint), and died.
+	 */
+	static void zombieTrioSunrise(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		Scene castle = Scene.load("/scenes/zombie-sunrise.txt");
+		// the scene's (x, z) where it got up from its bed goes to the area; the scene's bottom on the superflat's ground
+		int ox = s.area.getX() + 1207;
+		int oz = s.area.getZ() + 123;
+		int oy = GROUND - castle.y0;
+		s.server.runOnServer(srv -> {
+			var level = srv.overworld();
+			var stone = net.minecraft.world.level.block.Blocks.STONE.defaultBlockState();
+			var air = net.minecraft.world.level.block.Blocks.AIR.defaultBlockState();
+			for (int y = castle.y0; y < castle.y0 + castle.ys; y++) {
+				for (int z = castle.z0; z < castle.z0 + castle.zs; z++) {
+					for (int x = castle.x0; x < castle.x0 + castle.xs; x++) {
+						level.setBlock(new BlockPos(ox + x, oy + y, oz + z), castle.air(x, y, z) ? air : stone, 2);
+					}
+				}
+			}
+		});
+		BlockPos floor = new BlockPos(ox - 1207, oy + 63, oz - 124);
+		// the room's doorway is a door (a door is solid in a Baritone cache), left open (live, the zombie villager came in through it
+		// within 4 s: breaking a door down takes a zombie much longer)
+		BlockPos door = new BlockPos(ox - 1207, oy + 64, oz - 121);
+		s.server.runOnServer(srv -> {
+			var lower = net.minecraft.world.level.block.Blocks.OAK_DOOR.defaultBlockState()
+				.setValue(net.minecraft.world.level.block.DoorBlock.FACING, net.minecraft.core.Direction.NORTH)
+				.setValue(net.minecraft.world.level.block.DoorBlock.OPEN, true);
+			srv.overworld().setBlock(door, lower, 18);
+			srv.overworld().setBlock(door.above(), lower.setValue(net.minecraft.world.level.block.DoorBlock.HALF,
+				net.minecraft.world.level.block.state.properties.DoubleBlockHalf.UPPER), 18);
+		});
+		try {
+			s.waitForBlock(floor, net.minecraft.world.level.block.Blocks.STONE);
+			s.standOn(floor);
+			s.giveOnly(new ItemStack(Items.IRON_SWORD), new ItemStack(Items.BOW), new ItemStack(Items.ARROW, 16), new ItemStack(Items.COBBLESTONE, 64),
+				new ItemStack(Items.BAKED_POTATO, 12));
+			s.server.runOnServer(srv -> {
+				var npc = PiAgentClientGameTests.Scenarios.npc(srv);
+				npc.setItemSlot(net.minecraft.world.entity.EquipmentSlot.HEAD, new ItemStack(Items.IRON_HELMET));
+				npc.setItemSlot(net.minecraft.world.entity.EquipmentSlot.CHEST, new ItemStack(Items.IRON_CHESTPLATE));
+				npc.setItemSlot(net.minecraft.world.entity.EquipmentSlot.LEGS, new ItemStack(Items.IRON_LEGGINGS));
+				npc.setItemSlot(net.minecraft.world.entity.EquipmentSlot.FEET, new ItemStack(Items.IRON_BOOTS));
+				npc.setItemSlot(net.minecraft.world.entity.EquipmentSlot.OFFHAND, new ItemStack(Items.SHIELD));
+			});
+			s.ctx.waitFor(mc -> mc.player.getOffhandItem().is(Items.SHIELD) && mc.player.getArmorValue() == 15, 100);
+			s.ctx.runOnClient(mc -> mc.player.getInventory().setSelectedSlot(0));
+			s.combatNight();
+			Check.that(s.api.act("{\"type\":\"reflex_policy\",\"fleeAtHealth\":6,\"fleeWhenShotAtHealth\":10,\"fleeFromPackOf\":3,\"escape\":\"pillar\"}").ok(),
+				"the live NPC's reflex settings");
+			s.command("difficulty hard");
+			// sunrise: the sun keeps those in the open burning
+			s.command("time set 0");
+			int deaths = s.deaths();
+			long after = s.lastEventSeq();
+			float[] lowest = {20};
+			int[] blows = {0};
+			int[] landed = {0};
+			int[] ignitions = {0};
+			java.util.Set<String> states = new java.util.LinkedHashSet<>();
+			s.atNormalSpeed(() -> {
+				java.util.List<UUID> mobs = java.util.List.of(sceneMob(s, ox, oy, oz, EntityTypes.ZOMBIE_VILLAGER, -1206, 64, -114, false),
+					sceneMob(s, ox, oy, oz, EntityTypes.ZOMBIE, -1203, 65, -109, true),
+					sceneMob(s, ox, oy, oz, EntityTypes.ZOMBIE, -1196, 65, -110, false));
+				// the blows at it (a new last-hurt-by-mob time, blocked ones too), those that hurt (a drop of more than a burn's 1), the times it was set alight
+				int last = s.server.computeOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).getLastHurtByMobTimestamp());
+				float before = 20;
+				boolean alight = false;
+				for (int t = 0; t < 1200 && s.deaths() == deaths; t += 2) {
+					float[] now = s.server.computeOnServer(srv -> {
+						var npc = PiAgentClientGameTests.Scenarios.npc(srv);
+						return new float[] {npc.getLastHurtByMobTimestamp(), npc.isOnFire() ? 1 : 0, npc.getHealth(), npc.isBlocking() ? 1 : 0};
+					});
+					if ((int)now[0] != last) {
+						blows[0]++;
+					}
+					if (before - now[2] > 1.5f) {
+						landed[0]++;
+						PiAgentClientGameTests.LOG.info("zombie trio {}: blow landed {} -> {}, blocking {}, {}", t, before, now[2], now[3] > 0, s.guardianState());
+					}
+					before = now[2];
+					last = (int)now[0];
+					ignitions[0] += now[1] == 1 && !alight ? 1 : 0;
+					alight = now[1] == 1;
+					lowest[0] = Math.min(lowest[0], now[2]);
+					if (t % 20 == 0) {
+						String state = s.guardianState();
+						states.add(state);
+						long left = s.server.computeOnServer(srv -> mobs.stream().filter(id -> srv.overworld().getEntity(id) instanceof net.minecraft.world.entity.LivingEntity mob
+							&& mob.isAlive()).count());
+						net.minecraft.world.phys.Vec3 at = s.server.computeOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).position());
+						String where = s.server.computeOnServer(srv -> mobs.stream().map(id -> srv.overworld().getEntity(id) instanceof net.minecraft.world.entity.Mob mob && mob.isAlive()
+							? String.format(java.util.Locale.ROOT, "%.1f %.1f %.1f%s%s%s", mob.getX() - ox, mob.getY() - oy, mob.getZ() - oz, mob.isAggressive() ? " aggressive" : "",
+								mob.isOnFire() ? " alight" : "", mob.getNavigation().getPath() == null ? " nopath" : " path to " + mob.getNavigation().getPath().getEndNode().asBlockPos().offset(-ox, -oy, -oz).toShortString()
+									+ (mob.getNavigation().getPath().canReach() ? "" : " partial") + (mob.getNavigation().isDone() ? " done" : "") + " target " + (mob.getTarget() != null)) : "dead").toList().toString());
+						PiAgentClientGameTests.LOG.info("zombie trio {}: {} health {} blocking {} alight {}, {} mobs left, at scene {} {} {}; mobs {}", t, state, now[2], now[3] > 0, now[1] > 0,
+							left, String.format(java.util.Locale.ROOT, "%.1f", at.x - ox), String.format(java.util.Locale.ROOT, "%.1f", at.y - oy),
+							String.format(java.util.Locale.ROOT, "%.1f", at.z - oz), where);
+						if (left == 0 && now[1] == 0 && state.equals("idle")) {
+							break;
+						}
+					}
+					s.ctx.waitTicks(2);
+				}
+			});
+			PiAgentClientGameTests.LOG.info("zombie trio sunrise: lowest {} health {}; blows at it {}, {} hurt, set alight {} times; states {}; ended {}", lowest[0], s.npcHealth(),
+				blows[0], landed[0], ignitions[0], states, guardianEnds(s, after));
+			Check.equal("deaths", s.deaths(), deaths);
+			Check.that(s.findEvent(after, "guardian_started") != null, "the reflex never started");
+			Check.that(lowest[0] > 6, "health down to %.1f (now %.1f), %d of %d blows hurt, set alight %d times", lowest[0], s.npcHealth(), landed[0], blows[0], ignitions[0]);
+		} finally {
+			s.server.runOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).clearFire());
+			s.command("difficulty normal");
+			s.command("kill @e[type=!minecraft:player]");
+			s.server.runOnServer(srv -> {
+				var level = srv.overworld();
+				var air = net.minecraft.world.level.block.Blocks.AIR.defaultBlockState();
+				for (int y = castle.y0; y <= castle.y0 + castle.ys + 4; y++) {
+					for (int z = castle.z0 - 1; z <= castle.z0 + castle.zs; z++) {
+						for (int x = castle.x0 - 1; x <= castle.x0 + castle.xs; x++) {
+							level.setBlock(new BlockPos(ox + x, oy + y, oz + z), air, 2);
+						}
+					}
+				}
+			});
+			s.goToArea();
+			s.command("kill @e[type=minecraft:item]");
+		}
+	}
+
+	/** A zombie (or a baby one) alight, after the NPC, its feet at {@code (x, y, z)} of the scene placed at {@code ox, oy, oz}. */
+	private static UUID sceneMob(PiAgentClientGameTests.Scenarios s, int ox, int oy, int oz, net.minecraft.world.entity.EntityType<? extends net.minecraft.world.entity.monster.zombie.Zombie> type,
+		int x, int y, int z, boolean baby) {
+		return s.server.computeOnServer(srv -> {
+			var level = srv.overworld();
+			var mob = type.create(level, net.minecraft.world.entity.EntitySpawnReason.COMMAND);
+			mob.snapTo(ox + x + 0.5, oy + y, oz + z + 0.5, 0, 0);
+			mob.setPersistenceRequired();
+			mob.setBaby(baby);
+			level.addFreshEntity(mob);
+			mob.igniteForSeconds(8);
+			mob.setTarget(PiAgentClientGameTests.Scenarios.npc(srv));
+			return mob.getUUID();
+		});
+	}
+
 	/**
 	 * Stands it on a one-wide dirt column {@code height} blocks high (a lake 3 deep from 3 blocks east of it on, 26 wide,
 	 * with {@code lake}), with {@code kit}, iron armour (15 points) and a shield in the off-hand, at night on hard with the
