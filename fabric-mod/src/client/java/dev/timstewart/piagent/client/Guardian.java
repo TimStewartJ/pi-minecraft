@@ -467,6 +467,27 @@ final class Guardian {
 	private static final int WALL_PLACE_TICKS = 4;
 	private static final int SHOOTER_MEMORY_TICKS = 200;
 	private static final int SHOOTER_REPORT_TICKS = 1200;
+	/**
+	 * Getting away from melee mobs that walk: a spot near it they can only come at from one side ({@link #holdSpot}), where it
+	 * holds behind the shield; the way the shield faces there; the way there; the engagement tick it looks again; since when
+	 * none came close; until when it runs as before instead.
+	 */
+	private BlockPos holdAt;
+	private Vec3 holdFacing;
+	private List<BlockPos> holdPath = List.of();
+	private int holdCheckAt;
+	private int holdQuietFrom;
+	private int holdOffUntil;
+	/** How many sides they can come at the spot from, and the blocks beside it they stand in to strike it, as last looked at. */
+	private int holdWays;
+	private List<BlockPos> holdGates = List.of();
+	/** Blocks put in the way in to a spot held this engagement ({@link #closeGate}); the clock tick of the last. */
+	private int gatesClosed;
+	private int gateClosedAt = Integer.MIN_VALUE / 2;
+	/** Where it last held them off this engagement, for the summary. */
+	private BlockPos heldAt;
+	/** Clock tick a worn shield was last swapped for a fresher one carried. */
+	private int shieldSwapAt = Integer.MIN_VALUE / 2;
 	/** Shooters it took cover from: left alone while idle, unless they hurt it again, until this clock tick (outlives the engagement). */
 	private final Map<Integer, Integer> leftAloneUntil = new HashMap<>();
 	/** Mobs it gave up on: until when, and how far away they were then (outlives the engagement). */
@@ -804,7 +825,7 @@ final class Guardian {
 				eatInFlight(mc, player, mode == Mode.FLEE ? fleeAway : null);
 				return;
 			}
-			if (mode == Mode.FLEE && fleeAway != null && standAt == null) {
+			if (mode == Mode.FLEE && fleeAway != null && standAt == null && holdAt == null) {
 				// keep the pace up while the chasers fall behind: stopping at the edge lets them close straight back in
 				stopNav();
 				runAway(mc, player, fleeAway);
@@ -1321,6 +1342,14 @@ final class Guardian {
 		knockedOff.clear();
 		pillarTries = 0;
 		pillarWanted = false;
+		holdAt = null;
+		holdPath = List.of();
+		holdCheckAt = 0;
+		holdOffUntil = 0;
+		heldAt = null;
+		gatesClosed = 0;
+		holdGates = List.of();
+		aloftSince.clear();
 		struckAt = clock;
 		givenUp.values().removeIf(given -> given.until() <= clock);
 		Inventories.closeContainer(player);
@@ -1434,6 +1463,10 @@ final class Guardian {
 			// once running without a weapon, keep running until clear rather than turning to punch the nearest chaser
 			return;
 		}
+		if (mode == Mode.FLEE && holdAt != null) {
+			// holding a spot they can only come at from one side: the rest are fought from there, not out in their midst
+			return;
+		}
 		if (eat != null && (mode == Mode.FLEE || mode == Mode.COVER)) {
 			// a meal begun while getting away is finished before it turns to fight
 			return;
@@ -1544,6 +1577,7 @@ final class Guardian {
 				Inventories.equipInto(mc, player, shield, EquipmentSlot.OFFHAND);
 			}
 		}
+		swapWornShield(mc, player);
 		release(mc);
 		Vec3 ledge = player.onGround() ? ledgeNear(mc.level, player) : null;
 		// near a drop: sneak, so no step (back, sideways) takes the player over the edge
@@ -3238,6 +3272,9 @@ final class Guardian {
 		dodgeHeading = null;
 		// the tick count starts over with each engagement: a side chosen in an earlier one would hold until it caught up
 		dodgeFrom = ticks;
+		holdAt = null;
+		holdPath = List.of();
+		holdCheckAt = ticks;
 	}
 
 	/**
@@ -3347,6 +3384,10 @@ final class Guardian {
 		}
 		center = center.scale(1.0 / engaging.size());
 		Vec3 toThreats = center.subtract(player.position()).multiply(1, 0, 1);
+		swapWornShield(mc, player);
+		if (holdAgainst(mc, player, engaging, toThreats)) {
+			return;
+		}
 		// shooters that can see it: run where something solid comes between them soonest, not straight across the open
 		List<Mob> shooters = new ArrayList<>();
 		List<Mob> hideFrom = new ArrayList<>();
@@ -3597,6 +3638,657 @@ final class Guardian {
 		fleeFrom = player.position();
 		fleeCheck = ticks;
 		return true;
+	}
+
+	// ---- holding a narrow way -------------------------------------------------------------------------------------------
+
+	/**
+	 * A spot to hold ({@link #holdSpot}): the cell, the way the shield faces there, the way to it (from the cell it stands
+	 * in), the sides they can come at it from, the blocks beside it they can stand in to strike it, and the steps to it for
+	 * it and for them.
+	 */
+	private record Hold(BlockPos cell, Vec3 facing, List<BlockPos> path, int ways, List<BlockPos> gates, int steps, int theirs) {
+	}
+
+	/** How often the spot to hold is looked for again (ticks), and how far round it is looked for (steps of a walk). */
+	private static final int HOLD_CHECK_TICKS = 10;
+	private static final int HOLD_STEPS = 6;
+	/** A spot this few steps off is taken even when they are as near to it as it is (none it gets to first). */
+	private static final int HOLD_CLOSE_STEPS = 2;
+	/** How far round it the ground is read for where they can walk (blocks across, blocks up and down). */
+	private static final int HOLD_RADIUS = 14;
+	private static final int HOLD_HEIGHT = 4;
+	/** Holding with none of them within this many blocks for {@link #HOLD_QUIET_TICKS}: they are not coming, and it runs on as before (for {@link #HOLD_OFF_TICKS}). */
+	private static final double HOLD_NEAR = 4;
+	private static final int HOLD_QUIET_TICKS = 160;
+	private static final int HOLD_OFF_TICKS = 200;
+	/** The eight blocks round a block, in order round it (north, then clockwise seen from above). */
+	private static final int[][] RING = {{0, -1}, {1, -1}, {1, 0}, {1, 1}, {0, 1}, {-1, 1}, {-1, 0}, {-1, -1}};
+
+	/**
+	 * Why it cannot hold against this pack, or null when it can: melee mobs on their feet only (none that shoots, blows up,
+	 * climbs walls, teleports, flies, swims or thrusts from further than an arm: a spot they can only reach from one side
+	 * is no such spot for those), at least one able to get at it, a shield in the off-hand, and not given up on holding for
+	 * the moment.
+	 */
+	private String unholdable(ClientLevel level, LocalPlayer player, List<Threat> engaging) {
+		if (!player.getOffhandItem().is(Items.SHIELD) || player.isInWater() || player.isInLava() || ticks < holdOffUntil) {
+			return "no shield, in water or given up holding";
+		}
+		if (!recentShooters(engaging, player, SHOOTER_MEMORY_TICKS).isEmpty()) {
+			return "shooters about";
+		}
+		boolean reaching = false;
+		for (Threat threat : engaging) {
+			Mob mob = threat.mob();
+			if (threat.ranged() || threat.creeper() || mob instanceof Spider || mob instanceof Enderman || chargeArmed(mob) || mob.isInWater() || mob.isNoGravity()
+				|| mob.getNavigation() instanceof net.minecraft.world.entity.ai.navigation.FlyingPathNavigation || aloft(level, mob)) {
+				return "a " + name(mob) + (threat.ranged() || threat.creeper() ? "" : chargeArmed(mob) ? " with a long thrust" : mob.isInWater() ? " in water"
+					: aloft(level, mob) ? " in the air" : "");
+			}
+			reaching |= !threat.unreachable();
+		}
+		return reaching ? null : "none can reach it";
+	}
+
+	/** Mobs seen in the air with nothing under them, and the clock tick they were first seen so this time. */
+	private final Map<Integer, Integer> aloftSince = new HashMap<>();
+	/** In the air this long it flies (one knocked up by a blow lands sooner). */
+	private static final int ALOFT_TICKS = 20;
+
+	/** Whether the mob has hung in the air with nothing under it ({@link #hovering}) for {@link #ALOFT_TICKS}: a flier, not one knocked up by a blow. */
+	private boolean aloft(ClientLevel level, Mob mob) {
+		if (!hovering(level, mob)) {
+			aloftSince.remove(mob.getId());
+			return false;
+		}
+		aloftSince.putIfAbsent(mob.getId(), clock);
+		return clock - aloftSince.get(mob.getId()) >= ALOFT_TICKS;
+	}
+
+	/**
+	 * Holds against a melee pack (see {@link #unholdable}) at a spot near it they can only come at from one side ({@link
+	 * #holdSpot}), rather than running on (2026-11-25: up from its bed with five zombies after it and no room for a pillar
+	 * under the roof, it ran into the room beyond, a dead end, backed into a hole there with all of them round it, never
+	 * struck back, the shield wore through in 12 s and it died). On the way there it runs, or backs along behind the shield
+	 * with one at its heels ({@link #guardHeels}); there it keeps to the middle of the block, the shield up toward the side
+	 * they come from (which covers every one that can reach it), and strikes the one in reach just after its own blow
+	 * ({@link #strikeWindow}). None of them coming close for a while, it runs on as before. True while it does that.
+	 */
+	private boolean holdAgainst(Minecraft mc, LocalPlayer player, List<Threat> engaging, Vec3 toThreats) {
+		String unholdable = unholdable(mc.level, player, engaging);
+		if (unholdable != null) {
+			if (holdAt != null) {
+				PiAgentClient.LOG.info("pi-agent guardian: no longer a pack it can hold off from one side ({}): running", unholdable);
+			}
+			holdAt = null;
+			holdPath = List.of();
+			return false;
+		}
+		BlockPos at = standingIn(player);
+		if (ticks >= holdCheckAt) {
+			holdCheckAt = ticks + HOLD_CHECK_TICKS;
+			long started = System.nanoTime();
+			Hold hold = holdSpot(mc.level, player, engaging, holdAt);
+			BlockPos before = holdAt;
+			if (hold == null) {
+				if (before != null) {
+					PiAgentClient.LOG.info("pi-agent guardian: no spot near to hold any more: running");
+				}
+				holdAt = null;
+				holdPath = List.of();
+			} else {
+				if (before == null) {
+					holdQuietFrom = ticks;
+				}
+				if (!hold.cell().equals(before)) {
+					PiAgentClient.LOG.info("pi-agent guardian: holding at {}: they can come at it from {} side(s), {} steps off for it, {} for them ({} ms)",
+						hold.cell().toShortString(), hold.ways(), hold.steps(), hold.theirs() == Integer.MAX_VALUE ? "none" : hold.theirs(),
+						(System.nanoTime() - started) / 1_000_000);
+				}
+				holdAt = hold.cell();
+				holdFacing = hold.facing();
+				holdPath = hold.path();
+				holdWays = hold.ways();
+				holdGates = hold.gates();
+			}
+		}
+		if (holdAt == null) {
+			return false;
+		}
+		boolean near = false;
+		for (Threat threat : engaging) {
+			near |= !threat.ranged() && !threat.unreachable() && threat.distance() <= HOLD_NEAR;
+		}
+		if (near) {
+			holdQuietFrom = ticks;
+		} else if (ticks - holdQuietFrom > HOLD_QUIET_TICKS) {
+			PiAgentClient.LOG.info("pi-agent guardian: none came at it where it held for {} s: running on", HOLD_QUIET_TICKS / 20);
+			holdOffUntil = ticks + HOLD_OFF_TICKS;
+			holdAt = null;
+			holdPath = List.of();
+			return false;
+		}
+		stopNav();
+		fleeNav = false;
+		fleeAway = toThreats;
+		if (!at.equals(holdAt)) {
+			// the way there: the next block on it after the one it stands in (straight for the spot when off it)
+			BlockPos next = holdAt;
+			for (int i = 0; i + 1 < holdPath.size(); i++) {
+				if (holdPath.get(i).equals(at)) {
+					next = holdPath.get(i + 1);
+					break;
+				}
+			}
+			Vec3 to = Vec3.atBottomCenterOf(next).subtract(player.position()).multiply(1, 0, 1);
+			Threat heels = blowComing(player, engaging);
+			if (heels != null && guardHeels(mc, player, engaging, heels, to.scale(-1))) {
+				mc.options.keyJump.setDown(player.onGround() && next.getY() > at.getY());
+				return true;
+			}
+			stopEating(mc);
+			lowerShield(mc, player);
+			float yaw = (float)(Mth.atan2(to.z, to.x) * Mth.RAD_TO_DEG) - 90.0F;
+			player.setYRot(yaw);
+			player.setYHeadRot(yaw);
+			player.setXRot(0);
+			release(mc);
+			mc.options.keyUp.setDown(true);
+			mc.options.keySprint.setDown(to.length() > 1.5);
+			mc.options.keyJump.setDown(player.onGround() && (next.getY() > at.getY() || player.horizontalCollision && next.getY() >= at.getY()));
+			fleeFrom = player.position();
+			fleeCheck = ticks;
+			return true;
+		}
+		// there: no running, no jumping (a jump lifts the shield's cover off the ground and lands it in their midst)
+		release(mc);
+		if (near) {
+			heldAt = holdAt;
+		}
+		if (closeGate(mc, player, engaging)) {
+			return true;
+		}
+		if (eat != null || hungryInFlight(player, engaging) && !near) {
+			lowerShield(mc, player);
+			eatInFlight(mc, player, null);
+			keepToCell(mc, player, holdAt);
+			return true;
+		}
+		double reach = player.entityInteractionRange() - 0.25;
+		Threat target = null;
+		int swung = Integer.MIN_VALUE;
+		for (Threat threat : engaging) {
+			Mob mob = threat.mob();
+			if (threat.ranged() || threat.creeper() || threat.unreachable() || Math.sqrt(mob.getBoundingBox().distanceToSqr(player.getEyePosition())) > reach
+				|| !player.hasLineOfSight(mob)) {
+				continue;
+			}
+			// the one that struck last has the longest till its next blow
+			int last = swungAt.getOrDefault(mob.getId(), Integer.MIN_VALUE + 1);
+			if (target == null || last > swung) {
+				target = threat;
+				swung = last;
+			}
+		}
+		// with the way in closed none of them can reach it: every charged swing is safe
+		if (target != null && player.getAttackStrengthScale(0.5f) >= 0.95f && (holdWays == 0 || strikeWindow(player, engaging, target))) {
+			int weapon = Inventories.bestWeapon(player);
+			if (weapon >= 0 && Inventories.weaponScore(player.getInventory().getItem(weapon)) > Inventories.weaponScore(player.getMainHandItem())) {
+				Inventories.holdInMainHand(mc, player, weapon);
+			}
+			player.lookAt(EntityAnchorArgument.Anchor.EYES, target.mob().getBoundingBox().getCenter());
+			lowerShield(mc, player);
+			attack(mc, player, target.mob());
+			struckAt = clock;
+			return true;
+		}
+		// the shield toward the side they come from; one come round (pushed aside, say) faced instead
+		Vec3 face = holdFacing;
+		Threat coming = blowComing(player, engaging);
+		if (coming != null) {
+			Vec3 to = coming.mob().position().subtract(player.position()).multiply(1, 0, 1);
+			if (face == null || to.lengthSqr() > 1e-6 && to.normalize().dot(face) < Math.cos(Math.toRadians(SHIELD_COVER_DEGREES))) {
+				face = to;
+			}
+		}
+		if (face == null || face.lengthSqr() < 1e-6) {
+			face = toThreats;
+		}
+		float yaw = (float)(Mth.atan2(face.z, face.x) * Mth.RAD_TO_DEG) - 90.0F;
+		float pitch = pitchOffUsable(mc.level, player, yaw);
+		player.setYRot(yaw);
+		player.setYHeadRot(yaw);
+		player.setXRot(pitch);
+		keepToCell(mc, player, holdAt);
+		raiseShield(mc, player, true);
+		return true;
+	}
+
+	/** Blocks put in the way in to one spot at most (more means they come at it over the blocks: a shield's work). */
+	private static final int GATE_BLOCKS = 2;
+
+	/**
+	 * Holding a spot they come at from one side only: closes that way in with a block put where one of them would stand to
+	 * strike (on the floor there, so a sword still reaches over it at one pressing against it: a blow does not, a mob's arm
+	 * is shorter), while none stands in it, as a player blocks a tunnel. One put in is litter, for the clean-up. True while
+	 * it does that.
+	 */
+	private boolean closeGate(Minecraft mc, LocalPlayer player, List<Threat> engaging) {
+		if (holdWays != 1 || holdGates.isEmpty() || gatesClosed >= GATE_BLOCKS) {
+			return false;
+		}
+		ClientLevel level = mc.level;
+		for (BlockPos gate : holdGates) {
+			BlockState state = level.getBlockState(gate);
+			if (solid(level, gate) || !state.canBeReplaced() || !state.getFluidState().isEmpty() || !level.getBlockState(gate.below()).isFaceSturdy(level, gate.below(), Direction.UP)
+				|| !level.getEntitiesOfClass(net.minecraft.world.entity.LivingEntity.class, new AABB(gate)).isEmpty()
+				|| player.getBoundingBox().intersects(new AABB(gate))) {
+				continue;
+			}
+			int slot = shelterBlock(player, 1);
+			if (slot < 0) {
+				return false;
+			}
+			if (clock - gateClosedAt < WALL_PLACE_TICKS) {
+				return true;
+			}
+			gateClosedAt = clock;
+			lowerShield(mc, player);
+			holdForPlacing(mc, player, slot);
+			Vec3 hit = Vec3.atCenterOf(gate.below()).add(0, 0.5, 0);
+			player.lookAt(EntityAnchorArgument.Anchor.EYES, hit);
+			mc.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, new BlockHitResult(hit, Direction.UP, gate.below(), false));
+			player.swing(InteractionHand.MAIN_HAND, player.getMainHandItem().getInteractAnimation(), false);
+			// the weapon goes back in hand for the next swing
+			weaponChosen = false;
+			if (solid(level, gate)) {
+				gatesClosed++;
+				Litter litter = PiAgentClient.litter();
+				if (litter != null) {
+					litter.add(level, gate, level.getBlockState(gate).getBlock(), "escape shelter");
+				}
+				PiAgentClient.LOG.info("pi-agent guardian: closed the way in to where it holds at {}", gate.toShortString());
+				// looked at again at once: with the way in closed none reaches it
+				holdCheckAt = ticks;
+			}
+			return true;
+		}
+		return false;
+	}
+
+	/** A pitch looking {@code yaw} whose crosshair is on no block that does something when used (a door in front: the shield's use key would work it). */
+	private static float pitchOffUsable(ClientLevel level, LocalPlayer player, float yaw) {
+		for (float pitch : new float[] {0, -20, 20, -45, 45, -70, 70}) {
+			Vec3 eye = player.getEyePosition();
+			Vec3 end = eye.add(Vec3.directionFromRotation(pitch, yaw).scale(player.blockInteractionRange() + 1));
+			BlockHitResult hit = level.clip(new net.minecraft.world.level.ClipContext(eye, end, net.minecraft.world.level.ClipContext.Block.OUTLINE,
+				net.minecraft.world.level.ClipContext.Fluid.NONE, player));
+			if (hit.getType() == HitResult.Type.MISS || !usable(level, hit.getBlockPos())) {
+				return pitch;
+			}
+		}
+		return 0;
+	}
+
+	/**
+	 * Of the blocks it can get to within {@link #HOLD_STEPS} steps before any of them, the one they can come at it in from
+	 * the fewest sides (the blocks round it, a step up or down too, that they can walk to without passing through it), all
+	 * within a quarter turn so one raised shield covers them all: at most three, side by side (a block inside a doorway or
+	 * a 1-wide way they come along: one; a corner: three). Nearest first among the equally good. Null when there is none
+	 * (out in the open they can walk round anywhere), or where any of them stands is not ground it walks on. The spot it
+	 * holds (or heads for) already, {@code keep}, stays while one shield still covers every side they can come at it from
+	 * there, whoever gets there first now, unless another is better.
+	 */
+	private static Hold holdSpot(ClientLevel level, LocalPlayer player, List<Threat> engaging, BlockPos keep) {
+		BlockPos from = standingIn(player);
+		Ground ground = new Ground(level, from, HOLD_RADIUS, HOLD_HEIGHT);
+		int start = ground.index(from);
+		if (start < 0 || !ground.stand[start]) {
+			return null;
+		}
+		List<Integer> theirs = new ArrayList<>();
+		List<AABB> bodies = new ArrayList<>();
+		for (Threat threat : engaging) {
+			Mob mob = threat.mob();
+			AABB body = mob.getBoundingBox();
+			bodies.add(body);
+			if (threat.unreachable()) {
+				continue;
+			}
+			// every block its feet are in (one pressing in from a block beside is in both)
+			int feetY = Mth.floor(body.minY + 0.01);
+			boolean placed = false;
+			for (double x : new double[] {body.minX + 0.01, body.maxX - 0.01}) {
+				for (double z : new double[] {body.minZ + 0.01, body.maxZ - 0.01}) {
+					int cell = ground.under(new BlockPos(Mth.floor(x), feetY, Mth.floor(z)));
+					if (cell >= 0) {
+						theirs.add(cell);
+						placed = true;
+					}
+				}
+			}
+			if (!placed) {
+				// standing on the edge of a block over a gap (its body over a block one does not stand in): the nearest it stands in
+				int cell = ground.near(BlockPos.containing(mob.getX(), body.minY + 0.01, mob.getZ()));
+				if (cell >= 0) {
+					theirs.add(cell);
+					placed = true;
+				}
+			}
+			if (!placed && mob.distanceTo(player) < HOLD_RADIUS - 1) {
+				// one close by somewhere it does not walk on (climbing, in the air off an edge): no telling where it can go
+				return null;
+			}
+		}
+		if (theirs.isEmpty()) {
+			return null;
+		}
+		// its own way: not through a block one of them stands in
+		int[] mine = ground.walk(List.of(start), -1, HOLD_STEPS, cell -> {
+			AABB box = ground.box(cell);
+			return bodies.stream().anyMatch(box::intersects);
+		});
+		Hold best = null;
+		Hold kept = null;
+		Hold late = null;
+		for (int cell = 0; cell < ground.size; cell++) {
+			if (mine[cell] < 0) {
+				continue;
+			}
+			int[] reach = ground.walk(theirs, cell, Integer.MAX_VALUE, c -> false);
+			BlockPos pos = ground.pos(cell);
+			int sides = 0;
+			int soonest = Integer.MAX_VALUE;
+			List<BlockPos> gates = new ArrayList<>();
+			for (int k = 0; k < RING.length; k++) {
+				for (int dy = -1; dy <= 1; dy++) {
+					int beside = ground.index(pos.offset(RING[k][0], dy, RING[k][1]));
+					if (beside >= 0 && reach[beside] >= 0) {
+						sides |= 1 << k;
+						soonest = Math.min(soonest, reach[beside]);
+						gates.add(ground.pos(beside));
+					}
+				}
+			}
+			int ways = Integer.bitCount(sides);
+			if (!oneSide(sides)) {
+				continue;
+			}
+			boolean first = mine[cell] == 0 || mine[cell] < soonest;
+			boolean keeping = pos.equals(keep);
+			if (!first && !keeping && mine[cell] > HOLD_CLOSE_STEPS) {
+				continue;
+			}
+			Vec3 facing = Vec3.ZERO;
+			for (int k = 0; k < RING.length; k++) {
+				if ((sides & 1 << k) != 0) {
+					facing = facing.add(new Vec3(RING[k][0], 0, RING[k][1]).normalize());
+				}
+			}
+			Hold hold = new Hold(pos, facing.lengthSqr() < 1e-6 ? null : facing.normalize(), null, ways, gates, mine[cell], soonest);
+			if (keeping) {
+				kept = hold;
+			}
+			if (first && (best == null || ways < best.ways() || ways == best.ways() && mine[cell] < best.steps())) {
+				best = hold;
+			}
+			if (!first && mine[cell] <= HOLD_CLOSE_STEPS && (late == null || ways < late.ways() || ways == late.ways() && mine[cell] < late.steps())) {
+				late = hold;
+			}
+		}
+		// none it gets to first: one a step or two off they are as near to (it backs into it behind the shield) beats a run
+		// among them
+		Hold chosen = kept != null && (best == null || best.ways() >= kept.ways()) ? kept : best != null ? best : late;
+		if (chosen == null) {
+			return null;
+		}
+		int cell = ground.index(chosen.cell());
+		return new Hold(chosen.cell(), chosen.facing(), ground.path(mine, start, cell), chosen.ways(), chosen.gates(), chosen.steps(), chosen.theirs());
+	}
+
+	/** Whether the sides in {@code sides} (bits of {@link #RING}) lie within three side by side round the block (a quarter turn): none at all too. */
+	private static boolean oneSide(int sides) {
+		if (sides == 0) {
+			return true;
+		}
+		for (int k = 0; k < RING.length; k++) {
+			int three = (7 << k | 7 >>> (RING.length - k)) & 0xFF;
+			if ((sides & ~three) == 0) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * The ground round a block as a walker sees it: the blocks one can stand in (room for a body two high, open or an open
+	 * door or gate, and something to stand on; no fluid, nothing that burns), and the steps between them (to a side: up
+	 * one with room to jump, level, or down as far as 3).
+	 */
+	private static final class Ground {
+		final int x0;
+		final int y0;
+		final int z0;
+		final int width;
+		final int height;
+		final int size;
+		final boolean[] stand;
+		final int[][] steps;
+
+		Ground(ClientLevel level, BlockPos center, int radius, int up) {
+			width = 2 * radius + 1;
+			height = 2 * up + 1;
+			x0 = center.getX() - radius;
+			y0 = center.getY() - up;
+			z0 = center.getZ() - radius;
+			size = width * width * height;
+			// open blocks from 4 below to 2 above the cells, for drops and room overhead
+			int openHeight = height + 6;
+			boolean[] open = new boolean[width * width * openHeight];
+			boolean[] bad = new boolean[width * width * openHeight];
+			BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+			for (int y = 0; y < openHeight; y++) {
+				for (int z = 0; z < width; z++) {
+					for (int x = 0; x < width; x++) {
+						pos.set(x0 + x, y0 - 4 + y, z0 + z);
+						BlockState state = level.getBlockState(pos);
+						int i = (y * width + z) * width + x;
+						open[i] = walkThrough(level, pos, state);
+						bad[i] = !state.getFluidState().isEmpty() || hazard(level, pos);
+					}
+				}
+			}
+			stand = new boolean[size];
+			for (int y = 0; y < height; y++) {
+				for (int z = 0; z < width; z++) {
+					for (int x = 0; x < width; x++) {
+						int feet = ((y + 4) * width + z) * width + x;
+						int head = feet + width * width;
+						int below = feet - width * width;
+						stand[(y * width + z) * width + x] = open[feet] && open[head] && !open[below] && !bad[feet] && !bad[head] && !bad[below];
+					}
+				}
+			}
+			steps = new int[size][];
+			int[] found = new int[4];
+			for (int i = 0; i < size; i++) {
+				if (!stand[i]) {
+					continue;
+				}
+				int x = i % width;
+				int z = i / width % width;
+				int y = i / (width * width);
+				int n = 0;
+				boolean roomToJump = y + 1 + 4 + 1 < openHeight && open[((y + 4 + 2) * width + z) * width + x];
+				for (int[] side : new int[][] {{0, -1}, {1, 0}, {0, 1}, {-1, 0}}) {
+					int nx = x + side[0];
+					int nz = z + side[1];
+					if (nx < 0 || nz < 0 || nx >= width || nz >= width) {
+						continue;
+					}
+					if (roomToJump && y + 1 < height && stand[((y + 1) * width + nz) * width + nx]) {
+						found[n++] = ((y + 1) * width + nz) * width + nx;
+						continue;
+					}
+					if (stand[(y * width + nz) * width + nx]) {
+						found[n++] = (y * width + nz) * width + nx;
+						continue;
+					}
+					if (!open[((y + 4) * width + nz) * width + nx] || !open[((y + 5) * width + nz) * width + nx]) {
+						continue;
+					}
+					for (int down = 1; down <= 3 && y - down >= 0; down++) {
+						if (stand[((y - down) * width + nz) * width + nx]) {
+							found[n++] = ((y - down) * width + nz) * width + nx;
+							break;
+						}
+						if (!open[((y - down + 4) * width + nz) * width + nx]) {
+							break;
+						}
+					}
+				}
+				steps[i] = java.util.Arrays.copyOf(found, n);
+			}
+		}
+
+		/** Whether a body walks through the block: nothing to bump into, or an open door or gate. */
+		private static boolean walkThrough(ClientLevel level, BlockPos pos, BlockState state) {
+			if (state.getCollisionShape(level, pos).isEmpty()) {
+				return true;
+			}
+			return (state.getBlock() instanceof net.minecraft.world.level.block.DoorBlock || state.getBlock() instanceof net.minecraft.world.level.block.FenceGateBlock)
+				&& state.getValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.OPEN);
+		}
+
+		int index(BlockPos pos) {
+			int x = pos.getX() - x0;
+			int y = pos.getY() - y0;
+			int z = pos.getZ() - z0;
+			if (x < 0 || y < 0 || z < 0 || x >= width || z >= width || y >= height) {
+				return -1;
+			}
+			return (y * width + z) * width + x;
+		}
+
+		BlockPos pos(int i) {
+			return new BlockPos(x0 + i % width, y0 + i / (width * width), z0 + i / width % width);
+		}
+
+		AABB box(int i) {
+			BlockPos pos = pos(i);
+			return new AABB(pos.getX(), pos.getY(), pos.getZ(), pos.getX() + 1, pos.getY() + 2, pos.getZ() + 1);
+		}
+
+		/** The block a body at {@code pos} stands in: that one, or one or two below (in the air at a jump, or off an edge). -1 if none. */
+		int under(BlockPos pos) {
+			for (int dy = 0; dy <= 2; dy++) {
+				int i = index(pos.below(dy));
+				if (i >= 0 && stand[i]) {
+					return i;
+				}
+			}
+			return -1;
+		}
+
+		/** The nearest block one stands in to {@code pos}, among those beside it and a step up or down. -1 if none. */
+		int near(BlockPos pos) {
+			int found = -1;
+			double best = Double.MAX_VALUE;
+			for (int dx = -1; dx <= 1; dx++) {
+				for (int dz = -1; dz <= 1; dz++) {
+					for (int dy = -2; dy <= 1; dy++) {
+						BlockPos at = pos.offset(dx, dy, dz);
+						int i = index(at);
+						if (i >= 0 && stand[i] && at.distSqr(pos) < best) {
+							best = at.distSqr(pos);
+							found = i;
+						}
+					}
+				}
+			}
+			return found;
+		}
+
+		/** Steps from the nearest of {@code from} to each block (-1: not reached within {@code most}), not into {@code shut} nor any block {@code blocked} says. */
+		int[] walk(List<Integer> from, int shut, int most, java.util.function.IntPredicate blocked) {
+			int[] dist = new int[size];
+			java.util.Arrays.fill(dist, -1);
+			int[] queue = new int[size];
+			int head = 0;
+			int tail = 0;
+			for (int i : from) {
+				if (i != shut && dist[i] < 0) {
+					dist[i] = 0;
+					queue[tail++] = i;
+				}
+			}
+			while (head < tail) {
+				int i = queue[head++];
+				if (dist[i] >= most) {
+					continue;
+				}
+				for (int next : steps[i]) {
+					if (dist[next] < 0 && next != shut && !blocked.test(next)) {
+						dist[next] = dist[i] + 1;
+						queue[tail++] = next;
+					}
+				}
+			}
+			return dist;
+		}
+
+		/** The blocks from {@code start} to {@code end} along {@code dist} (a walk from start), both included. */
+		List<BlockPos> path(int[] dist, int start, int end) {
+			List<BlockPos> way = new ArrayList<>();
+			int i = end;
+			way.add(pos(i));
+			while (i != start) {
+				int back = -1;
+				for (int j = 0; j < size && back < 0; j++) {
+					if (dist[j] == dist[i] - 1 && steps[j] != null) {
+						for (int next : steps[j]) {
+							if (next == i) {
+								back = j;
+								break;
+							}
+						}
+					}
+				}
+				if (back < 0) {
+					break;
+				}
+				i = back;
+				way.add(0, pos(i));
+			}
+			return way;
+		}
+	}
+
+	/** A shield worn this far through (of its durability) is swapped for a fresher one carried. */
+	private static final double SHIELD_SWAP_WORN = 0.8;
+
+	/** A shield in the off-hand nearly worn through is swapped for a fresher one carried, if there is one (at most once a second). */
+	private void swapWornShield(Minecraft mc, LocalPlayer player) {
+		ItemStack held = player.getOffhandItem();
+		if (!held.is(Items.SHIELD) || !held.isDamageableItem() || held.getDamageValue() < SHIELD_SWAP_WORN * held.getMaxDamage() || clock - shieldSwapAt < 20) {
+			return;
+		}
+		int fresher = -1;
+		int left = held.getMaxDamage() - held.getDamageValue();
+		for (int i = 0; i < player.getInventory().getContainerSize(); i++) {
+			ItemStack stack = player.getInventory().getItem(i);
+			if (stack != held && stack.is(Items.SHIELD) && stack.getMaxDamage() - stack.getDamageValue() > left) {
+				fresher = i;
+				left = stack.getMaxDamage() - stack.getDamageValue();
+			}
+		}
+		if (fresher >= 0) {
+			shieldSwapAt = clock;
+			lowerShield(mc, player);
+			Inventories.equipInto(mc, player, fresher, EquipmentSlot.OFFHAND);
+			PiAgentClient.LOG.info("pi-agent guardian: shield worn through, swapped for a fresher one");
+		}
 	}
 
 	/**
@@ -5591,6 +6283,10 @@ final class Guardian {
 		}
 		if (walled > 0) {
 			parts.add("walled itself in from the shots, " + walled + " block" + (walled > 1 ? "s" : "") + " (litter, for the clean-up)");
+		}
+		if (heldAt != null) {
+			parts.add("held a spot at " + at(heldAt) + " they could only come at it from one side of"
+				+ (gatesClosed > 0 ? ", and closed the way in with " + gatesClosed + " block" + (gatesClosed > 1 ? "s" : "") + " (litter, for the clean-up)" : ""));
 		}
 		if (!shots.isEmpty()) {
 			List<String> shot = new ArrayList<>();
