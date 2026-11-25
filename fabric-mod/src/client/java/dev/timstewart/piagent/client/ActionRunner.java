@@ -52,15 +52,33 @@ public final class ActionRunner {
 	/** A follow the guardian stopped, resumed when it gives the body back. */
 	private String resumeFollowing;
 	private double resumeFollowingRange;
+	/** The agent's action stopped for a meal that could wait: taken up again once the meal is over. */
+	private Paused paused;
+	/** The longest a meal moves an action's deadline on (the caller waits the timeout and 10 s more). */
+	private static final long MEAL_DEADLINE_SLACK_NANOS = 8_000_000_000L;
+
+	/** An action stopped for a meal, with what it had collected by then (collect_block). */
+	private record Paused(Running run, int collected, long atNanos) {
+	}
+
+	/** Whether the guardian may eat now when the hunger can wait. */
+	enum MealFit {
+		/** Nothing of the agent's is running. */
+		FREE,
+		/** The running action is taken up again where it was after the meal. */
+		PAUSE,
+		/** The running action cannot be taken up again: the meal waits until it ends. */
+		WAIT
+	}
 
 	private static final class Running {
 		final AgentAction action;
 		final CompletableFuture<ActionResult> result;
 		/** System.nanoTime() after which the action times out: timeouts are real time, whatever the tick rate. */
-		final long deadlineNanos;
+		long deadlineNanos;
 		/** Wall clock when it started: the hurts since then are this action's. */
-		final long startedMs = System.currentTimeMillis();
-		final Vec3 start;
+		long startedMs = System.currentTimeMillis();
+		Vec3 start;
 		Task task;
 		int tick;
 		boolean digStarted;
@@ -198,29 +216,10 @@ public final class ActionRunner {
 	String interruptForGuardian(Minecraft mc, String why) {
 		String type = current != null ? current.action.type() : null;
 		if (current != null) {
-			JsonObject data = new JsonObject();
-			data.addProperty("interruptedBy", "guardian");
-			if (current.action instanceof AgentAction.CollectBlock && current.collectItem != null && mc.player != null) {
-				// how far the job got, so it can carry on with the rest after the fight
-				data.addProperty("item", current.collectItem.toString());
-				data.addProperty("collected", collectCount(mc.player, current) - current.collectBaseline);
-			}
-			Vec3 goal = current.task == null && mc.player != null && mc.level != null ? walkGoal(mc, current) : null;
-			if (current.task instanceof PickUpTask pick && mc.player != null) {
-				// what it got so far and what still lies where, so the agent can decide whether to go back for the rest
-				end(mc, pick.stopped(mc.player, "interrupted: the bot " + why, data));
-			} else if (goal != null) {
-				// a walk: where it stopped, how far it came and has left, as a walk that fails says
-				JsonObject progress = WayAhead.progress(mc.level, mc.player, current.start, goal);
-				progress.entrySet().forEach(entry -> data.add(entry.getKey(), entry.getValue()));
-				end(mc, ActionResult.fail(type, "interrupted: the bot " + why + "; " + WayAhead.describe(progress), data));
-			} else {
-				end(mc, ActionResult.fail(type, "interrupted: the bot " + why, data));
-			}
+			end(mc, guardianStopped(mc, current, why));
 		}
 		if (following != null) {
-			resumeFollowing = following;
-			resumeFollowingRange = followingRange;
+			holdFollowing();
 			if (type == null) {
 				type = "follow_player";
 			}
@@ -229,8 +228,111 @@ public final class ActionRunner {
 		return type;
 	}
 
-	/** The guardian gave the body back; a follow it stopped resumes if the fight went well. Client thread. */
-	void guardianFinished(Minecraft mc, boolean resume) {
+	/** What an action the guardian stopped says: how far it got (a collection, a pick-up, a walk). */
+	private ActionResult guardianStopped(Minecraft mc, Running run, String why) {
+		String type = run.action.type();
+		JsonObject data = new JsonObject();
+		data.addProperty("interruptedBy", "guardian");
+		if (run.action instanceof AgentAction.CollectBlock && run.collectItem != null && mc.player != null) {
+			// how far the job got, so it can carry on with the rest after the fight
+			data.addProperty("item", run.collectItem.toString());
+			data.addProperty("collected", collectCount(mc.player, run) - run.collectBaseline);
+		}
+		Vec3 goal = run.task == null && mc.player != null && mc.level != null ? walkGoal(mc, run) : null;
+		if (run.task instanceof PickUpTask pick && mc.player != null) {
+			// what it got so far and what still lies where, so the agent can decide whether to go back for the rest
+			return pick.stopped(mc.player, "interrupted: the bot " + why, data);
+		}
+		if (goal != null) {
+			// a walk: where it stopped, how far it came and has left, as a walk that fails says
+			JsonObject progress = WayAhead.progress(mc.level, mc.player, run.start, goal);
+			progress.entrySet().forEach(entry -> data.add(entry.getKey(), entry.getValue()));
+			return ActionResult.fail(type, "interrupted: the bot " + why + "; " + WayAhead.describe(progress), data);
+		}
+		return ActionResult.fail(type, "interrupted: the bot " + why, data);
+	}
+
+	private void holdFollowing() {
+		if (following != null) {
+			resumeFollowing = following;
+			resumeFollowingRange = followingRange;
+		}
+	}
+
+	/**
+	 * Whether a meal that can wait (not starving, not badly hurt) may start now. A walk, an area collection or a build,
+	 * on the ground, is taken up again after it where it was (the plan and the goal are measured from the world again);
+	 * up on its own pillar or footholds, or anything else the agent runs (a trade, a container, a single block, a felling)
+	 * the meal waits for (the ground, or the end of it). A reflex of the bot's own gives way as before. Client thread.
+	 */
+	MealFit mealFit() {
+		if (current == null || current.reflex) {
+			return MealFit.FREE;
+		}
+		Minecraft mc = Minecraft.getInstance();
+		LocalPlayer player = mc.player;
+		// up on its own pillar or footholds (a build climbing, a walk digging its way): the meal waits until it is down
+		Litter litter = PiAgentClient.litter();
+		boolean grounded = player != null && mc.level != null && player.onGround()
+			&& (litter == null || !litter.isEntry(mc.level, player.getBlockPosBelowThatAffectsMyMovement()));
+		return switch (current.action) {
+			case AgentAction.MoveTo move when !(current.task instanceof LeadTask) && current.dive == null && grounded -> MealFit.PAUSE;
+			case AgentAction.GoToPlayer go when grounded -> MealFit.PAUSE;
+			case AgentAction.CollectBlock collect when collect.positions().isEmpty() && current.task instanceof AreaMineTask && grounded -> MealFit.PAUSE;
+			case AgentAction.Build build when !build.preview() && grounded -> MealFit.PAUSE;
+			case AgentAction.PlanBuild plan when !plan.preview() && grounded -> MealFit.PAUSE;
+			default -> MealFit.WAIT;
+		};
+	}
+
+	/**
+	 * The guardian eats a meal that could wait: the running action ({@link MealFit#PAUSE}) stops without ending and is
+	 * started again once the meal is over ({@link #guardianFinished}), its result the one the agent gets. Returns its type.
+	 */
+	String pauseForMeal(Minecraft mc, String why) {
+		Running run = current;
+		if (run == null || mealFit() != MealFit.PAUSE) {
+			return interruptForGuardian(mc, why);
+		}
+		int collected = run.action instanceof AgentAction.CollectBlock && mc.player != null && run.collectItem != null
+			? collectCount(mc.player, run) - run.collectBaseline : 0;
+		current = null;
+		releaseMovement(mc);
+		stopDigging(mc, run);
+		if (run.stepDown != null) {
+			run.stepDown.stop(mc);
+		}
+		if (run.dive != null) {
+			run.dive.stop(mc);
+		}
+		if (run.task != null) {
+			try {
+				run.task.stop(mc);
+			} catch (RuntimeException e) {
+				PiAgentClient.LOG.warn("pi-agent: pausing {} failed", run.action.type(), e);
+			}
+		}
+		stopNavigation();
+		paused = new Paused(run, collected, System.nanoTime());
+		PiAgentClient.LOG.info("pi-agent: {} paused for a meal", run.action.type());
+		return run.action.type();
+	}
+
+	/**
+	 * The guardian gave the body back; a follow it stopped resumes if the fight went well. An action paused for a meal
+	 * starts again where it was when {@code meal} (the guardian's report) says it only ate; otherwise (a fight or a hazard
+	 * came up while it ate) it ends as an interrupted one does, saying {@code why}. Client thread.
+	 */
+	void guardianFinished(Minecraft mc, boolean resume, JsonObject meal, String why) {
+		if (paused != null) {
+			Paused was = paused;
+			paused = null;
+			if (meal != null && mc.player != null && mc.level != null) {
+				resumeAfterMeal(mc, was, meal);
+			} else {
+				finishPaused(mc, was, guardianStopped(mc, was.run, why));
+			}
+		}
 		String name = resumeFollowing;
 		resumeFollowing = null;
 		if (!resume || name == null || mc.level == null || Observer.findPlayer(mc.level, name) == null || navigator() == null) {
@@ -240,6 +342,70 @@ public final class ActionRunner {
 		following = name;
 		followingRange = resumeFollowingRange;
 	}
+
+	private void finishPaused(Minecraft mc, Paused was, ActionResult result) {
+		SpawnBed.check(mc, true);
+		was.run.result.complete(finalResult(mc, was.run, result));
+	}
+
+	/** Starts a paused action again with the rest of it, from where the body is; its result says what the meal was. */
+	private void resumeAfterMeal(Minecraft mc, Paused was, JsonObject meal) {
+		Running old = was.run;
+		long deadline = old.deadlineNanos + Math.min(System.nanoTime() - was.atNanos(), MEAL_DEADLINE_SLACK_NANOS);
+		// the rest of its time: a build or a felling winds down by its own clock
+		long msLeft = Math.max(1, (deadline - System.nanoTime()) / 1_000_000L);
+		AgentAction action = switch (old.action) {
+			case AgentAction.MoveTo move -> new AgentAction.MoveTo(move.position(), move.range(), msLeft, move.dig(), move.stepIn());
+			case AgentAction.GoToPlayer go -> new AgentAction.GoToPlayer(go.username(), go.range(), msLeft, go.dig());
+			case AgentAction.Build build -> new AgentAction.Build(build.blocks(), msLeft, build.onlyEmpty(), build.followGround(), build.preview());
+			case AgentAction.PlanBuild plan -> new AgentAction.PlanBuild(plan.parts(), plan.job(), plan.limit(), msLeft, plan.preview());
+			default -> old.action;
+		};
+		String item = old.collectItem == null ? null : old.collectItem.getPath();
+		if (action instanceof AgentAction.CollectBlock collect) {
+			if (was.collected >= collect.count()) {
+				JsonObject data = collected(old, was.collected);
+				finishPaused(mc, was, withMeal(ActionResult.ok(collect.type(), "collected " + was.collected + " " + item, data), meal, 0, item));
+				return;
+			}
+			action = new AgentAction.CollectBlock(collect.block(), collect.count() - was.collected, collect.radius(), msLeft, collect.area(),
+				collect.positions(), collect.until());
+		}
+		CompletableFuture<ActionResult> inner = new CompletableFuture<>();
+		int before = was.collected;
+		inner.thenAccept(done -> old.result.complete(withMeal(done, meal, before, item)));
+		start(mc, action, inner);
+		Running run = current;
+		if (run != null && run.result == inner) {
+			// the same call as before: its start, its hurts and its time (moved on by the meal)
+			run.start = old.start;
+			run.startedMs = old.startedMs;
+			run.refusalsAtStart = old.refusalsAtStart;
+			run.deadlineNanos = deadline;
+		}
+	}
+
+	/** The meal an action stopped for, and what it had collected before, added to its result. */
+	private static ActionResult withMeal(ActionResult result, JsonObject meal, int collectedBefore, String item) {
+		JsonObject data = result.data() == null ? new JsonObject() : result.data();
+		String ate = meal.has("ate") ? meal.get("ate").getAsString().replace("minecraft:", "") : "something";
+		int food = meal.has("food") ? meal.get("food").getAsInt() : -1;
+		String note = (meal.has("reason") ? meal.get("reason").getAsString() + ": " : "") + "stopped to eat on the way (ate " + ate
+			+ (food >= 0 ? ", food " + food + "/20 after" : "") + ") and carried on";
+		if (collectedBefore > 0) {
+			int after = data.has("collected") && data.get("collected").isJsonPrimitive() ? data.get("collected").getAsInt() : 0;
+			note += "; " + collectedBefore + " " + item + " collected before the meal, " + (collectedBefore + after) + " in all";
+			data.addProperty("collected", collectedBefore + after);
+		}
+		JsonObject ateJson = new JsonObject();
+		ateJson.addProperty("ate", ate);
+		if (food >= 0) {
+			ateJson.addProperty("food", food);
+		}
+		data.add("meal", ateJson);
+		return new ActionResult(result.ok(), result.action(), (result.message() == null ? "" : result.message()) + " [" + note + "]", data);
+	}
+
 
 	/** Actions that do not move the body or use the hands, allowed while the guardian fights. */
 	private static boolean allowedDuringFight(AgentAction action) {
@@ -272,6 +438,14 @@ public final class ActionRunner {
 	private void start(Minecraft mc, AgentAction action, CompletableFuture<ActionResult> result) {
 		if (guardian != null && guardian.active() && !allowedDuringFight(action)) {
 			if (action instanceof AgentAction.Cancel) {
+				if (paused != null) {
+					// paused for a meal: cancelled, it is not taken up again
+					Paused was = paused;
+					paused = null;
+					finishPaused(mc, was, ActionResult.fail(was.run.action.type(), "cancelled"));
+					result.complete(ActionResult.ok("cancel", "cancelled " + was.run.action.type(), null));
+					return;
+				}
 				// the guardian's own movement is not the agent's to cancel
 				result.complete(ActionResult.ok("cancel", "nothing was running (the bot is " + guardian.describe() + ")", null));
 				return;
@@ -788,6 +962,11 @@ public final class ActionRunner {
 		if (player == null || mc.level == null || mc.gameMode == null) {
 			if (run != null) {
 				end(mc, ActionResult.fail(run.action.type(), "left the world"));
+			}
+			if (paused != null) {
+				Paused was = paused;
+				paused = null;
+				was.run.result.complete(ActionResult.fail(was.run.action.type(), "left the world"));
 			}
 			stopNavigation();
 			return;
@@ -1579,8 +1758,13 @@ public final class ActionRunner {
 					PiAgentClient.LOG.warn("pi-agent: cleaning up {} failed", run.action.type(), e);
 				}
 			}
-			run.result.complete(withLeftStanding(mc, run, withSpawnBed(withHurts(mc, run, withHandBreaking(mc, run, result)))));
+			run.result.complete(finalResult(mc, run, result));
 		}
+	}
+
+	/** An action's result with what it left standing, the respawn bed it broke, what hurt it and what it broke by hand. */
+	private static ActionResult finalResult(Minecraft mc, Running run, ActionResult result) {
+		return withLeftStanding(mc, run, withSpawnBed(withHurts(mc, run, withHandBreaking(mc, run, result))));
 	}
 
 	/**

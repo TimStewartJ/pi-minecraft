@@ -1357,7 +1357,7 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
         cleanUpWhenIdle: Type.Optional(Type.Boolean({ description: "Take away your own leftover pillars and footholds nearby when idle. Default true." })),
         closeDoors: Type.Optional(Type.Boolean({ description: "Shut the doors and gates you walk through. Default true." })),
         defendPlayers: Type.Optional(Type.Boolean({ description: "The combat reflex also fights monsters going for other players nearby. Default true." })),
-        eatAtFood: Type.Optional(Type.Number({ description: "Eat by yourself at this food level or less (20 is full; 0 never). Default 6." })),
+        eatAtFood: Type.Optional(Type.Number({ description: "Eat by yourself at this food level or less (20 is full; 0 never); above 6 with health above 10, a walk, an area collection or a build on the ground carries on after the meal in the same call, and anything else finishes before it. Default 6." })),
         stopWhenHurtAtHealth: Type.Optional(
           Type.Number({ description: "Stop the action running when something other than a fight (a fall, fire, drowning, a cactus) hurts you during it down to this health or less; the result says what hurt you (0 never). Default 8." }),
         ),

@@ -180,6 +180,10 @@ final class Guardian {
 	/** Getting away, it eats at this health or less, or at this food or less (a player cannot sprint then). */
 	private static final float FLIGHT_EAT_HEALTH = 10;
 	private static final int SPRINT_FOOD = 6;
+	/** At this health or less a meal does not wait for the agent's action: it ends it, as when starving. */
+	private static final float URGENT_MEAL_HEALTH = 10;
+	/** The next eat engagement pauses the agent's action rather than ending it (see {@link ActionRunner#mealFit}). */
+	private boolean mealPause;
 	/** After a fight, hurt, it eats until the food bar is this full (health only comes back from 18 up), at most this many items. */
 	private static final int REGEN_FOOD = 18;
 	private static final int MAX_MEALS = 4;
@@ -710,6 +714,14 @@ final class Guardian {
 			} else if (stepOffPricks(mc, player)) {
 				return;
 			} else if (player.getFoodData().getFoodLevel() <= Habits.eatAtFood && Inventories.bestFood(player) >= 0 && nearest(threats) > CHASE_RADIUS) {
+				// a hunger that can wait (fed enough to sprint, not badly hurt) does not end the agent's action: a walk, a
+				// collection or a build stops for the meal and is taken up again where it was; anything else ends first
+				boolean urgent = player.getFoodData().getFoodLevel() <= SPRINT_FOOD || player.getHealth() <= URGENT_MEAL_HEALTH;
+				ActionRunner.MealFit fit = urgent ? ActionRunner.MealFit.FREE : runner.mealFit();
+				if (fit == ActionRunner.MealFit.WAIT) {
+					return;
+				}
+				mealPause = fit == ActionRunner.MealFit.PAUSE;
 				begin(mc, player, "eat", "hungry (food " + player.getFoodData().getFoodLevel() + "/20)", List.of());
 				startEating(mc);
 			}
@@ -1312,7 +1324,10 @@ final class Guardian {
 		struckAt = clock;
 		givenUp.values().removeIf(given -> given.until() <= clock);
 		Inventories.closeContainer(player);
-		String interrupted = runner.interruptForGuardian(mc, kind.equals("eat") ? "stopped to eat: " + reason : kind.equals("escape") ? "had to get to safety: " + reason : "had to defend itself: " + reason);
+		String why = kind.equals("eat") ? "stopped to eat: " + reason : kind.equals("escape") ? "had to get to safety: " + reason : "had to defend itself: " + reason;
+		boolean pause = mealPause && kind.equals("eat");
+		mealPause = false;
+		String interrupted = pause ? runner.pauseForMeal(mc, why) : runner.interruptForGuardian(mc, why);
 		JsonObject event = new JsonObject();
 		event.addProperty("kind", kind);
 		event.addProperty("reason", reason);
@@ -1320,7 +1335,7 @@ final class Guardian {
 		event.addProperty("food", player.getFoodData().getFoodLevel());
 		event.add("threats", threatsJson(engaging));
 		if (interrupted != null) {
-			event.addProperty("interrupted", interrupted);
+			event.addProperty(pause ? "paused" : "interrupted", interrupted);
 		}
 		events.add("guardian_started", event);
 		PiAgentClient.LOG.info("pi-agent guardian: {} ({})", kind, reason);
@@ -5507,7 +5522,10 @@ final class Guardian {
 		mode = Mode.IDLE;
 		target = null;
 		hit.clear();
-		runner.guardianFinished(mc, outcome.equals("won") || outcome.equals("clear") || outcome.equals("ate") || outcome.equals("safe"));
+		// only a meal, nothing else came up while it ate: the action it paused carries on
+		boolean plainMeal = outcome.equals("ate") && hazardsMidFight.isEmpty();
+		String why = "stopped to eat: " + reason + (kind.equals("fight") ? ", then had to defend itself" : kind.equals("eat") && !hazardsMidFight.isEmpty() ? ", then had to get to safety" : "");
+		runner.guardianFinished(mc, outcome.equals("won") || outcome.equals("clear") || outcome.equals("ate") || outcome.equals("safe"), plainMeal ? json : null, why);
 	}
 
 	private String summary(String outcome, LocalPlayer player, List<Threat> remaining, List<Threat> hiddenShooters, boolean elevated) {

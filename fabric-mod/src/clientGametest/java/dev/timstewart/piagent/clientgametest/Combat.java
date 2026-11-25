@@ -2,6 +2,8 @@ package dev.timstewart.piagent.clientgametest;
 
 import com.google.gson.JsonObject;
 import java.net.http.HttpResponse;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -9,6 +11,8 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.phys.Vec3;
 
 /**
  * The guardian (the mod's combat reflex) against real mobs at night on normal difficulty: no agent drives these
@@ -1996,6 +2000,92 @@ final class Combat {
 		Check.equal("outcome", ended.get("outcome").getAsString(), "won");
 		Check.that(ended.get("food").getAsInt() >= 18, "stopped eating at food %d with health %.1f: %s", ended.get("food").getAsInt(), ended.get("health").getAsFloat(), ended);
 		Check.that(s.serverCount(Items.BREAD) <= 2, "ate %d bread", 4 - s.serverCount(Items.BREAD));
+	}
+
+	/**
+	 * Runs a job with the live NPC's eating habit (eatAtFood 17) and drops the food bar to 17 (health full: a hunger
+	 * that can wait) once {@code midway} holds: the guardian eats and the same call carries on where it was, one result
+	 * that names the meal (live Dobby 2026-11-22..25: 573 calls ended "interrupted: the bot stopped to eat" at food 17).
+	 */
+	private static Api.Response mealMidway(PiAgentClientGameTests.Scenarios s, java.util.function.BooleanSupplier midway, String format, Object... args) {
+		// not peaceful: there the food bar fills up again by itself
+		s.command("gamerule spawn_mobs false");
+		s.command("difficulty easy");
+		try {
+			Check.that(s.api.act("{\"type\":\"reflex_policy\",\"eatAtFood\":17}").ok(), "reflex_policy eatAtFood 17");
+			s.server.runOnServer(srv -> {
+				var npc = PiAgentClientGameTests.Scenarios.npc(srv);
+				npc.setHealth(npc.getMaxHealth());
+				npc.getFoodData().setFoodLevel(20);
+			});
+			s.ctx.waitFor(mc -> mc.player.getFoodData().getFoodLevel() == 20, 100);
+			CompletableFuture<HttpResponse<String>> job = s.api.actLater(format, args);
+			for (int tick = 0; tick < 2000 && !job.isDone() && !midway.getAsBoolean(); tick++) {
+				s.ctx.waitTick();
+			}
+			Check.that(!job.isDone(), "the job ended before it was part way: %s", job.isDone() ? job.join().body() : "");
+			long after = s.lastEventSeq();
+			s.server.runOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).getFoodData().setFoodLevel(17));
+			Api.Response done = s.api.await(job);
+			PiAgentClientGameTests.LOG.info("meal midway: {}", done.json());
+			JsonObject started = s.findEvent(after, "guardian_started");
+			Check.that(started != null && started.get("kind").getAsString().equals("eat"), "the guardian did not eat: %s", started);
+			Check.that(done.ok() && done.message().contains("stopped to eat on the way") && done.data().has("meal"),
+				"the job did not carry on after the meal in the same call: %s", done.json());
+			Check.that(s.ctx.computeOnClient(mc -> mc.player.getFoodData().getFoodLevel()) > 17, "food still 17 or less");
+			return done;
+		} finally {
+			s.command("difficulty peaceful");
+		}
+	}
+
+	/** A 40-block walk east, hungry at food 17 after 10: it eats and walks on to the goal in the same call. */
+	static void mealMidWalk(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.command("fill %d %d %d %d %d %d minecraft:grass_block", s.area.getX() - 2, GROUND - 1, s.area.getZ() - 3, s.area.getX() + 44, GROUND - 1, s.area.getZ() + 3);
+		s.command("fill %d %d %d %d %d %d minecraft:air", s.area.getX() - 2, GROUND, s.area.getZ() - 3, s.area.getX() + 44, GROUND + 4, s.area.getZ() + 3);
+		s.giveOnly(new ItemStack(Items.BREAD, 3));
+		BlockPos goal = s.area.offset(40, 0, 0);
+		double startX = s.area.getX() + 0.5;
+		Api.Response walked = mealMidway(s, () -> s.ctx.computeOnClient(mc -> mc.player.getX()) - startX >= 10,
+			"{\"type\":\"move_to\",\"position\":{\"x\":%d,\"y\":%d,\"z\":%d},\"timeoutMs\":60000}", goal.getX(), goal.getY(), goal.getZ());
+		Vec3 at = s.server.computeOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).position());
+		Check.that(at.distanceTo(Vec3.atBottomCenterOf(goal)) < 2, "not at the goal (server): %s; %s", at, walked.json());
+		Check.equal("bread eaten", 3 - s.serverCount(Items.BREAD), 1);
+	}
+
+	/** Twelve stone to collect, hungry at food 17 after four: it eats and collects the rest, the result counting all twelve. */
+	static void mealMidCollect(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.clearAround(12);
+		s.giveOnly(new ItemStack(Items.STONE_PICKAXE), new ItemStack(Items.BREAD, 3));
+		s.fill(Blocks.STONE, s.area.offset(4, 0, -1), s.area.offset(7, 0, 1));
+		Api.Response got = mealMidway(s, () -> s.ctx.computeOnClient(mc -> mc.player.getInventory().countItem(Items.COBBLESTONE)) >= 4,
+			"{\"type\":\"collect_block\",\"block\":\"minecraft:stone\",\"count\":12,\"radius\":16,\"timeoutMs\":120000}");
+		Check.equal("collected in the result", got.data().get("collected").getAsInt(), 12);
+		Check.equal("cobblestone carried (server)", s.serverCount(Items.COBBLESTONE), 12);
+		Check.equal("stone left standing", (long)s.server.computeOnServer(srv -> BlockPos.betweenClosedStream(s.area.offset(4, 0, -1), s.area.offset(7, 0, 1))
+			.filter(pos -> srv.overworld().getBlockState(pos).is(Blocks.STONE)).count()), 0L);
+	}
+
+	/** A 2-high wall of 24 cobblestone to build, hungry at food 17 after six are down: it eats and builds the rest. */
+	static void mealMidBuild(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.clearAround(12);
+		s.giveOnly(new ItemStack(Items.COBBLESTONE, 32), new ItemStack(Items.BREAD, 3));
+		List<BlockPos> wall = new ArrayList<>();
+		StringBuilder blocks = new StringBuilder();
+		for (int dz = -6; dz <= 5; dz++) {
+			for (int dy = 0; dy <= 1; dy++) {
+				BlockPos pos = s.area.offset(4, dy, dz);
+				wall.add(pos);
+				blocks.append(blocks.isEmpty() ? "" : ",").append("{\"x\":%d,\"y\":%d,\"z\":%d,\"block\":\"cobblestone\"}".formatted(pos.getX(), pos.getY(), pos.getZ()));
+			}
+		}
+		java.util.function.LongSupplier placed = () -> s.server.computeOnServer(srv -> wall.stream().filter(pos -> srv.overworld().getBlockState(pos).is(Blocks.COBBLESTONE)).count());
+		Api.Response built = mealMidway(s, () -> placed.getAsLong() >= 6, "{\"type\":\"build\",\"blocks\":[" + blocks + "],\"timeoutMs\":120000}");
+		Check.equal("wall blocks placed (server)", placed.getAsLong(), (long)wall.size());
+		Check.that(built.message().contains("placed"), "build result: %s", built.json());
 	}
 
 	/**

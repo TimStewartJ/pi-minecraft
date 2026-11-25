@@ -280,7 +280,13 @@ player's hands do, and the agent plans around it (`Guardian.java`).
   from the edge rather than from the mob.
 - **Afterwards:** after a won fight, pick up what the mobs dropped (within 10 blocks); eat if hurt or hungry (hurt, on
   until the food bar is at 18, where health comes back: up to 4 items); resume a `follow_player` it stopped. Also eats
-  on its own at food 6.
+  on its own at food 6 (or the agent's `eatAtFood`). A meal that can wait (food above 6, health above 10, no fight)
+  does not end the agent's action: a walk (`move_to`, `go_to_player`), an area `collect_block` or a `build`, on the
+  ground, is paused (`guardian_started` says `paused`), and after the meal the same call carries on from where the body
+  is with the rest of it (count, time) and one result that ends `[hungry (food 17/20): stopped to eat on the way (ate
+  bread, food 20/20 after) and carried on]` (`data.meal`; a collection also counts what it had before the meal). Up on
+  its own pillar, or during any other action, the meal waits for the ground or for the action to end. A fight or a
+  hazard during the meal ends the paused action as interrupted; a cancel cancels it.
 - **Hazards** (`kind` escape), before anything else, a fight included (at once, mid-fight too, named in the fight's summary): in lava, standing in fire (fire touching its body: a player steps out), knocked out over lava (in the air with lava under it, steering back before it lands), or under water with less than 40% air,
   it swims (jump held) to the nearest dry spot to stand on within 10 blocks that it can get to (a search through open cells: a shore more than a block above the lava cannot be climbed onto, so the way to a low one wins; through lava or fire only when there is no way round) and ends once it stands there safe (outcome
   `safe`); out of lava or fire that means standing still on the ground, not in the air of a jump, so it does not hop on over the far edge.
