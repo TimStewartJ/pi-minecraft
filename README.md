@@ -126,10 +126,11 @@ cannot watch every block:
   stopped. `collect_block` picks its blocks outside protected areas and, with `area` (or `onlyMineInMineAreas`), only
   inside mine areas; trees in a protected area are not felled. A walk or a mining target that can only be reached
   through a protected area is given up with that reason.
-- Walking breaks nothing but leaves. With no walkable path it says so (`no walkable path; with dig: true it may dig
+- Walking breaks nothing but leaves. With no walkable path it walks as near the goal as walking gets, then says so
+  (`no walkable path; with dig: true it may dig
   through...`, or for an action without `dig`, that a `move_to` with `dig: true` may dig a way there first), after where
   it stopped, how far it came and has left, and what is in the way toward the goal when it can tell (a wall, a drop,
-  lava); a walk that times out says the same; `dig: true` on `minecraft_move_to` /
+  lava; `placed by you` for the bot's own blocks), and for an exact spot what keeps a body from standing in it; a walk that times out says the same; `dig: true` on `minecraft_move_to` /
   `minecraft_go_to_player` / `minecraft_pick_up_items` lets it dig through what is in the way (and climb on carried
   blocks, listed as footholds and taken away again, unless they fill back a hole it dug), which is the agent's call
   after looking. `collect_block` breaks its way to buried blocks (down by a stair it can walk back up, never a shaft straight down) but never climbs or bridges; a block it cannot get

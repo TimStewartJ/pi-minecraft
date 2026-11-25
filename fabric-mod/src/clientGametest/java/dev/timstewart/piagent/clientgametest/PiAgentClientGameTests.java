@@ -84,6 +84,9 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 			new Scenario("chat-mid-action", Gathering::chatMidAction),
 			new Scenario("path-around-wall", Scenarios::pathAroundWall),
 			new Scenario("walk-failure-says-where", Scenarios::walkFailureSaysWhere),
+			new Scenario("walk-as-near-as-it-gets", Scenarios::walkAsNearAsItGets),
+			new Scenario("walk-goal-spot-said", Scenarios::walkGoalSpotSaid),
+			new Scenario("walk-names-own-blocks", Scenarios::walkNamesOwnBlocks),
 			new Scenario("reach-failure-says-how-far", Scenarios::reachFailureSaysHowFar),
 			new Scenario("walk-out-of-leaves", Gathering::walkOutOfLeaves),
 			new Scenario("dig-out-when-allowed", Gathering::digOutWhenAllowed),
@@ -633,6 +636,99 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 				Check.that(!low.ok() && low.message().contains("stone in the way at ") && low.message().contains("(2 blocks high"), "does not say the wall is 2 high: %s", low.json());
 			} finally {
 				s.fill(Blocks.AIR, s.area.offset(10, 0, -2), s.area.offset(14, 4, 2));
+			}
+		}
+
+		/**
+		 * A walk to the top of a stone ledge 3 high, 6 blocks east, with no way up on foot (live Dobby 2026-11-22..25: 232 of
+		 * 377 walks that found no path ended where they began, most a few blocks short of a spot up a wall or a scaffold): it
+		 * walks to the foot of the ledge, as near the goal as walking gets, and the failure says so and that the goal is up.
+		 */
+		static void walkAsNearAsItGets(Scenarios s) {
+			s.goToArea();
+			s.clearAround(12);
+			s.fill(Blocks.STONE, s.area.offset(5, 0, -1), s.area.offset(7, 2, 1));
+			try {
+				BlockPos goal = s.area.offset(6, 3, 0);
+				Api.Response moved = s.api.act("{\"type\":\"move_to\",\"position\":%s,\"range\":0.5,\"timeoutMs\":30000}", posJson(goal));
+				LOG.info("walk up a ledge with no way up: {}", moved.json());
+				Check.that(!moved.ok() && moved.message().contains("no walkable path"), "the failure does not say why: %s", moved.json());
+				Check.that(moved.message().contains("went as near the goal as walking gets"), "does not say it went as near as it could: %s", moved.json());
+				Vec3 at = s.server.computeOnServer(srv -> npc(srv).position());
+				Check.that(Math.abs(at.x - (s.area.getX() + 4.5)) < 0.8 && Math.abs(at.z - (s.area.getZ() + 0.5)) < 0.8 && Math.abs(at.y - GROUND) < 0.1,
+					"not at the foot of the ledge (server): %s; %s", at, moved.json());
+			} finally {
+				s.fill(Blocks.AIR, s.area.offset(5, 0, -1), s.area.offset(7, 2, 1));
+			}
+		}
+
+		/**
+		 * Walks to a spot no body can stand in (live Dobby: the floor block given as the spot, a ceiling block over it, air
+		 * under it; 122 of 377 walks with no path said nothing about why): the result says what is wrong with the spot itself.
+		 */
+		static void walkGoalSpotSaid(Scenarios s) {
+			s.goToArea();
+			s.clearAround(12);
+			BlockPos block = s.area.offset(4, 0, -3);
+			BlockPos roofed = s.area.offset(4, 0, 0);
+			BlockPos pit = s.area.offset(4, 0, 3);
+			s.setBlocks(Blocks.STONE, block, roofed.above());
+			s.fill(Blocks.AIR, pit.below(3), pit.below());
+			try {
+				Api.Response solid = s.api.act("{\"type\":\"move_to\",\"position\":%s,\"range\":0.5,\"timeoutMs\":30000}", posJson(block));
+				LOG.info("walk into a block: {}", solid.json());
+				Check.that(!solid.ok() && solid.message().contains("the goal spot: stone at " + block.getX() + " " + block.getY() + " " + block.getZ() + " fills it (standing on it is "
+					+ block.getX() + " " + (block.getY() + 1) + " " + block.getZ() + ")"), "does not say the goal is a solid block: %s", solid.json());
+				s.goToArea();
+				Api.Response head = s.api.act("{\"type\":\"move_to\",\"position\":%s,\"range\":0.5,\"timeoutMs\":30000}", posJson(roofed));
+				LOG.info("walk under a 1-high roof: {}", head.json());
+				Check.that(!head.ok() && head.message().contains("the goal spot: stone at head height, at " + roofed.getX() + " " + (roofed.getY() + 1) + " " + roofed.getZ()),
+					"does not say there is a block at head height: %s", head.json());
+				s.goToArea();
+				Api.Response air = s.api.act("{\"type\":\"move_to\",\"position\":%s,\"range\":0.5,\"timeoutMs\":30000}", posJson(pit));
+				LOG.info("walk to a spot over a pit: {}", air.json());
+				Check.that(!air.ok() && air.message().contains("the goal spot: nothing to stand on (") && air.message().contains("4 blocks under it"),
+					"does not say there is nothing to stand on: %s", air.json());
+			} finally {
+				s.setBlocks(Blocks.AIR, block, roofed.above());
+				s.fill(Blocks.DIRT, pit.below(3), pit.below(2));
+				s.setBlocks(Blocks.GRASS_BLOCK, pit.below());
+			}
+		}
+
+		/**
+		 * A walk into a ring of cobblestone the bot built itself (live Dobby: of 334 blocks it dug by hand to get through after
+		 * a walk with no path, 204 were its own, put there with place_block): the failure says the wall in the way is its own.
+		 */
+		static void walkNamesOwnBlocks(Scenarios s) {
+			s.goToArea();
+			s.clearAround(12);
+			s.giveOnly(new ItemStack(Items.COBBLESTONE, 32));
+			BlockPos inside = s.area.offset(6, 0, 0);
+			StringBuilder blocks = new StringBuilder();
+			List<BlockPos> ring = new ArrayList<>();
+			for (int dx = -1; dx <= 1; dx++) {
+				for (int dz = -1; dz <= 1; dz++) {
+					if (dx == 0 && dz == 0) {
+						continue;
+					}
+					for (int dy = 0; dy <= 1; dy++) {
+						BlockPos pos = inside.offset(dx, dy, dz);
+						ring.add(pos);
+						blocks.append(blocks.isEmpty() ? "" : ",").append("{\"x\":%d,\"y\":%d,\"z\":%d,\"block\":\"cobblestone\"}".formatted(pos.getX(), pos.getY(), pos.getZ()));
+					}
+				}
+			}
+			try {
+				Api.Response built = s.api.act("{\"type\":\"build\",\"blocks\":[" + blocks + "],\"timeoutMs\":120000}");
+				Check.that(built.ok(), "build the ring: %s", built.json());
+				s.goToArea();
+				Api.Response moved = s.api.act("{\"type\":\"move_to\",\"position\":%s,\"range\":0.5,\"timeoutMs\":30000}", posJson(inside));
+				LOG.info("walk into its own ring: {}", moved.json());
+				Check.that(!moved.ok() && moved.message().contains("cobblestone in the way at ") && moved.message().contains("placed by you"),
+					"does not say the wall in the way is its own: %s", moved.json());
+			} finally {
+				s.setBlocks(Blocks.AIR, ring.toArray(BlockPos[]::new));
 			}
 		}
 

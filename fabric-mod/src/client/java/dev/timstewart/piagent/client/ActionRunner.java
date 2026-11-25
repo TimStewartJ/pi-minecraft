@@ -131,6 +131,9 @@ public final class ActionRunner {
 		boolean steppingDown;
 		boolean stepFirst;
 		int stepDowns;
+		/** move_to: no walkable path to the goal, so walking to the spot nearest it that walking reaches; why the goal was not. */
+		BlockPos nearer;
+		String noPathWhy;
 		/** Started by the bot itself (tidying up), not asked for by the agent: nobody reads its result. */
 		boolean reflex;
 
@@ -1123,6 +1126,15 @@ public final class ActionRunner {
 			return;
 		}
 		Navigator.State state = nav.poll();
+		if (run.nearer != null) {
+			// the second leg: as near the goal as walking gets, then the walk fails saying why it could go no further
+			if (state.phase() != Navigator.Phase.RUNNING) {
+				boolean there = player.blockPosition().equals(run.nearer);
+				end(mc, walkFailed(mc, player, run, move.type(), Vec3.atBottomCenterOf(target), run.noPathWhy
+					+ (there ? "; went as near the goal as walking gets" : "; could not get nearer either: " + state.message())));
+			}
+			return;
+		}
 		if (state.phase() == Navigator.Phase.DONE) {
 			end(mc, ActionResult.ok(move.type(), "arrived", arrival(player, run)));
 		} else if (state.phase() == Navigator.Phase.FAILED && run.stepFirst && stepDownWanted(player, run, target)) {
@@ -1138,7 +1150,21 @@ public final class ActionRunner {
 			nav.allowDigOut(true);
 			run.navStarted = false;
 		} else if (state.phase() == Navigator.Phase.FAILED) {
-			end(mc, walkFailed(mc, player, run, move.type(), Vec3.atBottomCenterOf(target), state.message()));
+			String why = state.message() + (move.range() < 1 ? WayAhead.goalSpot(mc.level, target) : "");
+			if (state.message().startsWith("no walkable path")) {
+				// no way there on foot: a player still walks as near as the ground lets them, where the next step (a
+				// block to place, one to break) is in reach
+				BlockPos nearer = WayAhead.nearestWalkable(mc.level, player, target);
+				if (nearer != null) {
+					run.nearer = nearer;
+					run.noPathWhy = why;
+					PiAgentClient.LOG.info("pi-agent: no walkable path to {}; going as near as walking gets, to {}", target.toShortString(), nearer.toShortString());
+					nav.goTo(nearer, 0);
+					return;
+				}
+				why += "; no spot walking reaches is nearer the goal";
+			}
+			end(mc, walkFailed(mc, player, run, move.type(), Vec3.atBottomCenterOf(target), why));
 		} else if (walledOff(run)) {
 			end(mc, walkFailed(mc, player, run, move.type(), Vec3.atBottomCenterOf(target), "the only way it found goes through a protected area (" + Areas.lastRefusal() + ")"));
 		}
