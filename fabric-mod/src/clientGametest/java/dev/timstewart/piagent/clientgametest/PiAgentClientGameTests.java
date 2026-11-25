@@ -66,10 +66,10 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 	}
 
 	/**
-	 * Scenarios that measure a failure no guardian handles yet (each says why): run only when named with {@code -Ponly},
-	 * not in the whole suite.
+	 * Scenarios that measure a failure no guardian handles yet (each says why), or a long measurement (castle-slice):
+	 * run only when named with {@code -Ponly}, not in the whole suite.
 	 */
-	static final Set<String> ON_REQUEST = Set.of("cave-skeletons", "pillager-far-flank");
+	static final Set<String> ON_REQUEST = Set.of("cave-skeletons", "pillager-far-flank", "castle-slice");
 
 	static List<Scenario> scenarios() {
 		return List.of(
@@ -313,6 +313,10 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 			new Scenario("build-up-from-step", Building::buildUpFromStep),
 			new Scenario("build-climbs-elsewhere", Building::buildClimbsElsewhere),
 			new Scenario("build-high-on-tower", Building::buildHighOnTower),
+			new Scenario("build-pillar-of-last-blocks", Building::buildPillarOfLastBlocks),
+			new Scenario("build-walks-round-leaves", Building::buildWalksRoundLeaves),
+			new Scenario("build-row-from-high-floor", Building::buildRowFromHighFloor),
+			new Scenario("build-climbs-from-low-floor", Building::buildClimbsFromLowFloor),
 			new Scenario("storey-job-keeping-eave", Building::storeyJobKeepingEave),
 			new Scenario("roof-rim-from-up-high", Building::roofRimFromUpHigh),
 			new Scenario("step-down-into-room", Building::stepDownIntoRoom),
@@ -329,6 +333,7 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 			new Scenario("plan-both-halves-named", Schematics::bothHalvesNamed),
 			new Scenario("schematic-over-protected-area", Schematics::overProtectedArea),
 			new Scenario("schematic-progress", Schematics::schematicProgress),
+			new Scenario("castle-slice", Schematics::castleSlice),
 			new Scenario("climb-out-of-own-shaft", Mess::climbOutOfOwnShaft),
 			new Scenario("drowning-in-flooded-cave", Hazards::drowningInFloodedCave),
 			new Scenario("drowning-under-ice", Hazards::drowningUnderIce),

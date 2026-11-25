@@ -97,6 +97,21 @@ final class BaritoneNavigator implements Navigator {
 		return "baritone";
 	}
 
+	private Set<Block> keptWhole = Set.of();
+
+	@Override
+	public void keepWhole(Set<Block> blocks) {
+		keptWhole = Set.copyOf(blocks);
+		Settings settings = BaritoneAPI.getSettings();
+		settings.blocksToDisallowBreaking.value = new java.util.ArrayList<>(keptWhole);
+		settings.allowBreakAnyway.value = new java.util.ArrayList<>(LEAVES.stream().filter(block -> !keptWhole.contains(block)).toList());
+	}
+
+	@Override
+	public Set<Block> keptWhole() {
+		return keptWhole;
+	}
+
 	@Override
 	public void goTo(BlockPos target, double range) {
 		int radius = (int)Math.floor(range);

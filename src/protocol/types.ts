@@ -555,7 +555,7 @@ export type PlanProgress = {
   byLayer?: { y: number; left: number }[] | undefined;
   nearestLeft?: (Vec3Like & { now: string; want: string })[] | undefined;
   stuck?: (Vec3Like & { reason: string })[] | undefined;
-  /** Spots left that lie inside the NPC's own protected areas, per area: the worker leaves them as they are. */
+  /** Spots left inside the NPC's own protected areas that hold a block the work would have to break, per area: the worker leaves them as they are (it fills the empty ones). */
   inProtectedAreas?: { name: string; from: Vec3Like; to: Vec3Like; spots: number }[] | undefined;
   ratePerHour?: number | undefined;
 };

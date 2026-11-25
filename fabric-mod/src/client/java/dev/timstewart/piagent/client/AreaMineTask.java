@@ -170,6 +170,11 @@ final class AreaMineTask implements Task {
 								skip("out of sight behind " + name(mc, blocking) + (Areas.protecting(blocking) != null ? " in a protected area" : " that cannot be broken"));
 								return null;
 							}
+							if (runner.navigator().keptWhole().contains(mc.level.getBlockState(blocking).getBlock())) {
+								// working to a plan: a tree or an ore that is not the plan's is not broken to see past it
+								skip("out of sight behind " + name(mc, blocking) + ", which is not the plan's (leaves, logs and ores are not broken on the way)");
+								return null;
+							}
 							stopNav();
 							obstacle = blocking;
 							go(Phase.DIG);

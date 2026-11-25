@@ -34,6 +34,7 @@ public final class WorldEdits {
 	private static int clock;
 	private static BlockState beforeUse;
 	private static BlockPos useAt;
+	private static Block useBlock;
 
 	private WorldEdits() {
 	}
@@ -44,6 +45,7 @@ public final class WorldEdits {
 		farmland.clear();
 		beforeUse = null;
 		useAt = null;
+		useBlock = null;
 	}
 
 	/** What the blocks held that {@code cause} broke in the last few ticks, gone now but not yet in the ledger. */
@@ -74,10 +76,11 @@ public final class WorldEdits {
 		}
 	}
 
-	/** Before a use of an item on a block: where a placed block would go, and what is there now. */
-	public static void beforeUse(BlockHitResult hit) {
+	/** Before a use of an item on a block: where a placed block would go, what is there now, and the block the item in that hand places. */
+	public static void beforeUse(LocalPlayer player, net.minecraft.world.InteractionHand hand, BlockHitResult hit) {
 		Minecraft mc = Minecraft.getInstance();
 		useAt = null;
+		useBlock = null;
 		if (mc.level == null) {
 			return;
 		}
@@ -85,22 +88,24 @@ public final class WorldEdits {
 		// a click on grass or snow puts the block in its place; otherwise beside the clicked face
 		BlockPos at = clicked.canBeReplaced() ? hit.getBlockPos() : hit.getBlockPos().relative(hit.getDirection());
 		BlockState there = mc.level.getBlockState(at);
-		if (there.canBeReplaced()) {
+		// the item is read now: placing the last of a stack empties the hand before the use returns
+		if (there.canBeReplaced() && player != null && player.getItemInHand(hand).getItem() instanceof BlockItem item) {
 			useAt = at.immutable();
 			beforeUse = there;
+			useBlock = item.getBlock();
 		}
 	}
 
 	/** A use of an item on a block went through: a placed block is confirmed a few ticks later and recorded. */
 	public static void used(BlockHitResult hit) {
-		Minecraft mc = Minecraft.getInstance();
-		if (useAt == null || mc.player == null || !(mc.player.getMainHandItem().getItem() instanceof BlockItem item)) {
+		if (useAt == null || useBlock == null) {
 			return;
 		}
 		Navigator nav = PiAgentClient.runner().navigatorIfReady();
 		boolean foothold = nav instanceof BaritoneNavigator baritone && baritone.diggingOut();
-		pending.add(new Pending(useAt, beforeUse, item.getBlock(), clock, foothold ? "pathfinding" : Changes.cause(), foothold));
+		pending.add(new Pending(useAt, beforeUse, useBlock, clock, foothold ? "pathfinding" : Changes.cause(), foothold));
 		useAt = null;
+		useBlock = null;
 	}
 
 	static void tick(Minecraft mc) {

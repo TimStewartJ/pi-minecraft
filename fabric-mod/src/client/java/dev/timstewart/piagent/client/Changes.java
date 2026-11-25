@@ -286,6 +286,37 @@ final class Changes {
 		return entry != null && !stale(level, entry) && entry.kind() == Kind.PLACED;
 	}
 
+	/**
+	 * Spots {@code cause} changed since {@code since} (ms) that held a block before and hold another or none now, other
+	 * than {@code planned} ones: what an action broke outside its plan, net (what it put up for itself and took down
+	 * again is no change).
+	 */
+	static List<Entry> brokenOutside(ClientLevel level, long since, String cause, java.util.function.Predicate<BlockPos> planned) {
+		return here(level).stream().filter(entry -> entry.at >= since && entry.cause.equals(cause) && entry.kind() != Kind.PLACED && !planned.test(entry.pos)).toList();
+	}
+
+	/** Up to {@code max} of them: [{x, y, z, was, now}]. */
+	static JsonArray entriesJson(List<Entry> list, int max) {
+		JsonArray array = new JsonArray();
+		list.stream().limit(max).forEach(entry -> {
+			JsonObject json = Terrain.json(entry.pos);
+			json.addProperty("was", entry.original.replace("minecraft:", ""));
+			json.addProperty("now", entry.current.replace("minecraft:", ""));
+			array.add(json);
+		});
+		return array;
+	}
+
+	/** "broke nothing outside the plan", or "broke 2 blocks outside the plan: oak_planks at x y z, ...". */
+	static String describeBroken(List<Entry> list) {
+		if (list.isEmpty()) {
+			return "broke nothing outside the plan";
+		}
+		return "broke " + list.size() + " block" + (list.size() == 1 ? "" : "s") + " outside the plan: " + String.join(", ", list.stream().limit(5)
+			.map(entry -> entry.originalBlock().replace("minecraft:", "") + " at " + entry.pos.getX() + " " + entry.pos.getY() + " " + entry.pos.getZ()).toList())
+			+ (list.size() > 5 ? " and " + (list.size() - 5) + " more" : "") + " (minecraft_undo can put them back)";
+	}
+
 	/** Noted in a world whose clock has since gone back: the world was replaced (reset, or a new one on the same address). */
 	private static boolean stale(ClientLevel level, Entry entry) {
 		return entry.gameTime > level.getGameTime() + STALE_SLACK_TICKS;

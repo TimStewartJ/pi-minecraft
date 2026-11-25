@@ -427,7 +427,8 @@ final class Plan {
 	 * The plan measured against the world: {@code total}, {@code done}, {@code left}, {@code unloaded} (in chunks not
 	 * loaded, neither), {@code byLayer} (spots left per layer, top down), {@code leftLowestY}, {@code nearestLeft},
 	 * {@code fluid} (planned spots holding water or lava), {@code inProtectedAreas} (spots left inside the agent's protected
-	 * areas, per area: the worker leaves them), {@code stuck} (spots the worker gave up on, and why) and
+	 * areas that hold a block the work would have to break, per area: the worker leaves them; empty ones it builds),
+	 * {@code stuck} (spots the worker gave up on, and why) and
 	 * {@code ratePerHour} (spots done since the plan was made). Read at most once a second.
 	 */
 	JsonObject progress(ClientLevel level, BlockPos from) {
@@ -469,7 +470,7 @@ final class Plan {
 			}
 			left++;
 			layers[pos.getY() - minY]++;
-			Areas.Area guard = guards.isEmpty() ? null : Areas.first(guards, pos);
+			Areas.Area guard = guards.isEmpty() || state.canBeReplaced() ? null : Areas.first(guards, pos);
 			if (guard != null) {
 				guarded.merge(guard, 1, Integer::sum);
 			}
@@ -593,7 +594,8 @@ final class Plan {
 		List<String> notes = new ArrayList<>();
 		if (left > 0) {
 			notes.add(left + " left" + (progress.has("leftLowestY") ? ", lowest layer left y" + progress.get("leftLowestY").getAsInt() : "")
-				+ (progress.has("inProtectedAreas") ? "; " + Areas.describeInside(progress.getAsJsonArray("inProtectedAreas"), "of them") + ", which the work leaves as they are" : ""));
+				+ (progress.has("inProtectedAreas") ? "; " + Areas.describeInside(progress.getAsJsonArray("inProtectedAreas"), "of them")
+					+ ", holding a block the work would have to break there, which it leaves as they are" : ""));
 		}
 		if (unloaded > 0) {
 			notes.add(unloaded + " in chunks not loaded");

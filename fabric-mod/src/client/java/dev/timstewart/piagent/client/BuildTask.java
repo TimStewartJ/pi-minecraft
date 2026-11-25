@@ -61,6 +61,9 @@ import net.minecraft.world.phys.Vec3;
  * <li>Natural terrain or plants in the way of a block are dug out; anything else in the way is reported.</li>
  * <li>Afterwards scaffolding and pillars are taken down again and the drops around the build are picked up (one lying where
  * no body fits, as under a block of the build, from a spot within pickup reach of it).</li>
+ * <li>Its walks break no leaves, logs or ores the plan does not break itself; a block the feet stood in when a climb began
+ * (a slab, a stair, a path) is the pillar's foot and stays. The answer says what it placed, what it skipped (where and
+ * why) and what it broke outside the plan (from the change ledger: its own scaffolding taken down again is no change).</li>
  * </ul>
  * Fails up front, building nothing, when the inventory lacks the materials (spots already right need none). Block
  * orientation (stairs, logs) follows how the player happens to face; place those singly if it matters.
@@ -228,7 +231,7 @@ final class BuildTask implements Task {
 		Set<BlockPos> counted = new HashSet<>();
 		for (BlockPos pos : java.util.stream.Stream.concat(pillar.stream(), scaffold.stream()).toList()) {
 			BlockState state = level.getBlockState(pos);
-			if (!counted.add(pos) || state.isAir()) {
+			if (!counted.add(pos) || state.isAir() || pos.equals(adoptedBase)) {
 				continue;
 			}
 			ticks += Inventories.breakTicks(player, state) + TAKE_DOWN_EXTRA_TICKS + (pillar.contains(pos) ? 0 : TAKE_DOWN_WALK_TICKS);
@@ -338,6 +341,12 @@ final class BuildTask implements Task {
 				return failure;
 			}
 			prepared = true;
+			startedAt = System.currentTimeMillis();
+			if (runner.navigator() != null && !action.preview()) {
+				keptBefore = runner.navigator().keptWhole();
+				keptOnWalks = keptOnTheWay(planBreaks(mc.level));
+				runner.navigator().keepWhole(keptOnWalks);
+			}
 		}
 		return switch (step) {
 			case NEXT -> next(mc, player);
@@ -914,7 +923,11 @@ final class BuildTask implements Task {
 			&& current.pos().getY() > player.getY() + 1) {
 			// placing walked (pathfinding) for a spot in reach of it and found none
 			noWalkFrom(mc.level, player, current.pos());
-			if (pillar.isEmpty() && stranded(mc.level, player)) {
+			if (pillar.isEmpty() && stranded(mc.level, player) && !scaffolding && fromThisFloor(mc.level, player)) {
+				// no way down from up here, but somewhere on this floor has it in reach (or a column of it to climb in)
+				return null;
+			}
+			if (pillar.isEmpty() && stranded(mc.level, player) && (scaffolding || !roomToClimb(mc.level, player.blockPosition(), current.pos()))) {
 				// no way down from up here: not one walk down after another to pillar up from the ground
 				Target gone = scaffolding ? pending.stream().filter(target -> !target.clear()).min(Comparator.comparingInt(target -> target.pos().getY())).orElse(null) : current;
 				if (gone != null) {
@@ -1207,7 +1220,7 @@ final class BuildTask implements Task {
 
 	/** Walk to the spot chosen for the current block, then place it (or climb first); if the walk fails, place the ordinary way. */
 	private ActionResult tickGoClimb(Minecraft mc, LocalPlayer player) {
-		if ((player.blockPosition().equals(climbSpot) && player.onGround()) || (!climbAfter && !toPerch && !keepSide && Reach.inReach(player, current.pos()))) {
+		if ((feetAt(player).equals(climbSpot) && player.onGround()) || (!climbAfter && !toPerch && !keepSide && Reach.inReach(player, current.pos()))) {
 			fromPillar = false;
 			ActionRunner.releaseMovement(mc);
 			if (runner.navigator() != null) {
@@ -1265,8 +1278,26 @@ final class BuildTask implements Task {
 		return null;
 	}
 
+	/**
+	 * The spot the feet stand in, as the spots to stand on are counted: over a block lower than a full one (a bottom slab,
+	 * a stair, a path) the one above it, though the player's block position is that block's.
+	 */
+	private static BlockPos feetAt(LocalPlayer player) {
+		return BlockPos.containing(player.getX(), player.getY() + 0.5, player.getZ());
+	}
+
+	/**
+	 * How high the top of what the feet stand on must be (of a block) for a jump from it to clear a block put under them:
+	 * a jump rises about 1.25, and the block's top is a full block over that one's.
+	 */
+	private static final double LOWEST_TO_PILLAR_FROM = 0.8;
+
 	/** The walk to the spot chosen for the current block failed: climb from elsewhere, or place the ordinary way. */
 	private ActionResult walkFailed(Minecraft mc, LocalPlayer player) {
+		if (pillar.isEmpty() && current.block() != null && !current.clear() && stranded(mc.level, player) && fromThisFloor(mc.level, player)) {
+			// no way down from up here, but the spot it could not get to was not the only one: one on this floor has it in reach
+			return null;
+		}
 		if (pillar.isEmpty() && !current.clear() && stranded(mc.level, player)) {
 			// no way down from up here: the walks down to pillar up from the ground all fail the same way
 			PiAgentClient.LOG.info("pi-agent build: could not get to {} to place {}; no way down from {}", climbSpot.toShortString(), current.pos().toShortString(),
@@ -1702,6 +1733,34 @@ final class BuildTask implements Task {
 	private record FloorSpot(BlockPos at, boolean climb) {
 	}
 
+	/**
+	 * Stuck on a floor with no way down, the walk or the reach for the current block having failed: to another spot on
+	 * this floor it is in reach from (or a column of it to climb in), as a player looks round the floor it stands on
+	 * before giving a block up (live, 2026-11-25: blocks skipped as "no way down", then placed by hand from the floor).
+	 * At most {@link #MAX_FLOOR_TRIES} times a block; false when there is none.
+	 */
+	private boolean fromThisFloor(ClientLevel level, LocalPlayer player) {
+		if (floorTries.merge(current.pos(), 1, Integer::sum) > MAX_FLOOR_TRIES) {
+			return false;
+		}
+		FloorSpot spot = onThisFloor(level, player, current.pos(), floorHere(level, player));
+		if (spot == null || !spot.climb() && spot.at().equals(standingAt(level, player))) {
+			return false;
+		}
+		PiAgentClient.LOG.info("pi-agent build: no way down from {}: {} {} from {} on this floor", standingAt(level, player).toShortString(), spot.climb() ? "climbing for" : "placing",
+			current.pos().toShortString(), spot.at().toShortString());
+		climbSpot = spot.at();
+		climbAfter = spot.climb();
+		climbNav = false;
+		climbStall = 0;
+		go(Step.GO_CLIMB);
+		keepSide = !spot.climb();
+		return true;
+	}
+
+	private final Map<BlockPos, Integer> floorTries = new HashMap<>();
+	private static final int MAX_FLOOR_TRIES = 2;
+
 	/** Where it stood when it last set aside what a floor it is stuck on cannot reach. */
 	private BlockPos prunedAt;
 
@@ -1940,6 +1999,10 @@ final class BuildTask implements Task {
 					if (!(free(level, stand) && free(level, stand.above()) && !free(level, stand.below()))) {
 						continue;
 					}
+					if (level.getBlockState(stand.below()).getCollisionShape(level, stand.below()).max(Direction.Axis.Y) < LOWEST_TO_PILLAR_FROM) {
+						// on a bottom slab or the like: a jump from it does not clear a block put under the feet
+						break;
+					}
 					// open from the ground to above the block: room for the pillar and the head on top of it
 					boolean clear = true;
 					for (BlockPos up = stand; up.getY() <= pos.getY() + 1; up = up.above()) {
@@ -2031,6 +2094,8 @@ final class BuildTask implements Task {
 		climbStall = 0;
 		climbBase = from;
 		if (pillar.isEmpty()) {
+			adoptedBase = null;
+			baseStoodIn = !free(level, from);
 			perchedAt = Integer.MIN_VALUE;
 			perchClimbed = false;
 			climbFrom = from;
@@ -2184,12 +2249,25 @@ final class BuildTask implements Task {
 		}
 		if (!free(level, under)) {
 			pillar.add(under);
-			putUpForItself(mc, under);
+			if (pillar.size() == 1 && baseStoodIn) {
+				// the block it stood in when the climb began (a slab, a stair, a path): the pillar's foot, not its own
+				adoptedBase = under;
+			} else {
+				putUpForItself(mc, under);
+			}
 			climbStall = 0;
 			mc.options.keyJump.setDown(false);
 		}
 		return null;
 	}
+
+	/**
+	 * The climb began standing in a block lower than a full one (a bottom slab, a stair, a path or farmland): the
+	 * pillar's foot is that block, which was there before and stays (live, on castle floors and roof rims; game test
+	 * storey-job-on-house: a roof rim's stair broken taking a pillar down). Null when the pillar's foot is its own.
+	 */
+	private BlockPos adoptedBase;
+	private boolean baseStoodIn;
 
 	/** Break the pillar under the feet, top down (a pillar block that is itself part of the build stays). */
 	private ActionResult tickDescend(Minecraft mc, LocalPlayer player) {
@@ -2199,9 +2277,12 @@ final class BuildTask implements Task {
 			BlockPos top = pillar.get(pillar.size() - 1);
 			Target wanted = pending.stream().filter(target -> target.pos().equals(top)).findFirst().orElse(null);
 			boolean keep = targetSpots.contains(top) && level.getBlockState(top).is(scaffoldBlockAt(level, top)) && wanted == null;
-			if (level.getBlockState(top).isAir() || keep) {
+			if (level.getBlockState(top).isAir() || keep || top.equals(adoptedBase)) {
 				if (keep) {
 					planBlockIn(top);
+				}
+				if (top.equals(adoptedBase)) {
+					adoptedBase = null;
 				}
 				pillar.remove(pillar.size() - 1);
 				stopDigging(mc);
@@ -2223,8 +2304,9 @@ final class BuildTask implements Task {
 		if (stepTicks > DIG_LIMIT_TICKS) {
 			PiAgentClient.LOG.info("pi-agent build: pillar of {} left at {} (standing at {})", pillar.size(), pillar.get(pillar.size() - 1).toShortString(),
 				player.blockPosition().toShortString());
-			scaffold.addAll(pillar);
+			scaffold.addAll(pillar.stream().filter(pos -> !pos.equals(adoptedBase)).toList());
 			pillar.clear();
+			adoptedBase = null;
 			climbEnded();
 			return go(Step.NEXT);
 		}
@@ -2304,7 +2386,7 @@ final class BuildTask implements Task {
 				at = at.relative(direction);
 				for (BlockPos pos : List.of(at, at.above())) {
 					if (!free(level, pos)) {
-						ok &= targetSpots.contains(pos) || clearable(level.getBlockState(pos));
+						ok &= targetSpots.contains(pos) || clearable(level.getBlockState(pos)) && !keptOnWalks.contains(level.getBlockState(pos).getBlock());
 						gap.add(pos);
 					}
 				}
@@ -2559,10 +2641,17 @@ final class BuildTask implements Task {
 			skipped.forEach(reasons::addProperty);
 			data.add("skipReasons", reasons);
 		}
+		List<Changes.Entry> broken = brokenOutsidePlan(mc.level);
+		data.addProperty("brokenOutsidePlan", broken.size());
+		if (!broken.isEmpty()) {
+			data.add("brokenOutsidePlanAt", Changes.entriesJson(broken, 20));
+		}
+		restoreKept();
 		String message = "built: placed " + placed + ", cleared " + cleared + ", already there " + alreadyThere
 			+ (keptExisting > 0 ? ", left " + keptExisting + " spots that were not empty as they were" : "")
-			+ (skippedList.isEmpty() ? "" : ", skipped " + skippedList.size() + " (" + String.join("; ", skipped.keySet()) + ")")
-			+ (scaffoldNotPut.isEmpty() ? "" : "; scaffolding it could not put up: " + scaffoldNotPut.size() + " (last: " + lastScaffoldFailure + ")");
+			+ (skippedList.isEmpty() ? "" : ", skipped " + skippedList.size() + " (" + skippedWhere() + ")")
+			+ (scaffoldNotPut.isEmpty() ? "" : "; scaffolding it could not put up: " + scaffoldNotPut.size() + " (last: " + lastScaffoldFailure + ")")
+			+ "; " + Changes.describeBroken(broken);
 		finished = true;
 		lastUnfinished = null;
 		if (placed + cleared + alreadyThere == 0) {
@@ -2591,6 +2680,17 @@ final class BuildTask implements Task {
 		skippedList.add(json);
 		String key = reason.length() > 80 ? reason.substring(0, 80) : reason;
 		skipped.merge(key, 1, Integer::sum);
+		skippedAt.computeIfAbsent(key, k -> new ArrayList<>()).add(target.pos().toShortString());
+	}
+
+	/** Spots skipped and where, by reason, for the answer: "reason: x, y, z; x, y, z and 3 more". */
+	private final Map<String, List<String>> skippedAt = new LinkedHashMap<>();
+
+	private String skippedWhere() {
+		List<String> parts = new ArrayList<>();
+		skippedAt.forEach((reason, at) -> parts.add(reason + ": " + String.join("; ", at.subList(0, Math.min(3, at.size())))
+			+ (at.size() > 3 ? " and " + (at.size() - 3) + " more" : "")));
+		return String.join("; ", parts);
 	}
 
 	private ActionResult go(Step next) {
@@ -2868,6 +2968,52 @@ final class BuildTask implements Task {
 		return CLEARABLE.contains(path) || CLEARABLE_SUFFIXES.stream().anyMatch(path::endsWith) || state.canBeReplaced();
 	}
 
+	/** When the work began (ms, for what it broke outside the plan), and what its walks kept whole before it. */
+	private long startedAt;
+	private Set<Block> keptBefore;
+	private Set<Block> keptOnWalks = Set.of();
+
+	/** The kinds of block the plan breaks on purpose: what stands in its spots to clear, and in spots that get another block. */
+	private Set<Block> planBreaks(ClientLevel level) {
+		Set<Block> kinds = new HashSet<>();
+		for (Target target : planned.values()) {
+			BlockState state = level.getBlockState(target.pos());
+			if (!state.canBeReplaced() && (target.clear() || !state.is(target.block()))) {
+				kinds.add(state.getBlock());
+			}
+		}
+		return kinds;
+	}
+
+	/**
+	 * What walks keep whole while working to a plan: the land's living and valuable blocks (leaves, logs, ores), except
+	 * the kinds the plan itself breaks. Getting to a spot is never worth a tree or an ore that is not the plan's.
+	 */
+	static Set<Block> keptOnTheWay(Set<Block> planBreaks) {
+		Set<Block> kept = new HashSet<>();
+		for (Block block : BuiltInRegistries.BLOCK) {
+			BlockState state = block.defaultBlockState();
+			if (!planBreaks.contains(block) && (state.is(net.minecraft.tags.BlockTags.LEAVES) || state.is(net.minecraft.tags.BlockTags.LOGS)
+				|| BuiltInRegistries.BLOCK.getKey(block).getPath().endsWith("_ore"))) {
+				kept.add(block);
+			}
+		}
+		return kept;
+	}
+
+	/** Its walks back to keeping whole what they kept before it began. */
+	private void restoreKept() {
+		if (keptBefore != null && runner.navigator() != null) {
+			runner.navigator().keepWhole(keptBefore);
+			keptBefore = null;
+		}
+	}
+
+	/** What the build broke outside its plan (net, from the change ledger): its own scaffolding taken down again is not. */
+	private List<Changes.Entry> brokenOutsidePlan(ClientLevel level) {
+		return Changes.brokenOutside(level, startedAt, action.type(), pos -> planned.containsKey(pos) || companions.contains(pos));
+	}
+
 	/** A scaffold block that is not needed for the build itself (dirt, cobblestone...), or null. */
 	private Item scaffoldItem(LocalPlayer player) {
 		int index = Inventories.scaffoldBlock(player, 1, true, item -> Inventories.count(player, item) > reserved(item));
@@ -2888,6 +3034,7 @@ final class BuildTask implements Task {
 	@Override
 	public void stop(Minecraft mc) {
 		logTimes("stopped");
+		restoreKept();
 		if (prepared && !finished && !action.preview() && !pending.isEmpty() && area != null) {
 			JsonObject json = Terrain.boxJson(area);
 			json.addProperty("at", System.currentTimeMillis());
@@ -2905,7 +3052,7 @@ final class BuildTask implements Task {
 		if (litter != null && mc.level != null) {
 			// stopped before taking its scaffolding down: the clean-up does it later
 			for (BlockPos pos : java.util.stream.Stream.concat(scaffold.stream(), pillar.stream()).toList()) {
-				if (!mc.level.getBlockState(pos).isAir()) {
+				if (!mc.level.getBlockState(pos).isAir() && !pos.equals(adoptedBase)) {
 					putUpForItself(mc, pos);
 				}
 			}

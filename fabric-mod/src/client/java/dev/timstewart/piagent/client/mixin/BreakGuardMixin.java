@@ -43,7 +43,7 @@ abstract class BreakGuardMixin {
 
 	@Inject(method = "useItemOn", at = @At("HEAD"))
 	private void piAgent$beforePlacement(LocalPlayer player, InteractionHand hand, BlockHitResult hit, CallbackInfoReturnable<InteractionResult> cir) {
-		WorldEdits.beforeUse(hit);
+		WorldEdits.beforeUse(player, hand, hit);
 	}
 
 	@Inject(method = "useItemOn", at = @At("RETURN"))

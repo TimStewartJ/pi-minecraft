@@ -274,7 +274,7 @@ final class Building {
 			}
 		}
 		Check.equal("walls broken on the way", missing(s, walls, Blocks.OAK_PLANKS), List.of());
-		Check.that(!built.message().contains("dug through"), "dug through blocks outside the plan: %s", built.message());
+		Check.that(!built.message().contains("outside the plan:"), "dug through blocks outside the plan: %s", built.message());
 		// breaking them by hand takes about 68 ticks each: the rest (getting up there, moving about, picking up) stays a small part
 		Check.that(ticks <= roof.size() * 70 * 3 / 2, "took %d ticks for %d blocks (more than 1.5 times breaking them by hand)", ticks, roof.size());
 		Check.that(s.serverCount(Items.SPRUCE_SLAB) + s.serverCount(Items.SPRUCE_STAIRS) >= roof.size() - 3, "picked up %d slabs and %d stairs of %d",
@@ -889,6 +889,162 @@ final class Building {
 		s.ctx.waitTicks(40);
 		Check.equal("scaffolding left standing", dirtAbove(s, o.offset(-8, 0, -8), o.offset(10, 14, 8)), 0L);
 		s.clearAround(12);
+	}
+
+	/**
+	 * A block six up against a stone post, climbed for on a pillar of odd blocks carried one of each (live, 2026-11-25
+	 * 06:59Z: a pillar of the last andesite and the last oak plank carried; 11-22 22:58Z: of the last dirt and spruce
+	 * plank): the pillar is the build's own and comes down again, so the change ledger of a job round it holds the placed
+	 * block and nothing else. Before, a block put down from the last of a stack was not noted as placed (the hand was
+	 * empty when the placement was noted), so taking the pillar down was noted as blocks broken outside the plan
+	 * ("Builder broke oak plank -1215 56 -78 and andesite -1215 55 -78 outside plan"), which the agent then "restored".
+	 */
+	static void buildPillarOfLastBlocks(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.clearAround(10);
+		BlockPos o = s.area;
+		s.fill(Blocks.STONE, o.offset(3, 0, 0), o.offset(3, 8, 0));
+		BlockPos target = o.offset(2, 6, 0);
+		s.giveOnly(new ItemStack(Items.STONE_PICKAXE), new ItemStack(Items.STONE_BRICKS, 1), new ItemStack(Items.ANDESITE, 1), new ItemStack(Items.COBBLESTONE, 1),
+			new ItemStack(Items.DIRT, 1), new ItemStack(Items.OAK_PLANKS, 1), new ItemStack(Items.BREAD, 4));
+		s.standOn(o.offset(-1, -1, 0));
+		String job = "pillar-ledger";
+		Api.Response begin = s.api.act("{\"type\":\"job\",\"mode\":\"begin\",\"name\":\"%s\",\"from\":%s,\"to\":%s}", job,
+			PiAgentClientGameTests.Scenarios.posJson(target), PiAgentClientGameTests.Scenarios.posJson(target));
+		Check.that(begin.ok(), "begin the job: %s", begin.json());
+		try {
+			Api.Response[] built = new Api.Response[1];
+			buildWatching(s, "build-pillar-of-last-blocks", Map.of(target, "stone_bricks"), built);
+			Check.equal("block missing (" + built[0].message() + ")", missing(s, List.of(target), Blocks.STONE_BRICKS), List.of());
+			s.ctx.waitTicks(20);
+			Api.Response changes = s.api.act("{\"type\":\"changes\",\"radius\":12,\"job\":\"%s\"}", job);
+			PiAgentClientGameTests.LOG.info("build-pillar-of-last-blocks: changes {}", changes.json());
+			JsonObject kinds = changes.data().getAsJsonObject("byKind");
+			Check.that(changes.ok() && changes.data().get("spots").getAsInt() == 1 && kinds.has("placed") && !kinds.has("dug"),
+				"the ledger holds the placed block and nothing broken: %s (build: %s)", changes.json(), built[0].json());
+			Check.that(built[0].data().has("brokenOutsidePlan") && built[0].data().get("brokenOutsidePlan").getAsInt() == 0,
+				"the build says what it broke outside the plan (nothing): %s", built[0].json());
+			long standing = s.server.computeOnServer(srv -> BlockPos.betweenClosedStream(o.offset(-6, 0, -6), o.offset(6, 8, 6))
+				.filter(p -> !p.equals(target) && !srv.overworld().getBlockState(p).isAir() && !srv.overworld().getBlockState(p).is(Blocks.STONE)).count());
+			Check.equal("blocks of its own left standing", standing, 0L);
+		} finally {
+			s.api.act("{\"type\":\"job\",\"mode\":\"finish\"}");
+			s.clearAround(10);
+		}
+	}
+
+	/**
+	 * The bot inside a pen of leaves two high, open only on the far side from a block to place outside it, out of reach
+	 * from inside (live, 2026-11-25 11:33Z: a build of three logs "dug through 6 blocks outside the plan on the way", five
+	 * red and one orange poplar leaves of a tree beside the work; 11-19 "builder roamed grove, dug spruce leaves"):
+	 * walking to a spot within reach of it goes round through the opening, breaking no leaf. Before, pathfinding pushed
+	 * through the hedge (it breaks leaves on any walk), and protected areas did not stop it in a build.
+	 */
+	static void buildWalksRoundLeaves(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.clearAround(12);
+		BlockPos o = s.area;
+		List<BlockPos> hedge = new ArrayList<>();
+		for (int dx = -3; dx <= 3; dx++) {
+			for (int dz = -3; dz <= 3; dz++) {
+				if (Math.max(Math.abs(dx), Math.abs(dz)) == 3 && !(dx == 3 && Math.abs(dz) <= 1)) {
+					hedge.add(o.offset(dx, 0, dz));
+					hedge.add(o.offset(dx, 1, dz));
+				}
+			}
+		}
+		s.server.runOnServer(srv -> hedge.forEach(pos -> srv.overworld().setBlockAndUpdate(pos,
+			Blocks.OAK_LEAVES.defaultBlockState().setValue(net.minecraft.world.level.block.LeavesBlock.PERSISTENT, true))));
+		s.waitForBlock(hedge.get(hedge.size() - 1), Blocks.OAK_LEAVES);
+		BlockPos target = o.offset(-8, 0, 0);
+		s.giveOnly(new ItemStack(Items.STONE_BRICKS, 1), new ItemStack(Items.BREAD, 4));
+		s.standOn(o.offset(0, -1, 0));
+		try {
+			Api.Response[] built = new Api.Response[1];
+			buildWatching(s, "build-walks-round-leaves", Map.of(target, "stone_bricks"), built);
+			long leaves = s.server.computeOnServer(srv -> hedge.stream().filter(pos -> srv.overworld().getBlockState(pos).is(Blocks.OAK_LEAVES)).count());
+			Check.equal("leaves of the hedge still standing (" + built[0].message() + ")", leaves, (long) hedge.size());
+			Check.equal("block missing (" + built[0].message() + ")", missing(s, List.of(target), Blocks.STONE_BRICKS), List.of());
+			Check.that(built[0].data().has("brokenOutsidePlan") && built[0].data().get("brokenOutsidePlan").getAsInt() == 0,
+				"the build says what it broke outside the plan (nothing): %s", built[0].json());
+		} finally {
+			s.clearAround(12);
+		}
+	}
+
+	/**
+	 * Up on a floor of stone bricks twenty over the ground with no way down and nothing carried to step down on, under a
+	 * roof three over the feet that covers half of it, a row of stone bricks to put against the roof's open edge, one up
+	 * from the roof's underside (live, 2026-11-25 00:25Z, the quarry roof 25 up: "could not get to -1213, 83, -87 to
+	 * place -1215, 83, -85; no way down from -1213, 79, -87", 25 such rows each with one block skipped as "out of reach: no
+	 * way down found from the floor", then placed by hand from the floor it stood on). The nearest spot within reach of
+	 * the first block is up on the roof, where no walk gets; the build places it from the floor instead. All placed,
+	 * none skipped.
+	 */
+	static void buildRowFromHighFloor(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.clearAround(10);
+		BlockPos o = s.area;
+		Runnable clearHigh = () -> s.command("fill %d %d %d %d %d %d minecraft:air", o.getX() - 8, GROUND + 15, o.getZ() - 8, o.getX() + 8, GROUND + 26, o.getZ() + 8);
+		clearHigh.run();
+		s.fill(Blocks.STONE_BRICKS, o.offset(-6, 19, -4), o.offset(6, 19, 4));
+		s.fill(Blocks.STONE_BRICKS, o.offset(0, 23, -4), o.offset(6, 23, 4));
+		List<BlockPos> row = between(o.offset(-1, 23, -2), o.offset(-1, 23, 2));
+		s.giveOnly(new ItemStack(Items.STONE_BRICKS, row.size()), new ItemStack(Items.BREAD, 4));
+		s.standOn(o.offset(4, 19, 0));
+		try {
+			Map<BlockPos, String> blocks = new java.util.LinkedHashMap<>();
+			row.forEach(pos -> blocks.put(pos, "stone_bricks"));
+			Api.Response[] built = new Api.Response[1];
+			long ticks = buildWatching(s, "build-row-from-high-floor", blocks, built);
+			JsonObject data = built[0].data();
+			Check.that(!built[0].message().contains("no way down"), "skipped as stranded: %s", built[0].json());
+			Check.that(data.get("skipped").getAsInt() == 0, "skipped: %s", built[0].json());
+			Check.equal("bricks missing (" + built[0].message() + ")", missing(s, row, Blocks.STONE_BRICKS), List.of());
+			Check.that(ticks <= 2400, "took %d ticks: %s", ticks, built[0].json());
+			double y = s.server.computeOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).getY());
+			Check.that(y >= GROUND + 19.9, "still up on the floor: y %.1f", y);
+		} finally {
+			clearHigh.run();
+			s.clearAround(10);
+		}
+	}
+
+	/**
+	 * A floor of dirt paths (a block lower than a full one, as farmland, mud and a stair's lower step are), a block six up
+	 * against a stone post: it climbs from the floor and digs no block of it out (a path under a block put on it turns to
+	 * dirt, as for any player). Before, a spot to climb from on top of such a block was never "arrived at" (the feet's block
+	 * position is the low block's, not the spot's), so each walk to one ran out its time and was given up ("could not get
+	 * to …"; 300 s and nothing placed on a slab floor), and a pillar put up where it stood took the low block as its own
+	 * first block and broke it coming down (game test storey-job-on-house: "broke 1 block outside the plan: spruce_stairs",
+	 * the roof rim stair it climbed from).
+	 */
+	static void buildClimbsFromLowFloor(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.clearAround(10);
+		BlockPos o = s.area;
+		s.command("fill %d %d %d %d %d %d minecraft:dirt_path", o.getX() - 6, GROUND, o.getZ() - 6, o.getX() + 6, GROUND, o.getZ() + 6);
+		s.waitForBlock(o.offset(6, 0, 6), Blocks.DIRT_PATH);
+		s.fill(Blocks.STONE, o.offset(3, 0, 0), o.offset(3, 8, 0));
+		List<BlockPos> floor = between(o.offset(-6, 0, -6), o.offset(6, 0, 6)).stream().filter(pos -> !pos.equals(o.offset(3, 0, 0))).toList();
+		BlockPos target = o.offset(2, 6, 0);
+		s.giveOnly(new ItemStack(Items.STONE_BRICKS, 1), new ItemStack(Items.DIRT, 16), new ItemStack(Items.BREAD, 4));
+		s.server.runOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).teleportTo(srv.overworld(), o.getX() - 2.5, GROUND + 0.9375, o.getZ() + 0.5, java.util.Set.of(), 0, 0, true));
+		s.ctx.waitFor(mc -> mc.player.onGround() && Math.abs(mc.player.getY() - (GROUND + 0.9375)) < 0.01, 200);
+		try {
+			Api.Response[] built = new Api.Response[1];
+			long ticks = buildWatching(s, "build-climbs-from-low-floor", Map.of(target, "stone_bricks"), built);
+			Check.equal("block missing (" + built[0].message() + ")", missing(s, List.of(target), Blocks.STONE_BRICKS), List.of());
+			s.ctx.waitTicks(20);
+			List<String> broken = s.server.computeOnServer(srv -> floor.stream().filter(pos -> !srv.overworld().getBlockState(pos).is(Blocks.DIRT_PATH) && !srv.overworld().getBlockState(pos).is(Blocks.DIRT))
+				.map(pos -> pos.toShortString() + " " + srv.overworld().getBlockState(pos)).toList());
+			Check.equal("blocks of the floor dug out (" + built[0].message() + ")", broken, List.of());
+			Check.that(built[0].data().get("brokenOutsidePlan").getAsInt() == 0, "the build says it broke nothing outside the plan: %s", built[0].json());
+			Check.that(ticks <= 1600, "took %d ticks: %s", ticks, built[0].json());
+			Check.equal("scaffolding left standing", dirtAbove(s, o.offset(-8, 1, -8), o.offset(8, 10, 8)), 0L);
+		} finally {
+			s.clearAround(10);
+		}
 	}
 
 	/**

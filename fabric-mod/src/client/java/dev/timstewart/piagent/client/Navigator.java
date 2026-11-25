@@ -56,6 +56,18 @@ interface Navigator {
 	}
 
 	/**
+	 * Kinds of block no walk breaks, even to dig a way or to push through foliage, until set again (empty: none). A
+	 * build keeps what it does not mean to change whole on its walks: the leaves, logs and ores round its work.
+	 */
+	default void keepWhole(java.util.Set<net.minecraft.world.level.block.Block> blocks) {
+	}
+
+	/** What {@link #keepWhole} set last. */
+	default java.util.Set<net.minecraft.world.level.block.Block> keptWhole() {
+		return java.util.Set.of();
+	}
+
+	/**
 	 * Whether the running action has a dig option the agent can turn on, so a walk that finds no way says how to
 	 * retry: with dig on that action, or (for one without, like dig_block) with a move_to that digs.
 	 */

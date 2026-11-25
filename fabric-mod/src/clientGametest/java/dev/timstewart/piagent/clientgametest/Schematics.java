@@ -549,10 +549,12 @@ final class Schematics {
 
 	/**
 	 * A schematic laid out over part of an area the agent protected before it read the file (as any later plan can cover
-	 * a house it protected earlier): reading it with its corner, beginning a job with it as the plan, a preview and a
-	 * build each say how many of its planned spots lie in that protected area, by name and box, which the work leaves as
-	 * they are. The preview counts only what the work would do; the build places the rest, leaves the protected spots
-	 * empty and does not list them as given up on.
+	 * a house it protected earlier, or a tree it is repairing): in the protected area one planned spot holds a block
+	 * (dirt where the log goes) and two are empty. Placing into an empty spot breaks nothing, as place_block puts a
+	 * block there: the build places those two (live, 2026-11-22 02:16Z: a job of 22 logs and leaves to repair a tree
+	 * inside the agent's own protected area, every spot left by the build and placed by hand). The spot that holds a
+	 * block would need breaking inside the area: reading the file, beginning the job, a preview and the build each name
+	 * that one, by area name and box, which the work leaves as it is, and it is not listed as given up on.
 	 */
 	static void overProtectedArea(PiAgentClientGameTests.Scenarios s) {
 		s.goToArea();
@@ -568,6 +570,8 @@ final class Schematics {
 		// the piece's east column: its log, stone bricks and glass (its air spot is not planned with air left as it is)
 		BlockPos from = at.offset(2, 0, 0);
 		BlockPos to = at.offset(2, 1, 1);
+		// what stands in the area where the log goes
+		s.setBlocks(Blocks.COBBLESTONE, from);
 		Api.Response protect = s.api.act("{\"type\":\"area_policy\",\"areas\":[{\"name\":\"keep_me\",\"kind\":\"protect\",\"from\":%s,\"to\":%s}]}",
 			PiAgentClientGameTests.Scenarios.posJson(from), PiAgentClientGameTests.Scenarios.posJson(to));
 		Check.that(protect.ok(), "protect the east column: %s", protect.json());
@@ -576,35 +580,34 @@ final class Schematics {
 
 		Api.Response info = s.api.act("{\"type\":\"schematic\",\"schematic\":\"%s\",\"air\":\"leave\",\"at\":%s}", path(file), PiAgentClientGameTests.Scenarios.posJson(at));
 		PiAgentClientGameTests.LOG.info("schematic over a protected area: {}", info.json());
-		Check.that(info.ok() && info.message().contains("3 of its planned spots are inside your protected area keep_me"), "the read names the overlap: %s", info.json());
-		Check.that(info.data().has("inProtectedAreas") && info.data().getAsJsonArray("inProtectedAreas").get(0).getAsJsonObject().get("spots").getAsInt() == 3
+		Check.that(info.ok() && info.message().contains("1 of its planned spots are inside your protected area keep_me"), "the read names the overlap: %s", info.json());
+		Check.that(info.data().has("inProtectedAreas") && info.data().getAsJsonArray("inProtectedAreas").get(0).getAsJsonObject().get("spots").getAsInt() == 1
 			&& info.data().getAsJsonArray("inProtectedAreas").get(0).getAsJsonObject().get("name").getAsString().equals("keep_me"), "the read's data: %s", info.json());
 
 		String part = "{\"schematic\":\"%s\",\"air\":\"leave\",\"x\":%d,\"y\":%d,\"z\":%d}".formatted(path(file), at.getX(), at.getY(), at.getZ());
 		Api.Response begin = s.api.act("{\"type\":\"job\",\"mode\":\"begin\",\"name\":\"piece\",\"plan\":[%s]}", part);
 		PiAgentClientGameTests.LOG.info("job over a protected area: {}", begin.json());
-		Check.that(begin.ok() && begin.message().contains("3 of them inside your protected area keep_me"), "beginning the job names the overlap: %s", begin.json());
+		Check.that(begin.ok() && begin.message().contains("1 of them inside your protected area keep_me"), "beginning the job names the overlap: %s", begin.json());
 
 		Api.Response preview = s.api.act("{\"type\":\"build\",\"job\":true,\"preview\":true}");
 		PiAgentClientGameTests.LOG.info("preview over a protected area: {}", preview.json());
-		Check.that(preview.ok() && preview.message().contains("to place 6") && preview.message().contains("3 of them inside your protected area keep_me")
-			&& !preview.data().getAsJsonObject("needed").has("glass"), "the preview counts what the work does and names the overlap: %s", preview.json());
+		Check.that(preview.ok() && preview.message().contains("to place 8") && preview.message().contains("1 of them inside your protected area keep_me")
+			&& preview.data().getAsJsonObject("needed").has("glass") && !preview.data().getAsJsonObject("remove").has("cobblestone"),
+			"the preview counts what the work does and names the overlap: %s", preview.json());
 
 		Api.Response built = s.api.act("{\"type\":\"build\",\"job\":true,\"limit\":64,\"timeoutMs\":200000}");
 		PiAgentClientGameTests.LOG.info("build over a protected area: {}", built.json());
 		JsonObject progress = built.data() == null ? null : built.data().getAsJsonObject("progress");
-		Check.that(progress != null && progress.get("left").getAsInt() == 3 && progress.getAsJsonArray("inProtectedAreas").get(0).getAsJsonObject().get("spots").getAsInt() == 3,
+		Check.that(progress != null && progress.get("left").getAsInt() == 1 && progress.getAsJsonArray("inProtectedAreas").get(0).getAsJsonObject().get("spots").getAsInt() == 1,
 			"the build's progress: %s", built.json());
-		Check.that(built.message().contains("placed 6") && built.message().contains("3 of them inside your protected area keep_me") && !built.message().contains("gave up"),
+		Check.that(built.message().contains("placed 8") && built.message().contains("1 of them inside your protected area keep_me") && !built.message().contains("gave up"),
 			"the build's answer: %s", built.json());
 		List<String> wrong = s.server.computeOnServer(srv -> {
 			List<String> list = new ArrayList<>();
-			for (BlockPos pos : List.of(from, at.offset(2, 0, 1), at.offset(2, 1, 0))) {
-				if (!srv.overworld().getBlockState(pos).isAir()) {
-					list.add(pos.toShortString() + " in the protected area holds " + srv.overworld().getBlockState(pos));
-				}
+			if (!srv.overworld().getBlockState(from).is(Blocks.COBBLESTONE)) {
+				list.add(from.toShortString() + " in the protected area holds " + srv.overworld().getBlockState(from));
 			}
-			for (BlockPos pos : List.of(at, at.offset(1, 0, 0), at.offset(0, 0, 1), at.offset(1, 0, 1), at.offset(0, 1, 0), at.offset(1, 1, 0))) {
+			for (BlockPos pos : List.of(at, at.offset(1, 0, 0), at.offset(0, 0, 1), at.offset(1, 0, 1), at.offset(0, 1, 0), at.offset(1, 1, 0), at.offset(2, 0, 1), at.offset(2, 1, 0))) {
 				if (srv.overworld().getBlockState(pos).isAir()) {
 					list.add(pos.toShortString() + " was not built");
 				}
@@ -613,7 +616,7 @@ final class Schematics {
 		});
 		Check.equal("spots", wrong, List.of());
 		JsonObject statusProgress = s.api.get("/status").json().getAsJsonObject("changes").getAsJsonObject("progress");
-		Check.that(statusProgress.has("inProtectedAreas") && statusProgress.getAsJsonArray("inProtectedAreas").get(0).getAsJsonObject().get("spots").getAsInt() == 3,
+		Check.that(statusProgress.has("inProtectedAreas") && statusProgress.getAsJsonArray("inProtectedAreas").get(0).getAsJsonObject().get("spots").getAsInt() == 1,
 			"the status's job progress: %s", statusProgress);
 		Check.that(s.api.act("{\"type\":\"job\",\"mode\":\"finish\"}").ok(), "finish the job");
 		s.clearAround(10);
@@ -621,5 +624,124 @@ final class Schematics {
 
 	private static String spot(BlockPos pos, String block) {
 		return "{\"x\":%d,\"y\":%d,\"z\":%d,\"block\":\"%s\"}".formatted(pos.getX(), pos.getY(), pos.getZ(), block);
+	}
+
+	/**
+	 * Measurement, on request: a slice of the live NPC's castle schematic (scenes/castle-slice.txt: autumn_castle_1, the
+	 * west end of the hall, 593 blocks over 27 layers, three storeys and a roof) set down on open ground as a job's plan,
+	 * with every block it needs, scaffolding dirt and tools, worked with build job: true, limit 64, a call after another
+	 * until the plan is done or three calls in a row change nothing (at most 30). It logs what a long build job turns
+	 * into on the server: spots as planned, spots left and why, blocks broken that are not the plan's (ground under and
+	 * round it) and blocks of its own left standing, and the game ticks it took. Never a death or a fall of more than three.
+	 */
+	static void castleSlice(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		BlockPos o = s.area.offset(3, 0, -5);
+		Map<BlockPos, BlockState> slice = new LinkedHashMap<>();
+		String resource = "/scenes/castle-slice.txt";
+		try (var in = Schematics.class.getResourceAsStream(resource)) {
+			new java.io.BufferedReader(new java.io.InputStreamReader(Check.notNull(in, "no %s", resource), java.nio.charset.StandardCharsets.UTF_8)).lines()
+				.filter(line -> !line.isBlank() && !line.startsWith("#")).forEach(line -> {
+					String[] parts = line.trim().split(" ", 4);
+					slice.put(new BlockPos(Integer.parseInt(parts[0]), Integer.parseInt(parts[1]), Integer.parseInt(parts[2])), state(parts[3]));
+				});
+		} catch (IOException e) {
+			throw new AssertionError(resource, e);
+		}
+		int sx = slice.keySet().stream().mapToInt(BlockPos::getX).max().orElseThrow() + 1;
+		int sy = slice.keySet().stream().mapToInt(BlockPos::getY).max().orElseThrow() + 1;
+		int sz = slice.keySet().stream().mapToInt(BlockPos::getZ).max().orElseThrow() + 1;
+		BlockPos low = o.offset(-8, -3, -8);
+		BlockPos high = o.offset(sx + 8, sy + 4, sz + 8);
+		Runnable fresh = () -> {
+			s.command("fill %d %d %d %d %d %d minecraft:dirt", low.getX(), GROUND - 3, low.getZ(), high.getX(), GROUND - 2, high.getZ());
+			s.command("fill %d %d %d %d %d %d minecraft:grass_block", low.getX(), GROUND - 1, low.getZ(), high.getX(), GROUND - 1, high.getZ());
+			for (int y = GROUND; y <= high.getY(); y += 10) {
+				s.command("fill %d %d %d %d %d %d minecraft:air", low.getX(), y, low.getZ(), high.getX(), Math.min(high.getY(), y + 9), high.getZ());
+			}
+			s.command("kill @e[type=minecraft:item]");
+		};
+		fresh.run();
+		s.waitForBlock(o.offset(0, sy, 0), Blocks.AIR);
+		Path file;
+		try {
+			file = dir().resolve("castle-slice.schem");
+			writeSponge(new Shape(sx, sy, sz, slice), file, 2);
+		} catch (IOException e) {
+			throw new AssertionError(e);
+		}
+		Map<net.minecraft.world.item.Item, Integer> needs = new LinkedHashMap<>();
+		slice.values().forEach(state -> needs.merge(state.getBlock().asItem(), 1, Integer::sum));
+		List<ItemStack> kit = new ArrayList<>(List.of(new ItemStack(Items.IRON_PICKAXE), new ItemStack(Items.IRON_AXE), new ItemStack(Items.IRON_SHOVEL),
+			new ItemStack(Items.DIRT, 64), new ItemStack(Items.DIRT, 64), new ItemStack(Items.BREAD, 32)));
+		needs.forEach((item, count) -> {
+			for (int left = count; left > 0; left -= 64) {
+				kit.add(new ItemStack(item, Math.min(64, left)));
+			}
+		});
+		s.giveOnly(kit.toArray(ItemStack[]::new));
+		s.standOn(o.offset(-4, -1, -4));
+		String job = "castle-slice";
+		String part = "{\"schematic\":\"%s\",\"air\":\"leave\",\"x\":%d,\"y\":%d,\"z\":%d}".formatted(path(file), o.getX(), o.getY(), o.getZ());
+		Api.Response begin = s.api.act("{\"type\":\"job\",\"mode\":\"begin\",\"name\":\"%s\",\"plan\":[%s]}", job, part);
+		Check.that(begin.ok(), "begin: %s", begin.json());
+		long startTick = s.server.computeOnServer(srv -> srv.overworld().getGameTime());
+		int calls = 0;
+		int idle = 0;
+		int placed = 0;
+		int dugThrough = 0;
+		int left = slice.size();
+		double fallen = 0;
+		List<String> gaveUp = new ArrayList<>();
+		try {
+			while (calls < 30 && idle < 3 && left > 0) {
+				calls++;
+				java.util.concurrent.CompletableFuture<java.net.http.HttpResponse<String>> pending = s.api.actLater("{\"type\":\"build\",\"job\":true,\"limit\":64,\"timeoutMs\":150000}");
+				while (!pending.isDone()) {
+					fallen = Math.max(fallen, s.server.computeOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).fallDistance));
+					s.ctx.waitTick();
+				}
+				Api.Response built = s.api.await(pending);
+				PiAgentClientGameTests.LOG.info("castle-slice: call {}: {}", calls, built.json());
+				JsonObject data = built.data();
+				int now = data != null && data.has("placed") ? data.get("placed").getAsInt() : 0;
+				int removed = data != null && data.has("removed") ? data.get("removed").getAsInt() : 0;
+				placed += now;
+				dugThrough += data != null && data.has("dugThrough") ? data.get("dugThrough").getAsInt() : 0;
+				if (data != null && data.has("gaveUp")) {
+					data.getAsJsonArray("gaveUp").forEach(element -> gaveUp.add(element.getAsJsonObject().get("reason").getAsString()));
+				}
+				int before = left;
+				left = data != null && data.has("progress") ? data.getAsJsonObject("progress").get("left").getAsInt() : left;
+				idle = now + removed == 0 && left >= before ? idle + 1 : 0;
+			}
+			long ticks = s.server.computeOnServer(srv -> srv.overworld().getGameTime()) - startTick;
+			s.ctx.waitTicks(20);
+			int[] counts = s.server.computeOnServer(srv -> {
+				var level = srv.overworld();
+				int asPlanned = 0, groundBroken = 0, ownLeft = 0;
+				for (BlockPos pos : BlockPos.betweenClosed(low, high)) {
+					BlockState there = level.getBlockState(pos);
+					BlockState wanted = slice.get(pos.subtract(o));
+					if (wanted != null) {
+						asPlanned += there.is(wanted.getBlock()) ? 1 : 0;
+					} else if (pos.getY() < GROUND) {
+						groundBroken += there.isAir() ? 1 : 0;
+					} else if (!there.isAir()) {
+						ownLeft++;
+					}
+				}
+				return new int[] {asPlanned, groundBroken, ownLeft};
+			});
+			Map<String, Integer> reasons = new java.util.TreeMap<>();
+			gaveUp.forEach(reason -> reasons.merge(reason.length() > 70 ? reason.substring(0, 70) : reason, 1, Integer::sum));
+			PiAgentClientGameTests.LOG.info("castle-slice: RESULT {} calls, {} ticks ({} s at 20 tps): placed {} (as planned on the server {} of {}), left {}, gave up {} {}, "
+				+ "dug through outside the plan {}, ground broken {}, own blocks left standing {}, fell at most {}", calls, ticks, ticks / 20, placed, counts[0], slice.size(),
+				left, gaveUp.size(), reasons, dugThrough, counts[1], counts[2], String.format(java.util.Locale.ROOT, "%.1f", fallen));
+			Check.that(fallen <= 3.5, "fell %.1f", fallen);
+		} finally {
+			s.api.act("{\"type\":\"job\",\"mode\":\"finish\"}");
+			fresh.run();
+		}
 	}
 }

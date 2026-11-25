@@ -39,8 +39,10 @@ import net.minecraft.world.phys.Vec3;
  * where it stands, once the placements are done). Then placements, bottom up, through {@link BuildTask} (scaffolding,
  * pillars, taking them down, stepping down off a height on carried blocks). A build worker at work when the time runs
  * low is left to wind down itself (down off its pillar), not cut short until the very end.
- * While it works, breaking on the way keeps to the agent's protected areas and the plan's kept spots. Planned spots
- * inside a protected area are left as they are; the answer's progress counts them by area. Water or
+ * While it works, breaking on the way keeps to the agent's protected areas and the plan's kept spots, and its walks and
+ * digging break no leaves, logs or ores of kinds the plan does not remove. Planned spots inside a protected area that
+ * hold a block to break are left as they are; empty ones there are filled, as place_block does; the answer's progress
+ * counts those left by area, and the answer says what was broken outside the plan. Water or
  * lava in a planned spot is left and named; what to do about it is the agent's call.
  */
 final class PlanTask implements Task {
@@ -121,6 +123,17 @@ final class PlanTask implements Task {
 				return preview(level, player);
 			}
 			Areas.workingToPlan(plan::kept);
+			if (runner.navigator() != null) {
+				// its walks and digging on the way keep the land's trees and ores whole, but for the kinds it removes
+				Set<Block> breaks = new java.util.HashSet<>();
+				for (BlockPos pos : plan.left(level, true)) {
+					BlockState state = level.getBlockState(pos);
+					if (!state.canBeReplaced()) {
+						breaks.add(state.getBlock());
+					}
+				}
+				runner.navigator().keepWhole(BuildTask.keptOnTheWay(breaks));
+			}
 			doneAtStart = plan.doneByKind(level);
 			inTheWayAtStart = plan.inTheWay(level);
 			level.getEntitiesOfClass(ItemEntity.class, plan.bounds().inflate(36), ItemEntity::isAlive).forEach(item -> lyingBefore.add(item.getId()));
@@ -375,8 +388,9 @@ final class PlanTask implements Task {
 			if (givenUp.containsKey(pos)) {
 				continue;
 			}
-			if (Areas.protecting(pos) != null) {
-				// left as it is: the answer's progress counts these by area
+			if (Areas.protecting(pos) != null && !level.getBlockState(pos).canBeReplaced()) {
+				// a block there would have to be broken first: left as it is (the answer's progress counts these by area);
+				// an empty spot breaks nothing, as place_block puts a block there
 				continue;
 			}
 			(plan.stuck.containsKey(pos) ? retry : fresh).add(pos);
@@ -571,12 +585,13 @@ final class PlanTask implements Task {
 			data.add("brokenByHand", byHand);
 			message.append("; ").append(HandBreaking.describe(byHand));
 		}
-		long dugThrough = Changes.here(level).stream()
-			.filter(entry -> entry.at >= startedAt && entry.cause.equals(action.type()) && entry.kind() == Changes.Kind.DUG && plan.target(entry.pos) == null).count();
-		if (dugThrough > 0) {
-			data.addProperty("dugThrough", dugThrough);
-			message.append("; dug through ").append(dugThrough).append(" blocks outside the plan on the way (minecraft_changes shows where)");
+		List<Changes.Entry> brokenOutside = Changes.brokenOutside(level, startedAt, action.type(), pos -> plan.target(pos) != null);
+		data.addProperty("brokenOutsidePlan", brokenOutside.size());
+		if (!brokenOutside.isEmpty()) {
+			data.addProperty("dugThrough", brokenOutside.size());
+			data.add("brokenOutsidePlanAt", Changes.entriesJson(brokenOutside, 20));
 		}
+		message.append("; ").append(Changes.describeBroken(brokenOutside));
 		JsonObject lying = new JsonObject();
 		Map<String, Integer> counts = new TreeMap<>();
 		Housekeeping housekeeping = PiAgentClient.housekeeping();
@@ -630,7 +645,7 @@ final class PlanTask implements Task {
 		}
 		Map<Item, Integer> needed = new LinkedHashMap<>();
 		List<BlockPos> placements = new ArrayList<>(plan.left(level, false));
-		placements.removeIf(pos -> Areas.protecting(pos) != null);
+		placements.removeIf(pos -> Areas.protecting(pos) != null && !level.getBlockState(pos).canBeReplaced());
 		for (BlockPos pos : placements) {
 			needed.merge(Changes.block(plan.target(pos)).asItem(), 1, Integer::sum);
 		}
@@ -666,6 +681,9 @@ final class PlanTask implements Task {
 		if (child != null) {
 			child.stop(mc);
 			child = null;
+		}
+		if (runner.navigator() != null) {
+			runner.navigator().keepWhole(Set.of());
 		}
 		ActionRunner.releaseMovement(mc);
 		if (runner.navigator() != null) {

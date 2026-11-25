@@ -178,17 +178,21 @@ final class SchematicFacts {
 		int planSpots = blocks + (clearAir ? air : 0);
 		data.addProperty("planSpots", planSpots);
 		if (info.at() != null) {
-			// where it would stand: its planned spots in the agent's protected areas, which a build leaves as they are
+			// where it would stand: its planned spots in the agent's protected areas that hold a block a build would have to
+			// break, which it leaves as they are (an empty spot breaks nothing: it builds those, as place_block does)
 			int ax = info.at().x(), ay = info.at().y(), az = info.at().z();
+			net.minecraft.client.multiplayer.ClientLevel level = net.minecraft.client.Minecraft.getInstance().level;
 			List<Areas.Area> guards = Areas.protectedOverlapping(new net.minecraft.world.phys.AABB(ax, ay, az, ax + schematic.sizeX, ay + schematic.sizeY, az + schematic.sizeZ));
 			Map<Areas.Area, Integer> guarded = new LinkedHashMap<>();
-			if (!guards.isEmpty()) {
+			if (!guards.isEmpty() && level != null) {
 				for (int y = 0; y < schematic.sizeY; y++) {
 					for (int z = 0; z < schematic.sizeZ; z++) {
 						for (int x = 0; x < schematic.sizeX; x++) {
 							BlockState state = schematic.at(x, y, z);
 							boolean planned = state != null && (state.isAir() ? clearAir : Schematic.target(state) != null);
-							Areas.Area guard = planned ? Areas.first(guards, new net.minecraft.core.BlockPos(ax + x, ay + y, az + z)) : null;
+							net.minecraft.core.BlockPos pos = new net.minecraft.core.BlockPos(ax + x, ay + y, az + z);
+							BlockState there = planned ? level.getBlockState(pos) : null;
+							Areas.Area guard = there != null && !there.canBeReplaced() && !there.is(state.getBlock()) ? Areas.first(guards, pos) : null;
 							if (guard != null) {
 								guarded.merge(guard, 1, Integer::sum);
 							}
@@ -199,7 +203,8 @@ final class SchematicFacts {
 			if (!guarded.isEmpty()) {
 				JsonArray inside = Areas.insideJson(guarded);
 				data.add("inProtectedAreas", inside);
-				message.append("; ").append(Areas.describeInside(inside, "of its planned spots are")).append(", which a build leaves as they are");
+				message.append("; ").append(Areas.describeInside(inside, "of its planned spots are"))
+					.append(", holding a block a build would have to break there, which it leaves as they are");
 			}
 		}
 		if (planSpots > Plan.MAX_SPOTS) {
