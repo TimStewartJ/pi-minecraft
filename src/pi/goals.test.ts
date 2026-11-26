@@ -1,7 +1,7 @@
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { describeCheck, evaluate, GoalStore, limitNotice, schematicKey, StepWatch } from "./goals.js";
 
 const file = () => path.join(mkdtempSync(path.join(tmpdir(), "goals-")), "Alex.goals.json");
@@ -65,6 +65,23 @@ describe("GoalStore", () => {
     expect(again.get("iron_kit")?.steps.map((step) => step.status)).toEqual(["done", "open", "done", "open"]);
     expect(again.summary({})).toBe("Your goal iron_kit: 2 of 4 steps done; next: 2. find coal; spent $0.00.");
     expect(JSON.parse(readFileSync(store, "utf8")).goals).toHaveLength(1);
+  });
+
+  it("keeps its goals when a crash empties the file (2026-11-26: a bluescreen emptied the live NPC's goals)", () => {
+    const store = file();
+    const goals = new GoalStore(store, () => at);
+    goals.set({ name: "castle", text: "build the autumn castle", steps: [{ text: "build it", check: { schematic: { file: "castle.schem", x: -1230, y: 64, z: -150 } } }] });
+    goals.set({ name: "castle", steps: [{ text: "build it", check: { schematic: { file: "castle.schem", x: -1230, y: 64, z: -150 } } }, { text: "furnish it" }] });
+    writeFileSync(store, "");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const again = new GoalStore(store, () => at);
+      expect(again.focused()?.name).toBe("castle");
+      expect(again.get("castle")?.steps[0]?.check).toEqual({ schematic: { file: "castle.schem", x: -1230, y: 64, z: -150 } });
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining(`${store}.bak`));
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it("names open steps whose checks the world meets already when they are written (they measure nothing the step changes)", () => {

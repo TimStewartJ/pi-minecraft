@@ -1,5 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import path from "node:path";
+import { readJsonDurable, writeJsonDurable } from "./durable-json.js";
 
 /**
  * How many players must be asleep for the night to pass on a server: a server setting (the players sleeping percentage
@@ -92,10 +91,10 @@ export class SleepRuleStore {
   private rule: SleepRule | undefined;
 
   constructor(readonly file?: string | undefined) {
-    if (file && existsSync(file)) {
+    if (file) {
       try {
-        const raw = JSON.parse(readFileSync(file, "utf8")) as Partial<SleepRule> & { atMost?: number | null };
-        if (typeof raw.above === "number" && (typeof raw.atMost === "number" || raw.never)) {
+        const raw = readJsonDurable<Partial<SleepRule> & { atMost?: number | null }>(file);
+        if (raw && typeof raw.above === "number" && (typeof raw.atMost === "number" || raw.never)) {
           this.rule = {
             above: raw.above,
             atMost: typeof raw.atMost === "number" ? raw.atMost : Number.POSITIVE_INFINITY,
@@ -128,11 +127,8 @@ export class SleepRuleStore {
 
   private save(): void {
     if (!this.file || !this.rule) return;
-    mkdirSync(path.dirname(this.file), { recursive: true });
-    const temp = `${this.file}.tmp`;
     const json = { ...this.rule, atMost: Number.isFinite(this.rule.atMost) ? this.rule.atMost : null };
-    writeFileSync(temp, `${JSON.stringify(json, null, 2)}\n`);
-    renameSync(temp, this.file);
+    writeJsonDurable(this.file, json);
   }
 }
 

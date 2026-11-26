@@ -1,5 +1,5 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { readJsonDurable, writeJsonDurable } from "./durable-json.js";
 
 /**
  * How a step's finish line is measured, when it can be: something carried, being in a dimension, being near a place,
@@ -160,7 +160,8 @@ export class GoalStore {
   ) {
     if (!file) return;
     try {
-      const raw = JSON.parse(readFileSync(file, "utf8")) as { goals?: Goal[]; focus?: string };
+      const raw = readJsonDurable<{ goals?: Goal[]; focus?: string }>(file);
+      if (!raw) return;
       if (Array.isArray(raw.goals)) this.goals = raw.goals.filter((goal) => typeof goal?.name === "string" && Array.isArray(goal.steps));
       this.focus = typeof raw.focus === "string" ? raw.focus : undefined;
     } catch {
@@ -355,10 +356,7 @@ export class GoalStore {
 
   private save(): void {
     if (!this.file) return;
-    mkdirSync(path.dirname(this.file), { recursive: true });
-    const temp = `${this.file}.tmp`;
-    writeFileSync(temp, `${JSON.stringify({ goals: this.goals, focus: this.focus }, null, 2)}\n`);
-    renameSync(temp, this.file);
+    writeJsonDurable(this.file, { goals: this.goals, focus: this.focus });
   }
 }
 

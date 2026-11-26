@@ -211,7 +211,8 @@ async function startWorld() {
   if (flag("fresh")) {
     log("removing the old world (--fresh)");
     rmSync(path.join(dir, "world"), { recursive: true, force: true });
-    rmSync(memoryFile, { force: true });
+    // with its backup, or the store would load the previous notebook from it
+    for (const file of [memoryFile, `${memoryFile}.bak`]) rmSync(file, { force: true });
   }
   const isNew = !existsSync(path.join(dir, "world", "level.dat"));
   state.rconPassword = randomBytes(12).toString("hex");

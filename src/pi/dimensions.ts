@@ -1,8 +1,7 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import path from "node:path";
 import type { MinecraftBackend } from "../backend/types.js";
 import type { DimensionEvent, NpcStatus, Vec3Like } from "../protocol/types.js";
 import type { AreaSettings } from "./areas.js";
+import { readJsonDurable, writeJsonDurable } from "./durable-json.js";
 import type { NpcLogger } from "./logger.js";
 
 export const OVERWORLD = "minecraft:overworld";
@@ -62,10 +61,10 @@ export class CrossingStore {
   private crossings: Crossing[] = [];
 
   constructor(readonly file?: string | undefined) {
-    if (file && existsSync(file)) {
+    if (file) {
       try {
-        const raw = JSON.parse(readFileSync(file, "utf8")) as { crossings?: unknown };
-        if (Array.isArray(raw.crossings)) this.crossings = (raw.crossings as Crossing[]).filter((c) => isEnd(c?.a) && isEnd(c?.b) && typeof c.count === "number");
+        const raw = readJsonDurable<{ crossings?: unknown }>(file);
+        if (Array.isArray(raw?.crossings)) this.crossings = (raw.crossings as Crossing[]).filter((c) => isEnd(c?.a) && isEnd(c?.b) && typeof c.count === "number");
       } catch {
         this.crossings = [];
       }
@@ -115,10 +114,7 @@ export class CrossingStore {
 
   private save(): void {
     if (!this.file) return;
-    mkdirSync(path.dirname(this.file), { recursive: true });
-    const temp = `${this.file}.tmp`;
-    writeFileSync(temp, `${JSON.stringify({ crossings: this.crossings }, null, 2)}\n`);
-    renameSync(temp, this.file);
+    writeJsonDurable(this.file, { crossings: this.crossings });
   }
 }
 

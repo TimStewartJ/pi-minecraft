@@ -1,8 +1,7 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import path from "node:path";
 import type { MinecraftBackend } from "../backend/types.js";
 import type { ActionResult, AreaSpec, Vec3Like } from "../protocol/types.js";
 import { dimensionId, dimensionName, spokenName } from "./dimensions.js";
+import { readJsonDurable, writeJsonDurable } from "./durable-json.js";
 
 /**
  * The NPC's own decisions about places, kept across restarts: areas to protect (someone's build, farm or garden; what
@@ -111,10 +110,10 @@ export class AreaStore {
 
   /** Without a file the areas last only as long as the process. */
   constructor(readonly file?: string | undefined) {
-    if (file && existsSync(file)) {
+    if (file) {
       try {
-        const raw = JSON.parse(readFileSync(file, "utf8")) as Partial<AreaSettings>;
-        this.settings = changeAreas({ areas: [] }, { set: Array.isArray(raw.areas) ? (raw.areas as AreaInput[]) : [], onlyMineInMineAreas: raw.onlyMineInMineAreas });
+        const raw = readJsonDurable<Partial<AreaSettings>>(file);
+        if (raw) this.settings = changeAreas({ areas: [] }, { set: Array.isArray(raw.areas) ? (raw.areas as AreaInput[]) : [], onlyMineInMineAreas: raw.onlyMineInMineAreas });
       } catch {
         this.settings = { areas: [] };
       }
@@ -143,10 +142,7 @@ export class AreaStore {
 
   private save(): void {
     if (!this.file) return;
-    mkdirSync(path.dirname(this.file), { recursive: true });
-    const temp = `${this.file}.tmp`;
-    writeFileSync(temp, `${JSON.stringify(this.settings, null, 2)}\n`);
-    renameSync(temp, this.file);
+    writeJsonDurable(this.file, this.settings);
   }
 }
 

@@ -1,7 +1,6 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import path from "node:path";
 import type { MinecraftBackend } from "../backend/types.js";
 import type { ActionResult, InventoryRule } from "../protocol/types.js";
+import { readJsonDurable, writeJsonDurable } from "./durable-json.js";
 
 /** The NPC's own inventory rules and reflex settings: on top of the mod's built-in rules, kept across restarts. */
 export interface InventorySettings {
@@ -60,10 +59,10 @@ export class InventoryPolicyStore {
 
   /** Without a file the settings last only as long as the process. */
   constructor(readonly file?: string | undefined) {
-    if (file && existsSync(file)) {
+    if (file) {
       try {
-        const raw = JSON.parse(readFileSync(file, "utf8")) as Partial<InventorySettings>;
-        this.settings = changeSettings({ rules: [] }, { set: Array.isArray(raw.rules) ? raw.rules : [], tidyAt: raw.tidyAt, autoTidy: raw.autoTidy });
+        const raw = readJsonDurable<Partial<InventorySettings>>(file);
+        if (raw) this.settings = changeSettings({ rules: [] }, { set: Array.isArray(raw.rules) ? raw.rules : [], tidyAt: raw.tidyAt, autoTidy: raw.autoTidy });
       } catch {
         this.settings = { rules: [] };
       }
@@ -94,10 +93,7 @@ export class InventoryPolicyStore {
 
   private save(): void {
     if (!this.file) return;
-    mkdirSync(path.dirname(this.file), { recursive: true });
-    const temp = `${this.file}.tmp`;
-    writeFileSync(temp, `${JSON.stringify(this.settings, null, 2)}\n`);
-    renameSync(temp, this.file);
+    writeJsonDurable(this.file, this.settings);
   }
 }
 

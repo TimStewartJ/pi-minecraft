@@ -1,7 +1,6 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import path from "node:path";
 import type { SpawnBedGoneEvent, Vec3Like } from "../protocol/types.js";
 import { dimensionId, spokenName } from "./dimensions.js";
+import { readJsonDurable, writeJsonDurable } from "./durable-json.js";
 
 /** One death: when, where, how, what was still there, and where it came back to life. */
 export interface DeathRecord {
@@ -40,8 +39,8 @@ export class DeathLog {
   ) {
     if (!file) return;
     try {
-      const raw = JSON.parse(readFileSync(file, "utf8")) as { deaths?: DeathRecord[] };
-      this.deaths = (raw.deaths ?? []).filter((entry) => typeof entry?.at === "number").slice(-KEPT);
+      const raw = readJsonDurable<{ deaths?: DeathRecord[] }>(file);
+      this.deaths = (raw?.deaths ?? []).filter((entry) => typeof entry?.at === "number").slice(-KEPT);
     } catch {
       // none yet
     }
@@ -101,10 +100,7 @@ export class DeathLog {
 
   private save(): void {
     if (!this.file) return;
-    mkdirSync(path.dirname(this.file), { recursive: true });
-    const temp = `${this.file}.tmp`;
-    writeFileSync(temp, `${JSON.stringify({ deaths: this.deaths }, null, 2)}\n`);
-    renameSync(temp, this.file);
+    writeJsonDurable(this.file, { deaths: this.deaths });
   }
 }
 

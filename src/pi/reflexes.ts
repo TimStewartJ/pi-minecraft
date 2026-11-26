@@ -1,7 +1,6 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import path from "node:path";
 import type { MinecraftBackend } from "../backend/types.js";
 import type { ActionResult } from "../protocol/types.js";
+import { readJsonDurable, writeJsonDurable } from "./durable-json.js";
 
 /**
  * The body's reflexes and habits, set by the NPC itself and kept across restarts: when the combat reflex stops fighting
@@ -93,9 +92,10 @@ export class ReflexStore {
 
   /** Without a file the settings last only as long as the process. */
   constructor(readonly file?: string | undefined) {
-    if (file && existsSync(file)) {
+    if (file) {
       try {
-        this.settings = cleanReflexes(JSON.parse(readFileSync(file, "utf8")) as ReflexSettings);
+        const raw = readJsonDurable<ReflexSettings>(file);
+        if (raw) this.settings = cleanReflexes(raw);
       } catch {
         this.settings = {};
       }
@@ -123,10 +123,7 @@ export class ReflexStore {
 
   private save(): void {
     if (!this.file) return;
-    mkdirSync(path.dirname(this.file), { recursive: true });
-    const temp = `${this.file}.tmp`;
-    writeFileSync(temp, `${JSON.stringify(this.settings, null, 2)}\n`);
-    renameSync(temp, this.file);
+    writeJsonDurable(this.file, this.settings);
   }
 }
 

@@ -1,5 +1,4 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import path from "node:path";
+import { readJsonDurable, writeJsonDurable } from "./durable-json.js";
 
 export const MAX_NOTES = 40;
 export const MAX_KEY_LENGTH = 40;
@@ -24,8 +23,8 @@ export class NpcMemory {
     private readonly now: () => Date = () => new Date(),
   ) {
     try {
-      const raw = JSON.parse(readFileSync(file, "utf8")) as { notes?: Record<string, MemoryNote> };
-      for (const [key, note] of Object.entries(raw.notes ?? {})) {
+      const raw = readJsonDurable<{ notes?: Record<string, MemoryNote> }>(file);
+      for (const [key, note] of Object.entries(raw?.notes ?? {})) {
         if (typeof note?.text === "string") this.notes[key] = { text: note.text, updated: String(note.updated ?? "") };
       }
     } catch {
@@ -107,10 +106,7 @@ export class NpcMemory {
   }
 
   private save(): void {
-    mkdirSync(path.dirname(this.file), { recursive: true });
-    const temp = `${this.file}.tmp`;
-    writeFileSync(temp, `${JSON.stringify({ notes: this.notes }, null, 2)}\n`);
-    renameSync(temp, this.file);
+    writeJsonDurable(this.file, { notes: this.notes });
   }
 }
 

@@ -1,7 +1,6 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import path from "node:path";
 import type { LitterEntry } from "../protocol/types.js";
 import type { Request } from "./chat-router.js";
+import { readJsonDurable, writeJsonDurable } from "./durable-json.js";
 
 /** How many requests are kept. */
 const KEPT = 4;
@@ -16,8 +15,8 @@ export class RequestLog {
   constructor(readonly file: string | undefined) {
     if (!file) return;
     try {
-      const raw = JSON.parse(readFileSync(file, "utf8")) as { requests?: Request[] };
-      this.requests = (raw.requests ?? []).filter((entry) => typeof entry?.text === "string" && typeof entry.at === "number").slice(-KEPT);
+      const raw = readJsonDurable<{ requests?: Request[] }>(file);
+      this.requests = (raw?.requests ?? []).filter((entry) => typeof entry?.text === "string" && typeof entry.at === "number").slice(-KEPT);
     } catch {
       // none yet
     }
@@ -31,10 +30,7 @@ export class RequestLog {
   save(requests: Request[]): void {
     this.requests = requests.slice(-KEPT);
     if (!this.file) return;
-    mkdirSync(path.dirname(this.file), { recursive: true });
-    const temp = `${this.file}.tmp`;
-    writeFileSync(temp, `${JSON.stringify({ requests: this.requests }, null, 2)}\n`);
-    renameSync(temp, this.file);
+    writeJsonDurable(this.file, { requests: this.requests });
   }
 }
 
