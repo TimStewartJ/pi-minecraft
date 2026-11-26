@@ -2517,7 +2517,8 @@ final class BuildTask implements Task {
 	 * in a crack) from a spot it is within the game's pickup reach of, by pathfinding, as a player steps round to the side
 	 * it can be reached from rather than pushing at the block over it (live, 2026-11-22: a cobblestone sealed under the log
 	 * just placed on a castle tower's ring, 28 over the ground, pushed at for two seconds until it went over the ring's
-	 * corner); with no such spot near it, it stays lying. The straight walk's keys are let go as pathfinding takes over.
+	 * corner); with no such spot near it, it stays lying. Over a spot (by the column, as pathfinding counts arrival) it
+	 * walks into the middle of it by hand. The straight walk's keys are let go as pathfinding takes over.
 	 */
 	private void toward(Minecraft mc, LocalPlayer player, ItemEntity item, boolean gapJumps) {
 		ClientLevel level = mc.level;
@@ -2529,9 +2530,10 @@ final class BuildTask implements Task {
 		}
 		List<BlockPos> spots = open ? List.of() : pickUpSpots(level, player, item);
 		if (!open) {
-			BlockPos feet = BlockPos.containing(player.getX(), player.getY() + 0.5, player.getZ());
-			if (spots.contains(feet) && player.onGround()) {
-				// on a spot it can be reached from: into the middle of it, where it is within reach
+			BlockPos spot = spotOver(player, spots);
+			if (spot != null) {
+				// over a spot it can be reached from: into the middle of it, where it is within reach (from the edge of a
+				// higher block beside it, down onto it)
 				if (runner.navigator() != null) {
 					runner.navigator().cancel();
 				}
@@ -2539,22 +2541,23 @@ final class BuildTask implements Task {
 				onSpotTicks = onSpotFor == item.getId() ? onSpotTicks + 1 : 0;
 				onSpotFor = item.getId();
 				if (onSpotTicks > ON_SPOT_TICKS) {
-					PiAgentClient.LOG.info("pi-agent build: leaving the drop at {} lying: not picked up from {}", item.blockPosition().toShortString(), feet.toShortString());
+					PiAgentClient.LOG.info("pi-agent build: leaving the drop at {} lying: not picked up from {}", item.blockPosition().toShortString(), spot.toShortString());
 					ActionRunner.releaseMovement(mc);
 					noWayTo.add(item.getId());
 					return;
 				}
-				ActionRunner.walkToward(mc, player, new Vec3(feet.getX() + 0.5, player.getY(), feet.getZ() + 0.5), 0.05);
+				ActionRunner.walkToward(mc, player, new Vec3(spot.getX() + 0.5, player.getY(), spot.getZ() + 0.5), 0.05);
 				return;
 			}
 		}
 		ActionRunner.releaseMovement(mc);
 		Navigator nav = runner.navigator();
-		if (!open && spots.isEmpty() || nav != null && sweepingFor == item.getId() && nav.poll().phase() == Navigator.Phase.FAILED) {
+		Navigator.State state = nav != null && sweepingFor == item.getId() ? nav.poll() : null;
+		if (!open && spots.isEmpty() || state != null && state.phase() == Navigator.Phase.FAILED) {
 			// no walkable way to it (down off a roof, past a drop), or nowhere near it to pick it up from: the rest first, it
 			// stays lying
 			PiAgentClient.LOG.info("pi-agent build: leaving the drop at {} lying: {}", item.blockPosition().toShortString(),
-				!open && spots.isEmpty() ? "nowhere near it to pick it up from" : "no way to it");
+				!open && spots.isEmpty() ? "nowhere near it to pick it up from" : "no way to it (" + state.message() + ")");
 			noWayTo.add(item.getId());
 			sweepingFor = -1;
 			return;
@@ -2596,6 +2599,23 @@ final class BuildTask implements Task {
 		}
 		spots.sort(Comparator.comparingDouble(spot -> Vec3.atBottomCenterOf(spot).distanceToSqr(item.position())));
 		return spots;
+	}
+
+	/**
+	 * The spot of {@code spots} the body is over: in its column, the feet at most a step above its floor. Pathfinding counts
+	 * the feet's block, so the body standing on the edge of a higher block beside a spot (a slab, the top of a wall), its
+	 * middle just over the spot's column, is there for it and its walk ends; from up there the drop is out of reach
+	 * (game test build-high-on-tower under load: on a slab's corner beside the spot, the walk to it restarted and ended
+	 * at once until the sweep ran out of time, or the body slid off the column as it ended and that read as no way to it).
+	 */
+	private static BlockPos spotOver(LocalPlayer player, List<BlockPos> spots) {
+		BlockPos feet = BlockPos.containing(player.getX(), player.getY() + 0.5, player.getZ());
+		for (BlockPos spot : spots) {
+			if (spot.getX() == feet.getX() && spot.getZ() == feet.getZ() && feet.getY() - spot.getY() >= 0 && feet.getY() - spot.getY() <= 1) {
+				return spot;
+			}
+		}
+		return null;
 	}
 
 	/** The item the sweep is walking to, and the items it found no way to. */
