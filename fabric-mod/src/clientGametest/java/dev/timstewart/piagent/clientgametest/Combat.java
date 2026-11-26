@@ -1595,6 +1595,92 @@ final class Combat {
 	}
 
 	/**
+	 * As the live NPC died to a pillager patrol (2026-11-25 21:40Z, hard: iron armour, a shield held, an iron sword, a bow,
+	 * blocks and food, health 20, its reflex settings flee at health 6, when shot at health 10, a pack of 3 and escape by
+	 * pillar): with no room to pillar where they found it and a wall behind it, seven of them 5-8 blocks in front kept up
+	 * with it, and some eleven bolts struck it with its shield logged as up while the shooter that loosed was within 10
+	 * degrees of the way it faced: each came in a break-out run (2 s behind the shield gained nothing), the shield raised
+	 * only for the bolt already in the air, still within its block delay (a quarter of a second) when the bolt landed. Here
+	 * it stands in a nook in a wall (walls 3 high behind it and either side, a roof over it), five pillagers with crossbows
+	 * 5-8 blocks in front of it on open ground, its blocks spent and a spare shield carried. Its settings decide that it
+	 * gets away; what is tested is how: alive after 60 s, never down to its own flee-at-health limit (6), and no bolt strikes
+	 * a shield it raised too late to block. The guardian of 5fa3c42 fails it 10 times in 10, all dead in 24-32 s, 7-11 bolts
+	 * each on a shield up 1-4 of its 5 ticks. A guardian that keeps the shield up through a break-out run whenever a shot is
+	 * due within the shield's block delay (and the round trip) blocks three times as many bolts and dies later, but still
+	 * died 6 times in 8 once both shields wore through (five crossbows loose some 100 bolts a minute into the nook), with a
+	 * few bolts still landing on a shield just re-raised (run12 shield-blocking-report.md). It runs on request only
+	 * ({@code -Ponly=pillager-pack-front}) until a guardian passes it.
+	 */
+	static void pillagerPackFront(PiAgentClientGameTests.Scenarios s) {
+		ShotsTaken.start();
+		s.goToArea();
+		s.clearAround(20);
+		// a nook in a wall (walls 3 high behind it and either side, a roof over it: no pillar goes up, no running off behind),
+		// open toward the open ground they come over
+		s.fill(net.minecraft.world.level.block.Blocks.STONE, s.area.offset(-5, 0, -3), s.area.offset(-5, 3, 3));
+		s.fill(net.minecraft.world.level.block.Blocks.STONE, s.area.offset(-5, 0, -3), s.area.offset(-1, 3, -3));
+		s.fill(net.minecraft.world.level.block.Blocks.STONE, s.area.offset(-5, 0, 3), s.area.offset(-1, 3, 3));
+		s.fill(net.minecraft.world.level.block.Blocks.STONE, s.area.offset(-5, 3, -3), s.area.offset(-1, 3, 3));
+		try {
+			s.standOn(s.area.offset(-2, -1, 0));
+			// its blocks spent (no walls: it gets away behind the shield or at a run), and a spare shield carried (a worn one is
+			// swapped: five crossbows wear one through in under a minute, and what is tested here is whether a raised one blocks)
+			s.giveOnly(new ItemStack(Items.IRON_SWORD), new ItemStack(Items.BOW), new ItemStack(Items.ARROW, 16), new ItemStack(Items.BAKED_POTATO, 12),
+				new ItemStack(Items.SHIELD));
+			s.server.runOnServer(srv -> {
+				var npc = PiAgentClientGameTests.Scenarios.npc(srv);
+				npc.setItemSlot(net.minecraft.world.entity.EquipmentSlot.HEAD, new ItemStack(Items.IRON_HELMET));
+				npc.setItemSlot(net.minecraft.world.entity.EquipmentSlot.CHEST, new ItemStack(Items.IRON_CHESTPLATE));
+				npc.setItemSlot(net.minecraft.world.entity.EquipmentSlot.LEGS, new ItemStack(Items.IRON_LEGGINGS));
+				npc.setItemSlot(net.minecraft.world.entity.EquipmentSlot.FEET, new ItemStack(Items.IRON_BOOTS));
+				npc.setItemSlot(net.minecraft.world.entity.EquipmentSlot.OFFHAND, new ItemStack(Items.SHIELD));
+			});
+			s.ctx.waitFor(mc -> mc.player.getOffhandItem().is(Items.SHIELD) && mc.player.getArmorValue() == 15, 100);
+			s.ctx.runOnClient(mc -> mc.player.getInventory().setSelectedSlot(0));
+			s.combatNight();
+			Check.that(s.api.act("{\"type\":\"reflex_policy\",\"fleeAtHealth\":6,\"fleeWhenShotAtHealth\":10,\"fleeFromPackOf\":3,\"escape\":\"pillar\"}").ok(),
+				"the live NPC's reflex settings");
+			s.command("difficulty hard");
+			int deaths = s.deaths();
+			long after = s.lastEventSeq();
+			Flight[] flight = new Flight[1];
+			s.atNormalSpeed(() -> {
+				// five of them, as the nearest of the live patrol: 5-8 blocks off within 35 degrees either side of straight ahead
+				for (int[] at : new int[][] {{3, -2}, {4, 2}, {5, -3}, {6, 1}, {6, -1}}) {
+					pillagerAt(s, s.area.getX() + at[0], GROUND, s.area.getZ() + at[1], false);
+				}
+				flight[0] = watchFlight(s, 1200, deaths);
+			});
+			String shield = s.server.computeOnServer(srv -> {
+				var off = PiAgentClientGameTests.Scenarios.npc(srv).getOffhandItem();
+				return off.isEmpty() ? "none" : off.getItem() + " worn " + off.getDamageValue() + "/" + off.getMaxDamage();
+			});
+			java.util.List<ShotsTaken.Shot> shots = ShotsTaken.shots();
+			long through = shots.stream().filter(shot -> !shot.blocked()).count();
+			long late = shots.stream().filter(ShotsTaken.Shot::late).count();
+			PiAgentClientGameTests.LOG.info("pillager pack front: {} lowest {} health {}; off-hand {}; shots at it {}, {} blocked, {} got through, {} on a shield raised too late to block; ended {}",
+				flight[0], flight[0].lowest(), s.npcHealth(), shield, shots.size(), shots.size() - through, through, late, guardianEnds(s, after));
+			Check.equal("deaths", s.deaths(), deaths);
+			Check.that(s.findEvent(after, "guardian_started") != null, "the reflex never started");
+			Check.that(flight[0].lowest() > 6, "health down to %.1f (now %.1f): %s", flight[0].lowest(), s.npcHealth(), flight[0]);
+			Check.that(late == 0, "%d of the %d bolts struck a shield raised too late to block (up less than its block delay)", late, shots.size());
+		} finally {
+			s.command("difficulty normal");
+			s.command("kill @e[type=minecraft:pillager]");
+			// it may have run far off: back here once the reflex has ended, without it walking off to tidy up its walls meanwhile
+			s.api.act("{\"type\":\"reflex_policy\",\"cleanUpWhenIdle\":false}");
+			for (int i = 0; i < 60 && !s.guardianState().equals("idle"); i++) {
+				s.ctx.waitTicks(5);
+			}
+			s.goToArea();
+			s.clearAround(20);
+			s.goToArea();
+			s.command("kill @e[type=minecraft:item]");
+			s.api.act("{\"type\":\"reflex_policy\",\"cleanUpWhenIdle\":true}");
+		}
+	}
+
+	/**
 	 * As the live NPC died to pillagers on a wooded hillside (2026-11-24 19:27-19:29Z, hard: iron armour, a shield held, a
 	 * stone sword, a bow, 10 arrows, 18 cobblestone and 7 baked potatoes, health 20, its reflex settings flee at health 6,
 	 * when shot at health 10, a pack of 3 and escape by pillar): it had gone at a camp of pillagers, killed two, three were
@@ -1705,10 +1791,15 @@ final class Combat {
 	private static void hillPillager(PiAgentClientGameTests.Scenarios s, Scene hill, int ox, int oy, int oz, int x, int z, boolean loaded) {
 		int feet = hill.ground(x, z);
 		Check.that(feet != Integer.MIN_VALUE, "no ground in the scene at %d %d", x, z);
+		pillagerAt(s, ox + x, oy + feet, oz + z, loaded);
+	}
+
+	/** A pillager with a crossbow standing at the block {@code (x, y, z)}, after the NPC; {@code loaded} as for {@link #hillPillager}. */
+	private static void pillagerAt(PiAgentClientGameTests.Scenarios s, int x, int y, int z, boolean loaded) {
 		s.server.runOnServer(srv -> {
 			var level = srv.overworld();
 			var mob = EntityTypes.PILLAGER.create(level, net.minecraft.world.entity.EntitySpawnReason.COMMAND);
-			mob.snapTo(ox + x + 0.5, oy + feet, oz + z + 0.5, 180, 0);
+			mob.snapTo(x + 0.5, y, z + 0.5, 180, 0);
 			mob.setPersistenceRequired();
 			ItemStack crossbow = new ItemStack(Items.CROSSBOW);
 			if (loaded) {

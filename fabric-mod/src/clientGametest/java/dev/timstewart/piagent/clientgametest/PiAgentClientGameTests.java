@@ -69,7 +69,7 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 	 * Scenarios that measure a failure no guardian handles yet (each says why), or a long measurement (castle-slice):
 	 * run only when named with {@code -Ponly}, not in the whole suite.
 	 */
-	static final Set<String> ON_REQUEST = Set.of("cave-skeletons", "pillager-far-flank", "castle-slice");
+	static final Set<String> ON_REQUEST = Set.of("cave-skeletons", "pillager-far-flank", "castle-slice", "pillager-pack-front");
 
 	static List<Scenario> scenarios() {
 		return List.of(
@@ -166,6 +166,7 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 			new Scenario("scaffold-skeletons", Combat::scaffoldSkeletons),
 			new Scenario("pillager-trio-close", Combat::pillagerTrioClose),
 			new Scenario("pillager-far-flank", Combat::pillagerFarFlank),
+			new Scenario("pillager-pack-front", Combat::pillagerPackFront),
 		new Scenario("zombie-trio-sunrise", Combat::zombieTrioSunrise),
 		new Scenario("zombie-pack-basement", Combat::zombiePackBasement),
 		new Scenario("zombie-pack-tunnel", Combat::zombiePackTunnel),

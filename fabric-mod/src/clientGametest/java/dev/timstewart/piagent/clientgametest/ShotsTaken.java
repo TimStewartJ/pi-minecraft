@@ -14,8 +14,11 @@ import net.minecraft.world.phys.Vec3;
  * stood up off the ground then (on a pillar). Each is logged with the shield's state.
  */
 final class ShotsTaken {
-	/** {@code mode}: what the guardian (the client's combat reflex) was doing as the shot struck ("pillar", "flee", ...). */
-	record Shot(boolean blocked, boolean raised, double feetAboveGround, String mode) {
+	/**
+	 * {@code mode}: what the guardian (the client's combat reflex) was doing as the shot struck ("pillar", "flee", ...);
+	 * {@code late}: the shield was raised but had not yet been up its block delay, so it could not block.
+	 */
+	record Shot(boolean blocked, boolean raised, double feetAboveGround, String mode, boolean late) {
 	}
 
 	/** The guardian's mode now (client and server run in one process here), read through reflection: the test is in another package. */
@@ -31,6 +34,41 @@ final class ShotsTaken {
 			java.lang.reflect.Field mode = guardian.getClass().getDeclaredField("mode");
 			mode.setAccessible(true);
 			return String.valueOf(mode.get(guardian)).toLowerCase(java.util.Locale.ROOT);
+		} catch (ReflectiveOperationException e) {
+			return "unknown";
+		}
+	}
+
+	/** The guardian's shieldUp flag (what its log calls the shield up), read through reflection like {@link #guardianMode}. */
+	static String guardianShield() {
+		try {
+			Class<?> client = Class.forName("dev.timstewart.piagent.client.PiAgentClient");
+			java.lang.reflect.Method get = client.getDeclaredMethod("guardian");
+			get.setAccessible(true);
+			Object guardian = get.invoke(null);
+			if (guardian == null) {
+				return "none";
+			}
+			java.lang.reflect.Field up = guardian.getClass().getDeclaredField("shieldUp");
+			up.setAccessible(true);
+			String state = (boolean)up.get(guardian) ? "up" : "down";
+			java.util.function.Function<String, Object> field = name -> {
+				try {
+					java.lang.reflect.Field f = guardian.getClass().getDeclaredField(name);
+					f.setAccessible(true);
+					return f.get(guardian);
+				} catch (ReflectiveOperationException e) {
+					return null;
+				}
+			};
+			// where in its getting away it was: a break-out run, standing its ground, up where it cannot step off, eating
+			if (field.apply("ticks") instanceof Integer ticks && field.apply("runUntil") instanceof Integer runUntil && ticks < runUntil) {
+				state += ", breaking out";
+			}
+			state += field.apply("standAt") != null ? ", standing" : "";
+			state += Boolean.TRUE.equals(field.apply("stuckUp")) ? ", stuck up" : "";
+			state += field.apply("eat") != null ? ", eating" : "";
+			return state;
 		} catch (ReflectiveOperationException e) {
 			return "unknown";
 		}
@@ -56,7 +94,18 @@ final class ShotsTaken {
 					angle = Math.toDegrees(Math.acos(Mth.clamp(to.dot(Vec3.directionFromRotation(0, player.getYHeadRot())), -1, 1)));
 				}
 				boolean raised = player.getItemBlockingWith() != null;
-				Shot shot = new Shot(raised && angle <= 90, raised, player.getY() - PiAgentClientGameTests.GROUND, guardianMode());
+				// the shield as the server counts it: in use for how many ticks, against the block delay its blocks_attacks sets (a
+				// shield blocks only once it has been up that long); and the client's own count and the guardian's word for it
+				boolean using = player.isUsingItem() && !player.getUseItem().isEmpty();
+				var blocks = using ? player.getUseItem().get(net.minecraft.core.component.DataComponents.BLOCKS_ATTACKS) : null;
+				Shot shot = new Shot(raised && angle <= 90, raised, player.getY() - PiAgentClientGameTests.GROUND, guardianMode(),
+					blocks != null && player.getTicksUsingItem() < blocks.blockDelayTicks());
+				var client = net.minecraft.client.Minecraft.getInstance().player;
+				PiAgentClientGameTests.LOG.info("shot at the NPC, shield as the server counts it: {}; client: {} (guardian says {}); {} {}{}",
+					!using ? "not in use" : String.format(java.util.Locale.ROOT, "%s in use %d ticks of a %d-tick delay", player.getUseItem().getItem(),
+						player.getTicksUsingItem(), blocks == null ? -1 : blocks.blockDelayTicks()),
+					client == null ? "?" : client.isUsingItem() ? "in use " + client.getTicksUsingItem() + " ticks" : "not in use", guardianShield(),
+					player.onGround() ? "on the ground" : "in the air", player.isSprinting() ? " at a sprint" : "", player.isShiftKeyDown() ? " crouched" : "");
 				synchronized (ShotsTaken.class) {
 					shots.add(shot);
 				}

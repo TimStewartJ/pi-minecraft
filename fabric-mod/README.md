@@ -265,6 +265,10 @@ player's hands do, and the agent plans around it (`Guardian.java`).
   (one that grazes the top or side of the body counts as from beside it). Two seconds behind the shield that got it
   less than 1.5 blocks further from them (a pack's shots come one after another, so the shield never came down; or up
   on its pillar, where it cannot step off) give way to a stand where it can (below), else a run of 1.5 s (2 s when Baritone has to find it a way down);
+  in that run the shield goes up only for a shot already in the air, which from 5-8 blocks lands before a shield raised
+  then blocks (a shield blocks a quarter of a second after it goes up). Each hit is logged with the shield as it was when
+  the hit landed: down, "raised N ticks, not yet blocking (blocks after 5)", or "up N ticks (blocking)" (one through it
+  then came from the side or behind), counted back from what the client sees by two ticks and the round trip;
   behind the shield from shooters it also steps down off a 3-block drop (its pillar's: no fall damage), the shield up.
   Getting away from shooters (running or behind the shield) that got it less than 1.5 blocks further from them in 2 s
   (they keep up with it, or it is hemmed in where it runs: three pillagers kept within 2-8 blocks of it in a hollow for

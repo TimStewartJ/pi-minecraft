@@ -4633,8 +4633,35 @@ final class Guardian {
 				shotIn(mob), mob.hasLineOfSight(player) ? "" : " unseen"));
 		}
 		PiAgentClient.LOG.info("pi-agent guardian: hit -{} in {} ({}); shield {}, {}{}; shooters {}", String.format(Locale.ROOT, "%.1f", amount), mode.name().toLowerCase(Locale.ROOT),
-			source == null ? "?" : source.getMsgId(), shieldUp ? player.isBlocking() ? "up" : "rising" : "down", player.onGround() ? "on the ground" : "in the air",
+			source == null ? "?" : source.getMsgId(), shieldAtHit(player), player.onGround() ? "on the ground" : "in the air",
 			player.isSprinting() ? " at a sprint" : "", around);
+	}
+
+	/**
+	 * The shield as it was when the hit just seen landed: down, raised but not yet blocking (a shield blocks only once it has
+	 * been up its block delay, a quarter of a second), or up and blocking (a hit through it then came from the side or behind).
+	 * The server counts its time up from when it heard of it (a tick after the client, and the round trip), and the hit is
+	 * seen here a tick after it landed: the server's count then was the count here less two ticks and the round trip.
+	 */
+	private String shieldAtHit(LocalPlayer player) {
+		if (!player.isUsingItem() || !player.getUseItem().has(DataComponents.BLOCKS_ATTACKS)) {
+			return "down";
+		}
+		int delay = blockDelay(player.getUseItem());
+		int up = Math.max(0, player.getTicksUsingItem() - 2 - lagTicks(player));
+		return up >= delay ? "up " + up + " ticks (blocking)" : "raised " + up + " ticks, not yet blocking (blocks after " + delay + ")";
+	}
+
+	/** Ticks a raised shield takes before it blocks: its block delay (5 for a shield), 0 for an item that does not block. */
+	private static int blockDelay(ItemStack shield) {
+		net.minecraft.world.item.component.BlocksAttacks blocks = shield.get(DataComponents.BLOCKS_ATTACKS);
+		return blocks == null ? 0 : blocks.blockDelayTicks();
+	}
+
+	/** The connection's round trip in whole ticks (to the nearest), as the server last measured it; 0 when it is not known. */
+	private static int lagTicks(LocalPlayer player) {
+		net.minecraft.client.multiplayer.PlayerInfo info = player.connection.getPlayerInfo(player.getUUID());
+		return info == null ? 0 : (info.getLatency() + 25) / 50;
 	}
 
 	/** Degrees from {@code facing} to {@code to} on the level, positive to the right. */
