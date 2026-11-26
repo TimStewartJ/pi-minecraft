@@ -63,3 +63,12 @@ searches that folder, so its goals measure generalization rather than fitting.
 
 Run `npm run test:fast` for every change, `npm run test:login` for bot login changes (server-mod/, BotLogin), `npm run test:game` for mod changes and `npm run test:live` for changes that
 cross the stack. In-game and live tests must check results on the server, not only the API's answer.
+
+## Helper worktrees
+
+Work in parallel goes in a git worktree beside this one (`E:\pi-mc-<name>`). Before it can run game tests or benches
+it needs junctions `.headless\mc\{assets,libraries,versions}` to this repository's (never `mc\fabric-26.3`, the live
+NPC's game folder), a copy of `.headless\mc\fabric-26.3\options.txt`, and copies of `.pi\agent\{auth,models,settings}.json`.
+Each one takes ~0.4 GB, so remove it once its branch is in master: `node tools/worktree-prune.mjs --apply <folder>`
+(without a folder it lists every worktree that can go; without `--apply` it changes nothing). It keeps worktrees with
+commits not in master, uncommitted or untracked files, or a running process, and never follows the junctions.
