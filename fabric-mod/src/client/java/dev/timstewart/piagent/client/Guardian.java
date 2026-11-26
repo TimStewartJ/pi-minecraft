@@ -1577,7 +1577,7 @@ final class Guardian {
 				Inventories.equipInto(mc, player, shield, EquipmentSlot.OFFHAND);
 			}
 		}
-		swapWornShield(mc, player);
+		swapWornShield(mc, player, engaging);
 		release(mc);
 		Vec3 ledge = player.onGround() ? ledgeNear(mc.level, player) : null;
 		// near a drop: sneak, so no step (back, sideways) takes the player over the edge
@@ -3384,7 +3384,7 @@ final class Guardian {
 		}
 		center = center.scale(1.0 / engaging.size());
 		Vec3 toThreats = center.subtract(player.position()).multiply(1, 0, 1);
-		swapWornShield(mc, player);
+		swapWornShield(mc, player, engaging);
 		if (holdAgainst(mc, player, engaging, toThreats)) {
 			return;
 		}
@@ -4267,28 +4267,60 @@ final class Guardian {
 
 	/** A shield worn this far through (of its durability) is swapped for a fresher one carried. */
 	private static final double SHIELD_SWAP_WORN = 0.8;
+	/**
+	 * Swapped only for one with at least this much more of its durability left (of the most a shield has), or, with less than
+	 * {@link #SHIELD_SWAP_LAST} left (a bolt or two), for any with at least that much: two worn ones taking turns would be
+	 * swapped back and forth with each bolt, the shield down and raised again each time.
+	 */
+	private static final double SHIELD_SWAP_GAIN = 0.25;
+	private static final double SHIELD_SWAP_LAST = 0.05;
 
-	/** A shield in the off-hand nearly worn through is swapped for a fresher one carried, if there is one (at most once a second). */
-	private void swapWornShield(Minecraft mc, LocalPlayer player) {
+	/**
+	 * A shield in the off-hand nearly worn through is swapped for a meaningfully fresher one carried, if there is one (at most
+	 * once a second), and not while a shot is due before a shield raised again after the swap would block it.
+	 */
+	private void swapWornShield(Minecraft mc, LocalPlayer player, List<Threat> engaging) {
 		ItemStack held = player.getOffhandItem();
+		if (held.isEmpty()) {
+			// the last one broke: one carried goes in its place at once (there is nothing up to lower)
+			int spare = Inventories.find(player, stack -> stack.is(Items.SHIELD));
+			if (spare >= 0 && clock - shieldSwapAt >= 2) {
+				shieldSwapAt = clock;
+				lowerShield(mc, player);
+				Inventories.equipInto(mc, player, spare, EquipmentSlot.OFFHAND);
+				PiAgentClient.LOG.info("pi-agent guardian: shield broke, a spare one put in its place");
+			}
+			return;
+		}
 		if (!held.is(Items.SHIELD) || !held.isDamageableItem() || held.getDamageValue() < SHIELD_SWAP_WORN * held.getMaxDamage() || clock - shieldSwapAt < 20) {
 			return;
 		}
-		int fresher = -1;
 		int left = held.getMaxDamage() - held.getDamageValue();
+		int need = left < SHIELD_SWAP_LAST * held.getMaxDamage() ? (int)Math.ceil(SHIELD_SWAP_LAST * held.getMaxDamage())
+			: left + (int)Math.ceil(SHIELD_SWAP_GAIN * held.getMaxDamage());
+		int fresher = -1;
 		for (int i = 0; i < player.getInventory().getContainerSize(); i++) {
 			ItemStack stack = player.getInventory().getItem(i);
-			if (stack != held && stack.is(Items.SHIELD) && stack.getMaxDamage() - stack.getDamageValue() > left) {
+			if (stack != held && stack.is(Items.SHIELD) && stack.getMaxDamage() - stack.getDamageValue() >= need) {
 				fresher = i;
-				left = stack.getMaxDamage() - stack.getDamageValue();
+				need = stack.getMaxDamage() - stack.getDamageValue() + 1;
 			}
 		}
-		if (fresher >= 0) {
+		if (fresher >= 0 && soonestShot(mc.level, player, engaging) > shieldLead(player)) {
 			shieldSwapAt = clock;
 			lowerShield(mc, player);
 			Inventories.equipInto(mc, player, fresher, EquipmentSlot.OFFHAND);
 			PiAgentClient.LOG.info("pi-agent guardian: shield worn through, swapped for a fresher one");
 		}
+	}
+
+	/**
+	 * How many ticks before a shot the shield in the off-hand has to go up for the server to count it blocking when the shot
+	 * lands: its block delay, the connection's round trip (the server hears of it that much later) and two ticks for when in
+	 * a tick each side acts.
+	 */
+	private static int shieldLead(LocalPlayer player) {
+		return blockDelay(player.getOffhandItem()) + lagTicks(player) + 2;
 	}
 
 	/**

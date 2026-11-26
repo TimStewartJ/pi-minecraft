@@ -250,7 +250,10 @@ player's hands do, and the agent plans around it (`Guardian.java`).
   turn it out to fight in their midst. The summary says where it held (2026-11-25: up from its bed with five zombies
   after it and no room for a pillar under the roof, it ran into the room beyond, a dead end, backed into a hole with all
   of them round it, never struck back, its shield wore through in 12 s, and it died). A shield in the off-hand worn
-  through 80% is swapped for a fresher one carried (in a fight too). Getting away from shooters with a
+  through 80% is swapped for a fresher one carried (in a fight too): one with a quarter of a shield's durability more left,
+  or, the held one down to its last 5% (a bolt or two), any with 5% or more; never while a shot is due before a shield
+  raised again would block it (its block delay and the round trip); and one that breaks is replaced by one carried at
+  once (two worn ones were swapped back and forth every second, the shield down and every bolt through meanwhile). Getting away from shooters with a
   shield carried (put in the off-hand), it faces the next shot with the shield up and walks away backwards whenever one
   can come within half a second (a loaded crossbow, a bow drawn, a shooter lit up to fire, or an arrow, bolt or fireball
   in the air heading for it; shooters spread wider than the shield covers are faced in between; a crossbow seen being

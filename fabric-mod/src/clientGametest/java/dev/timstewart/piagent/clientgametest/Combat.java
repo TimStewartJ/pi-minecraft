@@ -1606,21 +1606,16 @@ final class Combat {
 	 * gets away; what is tested is how: alive after 60 s, never down to its own flee-at-health limit (6), and no bolt strikes
 	 * a shield it raised too late to block. The guardian of 5fa3c42 fails it 10 times in 10, all dead in 24-32 s, 7-11 bolts
 	 * each on a shield up 1-4 of its 5 ticks. A guardian that keeps the shield up through a break-out run whenever a shot is
-	 * due within the shield's block delay (and the round trip) blocks three times as many bolts and dies later, but still
-	 * died 6 times in 8 once both shields wore through (five crossbows loose some 100 bolts a minute into the nook), with a
-	 * few bolts still landing on a shield just re-raised (run12 shield-blocking-report.md). It runs on request only
+	 * due within the shield's block delay (and the round trip), with worn shields no longer swapped back and forth, blocks
+	 * five times as many bolts, all but one in time, and lasts 58 s on average, but still died 4 times in 10 once both
+	 * shields wore through (five crossbows loose some 100 bolts a minute into the nook), and got away worse from packs in
+	 * the open (run12 shield-blocking-report.md). It runs on request only
 	 * ({@code -Ponly=pillager-pack-front}) until a guardian passes it.
 	 */
 	static void pillagerPackFront(PiAgentClientGameTests.Scenarios s) {
 		ShotsTaken.start();
 		s.goToArea();
-		s.clearAround(20);
-		// a nook in a wall (walls 3 high behind it and either side, a roof over it: no pillar goes up, no running off behind),
-		// open toward the open ground they come over
-		s.fill(net.minecraft.world.level.block.Blocks.STONE, s.area.offset(-5, 0, -3), s.area.offset(-5, 3, 3));
-		s.fill(net.minecraft.world.level.block.Blocks.STONE, s.area.offset(-5, 0, -3), s.area.offset(-1, 3, -3));
-		s.fill(net.minecraft.world.level.block.Blocks.STONE, s.area.offset(-5, 0, 3), s.area.offset(-1, 3, 3));
-		s.fill(net.minecraft.world.level.block.Blocks.STONE, s.area.offset(-5, 3, -3), s.area.offset(-1, 3, 3));
+		buildNook(s);
 		try {
 			s.standOn(s.area.offset(-2, -1, 0));
 			// its blocks spent (no walls: it gets away behind the shield or at a run), and a spare shield carried (a worn one is
@@ -1680,6 +1675,111 @@ final class Combat {
 		}
 	}
 
+	/**
+	 * A nook in a wall at the test area (walls 3 high behind and either side of where it stands, 2 blocks behind the area, a
+	 * roof over it: no pillar goes up, no running off behind), open toward the open ground east of it.
+	 */
+	private static void buildNook(PiAgentClientGameTests.Scenarios s) {
+		s.clearAround(20);
+		s.fill(net.minecraft.world.level.block.Blocks.STONE, s.area.offset(-5, 0, -3), s.area.offset(-5, 3, 3));
+		s.fill(net.minecraft.world.level.block.Blocks.STONE, s.area.offset(-5, 0, -3), s.area.offset(-1, 3, -3));
+		s.fill(net.minecraft.world.level.block.Blocks.STONE, s.area.offset(-5, 0, 3), s.area.offset(-1, 3, 3));
+		s.fill(net.minecraft.world.level.block.Blocks.STONE, s.area.offset(-5, 3, -3), s.area.offset(-1, 3, 3));
+	}
+
+	/**
+	 * Two worn shields, one in the off-hand and one carried, both past the point where a worn one is swapped (80% worn),
+	 * the carried one a little fresher, and four pillagers with crossbows shooting into its nook ({@link #buildNook}): a
+	 * shield is swapped only for one meaningfully fresher, so the two are not swapped back and forth with each bolt (the
+	 * shield down and raised again each time, every bolt meanwhile through); the one held is used up and the spare goes in
+	 * when it breaks. The guardian of a734179 swapped back and forth every second (run12 shield-blocking-report.md).
+	 */
+	static void wornShieldsNoFlip(PiAgentClientGameTests.Scenarios s) {
+		ShotsTaken.start();
+		s.goToArea();
+		buildNook(s);
+		try {
+			s.standOn(s.area.offset(-2, -1, 0));
+			ItemStack held = new ItemStack(Items.SHIELD);
+			held.setDamageValue(held.getMaxDamage() - 36);
+			held.set(net.minecraft.core.component.DataComponents.CUSTOM_NAME, net.minecraft.network.chat.Component.literal("held"));
+			ItemStack spare = new ItemStack(Items.SHIELD);
+			spare.setDamageValue(spare.getMaxDamage() - 46);
+			spare.set(net.minecraft.core.component.DataComponents.CUSTOM_NAME, net.minecraft.network.chat.Component.literal("spare"));
+			s.giveOnly(new ItemStack(Items.IRON_SWORD), new ItemStack(Items.BAKED_POTATO, 12), spare);
+			s.server.runOnServer(srv -> {
+				var npc = PiAgentClientGameTests.Scenarios.npc(srv);
+				npc.setItemSlot(net.minecraft.world.entity.EquipmentSlot.HEAD, new ItemStack(Items.IRON_HELMET));
+				npc.setItemSlot(net.minecraft.world.entity.EquipmentSlot.CHEST, new ItemStack(Items.IRON_CHESTPLATE));
+				npc.setItemSlot(net.minecraft.world.entity.EquipmentSlot.LEGS, new ItemStack(Items.IRON_LEGGINGS));
+				npc.setItemSlot(net.minecraft.world.entity.EquipmentSlot.FEET, new ItemStack(Items.IRON_BOOTS));
+				npc.setItemSlot(net.minecraft.world.entity.EquipmentSlot.OFFHAND, held.copy());
+			});
+			s.ctx.waitFor(mc -> mc.player.getOffhandItem().is(Items.SHIELD) && mc.player.getArmorValue() == 15, 100);
+			s.ctx.runOnClient(mc -> mc.player.getInventory().setSelectedSlot(0));
+			s.combatNight();
+			Check.that(s.api.act("{\"type\":\"reflex_policy\",\"fleeAtHealth\":6,\"fleeWhenShotAtHealth\":10,\"fleeFromPackOf\":3,\"escape\":\"pillar\"}").ok(),
+				"the live NPC's reflex settings");
+			s.command("difficulty hard");
+			int deaths = s.deaths();
+			int[] swaps = {0};
+			int[] blockedAtSpare = {-1};
+			s.atNormalSpeed(() -> {
+				for (int[] at : new int[][] {{3, -2}, {4, 2}, {5, -1}, {6, 1}}) {
+					pillagerAt(s, s.area.getX() + at[0], GROUND, s.area.getZ() + at[1], false);
+				}
+				// which shield is in the off-hand, every 5 ticks: one swapped for the other while it is still whole (still carried)
+				// counts as a swap; one put in after the other broke does not
+				String last = "held";
+				for (int t = 0; t < 800 && s.deaths() == deaths; t += 5) {
+					String before = last;
+					String[] now = s.server.computeOnServer(srv -> {
+						var npc = PiAgentClientGameTests.Scenarios.npc(srv);
+						ItemStack off = npc.getOffhandItem();
+						boolean kept = false;
+						for (int i = 0; i < npc.getInventory().getContainerSize(); i++) {
+							ItemStack stack = npc.getInventory().getItem(i);
+							kept |= stack != off && stack.is(Items.SHIELD) && stack.getHoverName().getString().equals(before);
+						}
+						return new String[] {off.is(Items.SHIELD) ? off.getHoverName().getString() : "none", String.valueOf(kept)};
+					});
+					if (!now[0].equals("none") && !now[0].equals(last)) {
+						long blocked = ShotsTaken.shots().stream().filter(ShotsTaken.Shot::blocked).count();
+						PiAgentClientGameTests.LOG.info("worn shields: {} in the off-hand at {} ticks, {} bolts blocked so far, the {} one {}", now[0], t, blocked, last,
+							now[1].equals("true") ? "still carried" : "gone");
+						if (now[1].equals("true")) {
+							swaps[0]++;
+						}
+						if (now[0].equals("spare") && blockedAtSpare[0] < 0) {
+							blockedAtSpare[0] = (int)blocked;
+						}
+						last = now[0];
+					} else if (now[0].equals("none") && !last.equals("none")) {
+						PiAgentClientGameTests.LOG.info("worn shields: the {} one broke at {} ticks", last, t);
+						last = "none";
+					}
+					s.ctx.waitTicks(5);
+				}
+			});
+			long blocked = ShotsTaken.shots().stream().filter(ShotsTaken.Shot::blocked).count();
+			PiAgentClientGameTests.LOG.info("worn shields: {} swaps between two whole shields, the spare in after {} blocked bolts, {} blocked in all, health {}", swaps[0],
+				blockedAtSpare[0], blocked, s.npcHealth());
+			Check.that(blocked >= 6, "only %d bolts blocked: too few to wear the shields down", blocked);
+			Check.that(swaps[0] <= 1, "%d swaps between the two worn shields (swapped back and forth)", swaps[0]);
+		} finally {
+			s.command("difficulty normal");
+			s.command("kill @e[type=minecraft:pillager]");
+			s.api.act("{\"type\":\"reflex_policy\",\"cleanUpWhenIdle\":false}");
+			for (int i = 0; i < 60 && !s.guardianState().equals("idle"); i++) {
+				s.ctx.waitTicks(5);
+			}
+			s.goToArea();
+			s.clearAround(20);
+			s.goToArea();
+			s.command("kill @e[type=minecraft:item]");
+			s.api.act("{\"type\":\"reflex_policy\",\"cleanUpWhenIdle\":true}");
+		}
+	}
 	/**
 	 * As the live NPC died to pillagers on a wooded hillside (2026-11-24 19:27-19:29Z, hard: iron armour, a shield held, a
 	 * stone sword, a bow, 10 arrows, 18 cobblestone and 7 baked potatoes, health 20, its reflex settings flee at health 6,

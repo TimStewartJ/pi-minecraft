@@ -171,6 +171,7 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 		new Scenario("zombie-pack-basement", Combat::zombiePackBasement),
 		new Scenario("zombie-pack-tunnel", Combat::zombiePackTunnel),
 		new Scenario("worn-shield-swapped", Combat::wornShieldSwapped),
+		new Scenario("worn-shields-no-flip", Combat::wornShieldsNoFlip),
 			new Scenario("pillar-shield-from-archer", Combat::pillarShieldFromArcher),
 			new Scenario("crossbow-flight-eats", Combat::crossbowFlightEats),
 			new Scenario("fight-eats-to-heal", Combat::fightEatsToHeal),
