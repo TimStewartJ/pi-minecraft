@@ -269,7 +269,12 @@ player's hands do, and the agent plans around it (`Guardian.java`).
   less than 1.5 blocks further from them (a pack's shots come one after another, so the shield never came down; or up
   on its pillar, where it cannot step off) give way to a stand where it can (below), else a run of 1.5 s (2 s when Baritone has to find it a way down);
   in that run the shield goes up only for a shot already in the air, which from 5-8 blocks lands before a shield raised
-  then blocks (a shield blocks a quarter of a second after it goes up). Each hit is logged with the shield as it was when
+  then blocks (a shield blocks a quarter of a second after it goes up). A run that got it less than 1.5 blocks further
+  from them (cornered: a wall behind it, the way off past them) leaves it cornered for 10 s (a run that gains ends it):
+  then a run goes on only while no shot can come before a shield raised then would block (its block delay, the round
+  trip and two ticks), one due sooner is met behind the shield, and a meal on the way stops for it (live 2026-11-25:
+  the castle wall behind it, bolt after bolt through a shield the log called up; out in the open the runs get it away,
+  as before). Each hit is logged with the shield as it was when
   the hit landed: down, "raised N ticks, not yet blocking (blocks after 5)", or "up N ticks (blocking)" (one through it
   then came from the side or behind), counted back from what the client sees by two ticks and the round trip;
   behind the shield from shooters it also steps down off a 3-block drop (its pillar's: no fall damage), the shield up.

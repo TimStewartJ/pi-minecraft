@@ -325,6 +325,12 @@ final class Guardian {
 	private double shieldWalkApart;
 	private int shieldUpAt;
 	private int runUntil;
+	/** The break-out run under way: when it began (-1 for none) and how far from them it was then; cornered until this tick. */
+	private int breakOutAt = -1;
+	private double breakOutApart;
+	private int corneredUntil;
+	/** A break-out run that got it no further from them leaves it cornered this long (the next run that gains ends it). */
+	private static final int CORNERED_TICKS = 200;
 	/** Getting away from shooters, running or behind the shield: since when it last checked its gain on them (-1: not), and how far off it was then. */
 	private int gainAt = -1;
 	private double gainApart;
@@ -1273,6 +1279,8 @@ final class Guardian {
 		lastHealth = player.getHealth();
 		hardestHit = 0;
 		ticks = 0;
+		corneredUntil = 0;
+		breakOutAt = -1;
 		calmTicks = 0;
 		weaponChosen = false;
 		fled = false;
@@ -3269,6 +3277,8 @@ final class Guardian {
 		shieldWalkAt = -1;
 		gainAt = -1;
 		runUntil = 0;
+		breakOutAt = -1;
+		corneredUntil = 0;
 		dodgeHeading = null;
 		// the tick count starts over with each engagement: a side chosen in an earlier one would hold until it caught up
 		dodgeFrom = ticks;
@@ -3479,6 +3489,24 @@ final class Guardian {
 		// shield never comes down; or it stands where it cannot step off, up on its pillar): it runs for a while instead
 		double apart = center.subtract(player.position()).horizontalDistance();
 		boolean breakOut = ticks < runUntil;
+		// how far each break-out run got it from them: one that got it no further (a wall behind, the way off past them) leaves
+		// it cornered for a while, where a run only turns its back on shots due
+		if (breakOut && breakOutAt < 0) {
+			breakOutAt = ticks;
+			breakOutApart = apart;
+		} else if (!breakOut && breakOutAt >= 0) {
+			if (apart - breakOutApart < SHIELD_WALK_GAIN) {
+				if (ticks >= corneredUntil) {
+					PiAgentClient.LOG.info("pi-agent guardian: a {} s run got it {} blocks further off: cornered, behind the shield while a shot is due",
+						(ticks - breakOutAt) / 20, String.format(Locale.ROOT, "%.1f", apart - breakOutApart));
+				}
+				corneredUntil = ticks + CORNERED_TICKS;
+			} else {
+				corneredUntil = 0;
+			}
+			breakOutAt = -1;
+		}
+		boolean cornered = ticks < corneredUntil;
 		// getting away from shooters (running, or behind the shield) that get it no further from them in a while: they keep up
 		// with it, or it is hemmed in where it runs (2026-11-22: three pillagers kept within 2-8 blocks of it in a hollow for
 		// 45 s, and shot it dead in the back as it ran). It stands its ground instead, where it can
@@ -3501,8 +3529,17 @@ final class Guardian {
 			gainAt = -1;
 		}
 		// a shot in the air coming at it keeps the shield up, a break-out run too: lowered then, the shot lands (a pack of
-		// fliers' volley, 2026-11-20: the shield came down between its second and third fireball, which set it alight)
-		boolean block = shield && (lunging != null || !meleeClose && (!breakOut || flying != null) && ticks - shotDueAt <= SHIELD_AFTER_TICKS);
+		// fliers' volley, 2026-11-20: the shield came down between its second and third fireball, which set it alight).
+		// Cornered (its last run got it no further), a run goes on only while no shot can come before a shield raised then would
+		// block: raised only for a bolt already loosed from 5-8 blocks, the shield is still within its block delay when the bolt
+		// lands (live 2026-11-25: a wall behind it, bolt after bolt through a shield it logged as up, the shooter in front). Out in
+		// the open the run gets it away, and goes on between their shots
+		boolean block = shield && (lunging != null || !meleeClose && (!breakOut || flying != null || cornered && soonest <= shieldLead(player))
+			&& ticks - shotDueAt <= SHIELD_AFTER_TICKS);
+		if (eat != null && cornered && shield && !meleeClose && soonest <= SHIELD_LEAD_TICKS) {
+			// a meal is not finished before the shot lands: the shield comes first
+			stopEating(mc);
+		}
 		// a meal only while no shot can come before it is eaten (out of their range, or between their shots)
 		if (eat != null || !block && hungryInFlight(player, engaging) && flying == null && soonest >= MEAL_CLEAR_TICKS) {
 			stopNav();

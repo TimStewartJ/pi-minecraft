@@ -1609,7 +1609,8 @@ final class Combat {
 	 * due within the shield's block delay (and the round trip), with worn shields no longer swapped back and forth, blocks
 	 * five times as many bolts, all but one in time, and lasts 58 s on average, but still died 4 times in 10 once both
 	 * shields wore through (five crossbows loose some 100 bolts a minute into the nook), and got away worse from packs in
-	 * the open (run12 shield-blocking-report.md). It runs on request only
+	 * the open (run12 shield-blocking-report.md). Held only once a run has got it no further (cornered), it still dies 10 in
+	 * 10 but lasts 49 s rather than 17, blocks 86 bolts rather than 15, 3 rather than 10 on a late shield. It runs on request only
 	 * ({@code -Ponly=pillager-pack-front}) until a guardian passes it.
 	 */
 	static void pillagerPackFront(PiAgentClientGameTests.Scenarios s) {
