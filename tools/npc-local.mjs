@@ -35,6 +35,7 @@
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { appendFileSync, closeSync, createWriteStream, existsSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 import { clientSecret } from "./bot-login.mjs";
@@ -151,9 +152,32 @@ function relay(stream, prefix) {
   });
 }
 
+/**
+ * The stack a previous launcher recorded, or undefined when there is none worth acting on. A state file written before
+ * the computer last started describes processes that died with it, and after a reboot their ids belong to unrelated
+ * processes (2026-11-26: a crash left launcherPid 20660, which after the reboot was a conhost.exe, so the scheduled
+ * start refused to run with "already running" and would have killed whatever held the other ids); an unreadable one
+ * (a crash mid-write) is the same. Both are removed.
+ */
+function previousState() {
+  if (!existsSync(stateFile)) return undefined;
+  const bootedAt = Date.now() - os.uptime() * 1000;
+  let previous;
+  try {
+    previous = statSync(stateFile).mtimeMs < bootedAt - 60_000 ? undefined : JSON.parse(readFileSync(stateFile, "utf8"));
+  } catch {
+    previous = undefined;
+  }
+  if (!previous) {
+    rmSync(stateFile, { force: true });
+    log("removed the state a launcher left from before this computer started (its processes are gone)");
+  }
+  return previous;
+}
+
 async function stopLeftovers() {
-  if (!existsSync(stateFile)) return false;
-  const previous = JSON.parse(readFileSync(stateFile, "utf8"));
+  const previous = previousState();
+  if (!previous) return false;
   if (previous.launcherPid !== process.pid && isAlive(previous.launcherPid)) {
     // a launcher is running: let it shut down in order (Pi, NPC, then the server saving the world)
     writeFileSync(stopRequestFile, String(Date.now()));
@@ -184,9 +208,9 @@ async function stopLeftovers() {
 
 async function preflight() {
   rmSync(stopRequestFile, { force: true });
-  if (existsSync(stateFile)) {
-    const previous = JSON.parse(readFileSync(stateFile, "utf8"));
-    if (isAlive(previous.launcherPid)) throw new Error(`npc:local is already running in another console (stop it there, or: npm run npc:local -- ${remote ? `--server=${remote} ` : ""}--stop)`);
+  {
+    const previous = previousState();
+    if (previous && isAlive(previous.launcherPid)) throw new Error(`npc:local is already running in another console (stop it there, or: npm run npc:local -- ${remote ? `--server=${remote} ` : ""}--stop)`);
   }
   if (await stopLeftovers()) log("stopped a stack a previous launcher left running");
   if (remote) {
