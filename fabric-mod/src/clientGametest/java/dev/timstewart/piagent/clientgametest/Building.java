@@ -1666,15 +1666,20 @@ final class Building {
 		double y = s.server.computeOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).getY());
 		Check.that(Math.abs(y - GROUND) < 0.6, "not back on the ground: y %.2f: %s", y, built.json());
 		Check.equal("litter listed here afterwards", litterCount(s) - earlier, 0);
-		List<BlockPos> glass = s.server.computeOnServer(srv -> top.stream().filter(pos -> srv.overworld().getBlockState(pos).is(Blocks.GLASS)).toList());
 
-		// cancelled up the pillar: the result says what it left standing, where and how high; clean_up takes it away
+		// cancelled up the pillar: the result says what it left standing, where and how high; clean_up takes it away. The
+		// first build may have put up all the glass (a builder that wastes no climbs finishes in its 25 s), so it is taken
+		// away again and there is work up there for this one
+		s.command("fill %d %d %d %d %d %d minecraft:air", top.get(0).getX(), top.get(0).getY(), top.get(0).getZ(), top.get(top.size() - 1).getX(),
+			top.get(top.size() - 1).getY(), top.get(top.size() - 1).getZ());
+		s.giveOnly(new ItemStack(Items.GLASS, 10), new ItemStack(Items.OAK_PLANKS, 40));
 		var again = s.api.actLater(json.toString().replace("%", "%%").replace("\"timeoutMs\":25000", "\"timeoutMs\":120000"));
 		s.ctx.waitFor(mc -> mc.player.getY() >= GROUND + 6 && mc.player.onGround(), 1200);
 		Api.Response cancelled = s.api.act("{\"type\":\"cancel\"}");
 		Check.that(cancelled.ok(), "cancel: %s", cancelled.json());
 		Api.Response stopped = s.api.await(again);
 		PiAgentClientGameTests.LOG.info("build-tall-pillar-down: cancelled: {}", stopped.json());
+		List<BlockPos> glass = s.server.computeOnServer(srv -> top.stream().filter(pos -> srv.overworld().getBlockState(pos).is(Blocks.GLASS)).toList());
 		long standing = s.server.computeOnServer(srv -> BlockPos.betweenClosedStream(a, b).filter(pos -> srv.overworld().getBlockState(pos).is(Blocks.OAK_PLANKS)).count());
 		Check.that(standing >= 5 && stopped.message().contains("left standing what it put up only for itself: a column " + standing + " high at "),
 			"the cancelled build does not say the pillar of %d it left: %s", standing, stopped.json());
