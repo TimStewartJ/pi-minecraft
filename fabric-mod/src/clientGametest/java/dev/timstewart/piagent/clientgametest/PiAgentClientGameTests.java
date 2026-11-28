@@ -319,6 +319,7 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 			new Scenario("build-walks-round-leaves", Building::buildWalksRoundLeaves),
 			new Scenario("build-row-from-high-floor", Building::buildRowFromHighFloor),
 			new Scenario("build-climbs-from-low-floor", Building::buildClimbsFromLowFloor),
+			new Scenario("build-tower-courses", Building::buildTowerCourses),
 			new Scenario("storey-job-keeping-eave", Building::storeyJobKeepingEave),
 			new Scenario("roof-rim-from-up-high", Building::roofRimFromUpHigh),
 			new Scenario("step-down-into-room", Building::stepDownIntoRoom),

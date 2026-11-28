@@ -1048,6 +1048,115 @@ final class Building {
 	}
 
 	/**
+	 * A tower nine by nine, its walls twenty high on a plinth two wide and a step high, a floor on top over the whole of it
+	 * and no way up: the next two courses of its wall, on that floor round a corner (fifteen spots a course), put on in
+	 * calls of five spots, as the live NPC built a castle tower's top (2026-11-27: calls of 3 to 5 spots on rings 16 to 21 over the
+	 * ground, each spot a pillar of its own from the ground three or four out and a whole descent, 0.85 blocks placed a
+	 * climb, 704 ticks a block; run12 build-climb-report.md). It works along at the courses' height from one pillar a call
+	 * (climbing on, a short bridge of its own at the pillar's top, or the floor itself), rather than coming down and
+	 * climbing again for the rest of a call. All placed, nothing of the tower broken, no fall of more than three blocks or
+	 * hurt, no scaffolding left standing and nothing lying, one climb from the ground a call; the game ticks, climbs from
+	 * the ground and blocks a climb are logged.
+	 */
+	static void buildTowerCourses(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.clearAround(16);
+		BlockPos o = s.area;
+		int high = 20;
+		Runnable clearHigh = () -> s.command("fill %d %d %d %d %d %d minecraft:air", o.getX() - 10, GROUND + 15, o.getZ() - 10, o.getX() + 10, GROUND + high + 6, o.getZ() + 10);
+		clearHigh.run();
+		s.fill(Blocks.STONE_BRICKS, o.offset(-6, 0, -6), o.offset(6, 0, 6));
+		s.command("fill %d %d %d %d %d %d minecraft:stone_bricks hollow", o.getX() - 4, GROUND + 1, o.getZ() - 4, o.getX() + 4, GROUND + high, o.getZ() + 4);
+		s.waitForBlock(o.offset(4, high, 4), Blocks.STONE_BRICKS);
+		s.waitForBlock(o.offset(-4, high, -4), Blocks.STONE_BRICKS);
+		long towerBlocks = s.server.computeOnServer(srv -> BlockPos.betweenClosedStream(o.offset(-6, 0, -6), o.offset(6, high, 6))
+			.filter(p -> srv.overworld().getBlockState(p).is(Blocks.STONE_BRICKS)).count());
+		// round the corner: the east side north to south, then the north side west of the corner
+		List<BlockPos> course = new ArrayList<>();
+		for (int z = 4; z >= -4; z--) {
+			course.add(new BlockPos(4, 0, z));
+		}
+		for (int x = 3; x >= -2; x--) {
+			course.add(new BlockPos(x, 0, -4));
+		}
+		List<BlockPos> all = new ArrayList<>();
+		s.giveOnly(new ItemStack(Items.STONE_BRICKS, 30), new ItemStack(Items.DIRT, 64), new ItemStack(Items.IRON_SHOVEL), new ItemStack(Items.BREAD, 8));
+		s.standOn(o.offset(10, -1, 0));
+		int calls = 0;
+		long ticks = 0;
+		int climbs = 0;
+		try {
+			for (int y = high + 1; y <= high + 2; y++) {
+				for (int from = 0; from < course.size(); from += 5) {
+					Map<BlockPos, String> blocks = new java.util.LinkedHashMap<>();
+					for (BlockPos at : course.subList(from, Math.min(from + 5, course.size()))) {
+						BlockPos pos = o.offset(at.getX(), y, at.getZ());
+						blocks.put(pos, "stone_bricks");
+						all.add(pos);
+					}
+					Api.Response[] built = new Api.Response[1];
+					int[] up = new int[1];
+					ticks += buildCountingClimbs(s, "build-tower-courses call " + (++calls), blocks, built, up, GROUND + 12);
+					climbs += up[0];
+					Check.that(built[0].ok() && built[0].data().get("skipped").getAsInt() == 0, "call %d: %s", calls, built[0].json());
+				}
+			}
+			s.ctx.waitTicks(40);
+			PiAgentClientGameTests.LOG.info("build-tower-courses: {} blocks in {} calls, {} ticks, {} climbs from the ground, {} blocks a climb", all.size(), calls, ticks, climbs,
+				String.format(java.util.Locale.ROOT, "%.2f", all.size() / (double) Math.max(1, climbs)));
+			Check.equal("courses missing", missing(s, all, Blocks.STONE_BRICKS), List.of());
+			long standing = s.server.computeOnServer(srv -> BlockPos.betweenClosedStream(o.offset(-6, 0, -6), o.offset(6, high, 6))
+				.filter(p -> srv.overworld().getBlockState(p).is(Blocks.STONE_BRICKS)).count());
+			Check.equal("blocks of the tower broken", standing, towerBlocks);
+			Check.equal("scaffolding left standing", dirtAbove(s, o.offset(-12, 0, -12), o.offset(12, high + 6, 12)), 0L);
+			String lying = s.server.computeOnServer(srv -> srv.overworld().getEntitiesOfClass(ItemEntity.class, new AABB(o).inflate(16, 30, 16), ItemEntity::isAlive).stream()
+				.map(item -> item.getItem() + " at " + item.position()).toList().toString());
+			Check.equal("dropped items lying", lying, "[]");
+			// before: two climbs from the ground a call (12 for 6 calls), 4794 to 5215 ticks; after: one a call, about 3450
+			Check.that(climbs <= calls, "climbed from the ground %d times for %d calls of a few blocks each round a corner", climbs, calls);
+			Check.that(ticks <= 4300, "took %d ticks", ticks);
+		} finally {
+			clearHigh.run();
+			s.clearAround(16);
+		}
+	}
+
+	/**
+	 * Runs a build of these blocks, as {@link #buildWatching}, counting in {@code climbs[0]} the times it went from the ground
+	 * (feet below {@code GROUND + 4}) to above {@code highY} (server side).
+	 */
+	private static long buildCountingClimbs(PiAgentClientGameTests.Scenarios s, String name, Map<BlockPos, String> blocks, Api.Response[] out, int[] climbs, int highY) {
+		StringBuilder json = new StringBuilder("{\"type\":\"build\",\"timeoutMs\":300000,\"blocks\":[");
+		blocks.forEach((pos, block) -> json.append("{\"x\":%d,\"y\":%d,\"z\":%d,\"block\":\"%s\"},".formatted(pos.getX(), pos.getY(), pos.getZ(), block)));
+		json.setLength(json.length() - 1);
+		json.append("]}");
+		long after = s.lastEventSeq();
+		double fallen = 0;
+		long startTick = s.server.computeOnServer(srv -> srv.overworld().getGameTime());
+		java.util.concurrent.CompletableFuture<java.net.http.HttpResponse<String>> pending = s.api.actLater(json.toString());
+		boolean low = s.server.computeOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).getY()) < GROUND + 4;
+		while (!pending.isDone()) {
+			fallen = Math.max(fallen, s.server.computeOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).fallDistance));
+			double y = s.server.computeOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).getY());
+			if (low && y > highY) {
+				climbs[0]++;
+				low = false;
+			} else if (y < GROUND + 4) {
+				low = true;
+			}
+			s.ctx.waitTick();
+		}
+		Api.Response built = s.api.await(pending);
+		long ticks = s.server.computeOnServer(srv -> srv.overworld().getGameTime()) - startTick;
+		PiAgentClientGameTests.LOG.info("{}: {} blocks in {} ticks, {} climbs from the ground: {}", name, blocks.size(), ticks, climbs[0], built.json());
+		Check.that(fallen <= 3.5, "fell %.1f blocks: %s", fallen, built.json());
+		JsonObject hurt = s.findEvent(after, "hurt");
+		Check.that(hurt == null, "hurt: %s; %s", hurt, built.json());
+		out[0] = built;
+		return ticks;
+	}
+
+	/**
 	 * The top of a castle tower 28 over the ground, as the live NPC stood on it (2026-11-22 23:51Z, from its Baritone cache:
 	 * {@code scenes/castle-tower-top.txt}): a corbelled ring of stone bricks and bottom slabs two wide round a hollow middle,
 	 * the drop to the ground on both sides of it. With the live NPC's kit (iron tools and armour, a shield, stone bricks,

@@ -300,6 +300,7 @@ final class BuildTask implements Task {
 		idleClimbs = 0;
 		idleClimbsFrom.clear();
 		climbGotSomewhere = true;
+		floors.clear();
 	}
 
 	/** Off the pillar again: a climb that put nothing in or out is remembered with where it started and what for. */
@@ -310,6 +311,8 @@ final class BuildTask implements Task {
 				climbFor.toShortString());
 		}
 		climbFrom = null;
+		bridge.clear();
+		bridgePut = 0;
 	}
 
 	private void logTimes(String how) {
@@ -703,6 +706,9 @@ final class BuildTask implements Task {
 				if (supportFromHere(level, player, candidates, onPillar)) {
 					return null;
 				}
+				if (bridgeAlong(level, player, candidates, onPillar)) {
+					return null;
+				}
 				BlockPos spare = scaffoldInReach(level, player);
 				if (spare != null) {
 					// leaving this height: scaffolding put up from up here that nothing still to place needs comes down from
@@ -904,7 +910,10 @@ final class BuildTask implements Task {
 		placeTask = null;
 		boolean scaffolding = current.block() == null;
 		if (result.ok()) {
-			progressed();
+			if (!bridge.contains(current.pos())) {
+				// a bridge to work from is not yet a block in or out: the climb it is part of may still come to nothing
+				progressed();
+			}
 			if (scaffolding) {
 				scaffold.add(current.pos());
 				putUpForItself(mc, current.pos());
@@ -1387,10 +1396,11 @@ final class BuildTask implements Task {
 		double reach = Reach.reach(player) - 0.3;
 		Target target = planned.get(pos);
 		boolean breaking = target != null && target.clear();
+		Set<BlockPos> walk = walkableFrom(level, feet, 6);
 		for (int dx = -5; dx <= 5; dx++) {
 			for (int dz = -5; dz <= 5; dz++) {
 				BlockPos stand = feet.offset(dx, 0, dz);
-				if ((dx == 0 && dz == 0) || !standable(level, stand) || pillar.contains(stand.below())
+				if ((dx == 0 && dz == 0) || !walk.contains(stand) || pillar.contains(stand.below())
 					|| unreachable(stand, player) || stand.equals(pos) || stand.above().equals(pos) || placingAt(stand) && !lowAt(level, stand) || placingAt(stand.above())
 					|| clearingAt(stand) || clearingAt(stand.below())) {
 					continue;
@@ -1407,8 +1417,203 @@ final class BuildTask implements Task {
 		return best;
 	}
 
+	/**
+	 * The spots that a walk from {@code from} gets to over spots to stand on, one beside another, a step up or down or a
+	 * jump over a gap of one at a time (not over a wider gap: up on a pillar, a floor across a gap of two is a jump there
+	 * and none back; game test build-tower-courses on a plinth two high, before: over a gap of two onto a tower's top, 21
+	 * up, and the pillar left standing), within {@code range} across and two up or down.
+	 */
+	private static Set<BlockPos> walkableFrom(ClientLevel level, BlockPos from, int range) {
+		Set<BlockPos> seen = new HashSet<>();
+		java.util.ArrayDeque<BlockPos> queue = new java.util.ArrayDeque<>();
+		seen.add(from);
+		queue.add(from);
+		while (!queue.isEmpty()) {
+			BlockPos at = queue.poll();
+			for (Direction direction : Direction.Plane.HORIZONTAL) {
+				BlockPos beside = at.relative(direction);
+				if (Math.abs(beside.getX() - from.getX()) > range || Math.abs(beside.getZ() - from.getZ()) > range) {
+					continue;
+				}
+				BlockPos next = null;
+				if (standable(level, beside)) {
+					next = beside;
+				} else if (standable(level, beside.above()) && free(level, at.above(2))) {
+					next = beside.above();
+				} else if (free(level, beside) && free(level, beside.above()) && standable(level, beside.below())) {
+					next = beside.below();
+				} else if (free(level, beside) && free(level, beside.above()) && free(level, beside.above(2)) && standable(level, beside.relative(direction))) {
+					// a gap of one at the same height: a jump either way (a roof's rim taken off between the pillar and the roof)
+					next = beside.relative(direction);
+				}
+				if (next == null || Math.abs(next.getY() - from.getY()) > 2 || seen.contains(next)) {
+					continue;
+				}
+				seen.add(next);
+				queue.add(next);
+			}
+		}
+		return seen;
+	}
+
 	/** Spots to stand on that walking could not get to in this build, with the height (feet y) it was tried from. */
 	private final java.util.Map<BlockPos, Integer> unreachableFrom = new java.util.HashMap<>();
+
+	/**
+	 * Temporary blocks put out sideways from the top of the current pillar, at its height, to stand on (as a player bridges
+	 * along a wall up high rather than coming down and climbing again a few blocks on): at most {@link #MAX_BRIDGE} a
+	 * pillar, each put in from the pillar's top and taken down from there before the way down.
+	 */
+	private final List<BlockPos> bridge = new ArrayList<>();
+	private int bridgePut;
+	private static final int MAX_BRIDGE = 3;
+
+	/**
+	 * Up a pillar with nothing in reach and nowhere at this height to step off to: the next block of a bridge out from the
+	 * pillar's top toward a block still to place, when at most the bridge's blocks left get it in reach from the bridge's end
+	 * (back onto the pillar first to put it in, when off it). False when no block to place is got in reach that way.
+	 */
+	private boolean bridgeAlong(ClientLevel level, LocalPlayer player, List<Target> candidates, boolean onPillar) {
+		Item item = scaffoldItem(player);
+		int left = MAX_BRIDGE - bridgePut;
+		if (left <= 0 || item == null || !player.onGround()) {
+			return false;
+		}
+		BlockPos top = pillar.get(pillar.size() - 1);
+		double reach = Reach.reach(player) - 0.3;
+		for (Target target : candidates.subList(0, Math.min(24, candidates.size()))) {
+			if (target.clear() || !supported(level, target.pos()) || heldForWayBack.contains(target.pos())) {
+				continue;
+			}
+			List<BlockPos> path = bridgeTo(level, player, top, target.pos(), left, reach);
+			BlockPos next = path == null ? null : path.stream().filter(pos -> !bridge.contains(pos)).findFirst().orElse(null);
+			if (next == null) {
+				continue;
+			}
+			current = target;
+			if (!onPillar) {
+				// on the bridge's end: back onto the pillar to put the next block of it in from there
+				climbSpot = top.above();
+				climbAfter = false;
+				climbNav = false;
+				fromPillar = true;
+				toPerch = true;
+				go(Step.GO_CLIMB);
+				return true;
+			}
+			PiAgentClient.LOG.info("pi-agent build: up at {} for {}: a bridge of {} at {} to work from", player.blockPosition().toShortString(), target.pos().toShortString(),
+				path.size(), next.toShortString());
+			bridge.add(next);
+			bridgePut++;
+			current = new Target(next, null, item);
+			placeTask = place(next, item);
+			go(Step.PLACE);
+			return true;
+		}
+		return false;
+	}
+
+	/**
+	 * The shortest bridge out from the pillar's top {@code top} at its height (spots beside one another, the bridge's blocks
+	 * that stand counting nothing, at most {@code left} new ones), from the far end of which {@code pos} is within
+	 * {@code reach} of the eyes; null if none.
+	 */
+	private List<BlockPos> bridgeTo(ClientLevel level, LocalPlayer player, BlockPos top, BlockPos pos, int left, double reach) {
+		Vec3 center = Vec3.atCenterOf(pos);
+		Map<BlockPos, BlockPos> cameFrom = new HashMap<>();
+		Map<BlockPos, Integer> cost = new HashMap<>();
+		java.util.ArrayDeque<BlockPos> queue = new java.util.ArrayDeque<>();
+		cost.put(top, 0);
+		queue.add(top);
+		while (!queue.isEmpty()) {
+			BlockPos at = queue.poll();
+			int here = cost.get(at);
+			if (!at.equals(top) && new Vec3(at.getX() + 0.5, at.getY() + 1 + player.getEyeHeight(), at.getZ() + 0.5).distanceTo(center) <= reach) {
+				List<BlockPos> path = new ArrayList<>();
+				for (BlockPos back = at; !back.equals(top); back = cameFrom.get(back)) {
+					path.add(0, back);
+				}
+				return path;
+			}
+			for (Direction direction : Direction.Plane.HORIZONTAL) {
+				BlockPos next = at.relative(direction);
+				if (cost.containsKey(next) || Math.abs(next.getX() - top.getX()) > MAX_BRIDGE || Math.abs(next.getZ() - top.getZ()) > MAX_BRIDGE) {
+					continue;
+				}
+				boolean standing = bridge.contains(next) && !free(level, next);
+				if (!standing && (here + 1 > left || !bridgeSpotOk(level, player, top, next))) {
+					continue;
+				}
+				if (!free(level, next.above()) || !free(level, next.above(2)) || targetSpots.contains(next.above()) || targetSpots.contains(next.above(2))) {
+					continue;
+				}
+				cameFrom.put(next, at);
+				cost.put(next, standing ? here : here + 1);
+				if (standing) {
+					queue.addFirst(next);
+				} else {
+					queue.addLast(next);
+				}
+			}
+		}
+		return null;
+	}
+
+	/**
+	 * A spot a block of the bridge may go in: one a temporary block may go in, in reach from the pillar's top, within the
+	 * box picked up from afterwards, and every column within two of it (not the pillar's, not a wall at its height) open down
+	 * to ground within a step of the pillar's foot: what falls when it is taken down scatters a block or two as it falls (game
+	 * test build-tower-courses on a plinth two high: dirt from a bridge 18 up on the plinth's top, out of anyone's reach)
+	 * and lands where the pick-up afterwards walks, not on a roof or a ledge out of the way.
+	 */
+	private boolean bridgeSpotOk(ClientLevel level, LocalPlayer player, BlockPos top, BlockPos spot) {
+		if (!bridgeable(level, player, spot) || spot.getX() < area.minX - 3 || spot.getX() + 1 > area.maxX + 3 || spot.getZ() < area.minZ - 3 || spot.getZ() + 1 > area.maxZ + 3) {
+			return false;
+		}
+		Vec3 eye = new Vec3(top.getX() + 0.5, top.getY() + 1 + player.getEyeHeight(), top.getZ() + 0.5);
+		if (eye.distanceTo(Vec3.atCenterOf(spot)) > Reach.reach(player)) {
+			return false;
+		}
+		int foot = pillar.get(0).getY();
+		for (int dx = -2; dx <= 2; dx++) {
+			for (int dz = -2; dz <= 2; dz++) {
+				BlockPos column = spot.offset(dx, 0, dz);
+				if (column.getX() == top.getX() && column.getZ() == top.getZ() || !free(level, column) || !free(level, column.above())) {
+					// its pillar, or a wall at this height: nothing falling from the spot comes to rest there
+					continue;
+				}
+				// a drop falls a block or two aside as it goes down: wherever it comes to rest, the ground about as high as the
+				// pillar's foot
+				int y = spot.getY() - 1;
+				while (y >= foot - 3 && free(level, column.atY(y)) && level.getFluidState(column.atY(y)).isEmpty()) {
+					y--;
+				}
+				if (y < foot - 2 || y > foot || !level.getFluidState(column.atY(y)).isEmpty()) {
+					return false;
+				}
+			}
+		}
+		return true;
+	}
+
+	/** Blocks of the bridge still standing, the furthest from the eyes first; those it cannot break from here go on the litter list. */
+	private BlockPos bridgeLeft(Minecraft mc, LocalPlayer player) {
+		BlockPos furthest = null;
+		for (BlockPos pos : List.copyOf(bridge)) {
+			if (free(mc.level, pos)) {
+				continue;
+			}
+			if (!Reach.inReach(player, pos) || !breakableFromHere(mc.level, player, pos)) {
+				leftStanding(mc, pos);
+				bridge.remove(pos);
+				continue;
+			}
+			if (furthest == null || Vec3.atCenterOf(pos).distanceToSqr(player.getEyePosition()) > Vec3.atCenterOf(furthest).distanceToSqr(player.getEyePosition())) {
+				furthest = pos;
+			}
+		}
+		return furthest;
+	}
 
 	/**
 	 * The height (feet) on the current pillar it last looked for a floor to step off onto from (once at each height it
@@ -1421,30 +1626,33 @@ final class BuildTask implements Task {
 	private boolean toPerch;
 
 	/**
-	 * A spot at the player's height up on its pillar, walkable from it (not on the pillar, not a spot of the build), from
-	 * which at least twice as many of the blocks still to place are in reach as from the pillar, and at least
-	 * {@link #PERCH_MIN}: the most such, the nearest of equals; null if none.
+	 * A spot at the player's height up on its pillar, walkable from it (not on the pillar, not a spot of the build, not over a
+	 * gap), from which at least twice as many of the blocks still to place are in reach as from the pillar, and at least
+	 * {@link #PERCH_MIN} or, with fewer still to place, all of them (a few blocks of a course round a tower's floor are
+	 * placed from the floor, not each from a pillar of its own: live, 2026-11-27, calls of 3 to 5 blocks 16 to 21 up): the
+	 * most such, the nearest of equals; null if none.
 	 */
 	private BlockPos perch(ClientLevel level, LocalPlayer player, List<Target> candidates, boolean higher) {
 		List<Target> placing = candidates.stream().filter(target -> !target.clear()).toList();
-		if (placing.size() < PERCH_MIN) {
+		if (placing.isEmpty()) {
 			return null;
 		}
 		double reach = Reach.reach(player) - 0.3;
 		int here = inReachFrom(level, player, player.getEyePosition(), placing, reach);
 		BlockPos feet = player.blockPosition();
 		BlockPos best = null;
-		int bestCount = Math.max(PERCH_MIN - 1, 2 * here - 1);
+		int bestCount = Math.max(Math.min(PERCH_MIN, placing.size()) - 1, 2 * here - 1);
 		// up to a few blocks higher too (on up the pillar first): the top of a roof from a pillar that only reached its eaves
 		int up = 0;
 		while (higher && up < PERCH_CLIMB && pillar.size() + up < MAX_PILLAR && free(level, feet.above(up + 2)) && !targetSpots.contains(feet.above(up + 1))) {
 			up++;
 		}
 		for (int dy = 0; dy <= up; dy++) {
+			Set<BlockPos> walk = walkableFrom(level, feet.above(dy), 4);
 			for (int dx = -4; dx <= 4; dx++) {
 				for (int dz = -4; dz <= 4; dz++) {
 					BlockPos stand = feet.offset(dx, dy, dz);
-					if ((dx == 0 && dz == 0) || !standable(level, stand) || pillar.contains(stand.below())
+					if ((dx == 0 && dz == 0) || !walk.contains(stand) || pillar.contains(stand.below())
 						|| unreachable(stand, player) || placingAt(stand) && !lowAt(level, stand) || placingAt(stand.above()) || clearingAt(stand) || clearingAt(stand.below())) {
 						continue;
 					}
@@ -1889,6 +2097,12 @@ final class BuildTask implements Task {
 						// build laid on the ground is walked on like the ground
 						continue;
 					}
+					if (sealedFloor(level, player, stand)) {
+						// up on a floor no walk gets onto (a tower's top with no stair): getting up there means climbing, and a
+						// walk tried first only finds that out (game test build-tower-courses: each call of a few blocks on a
+						// tower's top began with a walk to its floor that failed)
+						continue;
+					}
 					if (!targetSpots.contains(stand) && !targetSpots.contains(stand.above()) && !stand.equals(pos) && !stand.above().equals(pos) && !unreachable(stand, player)
 						&& new Vec3(stand.getX() + 0.5, stand.getY() + player.getEyeHeight(), stand.getZ() + 0.5).distanceTo(center) <= reach
 						&& level.getBlockState(stand.below()).getFluidState().isEmpty()
@@ -1954,6 +2168,67 @@ final class BuildTask implements Task {
 		return null;
 	}
 
+	/**
+	 * Up high on a floor that shows no way on or off on foot (no ladder, every edge a drop of more than a safe one) that the
+	 * player is not on: a walk there from elsewhere fails, one gets onto it by climbing. Worked out once a floor (forgotten
+	 * when a block goes in or out).
+	 */
+	private boolean sealedFloor(ClientLevel level, LocalPlayer player, BlockPos stand) {
+		Set<BlockPos> region = floors.get(stand);
+		if (region == null) {
+			region = walkRegion(level, stand);
+			boolean sealed = region.stream().allMatch(spot -> upHigh(level, spot) && !climbable(level, spot) && !climbable(level, spot.below()));
+			Set<BlockPos> result = sealed ? region : Set.of();
+			for (BlockPos spot : region) {
+				floors.put(spot, result);
+			}
+			region = result;
+		}
+		return !region.isEmpty() && !region.contains(standingAt(level, player));
+	}
+
+	/**
+	 * The spots a walk from {@code from} gets to, within {@link #WAY_BACK_RANGE} across: beside, a step up, or down a drop
+	 * no deeper than a safe one.
+	 */
+	private static Set<BlockPos> walkRegion(ClientLevel level, BlockPos from) {
+		Set<BlockPos> seen = new HashSet<>();
+		java.util.ArrayDeque<BlockPos> queue = new java.util.ArrayDeque<>();
+		seen.add(from);
+		queue.add(from);
+		while (!queue.isEmpty() && seen.size() < 4096) {
+			BlockPos at = queue.poll();
+			for (Direction direction : Direction.Plane.HORIZONTAL) {
+				BlockPos beside = at.relative(direction);
+				if (Math.abs(beside.getX() - from.getX()) > WAY_BACK_RANGE || Math.abs(beside.getZ() - from.getZ()) > WAY_BACK_RANGE) {
+					continue;
+				}
+				BlockPos next = null;
+				if (standable(level, beside)) {
+					next = beside;
+				} else if (standable(level, beside.above()) && free(level, at.above(2))) {
+					next = beside.above();
+				} else if (free(level, beside) && free(level, beside.above())) {
+					for (int down = 1; down <= Footing.SAFE_DROP + 1 && next == null; down++) {
+						BlockPos below = beside.below(down);
+						if (standable(level, below)) {
+							next = below;
+						} else if (!free(level, below)) {
+							break;
+						}
+					}
+				}
+				if (next != null && seen.add(next)) {
+					queue.add(next);
+				}
+			}
+		}
+		return seen;
+	}
+
+	/** Floors worked out by {@link #sealedFloor}, by spot: the floor's spots when sealed, else empty. */
+	private final Map<BlockPos, Set<BlockPos>> floors = new HashMap<>();
+
 	/** Whether a block of the build rests on the ground (something solid under it that is not the build), so standing on it needs no climbing. */
 	private boolean onGround(ClientLevel level, BlockPos pos) {
 		return !free(level, pos.below()) && !targetSpots.contains(pos.below());
@@ -1987,6 +2262,10 @@ final class BuildTask implements Task {
 		double across = Reach.reach(player) - 0.5;
 		BlockPos best = null;
 		double bestScore = Double.MAX_VALUE;
+		// the other blocks still to place about as high nearby: of equals, the pillar that gets more of them in reach too (a
+		// tower's corner climbed for from the side the rest of its course runs along)
+		List<BlockPos> others = toBreak ? List.of() : pending.stream().filter(target -> !target.clear() && !target.pos().equals(pos)
+			&& Math.abs(target.pos().getY() - pos.getY()) <= 2 && Math.hypot(target.pos().getX() - pos.getX(), target.pos().getZ() - pos.getZ()) <= 8).map(Target::pos).toList();
 		// up to five out: the middle of a roof is reached by climbing up beside the eaves and stepping onto the roof
 		for (int dx = -5; dx <= 5; dx++) {
 			for (int dz = -5; dz <= 5; dz++) {
@@ -2012,9 +2291,12 @@ final class BuildTask implements Task {
 						break;
 					}
 					if (clear && !unreachable(stand, player) && !targetSpots.contains(stand.below()) && !idleFrom.getOrDefault(pos, Set.of()).contains(stand)) {
-						// a spot higher up than a step is no nearer: getting up there is climbing too (onto a roof the build put on)
-						double score = Math.abs(dx) + Math.abs(dz) + 4 * Math.abs(stand.getY() - player.getBlockY()) + Math.sqrt(stand.distSqr(player.blockPosition())) / 4
-							+ (stand.getY() > player.getBlockY() + 1 ? 50 : 0);
+						// a spot higher up than a step is no nearer: getting up there is climbing too (onto a roof the build put on);
+						// one too far across for any height of its pillar to get the block in reach is a climb only to step off up
+						// there, taken when no other gets it in reach (game test build-tower-courses on a plinth two high, before:
+						// from four across a tower's corner, up four over the block and down again with nothing)
+						double score = Math.abs(dx) + Math.abs(dz) + stepCost(stand.getY() - player.getBlockY()) + Math.sqrt(stand.distSqr(player.blockPosition())) / 4
+							+ (stand.getY() > player.getBlockY() + 1 ? 50 : 0) + (Math.hypot(dx, dz) > Reach.reach(player) - 0.3 ? 20 : 0) - 0.5 * alsoInReach(column, others, player);
 						if (score < bestScore) {
 							best = stand;
 							bestScore = score;
@@ -2025,6 +2307,28 @@ final class BuildTask implements Task {
 			}
 		}
 		return best;
+	}
+
+	/**
+	 * What a spot to pillar up from costs for being higher or lower than the feet: a step up or down is walked like flat
+	 * ground (a column beside the wall on a plinth or a stub one up, rather than one two or three further out from which
+	 * less of the work is in reach: live, 2026-11-27, pillars three and four out from a tower's ring, a block a climb);
+	 * more is climbing (or a drop) of its own.
+	 */
+	private static double stepCost(int dy) {
+		return Math.abs(dy) <= 1 ? Math.abs(dy) : 4 * Math.abs(dy);
+	}
+
+	/** How many of {@code others} a pillar in {@code column} gets within reach across (at some height of it). */
+	private static int alsoInReach(BlockPos column, List<BlockPos> others, LocalPlayer player) {
+		double across = Reach.reach(player) - 0.3;
+		int count = 0;
+		for (BlockPos other : others) {
+			if (Math.hypot(other.getX() - column.getX(), other.getZ() - column.getZ()) <= across) {
+				count++;
+			}
+		}
+		return count;
 	}
 
 	/** In reach of the current target: place it, or break it when it is a spot to clear. */
@@ -2346,6 +2650,15 @@ final class BuildTask implements Task {
 			}
 		}
 		descendNav = false;
+		if (!digStarted) {
+			BlockPos rest = bridgeLeft(mc, player);
+			if (rest != null) {
+				// back on the pillar: its bridge comes down first, from here, where it is in reach
+				current = null;
+				startDig(rest);
+				return null;
+			}
+		}
 		if (!digStarted && pending.stream().anyMatch(target -> target.clear() ? Reach.inReach(player, target.pos()) && breakableFromHere(level, player, target.pos())
 			: heldForWayBack.contains(target.pos()) && Reach.inReach(player, target.pos()) && supported(level, target.pos())
 				&& !player.getBoundingBox().intersects(new AABB(target.pos())))) {
@@ -2528,8 +2841,10 @@ final class BuildTask implements Task {
 			ActionRunner.walkToward(mc, player, to, 0.2);
 			return;
 		}
-		List<BlockPos> spots = open ? List.of() : pickUpSpots(level, player, item);
-		if (!open) {
+		// lying where no body fits, or where no walk gets onto (up on a ledge two high): from beside it
+		boolean beside = !open || fromBeside.contains(item.getId());
+		List<BlockPos> spots = beside ? pickUpSpots(level, player, item) : List.of();
+		if (beside) {
 			BlockPos spot = spotOver(player, spots);
 			if (spot != null) {
 				// over a spot it can be reached from: into the middle of it, where it is within reach (from the edge of a
@@ -2553,11 +2868,18 @@ final class BuildTask implements Task {
 		ActionRunner.releaseMovement(mc);
 		Navigator nav = runner.navigator();
 		Navigator.State state = nav != null && sweepingFor == item.getId() ? nav.poll() : null;
-		if (!open && spots.isEmpty() || state != null && state.phase() == Navigator.Phase.FAILED) {
+		if (!beside && state != null && state.phase() == Navigator.Phase.FAILED && !pickUpSpots(level, player, item).isEmpty()) {
+			// no walk onto where it lies (a ledge, a plinth two high): to a spot beside it within the game's pickup reach
+			PiAgentClient.LOG.info("pi-agent build: no way onto the drop at {} ({}); to it from beside", item.blockPosition().toShortString(), state.message());
+			fromBeside.add(item.getId());
+			sweepingFor = -1;
+			return;
+		}
+		if (beside && spots.isEmpty() || state != null && state.phase() == Navigator.Phase.FAILED) {
 			// no walkable way to it (down off a roof, past a drop), or nowhere near it to pick it up from: the rest first, it
 			// stays lying
 			PiAgentClient.LOG.info("pi-agent build: leaving the drop at {} lying: {}", item.blockPosition().toShortString(),
-				!open && spots.isEmpty() ? "nowhere near it to pick it up from" : "no way to it (" + state.message() + ")");
+				beside && spots.isEmpty() ? "nowhere near it to pick it up from" : "no way to it (" + state.message() + ")");
 			noWayTo.add(item.getId());
 			sweepingFor = -1;
 			return;
@@ -2565,27 +2887,31 @@ final class BuildTask implements Task {
 		if (nav != null && (sweepingFor != item.getId() || nav.poll().phase() != Navigator.Phase.RUNNING)) {
 			sweepingFor = item.getId();
 			nav.allowGapJumps(gapJumps);
-			if (open) {
+			if (!beside) {
 				nav.goTo(item.blockPosition(), 1);
 			} else {
-				PiAgentClient.LOG.info("pi-agent build: a drop at {} lies where no body fits: to it from {} spot(s), the nearest {}", item.blockPosition().toShortString(),
-					spots.size(), spots.get(0).toShortString());
+				PiAgentClient.LOG.info("pi-agent build: a drop at {} lies where no body fits{}: to it from {} spot(s), the nearest {}", item.blockPosition().toShortString(),
+					open ? " or no walk gets" : "", spots.size(), spots.get(0).toShortString());
 				nav.goToAny(spots);
 			}
 		}
 	}
 
+	/** Drops lying where a body fits but no walk got onto, picked up from beside instead. */
+	private final Set<Integer> fromBeside = new HashSet<>();
+
 	/**
 	 * Where a player can stand to pick {@code item} up: room for the body over something to stand on (a slab's top
-	 * too), and the body there within the game's pickup reach of it (a block sideways, half a block up or down). The
-	 * feet's block, as pathfinding counts it (over a bottom slab, the block above it); nearest the item first.
+	 * too), and the body there within the game's pickup reach of it (a block sideways, half a block up or down: a drop on
+	 * a ledge two high is in reach from the ground beside it). The feet's block, as pathfinding counts it (over a bottom
+	 * slab, the block above it); nearest the item first.
 	 */
 	private static List<BlockPos> pickUpSpots(ClientLevel level, LocalPlayer player, ItemEntity item) {
 		AABB box = item.getBoundingBox();
 		BlockPos at = item.blockPosition();
 		double half = player.getBbWidth() / 2;
 		List<BlockPos> spots = new ArrayList<>();
-		for (BlockPos feet : BlockPos.betweenClosed(at.offset(-2, -1, -2), at.offset(2, 2, 2))) {
+		for (BlockPos feet : BlockPos.betweenClosed(at.offset(-2, -2, -2), at.offset(2, 2, 2))) {
 			BlockPos below = feet.below();
 			net.minecraft.world.phys.shapes.VoxelShape ground = level.getBlockState(below).getCollisionShape(level, below);
 			if (ground.isEmpty() || ground.max(Direction.Axis.Y) > 1 || !Pocket.free(level, feet) || !Pocket.free(level, feet.above())) {
@@ -2629,10 +2955,15 @@ final class BuildTask implements Task {
 	/**
 	 * Where the drops of the build lie: around it, and for a build up in the air down to the feet under it, where
 	 * scaffolding taken down up there falls (game test build-up-from-step: a dirt left lying ten under the plan's blocks
-	 * in two runs of three).
+	 * in two runs of three), and round what it put up for itself, where what falls from up there when it is taken down
+	 * lands (scattering a block or two as it falls; game test build-tower-courses on a plinth two high: a dirt from a bridge 18 up four blocks
+	 * past the plan's side, left lying outside the box).
 	 */
 	private AABB sweepBox(LocalPlayer player) {
 		AABB box = area.inflate(4);
+		if (putUp != null) {
+			box = box.minmax(putUp.inflate(3, 0, 3));
+		}
 		return player.getY() - 1 < box.minY ? box.setMinY(player.getY() - 1) : box;
 	}
 
@@ -2779,12 +3110,16 @@ final class BuildTask implements Task {
 	 * world. One that is the plan's own block in a spot of the plan is not litter.
 	 */
 	private void putUpForItself(Minecraft mc, BlockPos pos) {
+		putUp = putUp == null ? new AABB(pos) : putUp.minmax(new AABB(pos));
 		Target plan = planned.get(pos);
 		if (mc.level == null || (plan != null && plan.block() != null && !plan.clear() && mc.level.getBlockState(pos).is(plan.block()))) {
 			return;
 		}
 		leftStanding(mc, pos);
 	}
+
+	/** The box round every block it put up for itself in this build (null before the first). */
+	private AABB putUp;
 
 	/** A block of the plan stands at {@code pos}: whatever the litter list said of that spot no longer holds. */
 	private static void planBlockIn(BlockPos pos) {
