@@ -568,6 +568,12 @@ final class BaritoneNavigator implements Navigator {
 	}
 
 	@Override
+	public boolean hasPath() {
+		var pathing = baritone.getPathingBehavior();
+		return pathing.hasPath() || pathing.getInProgress().isPresent();
+	}
+
+	@Override
 	public void cancel() {
 		if (mode == Mode.IDLE && !baritone.getPathingBehavior().isPathing()) {
 			return;

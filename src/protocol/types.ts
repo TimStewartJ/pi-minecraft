@@ -352,13 +352,15 @@ export type MinecraftAction =
   /**
    * Walk there; with dig, dig through what is in the way when there is no walkable path (never through protected areas);
    * with stepIn, walk beside the block and take the last step into it even where it is no ground to stand on.
+   * Direct walks only to the center of the current cell or one cardinal neighbor, without pathfinding.
    */
-  | { type: "move_to"; position: Vec3Like; range?: number | undefined; timeoutMs?: number | undefined; dig?: boolean | undefined; stepIn?: boolean | undefined }
+  | { type: "move_to"; position: Vec3Like; range?: number | undefined; timeoutMs?: number | undefined; dig?: boolean | undefined; stepIn?: boolean | undefined; direct?: boolean | undefined }
   | { type: "go_to_player"; username: string; range?: number | undefined; timeoutMs?: number | undefined; dig?: boolean | undefined }
   | { type: "follow_player"; username: string; range?: number | undefined }
   /** Nearest blocks of a kind; exposed: only ones with a side open to the air (not buried); source: fluid sources only. */
   | { type: "find_block"; block: string; radius?: number | undefined; count?: number | undefined; exposed?: boolean | undefined; source?: boolean | undefined }
-  | { type: "dig_block"; position: Vec3Like; timeoutMs?: number | undefined; pickup?: boolean | undefined }
+  /** Break a block; direct does not walk to reach it or to pick up drops. */
+  | { type: "dig_block"; position: Vec3Like; timeoutMs?: number | undefined; pickup?: boolean | undefined; direct?: boolean | undefined }
   /** Mine blocks (never in protected areas; with area, only inside that mine area). */
   | {
       type: "collect_block";
@@ -408,8 +410,8 @@ export type MinecraftAction =
   | { type: "withdraw_item"; position: Vec3Like; item: string; count?: number | undefined; keep?: string[] | undefined; timeoutMs?: number | undefined }
   | { type: "equip_item"; item: string; destination?: string | undefined; timeoutMs?: number | undefined }
   | { type: "place_block"; position: Vec3Like; item?: string | undefined; timeoutMs?: number | undefined }
-  /** Right-click a block, optionally holding an item (bucket, flint and steel, bone meal, seeds, hoe) against one face. */
-  | { type: "activate_block"; position: Vec3Like; item?: string | undefined; face?: BlockFace | undefined; timeoutMs?: number | undefined }
+  /** Right-click a block, optionally holding an item; direct only clicks a reachable face without walking. */
+  | { type: "activate_block"; position: Vec3Like; item?: string | undefined; face?: BlockFace | undefined; timeoutMs?: number | undefined; direct?: boolean | undefined }
   /** Use (right-click) the item in hand, or the named one: aimed at lookAt, a block, an entity, or straight ahead; held for holdTicks (bows, shields). */
   | {
       type: "use_item";

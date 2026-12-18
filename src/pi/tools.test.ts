@@ -100,6 +100,20 @@ describe("createMinecraftTools", () => {
     }
   });
 
+  it.each(["move_to", "dig_block", "activate_block"] as const)("offers and forwards optional direct mode for %s", async (type) => {
+    const sent: unknown[] = [];
+    const backend = fakeBackend({ act: async (action) => (sent.push(action), { ok: true, action: action.type }) });
+    const tool = createMinecraftTools(backend).find((tool) => tool.name === `minecraft_${type}`)!;
+    const position = { x: 1, y: 64, z: 2 };
+    expect(Value.Check(tool.parameters, position)).toBe(true);
+    expect(Value.Check(tool.parameters, { ...position, direct: false })).toBe(true);
+    expect(Value.Check(tool.parameters, { ...position, direct: true })).toBe(true);
+    expect(Value.Check(tool.parameters, { ...position, direct: "true" })).toBe(false);
+    const result = await tool.execute("call", { ...position, direct: true }, undefined, undefined, undefined as never);
+    expect(result.details).toMatchObject({ ok: true, action: type });
+    expect(sent).toEqual([{ type, position, direct: true }]);
+  });
+
   it("observes through the backend asynchronously", async () => {
     const observe = createMinecraftTools(fakeBackend()).find((tool) => tool.name === "minecraft_observe");
     const result = await observe?.execute("call", {}, undefined, undefined, undefined as never);
@@ -411,6 +425,18 @@ describe("createMinecraftTools", () => {
     await expect(
       activate?.execute("call", { x: 0, y: 0, z: 0, to: { x: 10, y: 0, z: 10 } }, undefined, undefined, undefined as never),
     ).rejects.toThrow(/at most 64/);
+  });
+
+  it("only sends direct activation for a single cell, even when to is supplied", async () => {
+    const act = vi.fn<MinecraftBackend["act"]>(async () => ({ ok: true, action: "activate_block" }));
+    const activate = createMinecraftTools(fakeBackend({ act })).find((tool) => tool.name === "minecraft_activate_block")!;
+    const position = { x: -1.75, y: 64, z: 2.25 };
+    const run = (to: typeof position) => activate.execute("call", { ...position, to, direct: true }, undefined, undefined, undefined as never);
+    await expect(run({ x: -0.75, y: 64, z: 2.25 })).rejects.toThrow(/only target one block/);
+    expect(act).not.toHaveBeenCalled();
+
+    await expect(run({ x: -1.25, y: 64.5, z: 2.75 })).resolves.toMatchObject({ details: { ok: true, action: "activate_block" } });
+    expect(act).toHaveBeenCalledExactlyOnceWith({ type: "activate_block", position, direct: true, item: undefined, face: undefined, timeoutMs: undefined }, undefined);
   });
 
   it("looks at one target even when the model fills every parameter", async () => {

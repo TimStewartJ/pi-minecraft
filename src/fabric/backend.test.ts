@@ -159,6 +159,44 @@ describe("FabricBackend", () => {
     ]);
   });
 
+  it("uses distinct direct wire types without changing action results or legacy payloads", async () => {
+    const mod = await fakeMod();
+    const backend = backendFor(mod);
+    const position = { x: 1, y: 64, z: 2 };
+    const cases = [
+      [{ type: "move_to", position, range: 0 }, { timeoutMs: 60_000, range: 0.5 }],
+      [{ type: "dig_block", position, pickup: false }, { timeoutMs: 45_000, pickup: false }],
+      [{ type: "activate_block", position, item: "wooden_hoe", face: "up" }, { timeoutMs: 30_000, item: "wooden_hoe", face: "up" }],
+    ] as const;
+    for (const [action, fields] of cases) {
+      expect(await backend.act({ ...action, direct: true })).toEqual({ ok: true, action: action.type, message: "done" });
+      await backend.act({ ...action, direct: false });
+      await backend.act(action);
+      const legacy = { type: action.type, position, ...fields };
+      expect(mod.acts.splice(0)).toEqual([{ ...legacy, type: `${action.type}_direct` }, legacy, legacy]);
+    }
+  });
+
+  it("does not fall back to normal actions on a mod that does not support direct actions", async () => {
+    const mod = await fakeMod();
+    mod.actHandler = (body) => ({
+      status: 200,
+      body: String(body.type).endsWith("_direct")
+        ? { ok: false, action: body.type, message: `action '${body.type}' is not supported by this build of the pi-agent mod` }
+        : { ok: true, action: body.type, message: "done" },
+    });
+    const backend = backendFor(mod);
+    const types = ["move_to", "dig_block", "activate_block"] as const;
+    for (const type of types) {
+      expect(await backend.act({ type, position: { x: 1, y: 64, z: 2 }, direct: true })).toEqual({
+        ok: false,
+        action: type,
+        message: `action '${type}_direct' is not supported by this build of the pi-agent mod`,
+      });
+    }
+    expect(mod.acts.map((act) => act.type)).toEqual(types.map((type) => `${type}_direct`));
+  });
+
   it("refreshes status when an action finishes, so the caller never reads a position from mid-walk", async () => {
     const mod = await fakeMod();
     const backend = backendFor(mod, { pollIntervalMs: 60_000 });
@@ -589,6 +627,23 @@ describe("FabricBackend", () => {
     expect(mod.acts.filter((act) => act.type === "move_to")).toHaveLength(2);
     expect(backend.status().guardian).toMatchObject({ state: "idle", last: { outcome: "won" } });
   }, 10_000);
+
+  it.each([
+    { type: "activate_block", message: "busy", data: { busy: "guardian" } },
+    { type: "move_to", message: "interrupted", data: { interruptedBy: "guardian" } },
+    { type: "dig_block", message: "no pickaxe", data: { needTool: "pickaxe" } },
+  ] as const)("does not retry a direct $type when the mod says $message", async ({ type, message, data }) => {
+    const mod = await fakeMod();
+    mod.status = { ...mod.status, guardian: { enabled: true, state: "idle", last: { kind: "fight", outcome: "won", summary: "won the fight" } } };
+    mod.actHandler = (body) => ({
+      status: 200,
+      body: mod.acts.length === 1 ? { ok: false, action: body.type, message, data } : { ok: true, action: body.type, message: "done" },
+    });
+    const backend = backendFor(mod);
+    expect(await backend.act({ type, position: { x: 1, y: 64, z: 2 }, direct: true })).toEqual({ ok: false, action: type, message, data });
+    expect(mod.acts.map((act) => act.type)).toEqual([`${type}_direct`]);
+    expect(mod.observes).toEqual([]);
+  });
 
   it("hands an interrupted job back with the fight's outcome when the NPC had to run or pillar up", async () => {
     const mod = await fakeMod();

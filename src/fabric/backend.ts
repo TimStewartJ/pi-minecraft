@@ -371,6 +371,10 @@ export class FabricBackend implements MinecraftBackend {
    * (replaceWornTools). Everything that happened along the way is in the result.
    */
   private async runJob(action: MinecraftAction, signal?: AbortSignal): Promise<ActionResult> {
+    // A direct action is based on where the body is now. Don't retry a refusal, resume it after a fight, or replace a tool.
+    if ((action.type === "move_to" || action.type === "dig_block" || action.type === "activate_block") && action.direct === true) {
+      return await this.sendOnce(toModAction(action), action.type, actionTimeout(action), signal);
+    }
     const started = Date.now();
     const notes: string[] = [];
     let current = action;
@@ -1025,6 +1029,7 @@ function withOptional(body: Record<string, JsonValue>, key: string, value: numbe
   return body;
 }
 
+/** Direct variants use distinct wire types so an older mod refuses them instead of taking the normal action. */
 function toModAction(action: MinecraftAction): Record<string, JsonValue> {
   switch (action.type) {
     case "chat":
@@ -1032,7 +1037,7 @@ function toModAction(action: MinecraftAction): Record<string, JsonValue> {
     case "move_to":
       return withOptional(
         withOptional(
-          withOptional({ type: "move_to", position: { ...action.position }, timeoutMs: actionTimeout(action) }, "dig", action.dig ? true : undefined),
+          withOptional({ type: action.direct === true ? "move_to_direct" : "move_to", position: { ...action.position }, timeoutMs: actionTimeout(action) }, "dig", action.dig ? true : undefined),
           "range",
           action.range === undefined ? undefined : Math.max(MIN_RANGE, action.range),
         ),
@@ -1058,9 +1063,11 @@ function toModAction(action: MinecraftAction): Record<string, JsonValue> {
         action.source ? true : undefined,
       );
     case "dig_block":
-      return action.pickup === false
-        ? { type: "dig_block", position: { ...action.position }, timeoutMs: actionTimeout(action), pickup: false }
-        : { type: "dig_block", position: { ...action.position }, timeoutMs: actionTimeout(action) };
+      return withOptional(
+        { type: action.direct === true ? "dig_block_direct" : "dig_block", position: { ...action.position }, timeoutMs: actionTimeout(action) },
+        "pickup",
+        action.pickup === false ? false : undefined,
+      );
     case "collect_block": {
       const body = withOptional(
         withOptional(withOptional({ type: "collect_block", block: action.block, timeoutMs: actionTimeout(action) }, "count", action.count), "radius", clamp(action.radius, 1, 128)),
@@ -1118,7 +1125,11 @@ function toModAction(action: MinecraftAction): Record<string, JsonValue> {
     case "place_block":
       return withOptional({ type: "place_block", position: { ...action.position }, timeoutMs: actionTimeout(action) }, "item", action.item);
     case "activate_block":
-      return withOptional(withOptional({ type: "activate_block", position: { ...action.position }, timeoutMs: actionTimeout(action) }, "item", action.item), "face", action.face);
+      return withOptional(
+        withOptional({ type: action.direct === true ? "activate_block_direct" : "activate_block", position: { ...action.position }, timeoutMs: actionTimeout(action) }, "item", action.item),
+        "face",
+        action.face,
+      );
     case "use_item": {
       const body = withOptional(withOptional({ type: "use_item", timeoutMs: actionTimeout(action) }, "item", action.item), "holdTicks", clamp(action.holdTicks, 0, 200));
       if (action.lookAt) body.lookAt = { ...action.lookAt };

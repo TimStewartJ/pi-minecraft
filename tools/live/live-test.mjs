@@ -258,6 +258,33 @@ async function main() {
         assert(Math.hypot(at.x - (p.x + 8.5), at.z - (p.z + 0.5)) <= 1.8, `start ${JSON.stringify(p)}, target x=${p.x + 8}, ended at ${JSON.stringify(at)}, move_to: ${JSON.stringify(moved)}`);
         await expectPassed(`execute if block ${p.x + 4} ${p.y + 1} ${p.z} minecraft:stone`, "the wall was broken");
       }],
+      ["direct-block-actions", async () => {
+        const { x, y, z } = await clearArena();
+        await cmd(`fill ${x} ${y - 1} ${z} ${x + 8} ${y - 1} ${z + 1} minecraft:stone`);
+        await cmd(`setblock ${x + 4} ${y} ${z} minecraft:dirt`);
+        await cmd(`setblock ${x + 2} ${y} ${z + 1} minecraft:lever[face=floor,powered=false]`);
+        await cmd(`tp ${me} ${x + 0.5} ${y + 1} ${z + 0.5}`);
+        const landed = `execute positioned ${x + 0.5} ${y} ${z + 0.5} if entity @a[name=${me},distance=..0.04,nbt={OnGround:1b}]`;
+        await waitFor("the test player to land", 10_000, async () => /Test passed/i.test(await cmd(landed)));
+        const onCenter = `execute positioned ${x + 1.5} ${y} ${z + 0.5} if entity @a[name=${me},distance=..0.25]`;
+
+        const moved = await tool("minecraft_move_to", { x: x + 1, y, z, direct: true, range: 8 });
+        assert(moved.ok && moved.action === "move_to", `direct move: ${JSON.stringify(moved)}`);
+        await waitFor("the center of the next cell on the server", 3_000, async () => /Test passed/i.test(await cmd(onCenter)));
+        const distant = await tool("minecraft_move_to", { x: x + 8, y, z, direct: true });
+        assert(!distant.ok, `direct move to a nonadjacent cell: ${JSON.stringify(distant)}`);
+        await expectPassed(onCenter, "direct move left the cell on refusal");
+
+        const dug = await tool("minecraft_dig_block", { x: x + 4, y, z, direct: true, pickup: true });
+        assert(dug.ok && dug.action === "dig_block", `direct dig: ${JSON.stringify(dug)}`);
+        await expectPassed(`execute if block ${x + 4} ${y} ${z} minecraft:air`, "direct dig did not break the block");
+        await expectPassed(onCenter, "direct dig walked for the drop");
+
+        const used = await tool("minecraft_activate_block", { x: x + 2, y, z: z + 1, direct: true });
+        assert(used.ok && used.action === "activate_block", `direct activate: ${JSON.stringify(used)}`);
+        await expectPassed(`execute if block ${x + 2} ${y} ${z + 1} minecraft:lever[powered=true]`, "direct activate did not toggle the lever");
+        await expectPassed(onCenter, "direct activate walked");
+      }],
       ["collect-logs", async () => {
         const p = await clearArena();
         await cmd(`clear ${me} minecraft:oak_log`);

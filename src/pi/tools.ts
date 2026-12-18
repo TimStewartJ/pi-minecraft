@@ -534,7 +534,7 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
       name: "minecraft_move_to",
       label: "Minecraft Move To",
       description:
-        "Walk to a block position with pathfinding: around obstacles and hazards, pushing through leaves but breaking and placing nothing else; with no walkable path it goes as near as walking gets and fails, saying what is in the way and what keeps a body from standing in an exact goal spot. With dig: true it may also break what is in the way and climb up or step down on carried blocks (listed as your leftovers); never inside your protected areas. With stepIn: true it walks beside the block and takes the last step into the block itself even where that is no ground to stand on (off an edge into a hole or water, into a block the body passes through), refused for open air over lava or over a fall of more than 3 blocks; the result says where the body ended up and in which dimension. A goal under water is swum to: in at the nearest open water, or with dig: true through a block of ice (or other lid) over it; the result says how deep it is and the air left (15 s, then drowning hurts). Started under water, it swims up first. Animals on your lead come along at their pace: it waits for them, turns back for one that does not follow, holds a door or gate it opens until they are through and shuts it behind them, and ties again a lead that comes off near you (a lead carried or the dropped one); the result says where each animal is and what holds its lead (you, a fence or nothing).",
+        "By default, walk to a block position with pathfinding: around obstacles and hazards, pushing through leaves but breaking and placing nothing else; with no walkable path it goes as near as walking gets and fails, saying what is in the way and what keeps a body from standing in an exact goal spot. With dig: true it may also break what is in the way and climb up or step down on carried blocks (listed as your leftovers); never inside your protected areas. With stepIn: true it walks beside the block and takes the last step into the block itself even where that is no ground to stand on (off an edge into a hole or water, into a block the body passes through), refused for open air over lava or over a fall of more than 3 blocks; the result says where the body ended up and in which dimension. A goal under water is swum to: in at the nearest open water, or with dig: true through a block of ice (or other lid) over it; the result says how deep it is and the air left (15 s, then drowning hurts). Started under water, it swims up first. Animals on your lead come along at their pace: it waits for them, turns back for one that does not follow, holds a door or gate it opens until they are through and shuts it behind them, and ties again a lead that comes off near you (a lead carried or the dropped one); the result says where each animal is and what holds its lead (you, a fence or nothing).",
       parameters: Type.Object({
         x: Type.Number(),
         y: Type.Number(),
@@ -542,12 +542,13 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
         range: Type.Optional(Type.Number({ description: "Stop within this many blocks of the target. Default 1." })),
         dig: Type.Optional(Type.Boolean({ description: "Dig through what is in the way if there is no walkable path. Default false." })),
         stepIn: Type.Optional(Type.Boolean({ description: "Step into the target block itself at the end, even if it is no ground to stand on. Default false." })),
+        direct: Type.Optional(Type.Boolean({ description: "Walk to the center of the current cell or one cardinal neighbor, up or down at most one block, with full, flat footing. No pathfinding or swimming. Ignores range; incompatible with dig: true or stepIn: true. Default false." })),
         timeoutMs: Type.Optional(Type.Number({ description: "Timeout in milliseconds. Default 60000." })),
       }),
       executionMode: "sequential",
       async execute(_toolCallId, params, signal) {
         const result = await backend.act(
-          { type: "move_to", position: { x: params.x, y: params.y, z: params.z }, range: params.range, timeoutMs: params.timeoutMs, dig: params.dig, stepIn: params.stepIn },
+          { type: "move_to", position: { x: params.x, y: params.y, z: params.z }, range: params.range, timeoutMs: params.timeoutMs, dig: params.dig, stepIn: params.stepIn, direct: params.direct },
           signal,
         );
         return actionResult(result, "Arrived");
@@ -607,18 +608,19 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
     defineTool({
       name: "minecraft_dig_block",
       label: "Minecraft Dig Block",
-      description: "Break one block at the given coordinates, walking (not digging) to where it can be seen and reached, then pick up what it dropped (pickup: false leaves it). A block that cannot be seen from anywhere walkable fails, naming what is in the way. It breaks the block whatever you hold: the result says when nothing dropped (no tool that gets the drops), a crop was not yet ripe, or the block was back right after it broke (and what stood there).",
+      description: "Break one block at the given coordinates. By default, walk (not dig) to where it can be seen and reached, then pick up what it dropped (pickup: false leaves it). A block that cannot be seen from anywhere walkable fails, naming what is in the way. It breaks the block whatever you hold: the result says when nothing dropped (no tool that gets the drops), a crop was not yet ripe, or the block was back right after it broke (and what stood there).",
       parameters: Type.Object({
         x: Type.Number(),
         y: Type.Number(),
         z: Type.Number(),
         timeoutMs: Type.Optional(Type.Number({ description: "Timeout in milliseconds. Default 45000." })),
         pickup: Type.Optional(Type.Boolean({ description: "Pick up the dropped item afterwards. Default true." })),
+        direct: Type.Optional(Type.Boolean({ description: "Break a visible block in reach without walking to it or its drops. Ignores pickup; nearby drops can still be picked up automatically. Default false." })),
       }),
       executionMode: "sequential",
       async execute(_toolCallId, params, signal) {
         const result = await backend.act(
-          { type: "dig_block", position: { x: params.x, y: params.y, z: params.z }, timeoutMs: params.timeoutMs, pickup: params.pickup },
+          { type: "dig_block", position: { x: params.x, y: params.y, z: params.z }, timeoutMs: params.timeoutMs, pickup: params.pickup, direct: params.direct },
           signal,
         );
         return actionResult(result, "Block dug");
@@ -859,7 +861,7 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
       name: "minecraft_activate_block",
       label: "Minecraft Activate Block",
       description:
-        "Right-click/use a loaded block at coordinates, such as a button, lever, door, bed, or crafting table; with item, hold that item while doing it: a bucket on water or lava (fill: it stands where a point of the source's surface is in reach and sight from the eyes, the shore of a pool for a source in its middle; with no such spot it says how far the surface is from the nearest spot to stand on) or on a block (empty it there, into the cell beside the clicked side: it stands where its aim meets that side, outside the liquid's spread when there is such a spot in reach, never with lava in or beside its own cells, and says where the liquid went; with no such spot it does not pour and says where the liquid would have gone), flint_and_steel on a block (lights a fire on it), bone_meal on a crop or sapling, a hoe on dirt or grass (farmland), seeds/wheat_seeds/carrot/potato on farmland (plant). With to, it does the same to every block of the box from x/y/z to to (up to 64; a field: till it, then plant it), skipping blocks where nothing happens. When the block changes, the result gives its full state afterwards (open, powered, lit, holding an item...); when the click does nothing with the block, the item is used as in the air, and what that sent flying is reported as minecraft_use_item does.",
+        "Right-click/use a loaded block at coordinates, such as a button, lever, door, bed, or crafting table; with item, hold that item while doing it: a bucket on water or lava (fill: it stands where a point of the source's surface is in reach and sight from the eyes, the shore of a pool for a source in its middle; with no such spot it says how far the surface is from the nearest spot to stand on) or on a block (empty it there, into the cell beside the clicked side: it stands where its aim meets that side, outside the liquid's spread when there is such a spot in reach, never with lava in or beside its own cells, and says where the liquid went; with no such spot it does not pour and says where the liquid would have gone), flint_and_steel on a block (lights a fire on it), bone_meal on a crop or sapling, a hoe on dirt or grass (farmland), seeds/wheat_seeds/carrot/potato on farmland (plant). With to, it does the same to every block of the box from x/y/z to to (up to 64; a field: till it, then plant it), skipping blocks where nothing happens. When the block changes, the result gives its full state afterwards (open, powered, lit, holding an item...); without direct, when the click does nothing with the block, the item is used as in the air, and what that sent flying is reported as minecraft_use_item does.",
       promptSnippet: "minecraft_activate_block: right-click a block, optionally holding an item (bucket, hoe, seeds, bone meal, flint and steel).",
       parameters: Type.Object({
         x: Type.Number(),
@@ -871,14 +873,19 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
             description: "Side of the block to click. Default: the side facing the NPC (up for farmland and crops, and for emptying a bucket on a block with nothing above it).",
           }),
         ),
-        to: Type.Optional(Type.Object({ x: Type.Number(), y: Type.Number(), z: Type.Number() }, { description: "Other corner of a box of blocks to do the same to." })),
+        to: Type.Optional(Type.Object({ x: Type.Number(), y: Type.Number(), z: Type.Number() }, { description: "Other corner of a box of blocks to do the same to. With direct, must be the same cell." })),
+        direct: Type.Optional(Type.Boolean({ description: "Click one visible block face in reach without walking or using the item in the air. No filling or pouring buckets, even if already held. Default false." })),
         timeoutMs: Type.Optional(Type.Number({ description: "Timeout in milliseconds. Default 30000." })),
       }),
       executionMode: "sequential",
       async execute(_toolCallId, params, signal) {
-        if (params.to && serpentine(params, params.to).length > 1) return activateArea(backend, params, params.to, signal);
+        const to = params.to;
+        if (to && (["x", "y", "z"] as const).some((axis) => Math.floor(params[axis]) !== Math.floor(to[axis]))) {
+          if (params.direct === true) throw new Error("Direct activation can only target one block; to must be in the same cell.");
+          return activateArea(backend, params, to, signal);
+        }
         const result = await backend.act(
-          { type: "activate_block", position: { x: params.x, y: params.y, z: params.z }, item: given(params.item), face: given(params.face), timeoutMs: params.timeoutMs },
+          { type: "activate_block", position: { x: params.x, y: params.y, z: params.z }, item: given(params.item), face: given(params.face), timeoutMs: params.timeoutMs, direct: params.direct },
           signal,
         );
         return actionResult(result, "Done");

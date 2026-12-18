@@ -69,7 +69,7 @@ final class Doors {
 			if (!open) {
 				shut.put(at, clock);
 				opened.remove(at);
-			} else if (shut.containsKey(at) && !opened.containsKey(at) && clock - shut.get(at) <= FORGET_TICKS && !deliberate(at)) {
+			} else if (shut.containsKey(at) && !opened.containsKey(at) && clock - shut.get(at) <= FORGET_TICKS) {
 				opened.put(at, clock);
 				openedFrom.put(at, side(at, state, player));
 			}
@@ -196,9 +196,13 @@ final class Doors {
 			|| state.getValue(BlockStateProperties.DOUBLE_BLOCK_HALF) == net.minecraft.world.level.block.state.properties.DoubleBlockHalf.LOWER;
 	}
 
-	/** The agent's own use of a door (activate_block): its choice, left as it is. Walking through while building is not. */
-	private static boolean deliberate(BlockPos pos) {
-		return "activate_block".equals(PiAgentClient.runner().currentType());
+	/** Forget the shut observation for this deliberate opening, not doors passed on the way to it. */
+	static void used(BlockPos pos, BlockState state) {
+		if (!isOpen(state)) return;
+		BlockPos at = lowerHalf(state) ? pos : pos.below();
+		shut.remove(at);
+		opened.remove(at);
+		openedFrom.remove(at);
 	}
 
 	private static boolean someoneElseAt(ClientLevel level, LocalPlayer self, Vec3 center) {

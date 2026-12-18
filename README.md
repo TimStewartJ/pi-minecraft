@@ -97,6 +97,11 @@ docs/           # durable design docs
   reads only that frozen copy and never the network. Benchmark scores with it are open-book, reported apart (see
   Benchmark).
 
+`direct: true` on `minecraft_move_to` centers on the current cell or one cardinal neighbor with full, flat footing,
+at most one block up or down. On `minecraft_dig_block` and `minecraft_activate_block`, it acts from where the player
+stands: no walking to the target or drops, no bucket filling or pouring, and no use in the air. The guardian can still
+interrupt a direct action, but it is not retried.
+
 ## Judging what to break: survey and areas
 
 There are no built-in rules about which blocks may be broken or gathered, or about fire, lava, TNT or which animals may

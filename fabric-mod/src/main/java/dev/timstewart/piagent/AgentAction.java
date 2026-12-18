@@ -18,6 +18,9 @@ public sealed interface AgentAction {
 
 	long timeoutMs();
 
+	/** No automatic travel. Distinct wire types make an older mod refuse rather than silently ignore the limit. */
+	default boolean direct() { return false; }
+
 	record IntPos(int x, int y, int z) {
 		static IntPos parse(JsonObject json, String field) {
 			JsonElement element = json.get(field);
@@ -55,7 +58,13 @@ public sealed interface AgentAction {
 	 * straight line. With {@code stepIn}, it walks beside the block and takes the last step into it even where that is no
 	 * ground to stand on (StepInTask).
 	 */
-	record MoveTo(IntPos position, double range, long timeoutMs, boolean dig, boolean stepIn) implements AgentAction {
+	record MoveTo(IntPos position, double range, long timeoutMs, boolean dig, boolean stepIn, boolean direct) implements AgentAction {
+		public MoveTo {
+			if (direct && (dig || stepIn)) {
+				throw new IllegalArgumentException("direct steps cannot dig or stepIn");
+			}
+		}
+
 		@Override
 		public String type() {
 			return "move_to";
@@ -64,7 +73,11 @@ public sealed interface AgentAction {
 
 	/** Walk into reach of the block (pathfinding when Baritone is installed), then break it with what is in hand. */
 	/** {@code pickup} (default true): afterwards, walk over and pick up what the block dropped. */
-	record DigBlock(IntPos position, long timeoutMs, boolean pickup) implements AgentAction {
+	record DigBlock(IntPos position, long timeoutMs, boolean pickup, boolean direct) implements AgentAction {
+		public DigBlock {
+			pickup = pickup && !direct;
+		}
+
 		@Override
 		public String type() {
 			return "dig_block";
@@ -205,7 +218,7 @@ public sealed interface AgentAction {
 	 * first, so this is also using an item on a block: a hoe tills, seeds plant, bone meal grows, a bucket fills or
 	 * empties, flint and steel lights. {@code face} (up, down, north, south, east, west) picks the face clicked.
 	 */
-	record ActivateBlock(IntPos position, String item, String face, long timeoutMs) implements AgentAction {
+	record ActivateBlock(IntPos position, String item, String face, long timeoutMs, boolean direct) implements AgentAction {
 		@Override
 		public String type() {
 			return "activate_block";
@@ -688,9 +701,9 @@ public sealed interface AgentAction {
 		}
 		String type = typeElement.getAsString();
 		return switch (type) {
-			case "move_to" -> new MoveTo(IntPos.parse(json, "position"), range(json, 1.0), timeout(json), Boolean.TRUE.equals(optionalBoolean(json, "dig")),
-				Boolean.TRUE.equals(optionalBoolean(json, "stepIn")));
-			case "dig_block" -> new DigBlock(IntPos.parse(json, "position"), timeout(json), !Boolean.FALSE.equals(optionalBoolean(json, "pickup")));
+			case "move_to", "move_to_direct" -> new MoveTo(IntPos.parse(json, "position"), range(json, 1.0), timeout(json), Boolean.TRUE.equals(optionalBoolean(json, "dig")),
+				Boolean.TRUE.equals(optionalBoolean(json, "stepIn")), type.equals("move_to_direct"));
+			case "dig_block", "dig_block_direct" -> new DigBlock(IntPos.parse(json, "position"), timeout(json), !Boolean.FALSE.equals(optionalBoolean(json, "pickup")), type.equals("dig_block_direct"));
 			case "chat" -> new Chat(chatMessage(json));
 			case "go_to_player" -> new GoToPlayer(username(json), range(json, 2.0), timeout(json), Boolean.TRUE.equals(optionalBoolean(json, "dig")));
 			case "follow_player" -> new FollowPlayer(username(json), range(json, 2.0));
@@ -724,7 +737,7 @@ public sealed interface AgentAction {
 			case "look_at" -> lookAt(json);
 			case "equip_item" -> new EquipItem(itemName(json, "item"), destination(json));
 			case "place_block" -> new PlaceBlock(IntPos.parse(json, "position"), optionalItem(json, "item"), timeout(json, 45_000));
-			case "activate_block" -> new ActivateBlock(IntPos.parse(json, "position"), optionalItem(json, "item"), face(json), timeout(json));
+			case "activate_block", "activate_block_direct" -> new ActivateBlock(IntPos.parse(json, "position"), optionalItem(json, "item"), face(json), timeout(json), type.equals("activate_block_direct"));
 			case "use_item" -> {
 				Pos lookAt = has(json, "lookAt") ? Pos.parse(json, "lookAt") : null;
 				IntPos block = has(json, "block") ? IntPos.parse(json, "block") : null;

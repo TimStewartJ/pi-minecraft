@@ -1,8 +1,13 @@
 package dev.timstewart.piagent.client;
 
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.world.level.ClipContext;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 
 /**
@@ -31,7 +36,7 @@ final class Reach {
 		this.feetRange = feetRange;
 	}
 
-	private boolean closeEnough(LocalPlayer player) {
+	boolean closeEnough(LocalPlayer player) {
 		if (feetRange <= 0) {
 			return true;
 		}
@@ -76,6 +81,35 @@ final class Reach {
 			}
 		}
 		return first;
+	}
+
+	private static final double[] AIM = {0.5, 0.1, 0.9};
+
+	/** From here the crosshair must actually hit the outline, even on a thin or partly screened block. */
+	static BlockHitResult directHit(ClientLevel level, LocalPlayer player, BlockPos target, Direction face) {
+		Vec3 eye = player.getEyePosition();
+		double range = player.blockInteractionRange();
+		if (eye.distanceTo(Vec3.atCenterOf(target)) > range + 1) return null;
+		var shape = level.getBlockState(target).getShape(level, target);
+		for (var box : shape.toAabbs()) {
+			for (double x : AIM) for (double y : AIM) for (double z : AIM) {
+				Vec3 point = new Vec3(target.getX() + box.minX + x * (box.maxX - box.minX),
+					target.getY() + box.minY + y * (box.maxY - box.minY), target.getZ() + box.minZ + z * (box.maxZ - box.minZ));
+				Vec3 end = eye.add(point.subtract(eye).normalize().scale(range));
+				BlockHitResult hit = level.clip(new ClipContext(eye, end, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, player));
+				if (hit.getType() == HitResult.Type.BLOCK && hit.getBlockPos().equals(target) && (face == null || hit.getDirection() == face)) {
+					return hit;
+				}
+			}
+		}
+		return null;
+	}
+
+	static String directMiss(ClientLevel level, LocalPlayer player, BlockPos pos, Direction face) {
+		BlockPos blocker = player.getEyePosition().distanceTo(Vec3.atCenterOf(pos)) > player.blockInteractionRange() + 1 ? null : blockingSight(level, player, pos);
+		return String.format(java.util.Locale.ROOT, "direct: no visible hit on %s%s from %s (center %.2f from eyes, reach to surface %.1f)%s",
+			pos.toShortString(), face == null ? "" : " face " + face.getName(), player.blockPosition().toShortString(),
+			player.getEyePosition().distanceTo(Vec3.atCenterOf(pos)), player.blockInteractionRange(), blocker == null ? "" : "; blocked at " + blocker.toShortString());
 	}
 
 	static boolean inReach(LocalPlayer player, BlockPos pos) {

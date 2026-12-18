@@ -234,6 +234,8 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 			new Scenario("eye-reports-flight", Launching::eyeReportsFlight),
 			new Scenario("frame-ring-lights", Launching::frameRingLights),
 			new Scenario("step-in", Launching::stepIn),
+			new Scenario("direct-step", DirectActions::step),
+			new Scenario("direct-hands", DirectActions::hands),
 			new Scenario("craft-eyes", Launching::craftEyes),
 			new Scenario("smelt", Building::smelt),
 			new Scenario("place-did-not-stay", Building::placeDidNotStay),

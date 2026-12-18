@@ -98,6 +98,9 @@ final class ActivateTask implements Task {
 				// an empty bucket on a source: where its surface is in reach and sight decides where to stand
 				fill = Fill.of(mc.level, target, player.getMainHandItem().getItem());
 			}
+			if (action.direct() && (fill != null || pour != null)) {
+				return ActionResult.fail(action.type(), "direct: filling or pouring can require repositioning");
+			}
 			if (pour != null && !pour.placeBody(mc, player, runner)) {
 				return null;
 			}
@@ -110,7 +113,10 @@ final class ActivateTask implements Task {
 			if (fill != null && fill.failure() != null) {
 				return ActionResult.fail(action.type(), fill.failure());
 			}
-			switch (fill != null ? Reach.Status.IN_REACH : reach.tick(mc, player)) {
+			if (action.direct() && !reach.closeEnough(player)) {
+				return ActionResult.fail(action.type(), "direct: too far from the bed to use it " + Reach.shortBy(player, target));
+			}
+			switch (action.direct() || fill != null ? Reach.Status.IN_REACH : reach.tick(mc, player)) {
 				case RUNNING -> {
 					return null;
 				}
@@ -134,7 +140,16 @@ final class ActivateTask implements Task {
 					before = mc.level.getBlockState(target).toString();
 					usedItem = player.getMainHandItem().isEmpty() ? null : Inventories.id(player.getMainHandItem().getItem());
 					heldBefore = item == null ? 0 : Inventories.count(player, item);
-					Direction face = pour != null ? pour.face : action.face() == null ? BlockUse.visibleFace(mc.level, player, target) : Direction.byName(action.face());
+					Direction face = action.face() == null ? null : Direction.byName(action.face());
+					Vec3 aim = pourAim;
+					if (action.direct()) {
+						var hit = Reach.directHit(mc.level, player, target, face);
+						if (hit == null) return ActionResult.fail(action.type(), Reach.directMiss(mc.level, player, target, face));
+						face = hit.getDirection();
+						aim = hit.getLocation();
+					} else {
+						face = pour != null ? pour.face : face == null ? BlockUse.visibleFace(mc.level, player, target) : face;
+					}
 					if (pour != null) {
 						pour.beforeClick(mc.level, player);
 					}
@@ -146,8 +161,10 @@ final class ActivateTask implements Task {
 						bedHead = bed.getValue(net.minecraft.world.level.block.BedBlock.PART) == net.minecraft.world.level.block.state.properties.BedPart.HEAD ? target
 							: target.relative(bed.getValue(net.minecraft.world.level.block.BedBlock.FACING));
 					}
-					result = pourAim != null ? BlockUse.use(mc, player, target, face, pourAim) : BlockUse.use(mc, player, target, face);
+					result = aim != null ? BlockUse.use(mc, player, target, face, aim) : BlockUse.use(mc, player, target, face);
 					clickedFace = face;
+					if (result instanceof InteractionResult.Success) Doors.used(target, mc.level.getBlockState(target));
+					if (action.direct()) return null;
 					if (result instanceof InteractionResult.Pass && BlockUse.shieldHoldsBack(mc.level, player, target, face)) {
 						sneakClick = new BlockUse.SneakClick(mc, target, face, BlockUse.faceCenter(target, face));
 						return null;

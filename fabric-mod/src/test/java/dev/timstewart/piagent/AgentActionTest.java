@@ -32,6 +32,21 @@ class AgentActionTest {
 	}
 
 	@Test
+	void directActionsAreOptInAndCannotStartAPickupOrAnApproach() {
+		String format = "{\"type\":\"%s\",\"position\":{\"x\":1,\"y\":2,\"z\":3}%s}";
+		for (String name : new String[] {"move_to", "dig_block", "activate_block"}) {
+			assertEquals(false, AgentAction.parse(json(format.formatted(name, ""))).direct());
+			AgentAction direct = AgentAction.parse(json(format.formatted(name + "_direct", "")));
+			assertEquals(true, direct.direct());
+			assertEquals(name, direct.type());
+		}
+		for (String option : new String[] {"dig", "stepIn"}) {
+			assertThrows(IllegalArgumentException.class, () -> AgentAction.parse(json(format.formatted("move_to_direct", ",\"" + option + "\":true"))));
+		}
+		assertEquals(false, ((AgentAction.DigBlock)AgentAction.parse(json(format.formatted("dig_block_direct", ",\"pickup\":true")))).pickup());
+	}
+
+	@Test
 	void parsesCancel() {
 		assertInstanceOf(AgentAction.Cancel.class, AgentAction.parse(json("{\"type\":\"cancel\"}")));
 	}

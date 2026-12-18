@@ -190,7 +190,7 @@ final class WayAhead {
 	}
 
 	/** Where a walking step from {@code from} toward the column {@code side} lands: level, one up or down a safe drop; null if none. */
-	private static BlockPos step(ClientLevel level, BlockPos from, BlockPos side) {
+	static BlockPos step(ClientLevel level, BlockPos from, BlockPos side) {
 		if (!Loaded.at(level, side)) {
 			return null;
 		}
@@ -216,7 +216,7 @@ final class WayAhead {
 	}
 
 	/** Room for feet and head, out of any fluid, on a full-height floor that does not hurt. */
-	private static boolean standable(ClientLevel level, BlockPos feet) {
+	static boolean standable(ClientLevel level, BlockPos feet) {
 		if (solid(level, feet) || solid(level, feet.above()) || !level.getBlockState(feet).getFluidState().isEmpty()
 			|| !level.getBlockState(feet.above()).getFluidState().isEmpty() || hazard(level, feet) != null) {
 			return false;

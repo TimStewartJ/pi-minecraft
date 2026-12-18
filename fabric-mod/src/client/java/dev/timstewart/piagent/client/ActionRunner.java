@@ -279,7 +279,7 @@ public final class ActionRunner {
 		boolean grounded = player != null && mc.level != null && player.onGround()
 			&& (litter == null || !litter.isEntry(mc.level, player.getBlockPosBelowThatAffectsMyMovement()));
 		return switch (current.action) {
-			case AgentAction.MoveTo move when !(current.task instanceof LeadTask) && current.dive == null && grounded -> MealFit.PAUSE;
+			case AgentAction.MoveTo move when !move.direct() && !(current.task instanceof LeadTask) && current.dive == null && grounded -> MealFit.PAUSE;
 			case AgentAction.GoToPlayer go when grounded -> MealFit.PAUSE;
 			case AgentAction.CollectBlock collect when collect.positions().isEmpty() && current.task instanceof AreaMineTask && grounded -> MealFit.PAUSE;
 			case AgentAction.Build build when !build.preview() && grounded -> MealFit.PAUSE;
@@ -358,7 +358,7 @@ public final class ActionRunner {
 		// the rest of its time: a build or a felling winds down by its own clock
 		long msLeft = Math.max(1, (deadline - System.nanoTime()) / 1_000_000L);
 		AgentAction action = switch (old.action) {
-			case AgentAction.MoveTo move -> new AgentAction.MoveTo(move.position(), move.range(), msLeft, move.dig(), move.stepIn());
+			case AgentAction.MoveTo move -> new AgentAction.MoveTo(move.position(), move.range(), msLeft, move.dig(), move.stepIn(), move.direct());
 			case AgentAction.GoToPlayer go -> new AgentAction.GoToPlayer(go.username(), go.range(), msLeft, go.dig());
 			case AgentAction.Build build -> new AgentAction.Build(build.blocks(), msLeft, build.onlyEmpty(), build.followGround(), build.preview());
 			case AgentAction.PlanBuild plan -> new AgentAction.PlanBuild(plan.parts(), plan.job(), plan.limit(), msLeft, plan.preview());
@@ -497,6 +497,10 @@ public final class ActionRunner {
 			result.complete(ActionResult.fail(action.type(), "not in a world"));
 			return;
 		}
+		if (action.direct() && (player.isSleeping() || navigator() != null && navigator().hasPath())) {
+			result.complete(ActionResult.fail(action.type(), "direct action not started: " + (player.isSleeping() ? "in bed" : "previous walk still stopping")));
+			return;
+		}
 		// in bed and asked to do something else: get up first, as the Leave Bed button does
 		if (player.isSleeping() && !(action instanceof AgentAction.ActivateBlock)) {
 			mc.getConnection().send(new net.minecraft.network.protocol.game.ServerboundPlayerCommandPacket(player,
@@ -549,6 +553,7 @@ public final class ActionRunner {
 			case AgentAction.AttackEntity attack -> startTask(action, result, player, new AttackTask(this, attack));
 			case AgentAction.Retreat retreat -> startTask(action, result, player, new RetreatTask(this, retreat));
 			case AgentAction.UseItem use -> startTask(action, result, player, new UseItemTask(this, use));
+			case AgentAction.MoveTo move when move.direct() -> startTask(action, result, player, new DirectStep(player, toBlockPos(move.position())));
 			case AgentAction.MoveTo move when move.stepIn() -> startTask(action, result, player, new StepInTask(this, move));
 			case AgentAction.MoveTo move when navigator() != null && !player.isUnderWater() && !Dive.underWater(level, toBlockPos(move.position()), move.range())
 				&& !LeadTask.herd(level, player).isEmpty() ->
@@ -1436,14 +1441,25 @@ public final class ActionRunner {
 		run.airTicks = 0;
 		run.brokenBlock = BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString();
 		run.brokenState = state;
-		if (!run.digStarted && !footing(mc, player, run, dig, pos)) {
+		net.minecraft.world.phys.BlockHitResult directHit = null;
+		if (dig.direct()) {
+			if (pos.equals(player.getOnPos()) || Footing.dropIfBroken(mc.level, player, pos) > 0) {
+				end(mc, ActionResult.fail(dig.type(), "direct: this block supports your feet at " + player.blockPosition().toShortString()));
+				return;
+			}
+			directHit = Reach.directHit(mc.level, player, pos, null);
+			if (directHit == null) {
+				end(mc, ActionResult.fail(dig.type(), Reach.directMiss(mc.level, player, pos, null)));
+				return;
+			}
+		} else if (!run.digStarted && !footing(mc, player, run, dig, pos)) {
 			return;
 		}
 
 		Vec3 center = Vec3.atCenterOf(pos);
 		Vec3 eye = player.getEyePosition();
 		double reach = player.blockInteractionRange() - REACH_MARGIN;
-		if (eye.distanceTo(center) > reach) {
+		if (!dig.direct() && eye.distanceTo(center) > reach) {
 			stopDigging(mc, run);
 			Navigator nav = navigator();
 			if (nav != null) {
@@ -1480,7 +1496,7 @@ public final class ActionRunner {
 			walkToward(mc, player, center, Math.sqrt(reach * reach - dy * dy));
 			return;
 		}
-		BlockPos blocking = run.digStarted ? null : Reach.blockingSight(mc.level, player, pos);
+		BlockPos blocking = dig.direct() || run.digStarted ? null : Reach.blockingSight(mc.level, player, pos);
 		if (blocking != null) {
 			// in reach but behind something: a player has to see a block to break it, so go where it can be seen
 			Navigator nav = navigator();
@@ -1503,8 +1519,8 @@ public final class ActionRunner {
 			run.navStarted = false;
 		}
 		releaseMovement(mc);
-		player.lookAt(EntityAnchorArgument.Anchor.EYES, center);
-		Direction face = facing(eye.subtract(center));
+		player.lookAt(EntityAnchorArgument.Anchor.EYES, directHit == null ? center : directHit.getLocation());
+		Direction face = directHit == null ? facing(eye.subtract(center)) : directHit.getDirection();
 		if (!run.toolChosen) {
 			run.toolChosen = true;
 			JsonObject missing = Inventories.missingTool(player, state, 2);

@@ -103,6 +103,9 @@ interface Navigator {
 	/** What the navigator is doing, for status: "idle", "pathing", "following", "mining". */
 	String activity();
 
+	/** A cancelled path can still be finishing an uninterruptible step. */
+	boolean hasPath();
+
 	void cancel();
 
 	/** "baritone" or "none". */
