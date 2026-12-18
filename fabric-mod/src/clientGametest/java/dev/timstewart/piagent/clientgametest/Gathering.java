@@ -896,6 +896,7 @@ final class Gathering {
 	static void fellTreeInTwoCalls(PiAgentClientGameTests.Scenarios s) {
 		s.goToArea();
 		int radius = 10;
+		int height = 12;
 		s.clearAround(radius + 4);
 		BlockPos foot = s.area.offset(4, 0, 2);
 		BlockPos a = foot.offset(-radius, 0, -radius);
@@ -903,20 +904,34 @@ final class Gathering {
 		s.giveOnly(new ItemStack(Items.STONE_AXE), new ItemStack(Items.DIRT, 16), new ItemStack(Items.SPRUCE_SAPLING, 1));
 		try {
 			withoutRandomTicks(s, () -> {
-				tree(s, foot, Blocks.SPRUCE_LOG, Blocks.SPRUCE_LEAVES, 12, 5);
-				Api.Response first = s.api.act("{\"type\":\"collect_block\",\"block\":\"spruce_log\",\"count\":1,\"radius\":16,\"timeoutMs\":16000}");
+				tree(s, foot, Blocks.SPRUCE_LOG, Blocks.SPRUCE_LEAVES, height, 5);
+				long before = s.lastEventSeq();
+				Api.Response[] timed = new Api.Response[1];
+				// The deadline is wall time: at the suite's 100 ticks/s the first call can fell all 12 logs before wind-down.
+				s.atNormalSpeed(() -> timed[0] = s.api.act("{\"type\":\"collect_block\",\"block\":\"spruce_log\",\"count\":1,\"radius\":16,\"timeoutMs\":16000}"));
+				Api.Response first = timed[0];
 				PiAgentClientGameTests.LOG.info("fell-tree-in-two-calls, first: {}", first.json());
 				List<BlockPos> up = s.server.computeOnServer(srv -> BlockPos.betweenClosedStream(a, b).filter(pos -> srv.overworld().getBlockState(pos).is(Blocks.SPRUCE_LOG))
 					.map(BlockPos::immutable).toList());
 				Check.that(!up.isEmpty() && first.ok(), "nothing left up the tree to ask again for: %s", first.json());
+				int taken = height - up.size();
+				Check.that(taken > 0, "nothing taken on the first call: %s", first.json());
+				Check.equal("logs carried the first time", s.serverCount(Items.SPRUCE_LOG), taken);
+				Check.equal("logs reported taken the first time", first.data().get("collected").getAsInt(), taken);
 				int lowest = up.stream().mapToInt(BlockPos::getY).min().orElseThrow();
 				int highest = up.stream().mapToInt(BlockPos::getY).max().orElseThrow();
 				String at = foot.getX() + " " + (lowest == highest ? String.valueOf(lowest) : lowest + ".." + highest) + " " + foot.getZ();
-				Check.that(first.data().get("leftOutOfReach").getAsInt() == up.size() && first.message().contains("left " + up.size() + " log")
+				Check.that(first.data().has("leftOutOfReach") && first.data().get("leftOutOfReach").getAsInt() == up.size() && first.message().contains("left " + up.size() + " log")
 					&& first.message().contains("up a tree at " + at + " (out of time)"), "does not say the %d logs left at %s: %s", up.size(), at, first.json());
 				Check.equal("dirt left standing", s.server.computeOnServer(srv -> BlockPos.betweenClosedStream(a, b).filter(pos -> srv.overworld().getBlockState(pos).is(Blocks.DIRT)).count()), 0L);
+				JsonObject hurt = s.findEvent(before, "hurt");
+				Check.that(hurt == null, "hurt on the first call: %s; %s", hurt, first.json());
+				Check.that(s.server.computeOnServer(srv -> srv.overworld().getBlockState(foot).is(Blocks.SPRUCE_SAPLING)),
+					"no sapling at the tree's foot after the first call: %s", first.json());
 				Felled rest = fellWatching(s, Blocks.SPRUCE_LOG, a, b, foot, 120000);
 				Check.equal("logs taken the second time", rest.logs(), up.size());
+				Check.that(s.server.computeOnServer(srv -> srv.overworld().getBlockState(foot).is(Blocks.SPRUCE_SAPLING)),
+					"the sapling under the tree is gone: %s", rest.result().json());
 			});
 		} finally {
 			s.giveOnly();
