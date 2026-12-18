@@ -634,13 +634,24 @@ describe("FabricBackend", () => {
     { type: "dig_block", message: "no pickaxe", data: { needTool: "pickaxe" } },
   ] as const)("does not retry a direct $type when the mod says $message", async ({ type, message, data }) => {
     const mod = await fakeMod();
-    mod.status = { ...mod.status, guardian: { enabled: true, state: "idle", last: { kind: "fight", outcome: "won", summary: "won the fight" } } };
+    const ended = { kind: "fight", outcome: "won", summary: "won the fight" };
+    const statusBase = mod.status;
+    let polls = 0;
+    Object.defineProperty(mod, "status", {
+      get: () => ({ ...statusBase, guardian: ++polls <= 2 ? { enabled: true, state: "fight" } : { enabled: true, state: "idle", last: ended } }),
+    });
     mod.actHandler = (body) => ({
       status: 200,
       body: mod.acts.length === 1 ? { ok: false, action: body.type, message, data } : { ok: true, action: body.type, message: "done" },
     });
     const backend = backendFor(mod);
-    expect(await backend.act({ type, position: { x: 1, y: 64, z: 2 }, direct: true })).toEqual({ ok: false, action: type, message, data });
+    const result = await backend.act({ type, position: { x: 1, y: 64, z: 2 }, direct: true });
+    if ("needTool" in data) {
+      expect(result).toEqual({ ok: false, action: type, message, data });
+    } else {
+      expect(polls).toBeGreaterThanOrEqual(3);
+      expect(result).toMatchObject({ ok: false, action: type, message: `${message}. Afterwards: won the fight.`, data: { ...data, guardian: ended } });
+    }
     expect(mod.acts.map((act) => act.type)).toEqual([`${type}_direct`]);
     expect(mod.observes).toEqual([]);
   });

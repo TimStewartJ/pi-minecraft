@@ -519,7 +519,7 @@ nothing hostile is near. Pi's actions wait the fight out: a job the fight interr
 fight went well (won, the threat left), and its result says so (`... [a fight interrupted it (killed 1 zombie; health
 16/20, food 20/20), then it carried on]`); after an escape or a pillar it returns as failed with how it went
 (`interrupted: the bot had to defend itself: 3 zombies. Afterwards: ran away; ...`), and actions sent mid-fight are
-sent again afterwards. The runner's survival watchdog (`src/pi/survival-watchdog.ts`) holds chat prompts while the
+sent again afterwards. Direct actions wait for the same report but never replay from a changed stance. The runner's survival watchdog (`src/pi/survival-watchdog.ts`) holds chat prompts while the
 guardian is busy, tells an idle Pi when a fight ended in an escape, a pillar or heavy damage, and on death stops Pi,
 drops stale prompts and, once respawned, tells Pi how it died, where its items lie and how long they last.
 

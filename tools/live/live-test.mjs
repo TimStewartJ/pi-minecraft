@@ -376,6 +376,26 @@ async function main() {
           await cmd("time set 1000");
         }
       }],
+      ["direct-guardian", async () => {
+        const p = await clearArena();
+        await cmd(`clear ${me}`);
+        await cmd(`give ${me} minecraft:iron_sword`);
+        await cmd("gamerule spawn_mobs false");
+        await cmd("difficulty normal");
+        await cmd("time set 18000");
+        try {
+          await cmd(`summon minecraft:zombie ${p.x + 5} ${p.y} ${p.z} {PersistenceRequired:1b,Tags:["direct_guardian"]}`);
+          await waitFor("combat reflex to take over", 8_000, async () => (await agentUp(configFile))?.guardian?.state === "fight", 30);
+          const result = await backend.act({ type: "move_to", position: p, direct: true });
+          assert(!result.ok && result.data?.busy === "guardian" && result.data.guardian?.outcome === "won",
+            `direct step did not return the fight report without replay: ${JSON.stringify(result).slice(0, 400)}`);
+          assert(backend.status().guardian?.state === "idle", "direct action returned during combat");
+          await expectPassed("execute unless entity @e[type=minecraft:zombie,tag=direct_guardian]", "the zombie is still alive");
+        } finally {
+          await cmd("difficulty peaceful");
+          await cmd("time set 1000");
+        }
+      }],
       ["kick-and-rejoin", async () => {
         const joins = () => serverLog().split(`${me} joined the game`).length - 1;
         const before = joins();

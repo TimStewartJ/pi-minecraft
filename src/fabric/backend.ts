@@ -373,7 +373,7 @@ export class FabricBackend implements MinecraftBackend {
   private async runJob(action: MinecraftAction, signal?: AbortSignal): Promise<ActionResult> {
     // A direct action is based on where the body is now. Don't retry a refusal, resume it after a fight, or replace a tool.
     if ((action.type === "move_to" || action.type === "dig_block" || action.type === "activate_block") && action.direct === true) {
-      return await this.sendOnce(toModAction(action), action.type, actionTimeout(action), signal);
+      return await this.sendAction(toModAction(action), action.type, actionTimeout(action), signal, 0);
     }
     const started = Date.now();
     const notes: string[] = [];
@@ -671,6 +671,7 @@ export class FabricBackend implements MinecraftBackend {
     type: MinecraftActionType,
     timeoutMs: number,
     signal?: AbortSignal,
+    busyRetries = GUARDIAN_RETRIES,
   ): Promise<ActionResult> {
     for (let attempt = 0; ; attempt++) {
       const result = await this.sendOnce(body, type, timeoutMs, signal);
@@ -682,7 +683,7 @@ export class FabricBackend implements MinecraftBackend {
       const report = await this.waitForGuardian(local.signal).finally(() => local.end());
       if (local.cancelled()) return { ok: false, action: type, message: `${type} cancelled while the body was ${this.last?.guardian?.doing ?? "fighting"}` };
       if (signal?.aborted) return { ok: false, action: type, message: `${type} aborted` };
-      if (busy && attempt < GUARDIAN_RETRIES) continue;
+      if (busy && attempt < busyRetries) continue;
       const afterwards = report ? ` Afterwards: ${report.summary}.` : "";
       return {
         ok: false,
