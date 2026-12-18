@@ -1600,11 +1600,6 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 				}
 				server.runOnServer(srv -> FakePlayers.remove(srv, "Buddy"));
 				command("kill @e[type=!minecraft:player]");
-				// with the mobs gone the guardian calms down within a couple of seconds; the next scenario starts clean
-				for (int i = 0; i < 60 && ctx.computeOnClient(mc -> mc.getConnection() != null)
-					&& !"idle".equals(guardianState()); i++) {
-					ctx.waitTicks(5);
-				}
 				if (combat) {
 					combat = false;
 					// peaceful also removes any hostile left over
@@ -1623,6 +1618,15 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 						npc.getFoodData().setFoodLevel(20);
 					}
 				});
+				// A retreat can turn into a meal. Wait after the food reset reaches the client,
+				// so a stale hunger reading cannot start that meal during the next scenario.
+				if (ctx.computeOnClient(mc -> mc.getConnection() != null && mc.player != null && mc.player.isAlive())) {
+					ctx.waitFor(mc -> mc.player.getFoodData().getFoodLevel() == 20, 100);
+					for (int i = 0; !"idle".equals(guardianState()); i++) {
+						Check.that(i < 200, "guardian still busy after scenario reset");
+						ctx.waitTicks(5);
+					}
+				}
 			} catch (Throwable t) {
 				LOG.warn("clean-up after a scenario failed", t);
 			}
