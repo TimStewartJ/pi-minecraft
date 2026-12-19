@@ -625,6 +625,11 @@ final class Gathering {
 	 * refusal may pass) until its time is up, not saying the block came back.
 	 */
 	static void digServerRefuses(PiAgentClientGameTests.Scenarios s) {
+		// Neighboring grass can turn the dirt into another block during the three-second refusal window.
+		withoutRandomTicks(s, () -> assertRefusedDig(s));
+	}
+
+	private static void assertRefusedDig(PiAgentClientGameTests.Scenarios s) {
 		if (!refusing) {
 			refusing = true;
 			net.fabricmc.fabric.api.event.player.PlayerBlockBreakEvents.BEFORE.register((level, player, pos, state, blockEntity) -> {
