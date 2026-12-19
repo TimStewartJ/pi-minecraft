@@ -91,6 +91,38 @@ final class Mess {
 		Check.that(finish.ok() && finish.data().getAsJsonArray("outside").isEmpty(), "finish: %s", finish.json());
 	}
 
+	/** A single-cell review/undo must not swallow nearby work or miss wall-mounted variants. */
+	static void ledgerBoxEdges(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		freshGround(s);
+		s.giveOnly(new ItemStack(Items.STONE_PICKAXE), new ItemStack(Items.STONE_BRICKS, 8), new ItemStack(Items.TORCH, 2));
+		BlockPos base = s.area.offset(2, 0, -1);
+		BlockPos light = base.above();
+		BlockPos wall = s.area.offset(2, 2, 1);
+		s.setBlocks(Blocks.STONE, wall);
+		s.waitForBlock(wall, Blocks.STONE);
+		String box = "\"from\":%s,\"to\":%s".formatted(pos(light), pos(light));
+		Check.that(s.api.act("{\"type\":\"job\",\"mode\":\"begin\",\"name\":\"light\",%s}", box).ok(), "begin light job");
+		Api.Response use = s.api.act("{\"type\":\"activate_block_direct\",\"item\":\"torch\",\"position\":%s,\"face\":\"west\"}", pos(wall));
+		Check.that(use.ok() && serverBlock(s, wall.west()) == Blocks.WALL_TORCH, "wall light placed: %s", use.json());
+		List<BlockPos> neighbors = List.of(base, base.west(), base.north(), base.east(), base.south());
+		for (BlockPos p : neighbors) s.placeAndCheck(p, Blocks.STONE_BRICKS);
+		s.placeAndCheck(light, Blocks.TORCH);
+		s.ctx.waitTicks(10);
+		Api.Response report = s.api.act("{\"type\":\"job\",\"mode\":\"review\"}");
+		Api.Response preview = s.api.act("{\"type\":\"undo\",%s,\"preview\":true}", box);
+		Api.Response mounted = s.api.act("{\"type\":\"changes\",\"job\":\"light\",\"from\":%s,\"to\":%s}", pos(wall.west()), pos(wall.west()));
+		int outside = report.data().getAsJsonArray("outside").asList().stream().mapToInt(t -> t.getAsJsonObject().get("blocks").getAsInt()).sum();
+		Check.that(report.data().getAsJsonObject("inside").get("placed").getAsInt() == 1 && outside == 6
+			&& preview.data().get("changedSpots").getAsInt() == 1 && mounted.data().getAsJsonArray("list").toString().contains("wall_torch"),
+			"one standing light inside, five bricks and a wall light outside; review %s, undo %s, wall %s", report.json(), preview.json(), mounted.json());
+		Check.that(s.api.act("{\"type\":\"undo\",%s}", box).ok(), "undo one light");
+		Check.equal("only the standing light removed", serverBlock(s, light), Blocks.AIR);
+		for (BlockPos p : neighbors) Check.equal("kept " + p, serverBlock(s, p), Blocks.STONE_BRICKS);
+		Check.equal("kept the wall light", serverBlock(s, wall.west()), Blocks.WALL_TORCH);
+		s.api.act("{\"type\":\"job\",\"mode\":\"finish\"}");
+	}
+
 	/** History at a spot is not damage by this build or job. A real loss of an earlier placement is. */
 	static void ledgerReusedSpots(PiAgentClientGameTests.Scenarios s) {
 		s.goToArea();

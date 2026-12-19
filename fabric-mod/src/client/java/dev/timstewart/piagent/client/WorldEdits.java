@@ -30,7 +30,10 @@ public final class WorldEdits {
 		}
 
 		boolean happened(BlockState now) {
-			return expected == Blocks.AIR ? !now.is(before.getBlock()) : now.is(expected);
+			if (expected == Blocks.AIR) return !now.is(before.getBlock());
+			// One item may place different standing and wall blocks. Credit the state the server kept.
+			return now != before && (now.is(expected) || (expected.asItem() != net.minecraft.world.item.Items.AIR
+				&& now.getBlock().asItem() == expected.asItem()));
 		}
 	}
 
@@ -172,7 +175,7 @@ public final class WorldEdits {
 			if (entry.batch != null) entry.batch.confirmed.add(new Batch.Edit(entry, now));
 			Changes.record(level, entry.at, Changes.stateString(entry.before), Changes.stateString(now), entry.cause, entry.job);
 			if (entry.foothold && litter != null && !refill) {
-				litter.add(level, entry.at, entry.expected, "pathfinding foothold");
+				litter.add(level, entry.at, now.getBlock(), "pathfinding foothold");
 			}
 		}
 		watchFarmland(level, mc.player);

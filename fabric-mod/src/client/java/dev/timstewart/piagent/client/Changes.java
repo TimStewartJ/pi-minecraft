@@ -570,8 +570,8 @@ final class Changes {
 		json.addProperty("seconds", seconds);
 		List<Entry> mine = here(level, current.name);
 		AABB area = current.area;
-		List<Entry> inside = area == null ? mine : mine.stream().filter(entry -> area.inflate(0.5).contains(net.minecraft.world.phys.Vec3.atCenterOf(entry.pos))).toList();
-		List<Entry> outside = area == null ? List.of() : mine.stream().filter(entry -> !area.inflate(0.5).contains(net.minecraft.world.phys.Vec3.atCenterOf(entry.pos))).toList();
+		List<Entry> inside = area == null ? mine : mine.stream().filter(entry -> in(area, entry)).toList();
+		List<Entry> outside = area == null ? List.of() : mine.stream().filter(entry -> !in(area, entry)).toList();
 		if (area != null) {
 			json.add("area", Terrain.boxJson(area));
 			json.add("inside", counts(inside));
@@ -813,11 +813,14 @@ final class Changes {
 		return json;
 	}
 
+	/** Boxes already include the whole last block. Inflating them admits neighbors on the low faces. */
+	private static boolean in(AABB box, Entry entry) {
+		return box.contains(net.minecraft.world.phys.Vec3.atCenterOf(entry.pos));
+	}
+
 	/** Spots changed within a box (all of them when null), optionally of one job. */
 	static List<Entry> within(ClientLevel level, AABB box, String jobName) {
-		return here(level, jobName).stream()
-			.filter(entry -> box == null || box.inflate(0.5).contains(net.minecraft.world.phys.Vec3.atCenterOf(entry.pos)))
-			.toList();
+		return here(level, jobName).stream().filter(entry -> box == null || in(box, entry)).toList();
 	}
 
 }
