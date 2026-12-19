@@ -179,6 +179,10 @@ dimension); `minecraft_status` has `changes` (how many spots, the job running an
   morning notices ("Your open job: cellar, 182 of 500 positions as planned (318 left, lowest layer left y54)"), the
   dashboard and the console footer say how far it is, measured from the world.
 - `minecraft_changes` lists what is still different, in a box, a radius, one job or the last few minutes.
+  With a job name, reports and undo use the state before that job first touched each spot. Without one they use the
+  lifetime ledger. Undoing a job that filled an older hole can therefore reopen it. Preview the named job to see
+  which changes remain attributed to it. A build reports losses relative to its own edits. Legacy rows have only
+  the lifetime baseline; neither view reconstructs arbitrary past worlds.
   `minecraft_undo` takes away what it placed and fills what it dug with what was there, or the same kind of ground it
   carries; felled trees and trampled farmland are reported instead (plant a sapling, till again).
 - `minecraft_build` takes `onlyEmpty` (never break what is there), `followGround` (heights relative to the ground in

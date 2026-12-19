@@ -344,7 +344,7 @@ final class BuildTask implements Task {
 				return failure;
 			}
 			prepared = true;
-			startedAt = System.currentTimeMillis();
+			firstEdit = WorldEdits.mark();
 			if (runner.navigator() != null && !action.preview()) {
 				keptBefore = runner.navigator().keptWhole();
 				keptOnWalks = keptOnTheWay(planBreaks(mc.level));
@@ -3323,8 +3323,8 @@ final class BuildTask implements Task {
 		return CLEARABLE.contains(path) || CLEARABLE_SUFFIXES.stream().anyMatch(path::endsWith) || state.canBeReplaced();
 	}
 
-	/** When the work began (ms, for what it broke outside the plan), and what its walks kept whole before it. */
-	private long startedAt;
+	/** Start of this worker's edits, and what its walks kept whole before it. */
+	private int firstEdit;
 	private Set<Block> keptBefore;
 	private Set<Block> keptOnWalks = Set.of();
 
@@ -3366,7 +3366,7 @@ final class BuildTask implements Task {
 
 	/** What the build broke outside its plan (net, from the change ledger): its own scaffolding taken down again is not. */
 	private List<Changes.Entry> brokenOutsidePlan(ClientLevel level) {
-		return Changes.brokenOutside(level, startedAt, action.type(), pos -> planned.containsKey(pos) || companions.contains(pos));
+		return Changes.brokenOutside(runner.edits(level, this, firstEdit), pos -> planned.containsKey(pos) || companions.contains(pos));
 	}
 
 	/** A scaffold block that is not needed for the build itself (dirt, cobblestone...), or null. */

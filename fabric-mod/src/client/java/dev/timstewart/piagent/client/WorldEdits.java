@@ -23,7 +23,15 @@ import net.minecraft.world.phys.BlockHitResult;
  * player that turns to dirt was trampled. Client thread.
  */
 public final class WorldEdits {
-	private record Pending(BlockPos at, BlockState before, Block expected, int tick, String cause, boolean foothold) {
+	private record Pending(BlockPos at, BlockState before, Block expected, int tick, String cause, boolean foothold,
+	                       Batch batch, Changes.Job job) {
+		Pending(BlockPos at, BlockState before, Block expected, int tick, String cause, boolean foothold) {
+			this(at, before, expected, tick, cause, foothold, PiAgentClient.runner().edits(), Changes.job(Minecraft.getInstance().level));
+		}
+
+		boolean happened(BlockState now) {
+			return expected == Blocks.AIR ? !now.is(before.getBlock()) : now.is(expected);
+		}
 	}
 
 	private static final int CONFIRM_TICKS = 5;
@@ -48,15 +56,43 @@ public final class WorldEdits {
 		useBlock = null;
 	}
 
-	/** What the blocks held that {@code cause} broke in the last few ticks, gone now but not yet in the ledger. */
-	static List<BlockState> breaking(ClientLevel level, String cause) {
-		List<BlockState> broken = new ArrayList<>();
-		for (Pending entry : pending) {
-			if (entry.expected == Blocks.AIR && entry.cause.equals(cause) && level.isLoaded(entry.at) && !level.getBlockState(entry.at).is(entry.before.getBlock())) {
-				broken.add(entry.before);
-			}
+	static int mark() {
+		return clock;
+	}
+
+	static boolean confirming(BlockPos pos) {
+		for (Pending edit : pending) {
+			if (edit.at.equals(pos)) return true;
 		}
-		return broken;
+		return false;
+	}
+
+	/** Edits belong to the action that made them, not the one running five ticks later. A parent and its
+	 * workers measure from different marks without consulting the lifetime undo ledger. */
+	static final class Batch {
+		private record Edit(Pending change, BlockState after) { }
+		private final List<Edit> confirmed = new ArrayList<>();
+
+		List<Changes.Entry> net(ClientLevel level, int from, String cause) {
+			List<Edit> seen = new ArrayList<>(confirmed);
+			for (Pending p : pending) {
+				if (p.batch == this && level.isLoaded(p.at)) {
+					BlockState now = level.getBlockState(p.at);
+					if (p.happened(now)) seen.add(new Edit(p, now));
+				}
+			}
+			Map<BlockPos, Changes.Entry> net = new java.util.LinkedHashMap<>();
+			for (Edit edit : seen) {
+				Pending p = edit.change;
+				if (p.tick < from) continue;
+				// Pathfinding can put up what the worker takes down. Only filter by cause after netting both.
+				Changes.Entry e = net.computeIfAbsent(p.at, pos -> new Changes.Entry("", pos,
+					Changes.stateString(p.before), "", "", p.cause, 0, 0));
+				e.cause = p.cause;
+				e.current = Changes.stateString(level.isLoaded(p.at) ? level.getBlockState(p.at) : edit.after);
+			}
+			return net.values().stream().filter(e -> e.cause.equals(cause) && !Changes.restored(e, e.current)).toList();
+		}
 	}
 
 	public static boolean mayBreak(BlockPos pos) {
@@ -128,13 +164,13 @@ public final class WorldEdits {
 				continue;
 			}
 			BlockState now = level.getBlockState(entry.at);
-			boolean happened = entry.expected == Blocks.AIR ? !now.is(entry.before.getBlock()) : now.is(entry.expected);
-			if (!happened) {
+			if (!entry.happened(now)) {
 				continue;
 			}
 			// a foothold put back into a hole the bot dug fills it in again: a repair, not something to take away
 			boolean refill = Changes.dugOut(level, entry.at);
-			Changes.record(level, entry.at, entry.before, now, entry.cause);
+			if (entry.batch != null) entry.batch.confirmed.add(new Batch.Edit(entry, now));
+			Changes.record(level, entry.at, Changes.stateString(entry.before), Changes.stateString(now), entry.cause, entry.job);
 			if (entry.foothold && litter != null && !refill) {
 				litter.add(level, entry.at, entry.expected, "pathfinding foothold");
 			}
@@ -155,7 +191,7 @@ public final class WorldEdits {
 			Map.Entry<BlockPos, Integer> entry = it.next();
 			BlockState state = level.getBlockState(entry.getKey());
 			if (state.is(Blocks.DIRT)) {
-				Changes.record(level, entry.getKey(), "minecraft:farmland[moisture=7]", Changes.stateString(state), "trampled");
+				Changes.record(level, entry.getKey(), "minecraft:farmland[moisture=7]", Changes.stateString(state), "trampled", Changes.job(level));
 				it.remove();
 			} else if (clock - entry.getValue() > TRAMPLE_WATCH_TICKS) {
 				it.remove();

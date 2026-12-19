@@ -91,6 +91,61 @@ final class Mess {
 		Check.that(finish.ok() && finish.data().getAsJsonArray("outside").isEmpty(), "finish: %s", finish.json());
 	}
 
+	/** History at a spot is not damage by this build or job. A real loss of an earlier placement is. */
+	static void ledgerReusedSpots(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		freshGround(s);
+		s.giveOnly(new ItemStack(Items.IRON_SHOVEL), new ItemStack(Items.IRON_PICKAXE), new ItemStack(Items.DIRT, 16),
+			new ItemStack(Items.STONE_BRICKS, 8));
+		BlockPos scaffold = s.area.offset(2, 0, 0);
+		BlockPos target = scaffold.above(2);
+		BlockPos marker = s.area.offset(-2, 0, 1);
+		s.setBlocks(Blocks.SNOW_BLOCK, scaffold);
+		s.waitForBlock(scaffold, Blocks.SNOW_BLOCK);
+		Check.that(s.api.act("{\"type\":\"dig_block\",\"position\":%s}", pos(scaffold)).ok(), "clear the old snow");
+		s.placeAndCheck(marker, Blocks.STONE_BRICKS);
+		s.ctx.waitTicks(10);
+		Check.equal("air before the job", serverBlock(s, scaffold), Blocks.AIR);
+		Check.that(s.api.act("{\"type\":\"job\",\"mode\":\"begin\",\"name\":\"span\",\"from\":%s,\"to\":%s}", pos(target), pos(target)).ok(), "begin job");
+		Api.Response built = s.api.act("{\"type\":\"build\",\"blocks\":[{\"x\":%d,\"y\":%d,\"z\":%d,\"block\":\"stone_bricks\"}]}",
+			target.getX(), target.getY(), target.getZ());
+		s.ctx.waitTicks(10);
+		Check.equal("beam placed", serverBlock(s, target), Blocks.STONE_BRICKS);
+		Check.equal("lower support gone", serverBlock(s, scaffold), Blocks.AIR);
+		Check.equal("upper support gone", serverBlock(s, scaffold.above()), Blocks.AIR);
+		Api.Response clean = s.api.act("{\"type\":\"job\",\"mode\":\"review\"}");
+		Check.that(s.api.act("{\"type\":\"dig_block\",\"position\":%s}", pos(marker)).ok(), "remove the earlier marker");
+		s.ctx.waitTicks(10);
+		Check.equal("marker actually missing", serverBlock(s, marker), Blocks.AIR);
+		Api.Response damage = s.api.act("{\"type\":\"changes\",\"job\":\"span\",\"from\":%s,\"to\":%s}", pos(marker), pos(marker));
+		Check.that(built.ok() && built.data().get("brokenOutsidePlan").getAsInt() == 0 && clean.data().getAsJsonArray("outside").isEmpty()
+			&& damage.data().get("spots").getAsInt() == 1 && damage.data().getAsJsonObject("byKind").has("dug"),
+			"server: support air before and after, earlier brick missing; build %s, review %s, marker %s", built.json(), clean.json(), damage.json());
+		Api.Response undo = s.api.act("{\"type\":\"undo\",\"job\":\"span\",\"what\":\"dug\"}");
+		Check.that(undo.ok(), "job undo: %s", undo.json());
+		s.ctx.waitTicks(10);
+		Check.equal("older marker restored", serverBlock(s, marker), Blocks.STONE_BRICKS);
+		Check.equal("older excavation left alone", serverBlock(s, scaffold), Blocks.AIR);
+		Api.Response global = s.api.act("{\"type\":\"changes\",\"from\":%s,\"to\":%s}", pos(scaffold), pos(scaffold));
+		Check.that(global.data().getAsJsonArray("list").toString().contains("snow_block"), "global history retained: %s", global.json());
+		Api.Response finish = s.api.act("{\"type\":\"job\",\"mode\":\"finish\"}");
+		Check.that(finish.data().getAsJsonArray("outside").isEmpty(), "no damage after repair: %s", finish.json());
+		Api.Response closed = s.api.act("{\"type\":\"changes\",\"job\":\"span\",\"radius\":10}");
+		Check.that(closed.data().get("spots").getAsInt() == 1, "only the new beam belongs to the finished job: %s", closed.json());
+
+		// Positive control: digging to the buried block must break the earlier brick that covers it.
+		BlockPos buried = marker.below();
+		s.fill(Blocks.BEDROCK, buried.offset(-1, -1, -1), buried.offset(1, 0, 1));
+		s.setBlocks(Blocks.STONE, buried);
+		s.waitForBlock(buried, Blocks.STONE);
+		Api.Response excavated = s.api.act("{\"type\":\"build\",\"parts\":[{\"from\":%s,\"to\":%s,\"block\":\"air\"}]}", pos(buried), pos(buried));
+		Check.that(excavated.ok() && serverBlock(s, buried) == Blocks.AIR && serverBlock(s, marker) == Blocks.AIR,
+			"the worker broke through the earlier brick: %s", excavated.json());
+		Check.that(excavated.data().get("brokenOutsidePlan").getAsInt() == 1
+			&& excavated.data().getAsJsonArray("brokenOutsidePlanAt").get(0).getAsJsonObject().get("was").getAsString().equals("stone_bricks"),
+			"real loss reported even when it brings the lifetime change back to zero: %s", excavated.json());
+	}
+
 	/**
 	 * Two holes (a 3x3 pit three deep, a shallow ragged one) and a pond: building the holes' boxes with onlyEmpty
 	 * (the agent's own way to fill a hole) previews what it needs, then fills them level with the ground, leaving the pond

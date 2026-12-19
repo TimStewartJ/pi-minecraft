@@ -72,7 +72,7 @@ final class AreaMineTask implements Task {
 	private List<BlockPos> footingSpots = List.of();
 	private boolean footingNav;
 	private int walledOff;
-	private final long startedAt = System.currentTimeMillis();
+	private final int firstEdit = WorldEdits.mark();
 
 	AreaMineTask(ActionRunner runner, AgentAction.CollectBlock action, List<Block> blocks, List<Areas.Area> scope, Identifier item, Set<Identifier> drops,
 		IntSupplier collected) {
@@ -805,9 +805,8 @@ final class AreaMineTask implements Task {
 			return json;
 		}
 		java.util.Map<String, Integer> counts = new java.util.TreeMap<>();
-		for (Changes.Entry entry : Changes.here(mc.level)) {
-			if (entry.at >= startedAt && entry.cause.equals(action.type()) && entry.kind() == Changes.Kind.DUG
-				&& !blocks.contains(Changes.block(entry.original))) {
+		for (Changes.Entry entry : runner.edits(mc.level, this, firstEdit)) {
+			if (entry.kind() == Changes.Kind.DUG && !blocks.contains(Changes.block(entry.original))) {
 				counts.merge(entry.originalBlock().replace("minecraft:", ""), 1, Integer::sum);
 			}
 		}

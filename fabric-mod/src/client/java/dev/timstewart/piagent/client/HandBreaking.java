@@ -1,7 +1,6 @@
 package dev.timstewart.piagent.client;
 
 import com.google.gson.JsonObject;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.TreeSet;
@@ -66,20 +65,9 @@ final class HandBreaking {
 			+ json.get("blocks").getAsString() + "; " + json.get("fasterWith").getAsString() + " breaks " + (count == 1 ? "it" : "them") + " faster)";
 	}
 
-	/**
-	 * What the blocks held that {@code cause} dug out here since {@code sinceMs} and are still open (from {@link Changes}),
-	 * and those it broke in the last few ticks that the ledger has yet to confirm.
-	 */
-	static List<BlockState> dugSince(ClientLevel level, long sinceMs, String cause) {
-		List<BlockState> dug = new ArrayList<>(WorldEdits.breaking(level, cause));
-		for (Changes.Entry entry : Changes.here(level)) {
-			if (entry.at >= sinceMs && entry.cause.equals(cause) && entry.kind() == Changes.Kind.DUG) {
-				BlockState state = Changes.block(entry.original).defaultBlockState();
-				if (!state.is(Blocks.AIR)) {
-					dug.add(state);
-				}
-			}
-		}
-		return dug;
+	/** What this action dug that is still missing, including its last few unrecorded breaks. */
+	static List<BlockState> dug(ClientLevel level, WorldEdits.Batch edits, String cause) {
+		return edits.net(level, Integer.MIN_VALUE, cause).stream().filter(entry -> entry.kind() != Changes.Kind.PLACED)
+			.map(entry -> Changes.block(entry.original).defaultBlockState()).filter(state -> !state.is(Blocks.AIR)).toList();
 	}
 }

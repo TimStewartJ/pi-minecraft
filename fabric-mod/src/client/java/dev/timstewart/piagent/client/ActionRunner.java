@@ -78,6 +78,7 @@ public final class ActionRunner {
 		long deadlineNanos;
 		/** Wall clock when it started: the hurts since then are this action's. */
 		long startedMs = System.currentTimeMillis();
+		WorldEdits.Batch edits = new WorldEdits.Batch();
 		Vec3 start;
 		Task task;
 		int tick;
@@ -177,6 +178,15 @@ public final class ActionRunner {
 	/** The type of the running action, or null. Client thread only. */
 	String currentType() {
 		return current == null ? null : current.action.type();
+	}
+
+	WorldEdits.Batch edits() {
+		return current == null ? null : current.edits;
+	}
+
+	/** A resumed action includes work before the meal; a nested worker only its own part. */
+	List<Changes.Entry> edits(ClientLevel level, Task worker, int firstEdit) {
+		return current == null ? List.of() : current.edits.net(level, current.task == worker ? Integer.MIN_VALUE : firstEdit, current.action.type());
 	}
 
 	void connectionKeeper(ConnectionKeeper keeper) {
@@ -383,6 +393,7 @@ public final class ActionRunner {
 			// the same call as before: its start, its hurts and its time (moved on by the meal)
 			run.start = old.start;
 			run.startedMs = old.startedMs;
+			run.edits = old.edits;
 			run.refusalsAtStart = old.refusalsAtStart;
 			run.deadlineNanos = deadline;
 		}
@@ -1843,7 +1854,7 @@ public final class ActionRunner {
 		if (!(run.action instanceof AgentAction.DigBlock || run.action instanceof AgentAction.CollectBlock) || mc.level == null || mc.player == null) {
 			return result;
 		}
-		JsonObject byHand = HandBreaking.of(mc.player, HandBreaking.dugSince(mc.level, run.startedMs, run.action.type()), BY_HAND_MENTION_SECONDS);
+		JsonObject byHand = HandBreaking.of(mc.player, HandBreaking.dug(mc.level, run.edits, run.action.type()), BY_HAND_MENTION_SECONDS);
 		if (byHand == null) {
 			return result;
 		}

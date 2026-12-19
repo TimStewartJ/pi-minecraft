@@ -61,7 +61,7 @@ final class PlanTask implements Task {
 	private final long startedNanos = System.nanoTime();
 	private final long deadlineNanos;
 	private final long windDownAt;
-	private final long startedAt = System.currentTimeMillis();
+	private final int firstEdit = WorldEdits.mark();
 	private Plan plan;
 	private String jobName;
 	private Phase phase = Phase.REMOVE;
@@ -585,7 +585,7 @@ final class PlanTask implements Task {
 			data.add("brokenByHand", byHand);
 			message.append("; ").append(HandBreaking.describe(byHand));
 		}
-		List<Changes.Entry> brokenOutside = Changes.brokenOutside(level, startedAt, action.type(), pos -> plan.target(pos) != null);
+		List<Changes.Entry> brokenOutside = Changes.brokenOutside(runner.edits(level, this, firstEdit), pos -> plan.target(pos) != null);
 		data.addProperty("brokenOutsidePlan", brokenOutside.size());
 		if (!brokenOutside.isEmpty()) {
 			data.addProperty("dugThrough", brokenOutside.size());

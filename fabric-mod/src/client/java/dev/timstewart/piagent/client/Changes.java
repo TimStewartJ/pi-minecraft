@@ -57,6 +57,9 @@ final class Changes {
 		long gameTime;
 		/** Farmland trampled to dirt: only farmland again puts it back (dirt is not the same ground for a field). */
 		boolean trampled;
+		/** Only overlapping jobs need a second baseline. A round trip also restores the old attribution. */
+		String jobWas;
+		Entry prior;
 
 		Entry(String place, BlockPos pos, String original, String current, String job, String cause, long at, long gameTime) {
 			this.gameTime = gameTime;
@@ -68,6 +71,31 @@ final class Changes {
 			this.job = job;
 			this.cause = cause;
 			this.at = at;
+		}
+
+		Entry forJob() {
+			if (jobWas == null) return this;
+			Entry delta = new Entry(place, pos, jobWas, current, job, cause, at, gameTime);
+			delta.trampled |= trampled && block(jobWas) == Blocks.FARMLAND;
+			return delta;
+		}
+
+		boolean worldChanged() {
+			return jobWas == null || !restored(this, current);
+		}
+
+		/** On restoring a job's baseline, keep the earlier observation, including its job and date. */
+		Entry remaining() {
+			if (!restored(forJob(), current)) return this;
+			if (prior != null) {
+				prior.current = current;
+				return prior.remaining();
+			}
+			if (jobWas == null || restored(this, current)) return null;
+			// Older ownership may have aged out, but the lifetime change has not.
+			job = "";
+			jobWas = null;
+			return this;
 		}
 
 		Kind kind() {
@@ -172,16 +200,37 @@ final class Changes {
 		try {
 			for (JsonElement element : JsonParser.parseString(Files.readString(path)).getAsJsonArray()) {
 				JsonObject json = element.getAsJsonObject();
-				BlockPos pos = new BlockPos(json.get("x").getAsInt(), json.get("y").getAsInt(), json.get("z").getAsInt());
-				Entry entry = new Entry(json.get("place").getAsString(), pos, json.get("was").getAsString(), json.get("now").getAsString(),
-					json.has("job") ? json.get("job").getAsString() : "", json.get("by").getAsString(), json.get("at").getAsLong(),
-					json.has("t") ? json.get("t").getAsLong() : 0);
-				entry.trampled |= json.has("tr") && json.get("tr").getAsBoolean();
-				entries.put(key(entry.place, pos), entry);
+				Entry entry = readEntry(json);
+				if (json.has("prior")) entry.prior = readEntry(json.getAsJsonObject("prior"));
+				entries.put(key(entry.place, entry.pos), entry);
 			}
 		} catch (Exception e) {
 			PiAgentClient.LOG.warn("pi-agent changes: could not read {}", path, e);
 		}
+	}
+
+	private static Entry readEntry(JsonObject json) {
+		BlockPos pos = new BlockPos(json.get("x").getAsInt(), json.get("y").getAsInt(), json.get("z").getAsInt());
+		Entry entry = new Entry(json.get("place").getAsString(), pos, json.get("was").getAsString(), json.get("now").getAsString(),
+			json.has("job") ? json.get("job").getAsString() : "", json.get("by").getAsString(), json.get("at").getAsLong(),
+			json.has("t") ? json.get("t").getAsLong() : 0);
+		entry.trampled |= json.has("tr") && json.get("tr").getAsBoolean();
+		entry.jobWas = json.has("jobWas") ? json.get("jobWas").getAsString() : null;
+		return entry;
+	}
+
+	private static JsonObject writeEntry(Entry entry) {
+		JsonObject json = Terrain.json(entry.pos);
+		json.addProperty("place", entry.place);
+		json.addProperty("was", entry.original);
+		json.addProperty("now", entry.current);
+		json.addProperty("job", entry.job);
+		json.addProperty("by", entry.cause);
+		json.addProperty("at", entry.at);
+		json.addProperty("t", entry.gameTime);
+		if (entry.trampled) json.addProperty("tr", true);
+		if (entry.jobWas != null) json.addProperty("jobWas", entry.jobWas);
+		return json;
 	}
 
 	/** The server, the dimension and the world itself (its hashed seed): a new world on the same address is another place. */
@@ -237,11 +286,7 @@ final class Changes {
 	}
 
 	/** A spot changed from {@code before} to {@code after} because of the bot. */
-	static void record(ClientLevel level, BlockPos pos, BlockState before, BlockState after, String cause) {
-		record(level, pos, stateString(before), stateString(after), cause);
-	}
-
-	static void record(ClientLevel level, BlockPos pos, String before, String after, String cause) {
+	static void record(ClientLevel level, BlockPos pos, String before, String after, String cause, Job owner) {
 		String place = place(level);
 		lastPlace = place;
 		long key = key(place, pos);
@@ -251,23 +296,31 @@ final class Changes {
 			entries.remove(key);
 			entry = null;
 		}
+		String tag = owner == null ? "" : owner.name;
 		if (entry == null) {
-			if (before.equals(after) || (isEmpty(before) && isEmpty(after))) {
-				return;
-			}
-			entry = new Entry(place, pos.immutable(), before, after, job == null ? "" : job.name, cause, System.currentTimeMillis(), level.getGameTime());
-			entries.put(key, entry);
+			entry = new Entry(place, pos.immutable(), before, after, tag, cause, System.currentTimeMillis(), level.getGameTime());
 		} else {
+			if (owner != null && (!tag.equals(entry.job) || entry.at < owner.startedAt)) {
+				Entry old = entry;
+				old.prior = null; // one previous attribution, not an unbounded stack of jobs
+				entry = new Entry(place, pos.immutable(), old.original, after, tag, cause, 0, 0);
+				entry.prior = old;
+				entry.jobWas = before;
+				entry.trampled |= old.trampled;
+			} else if (owner == null) {
+				entry.prior = null;
+				entry.jobWas = null;
+			}
 			entry.current = after;
-			entry.job = job == null ? "" : job.name;
+			entry.job = tag;
 			entry.cause = cause;
 			entry.at = System.currentTimeMillis();
 			entry.gameTime = level.getGameTime();
 			entry.trampled |= cause.equals("trampled");
 		}
-		if (restored(entry, entry.current)) {
-			entries.remove(key);
-		}
+		Entry remaining = entry.remaining();
+		if (remaining == null) entries.remove(key);
+		else entries.put(key, remaining);
 		while (entries.size() > MAX_ENTRIES) {
 			entries.remove(entries.keySet().iterator().next());
 		}
@@ -283,16 +336,12 @@ final class Changes {
 	/** Whether the block at {@code pos} is one the bot put where nothing was (its own, to take away again). */
 	static boolean placedByBot(ClientLevel level, BlockPos pos) {
 		Entry entry = entries.get(key(place(level), pos));
-		return entry != null && !stale(level, entry) && entry.kind() == Kind.PLACED;
+		return entry != null && !stale(level, entry) && entry.worldChanged() && entry.kind() == Kind.PLACED;
 	}
 
-	/**
-	 * Spots {@code cause} changed since {@code since} (ms) that held a block before and hold another or none now, other
-	 * than {@code planned} ones: what an action broke outside its plan, net (what it put up for itself and took down
-	 * again is no change).
-	 */
-	static List<Entry> brokenOutside(ClientLevel level, long since, String cause, java.util.function.Predicate<BlockPos> planned) {
-		return here(level).stream().filter(entry -> entry.at >= since && entry.cause.equals(cause) && entry.kind() != Kind.PLACED && !planned.test(entry.pos)).toList();
+	/** Net losses outside the plan relative to this worker, even on previously changed ground. */
+	static List<Entry> brokenOutside(List<Entry> edits, java.util.function.Predicate<BlockPos> planned) {
+		return edits.stream().filter(entry -> entry.kind() != Kind.PLACED && !planned.test(entry.pos)).toList();
 	}
 
 	/** Up to {@code max} of them: [{x, y, z, was, now}]. */
@@ -314,7 +363,7 @@ final class Changes {
 		}
 		return "broke " + list.size() + " block" + (list.size() == 1 ? "" : "s") + " outside the plan: " + String.join(", ", list.stream().limit(5)
 			.map(entry -> entry.originalBlock().replace("minecraft:", "") + " at " + entry.pos.getX() + " " + entry.pos.getY() + " " + entry.pos.getZ()).toList())
-			+ (list.size() > 5 ? " and " + (list.size() - 5) + " more" : "") + " (minecraft_undo can put them back)";
+			+ (list.size() > 5 ? " and " + (list.size() - 5) + " more" : "") + " (before this action; minecraft_undo preview may show an older state)";
 	}
 
 	/** Noted in a world whose clock has since gone back: the world was replaced (reset, or a new one on the same address). */
@@ -325,7 +374,7 @@ final class Changes {
 	private static final long STALE_SLACK_TICKS = 200;
 
 	/** Back to what it was, or to the same kind of ground (trampled farmland only counts once it is farmland again). */
-	private static boolean restored(Entry entry, String now) {
+	static boolean restored(Entry entry, String now) {
 		if (entry.original.equals(now) || (isEmpty(entry.original) && isEmpty(now))) {
 			return true;
 		}
@@ -337,7 +386,14 @@ final class Changes {
 
 	/** Entries here (this server and dimension) whose spot still differs from what it was, refreshing what is there now. */
 	static List<Entry> here(ClientLevel level) {
+		return here(level, null);
+	}
+
+	private static List<Entry> here(ClientLevel level, String jobName) {
 		String place = place(level);
+		Job active = job(level);
+		boolean scoped = jobName != null && !jobName.isBlank();
+		long since = scoped && active != null && active.name.equalsIgnoreCase(jobName) ? active.startedAt : 0;
 		List<Entry> list = new ArrayList<>();
 		List<Long> gone = new ArrayList<>();
 		for (Map.Entry<Long, Entry> item : entries.entrySet()) {
@@ -349,18 +405,25 @@ final class Changes {
 				gone.add(item.getKey());
 				continue;
 			}
-			if (level.isLoaded(entry.pos)) {
+			// A concurrent survey must not refresh the ledger to a predicted edit before record sees its old state.
+			if (level.isLoaded(entry.pos) && !WorldEdits.confirming(entry.pos)) {
 				String now = stateString(level.getBlockState(entry.pos));
 				if (!now.equals(entry.current)) {
 					entry.current = now;
 					dirty = true;
-					if (restored(entry, now)) {
+					entry = entry.remaining();
+					if (entry == null) {
 						gone.add(item.getKey());
 						continue;
 					}
+					item.setValue(entry);
 				}
 			}
-			list.add(entry);
+			if (scoped) {
+				if (entry.job.equalsIgnoreCase(jobName) && entry.at >= since) list.add(entry.forJob());
+			} else if (entry.worldChanged()) {
+				list.add(entry);
+			}
 		}
 		gone.forEach(entries::remove);
 		return list;
@@ -419,20 +482,8 @@ final class Changes {
 		}
 		JsonArray array = new JsonArray();
 		for (Entry entry : entries.values()) {
-			JsonObject json = new JsonObject();
-			json.addProperty("place", entry.place);
-			json.addProperty("x", entry.pos.getX());
-			json.addProperty("y", entry.pos.getY());
-			json.addProperty("z", entry.pos.getZ());
-			json.addProperty("was", entry.original);
-			json.addProperty("now", entry.current);
-			json.addProperty("job", entry.job);
-			json.addProperty("by", entry.cause);
-			json.addProperty("at", entry.at);
-			json.addProperty("t", entry.gameTime);
-			if (entry.trampled) {
-				json.addProperty("tr", true);
-			}
+			JsonObject json = writeEntry(entry);
+			if (entry.prior != null) json.add("prior", writeEntry(entry.prior));
 			array.add(json);
 		}
 		try {
@@ -517,7 +568,7 @@ final class Changes {
 		json.addProperty("job", current.name);
 		long seconds = (System.currentTimeMillis() - current.startedAt) / 1000;
 		json.addProperty("seconds", seconds);
-		List<Entry> mine = here(level).stream().filter(entry -> entry.job.equals(current.name) && entry.at >= current.startedAt).toList();
+		List<Entry> mine = here(level, current.name);
 		AABB area = current.area;
 		List<Entry> inside = area == null ? mine : mine.stream().filter(entry -> area.inflate(0.5).contains(net.minecraft.world.phys.Vec3.atCenterOf(entry.pos))).toList();
 		List<Entry> outside = area == null ? List.of() : mine.stream().filter(entry -> !area.inflate(0.5).contains(net.minecraft.world.phys.Vec3.atCenterOf(entry.pos))).toList();
@@ -577,7 +628,7 @@ final class Changes {
 			problems.add("a build stopped before it was done (its blocks stand half-built: finish it or minecraft_undo them)");
 		}
 		if (dugOutside > 0) {
-			json.addProperty("note", "minecraft_undo can put back exactly what was there");
+			json.addProperty("note", "minecraft_undo with this job name previews or restores this job's changes; without it the baseline can be older");
 		}
 		JsonArray list = new JsonArray();
 		problems.forEach(list::add);
@@ -749,7 +800,7 @@ final class Changes {
 	static JsonObject status(ClientLevel level) {
 		JsonObject json = new JsonObject();
 		String place = place(level);
-		List<Entry> list = entries.values().stream().filter(entry -> entry.place.equals(place)).toList();
+		List<Entry> list = entries.values().stream().filter(entry -> entry.place.equals(place) && entry.worldChanged()).toList();
 		json.addProperty("spots", list.size());
 		json.add("byKind", counts(list));
 		Job current = job(level);
@@ -764,9 +815,8 @@ final class Changes {
 
 	/** Spots changed within a box (all of them when null), optionally of one job. */
 	static List<Entry> within(ClientLevel level, AABB box, String jobName) {
-		return here(level).stream()
+		return here(level, jobName).stream()
 			.filter(entry -> box == null || box.inflate(0.5).contains(net.minecraft.world.phys.Vec3.atCenterOf(entry.pos)))
-			.filter(entry -> jobName == null || jobName.isBlank() || entry.job.equalsIgnoreCase(jobName))
 			.toList();
 	}
 
