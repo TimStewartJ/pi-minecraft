@@ -1,6 +1,7 @@
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { defineTool } from "@earendil-works/pi-coding-agent";
-import { Type } from "typebox";
+import { Type, type Static, type TSchema } from "typebox";
+import { Value } from "typebox/value";
 import type { MinecraftActionType, MinecraftBackend } from "../backend/types.js";
 import type { ActionResult, BuildBlock, MinecraftAction, PlanPart } from "../protocol/types.js";
 import { materials, needsPlan, onlyWhereNothingIs, planBuild, planParts, planSpots } from "./build-plan.js";
@@ -9,7 +10,7 @@ import { type CrossingStore, dimensionFacts } from "./dimensions.js";
 import { describePolicy, InventoryPolicyStore } from "./inventory-policy.js";
 import { describeReflexes, ReflexStore } from "./reflexes.js";
 import type { NpcMemory } from "./memory.js";
-import { type GoalFacts, type GoalSchematic, GoalStore, type SchematicProgress } from "./goals.js";
+import { type GoalCheck, type GoalFacts, type GoalSchematic, GoalStore, type SchematicProgress } from "./goals.js";
 import type { MinecraftWiki } from "./wiki.js";
 import path from "node:path";
 import { SchematicLibrary, schematicLibraryFromEnv } from "./schematics.js";
@@ -1509,34 +1510,81 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
   }
   const goals = options.goals;
   if (goals) {
-    const check = Type.Optional(
+    // Omission still works for old calls; null also works when the provider fills every field.
+    const nullable = <T extends TSchema>(schema: T, description: string) => Type.Optional(Type.Union([Type.Null(), schema], { description }));
+    const check = nullable(
       Type.Object(
         {
-          have: Type.Optional(Type.String({ description: "Items carried: a name, or a comma list counted together." })),
-          count: Type.Optional(Type.Number({ description: "How many of them (default 1)." })),
-          dimension: Type.Optional(Type.String({ description: "Being in this dimension (overworld, the_nether, the_end)." })),
-          near: Type.Optional(point("Being near this spot.")),
-          radius: Type.Optional(Type.Number({ description: "How near, in blocks (default 8)." })),
-          job: Type.Optional(Type.String({ description: "A job (minecraft_job) whose plan is all done." })),
-          schematic: Type.Optional(
+          have: nullable(Type.String(), "Items carried: a name, or a comma list counted together."),
+          count: nullable(Type.Number(), "How many of them (default 1)."),
+          dimension: nullable(Type.String(), "Being in this dimension (overworld, the_nether, the_end)."),
+          near: nullable(
+            Type.Object({ x: Type.Number(), y: Type.Number(), z: Type.Number() }, { additionalProperties: false }),
+            "A point to be near. Use null when position does not matter. Coordinates 0, 0, 0 are a real point.",
+          ),
+          radius: nullable(Type.Number(), "Blocks from near. Use null when near is null or to use the default of 8; 0 means exactly at the point."),
+          job: nullable(Type.String(), "A job (minecraft_job) whose plan is all done."),
+          schematic: nullable(
             Type.Object(
               {
                 file: Type.String({ description: "The schematic: a name minecraft_schematic lists, or a path." }),
                 x: Type.Number({ description: "Its lowest west-north corner, as minecraft_build takes it." }),
                 y: Type.Number(),
                 z: Type.Number(),
-                rotate: Type.Optional(Type.Number({ description: ROTATE_DESCRIPTION })),
-                mirror: Type.Optional(Type.Union([Type.Literal("none"), Type.Literal("x"), Type.Literal("z")], { description: MIRROR_DESCRIPTION })),
-                air: Type.Optional(Type.Union([Type.Literal("clear"), Type.Literal("leave")], { description: AIR_DESCRIPTION })),
-                threshold: Type.Optional(Type.Number({ description: "The share of its spots as planned that meets the check, above 0 and up to 1 (default 1: all)." })),
+                rotate: nullable(Type.Number(), ROTATE_DESCRIPTION),
+                mirror: nullable(Type.Union([Type.Literal("none"), Type.Literal("x"), Type.Literal("z")]), MIRROR_DESCRIPTION),
+                air: nullable(Type.Union([Type.Literal("clear"), Type.Literal("leave")]), AIR_DESCRIPTION),
+                threshold: nullable(Type.Number(), "The share of its spots as planned that meets the check, above 0 and up to 1 (default 1: all)."),
               },
-              { description: "A schematic set down as minecraft_build would, measured as its spots as planned of all (in the overworld unless dimension is given)." },
+              { additionalProperties: false },
             ),
+            "A schematic set down as minecraft_build would, measured as its spots as planned of all (in the overworld unless dimension is given). Use null when unused.",
           ),
         },
-        { description: "How the step is measured from the world, when it can be; without one your own word counts." },
+        { additionalProperties: false },
       ),
+      "Use null for a manual step. For a measured step, set unused fields to null. All given conditions must be met.",
     );
+    const parameters = Type.Object({
+      mode: Type.Optional(Type.Union([Type.Literal("list"), Type.Literal("set"), Type.Literal("step"), Type.Literal("focus"), Type.Literal("end")])),
+      name: Type.Optional(Type.String({ description: "The goal's short name, for example winter_store." })),
+      text: Type.Optional(Type.String({ description: "For set: what the goal is, in the words it was given." })),
+      from: Type.Optional(Type.String({ description: "For set: who asked for it." })),
+      steps: Type.Optional(
+        Type.Array(
+          Type.Object({ text: Type.String(), check }),
+          { description: "For set: the steps in order (replaces the list)." },
+        ),
+      ),
+      step: Type.Optional(Type.Number({ description: "For step: which step, from 1." })),
+      status: Type.Optional(Type.Union([Type.Literal("done"), Type.Literal("open"), Type.Literal("dropped")], { description: "For step (done, open, dropped) and end (done, dropped)." })),
+      outcome: Type.Optional(Type.String({ description: "For end: how it went." })),
+    });
+    const storedCheck = (input: Static<typeof check> | undefined, step: number): GoalCheck | undefined => {
+      if (input == null) return undefined;
+      const { schematic, near, radius } = input;
+      if (schematic && !schematic.file?.trim()) {
+        throw new Error(`Step ${step}: check.schematic needs a file. For a manual step use check: null. Otherwise use schematic: null if unused, and near: null and radius: null if there is no position check.`);
+      }
+      if (near == null && radius != null) {
+        throw new Error(`Step ${step}: a radius requires a near point. If position does not matter, use near: null and radius: null.`);
+      }
+      return {
+        have: input.have ?? undefined,
+        count: input.count ?? undefined,
+        dimension: input.dimension ?? undefined,
+        near: near ?? undefined,
+        radius: radius ?? undefined,
+        job: input.job ?? undefined,
+        schematic: schematic ? {
+          ...schematic,
+          rotate: schematic.rotate ?? undefined,
+          mirror: schematic.mirror ?? undefined,
+          air: schematic.air ?? undefined,
+          threshold: schematic.threshold ?? undefined,
+        } : undefined,
+      };
+    };
     tools.push(
       defineTool({
         name: "minecraft_goal",
@@ -1544,29 +1592,27 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
         description:
           "Goals that take more than one job, kept across restarts: you name the goal and write its steps, in your own order; you can rewrite them as you learn more. A step with a check (items carried, a dimension, a place, a job's plan done, a schematic's spots as planned) is measured from the world: marking it done is refused while the check is not met, and the goal's progress is shown with the measurement. The spend while a goal is the one you work on is counted against it; a player may set it a limit. set creates or updates a goal (steps already done stay done when their text is kept) and makes it the one you work on; step marks step n (from 1) done, open or dropped; focus switches to another goal; end closes it as done or dropped with how it went; list (default) shows every goal measured now.",
         promptSnippet: "minecraft_goal: keep a goal and its steps across restarts, with steps measured from the world.",
-        parameters: Type.Object({
-          mode: Type.Optional(Type.Union([Type.Literal("list"), Type.Literal("set"), Type.Literal("step"), Type.Literal("focus"), Type.Literal("end")])),
-          name: Type.Optional(Type.String({ description: "The goal's short name, for example winter_store." })),
-          text: Type.Optional(Type.String({ description: "For set: what the goal is, in the words it was given." })),
-          from: Type.Optional(Type.String({ description: "For set: who asked for it." })),
-          steps: Type.Optional(
-            Type.Array(
-              Type.Object({ text: Type.String(), check }),
-              { description: "For set: the steps in order (replaces the list)." },
-            ),
-          ),
-          step: Type.Optional(Type.Number({ description: "For step: which step, from 1." })),
-          status: Type.Optional(Type.Union([Type.Literal("done"), Type.Literal("open"), Type.Literal("dropped")], { description: "For step (done, open, dropped) and end (done, dropped)." })),
-          outcome: Type.Optional(Type.String({ description: "For end: how it went." })),
-        }),
+        parameters,
+        prepareArguments(args) {
+          // Pi coerces tool arguments before its validation; do not let that turn a bad point into absence or the origin.
+          if (isObject(args) && args.mode === "set" && Array.isArray(args.steps)) {
+            for (const [i, step] of args.steps.entries()) {
+              if (isObject(step) && step.check !== undefined && !Value.Check(check, step.check)) {
+                throw new Error(`Step ${i + 1}: use check: null for a manual step, or a valid check object. Use near: null when position does not matter; otherwise near must give numeric x, y and z.`);
+              }
+            }
+          }
+          return args as Static<typeof parameters>;
+        },
         async execute(_toolCallId, params) {
-          const facts = await goalFacts(rawBackend, goals, schematics);
           const mode = params.mode ?? "list";
+          const steps = mode === "set" ? params.steps?.map((step, i) => ({ ...step, check: storedCheck(step.check, i + 1) })) : undefined;
+          const facts = await goalFacts(rawBackend, goals, schematics);
           // a refusal (a check not met, no such goal) is thrown: Pi sees a failed call with the reason
           {
             if (mode === "set") {
               if (!params.name) throw new Error("set needs a name");
-              const goal = goals.set({ name: params.name, text: params.text, from: params.from, steps: params.steps });
+              const goal = goals.set({ name: params.name, text: params.text, from: params.from, steps });
               // a schematic newly checked is measured now, not at the next look
               const measured = goal.steps.some((step) => step.check?.schematic) ? await goalFacts(rawBackend, goals, schematics) : facts;
               const met = params.steps ? goals.metBeforehand(goal, measured) : [];

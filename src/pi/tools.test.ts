@@ -1,3 +1,9 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import type { ToolCall } from "@earendil-works/pi-ai";
+import { convertResponsesTools } from "@earendil-works/pi-ai/api/openai-responses-shared";
+import { validateToolArguments } from "@earendil-works/pi-ai/utils/validation";
 import { Value } from "typebox/value";
 import { describe, expect, it, vi } from "vitest";
 import type { MinecraftActionType, MinecraftBackend } from "../backend/types.js";
@@ -16,6 +22,13 @@ function fakeBackend(overrides: Partial<MinecraftBackend> = {}): MinecraftBacken
     shouldForwardChat: () => false,
     ...overrides,
   };
+}
+
+type MinecraftTool = ReturnType<typeof createMinecraftTools>[number];
+
+async function callGoal(tool: MinecraftTool, args: Record<string, unknown>) {
+  const call: ToolCall = { type: "toolCall", id: "call", name: tool.name, arguments: (tool.prepareArguments?.(args) ?? args) as ToolCall["arguments"] };
+  return tool.execute(call.id, validateToolArguments(tool, call), undefined, undefined, undefined as never);
 }
 
 describe("createMinecraftTools", () => {
@@ -310,6 +323,90 @@ describe("createMinecraftTools", () => {
     expect(sent).toHaveLength(3);
   });
 
+  it("publishes explicit nulls in the Responses goal schema and persists only the requested conditions", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "minecraft-goal-tool-"));
+    try {
+      const file = path.join(dir, "goals.json");
+      const origin = { x: 0, y: 0, z: 0 };
+      let position = { x: 40, y: 64, z: 40 };
+      let jobDone = 2;
+      let carried = 1;
+      const status = () => ({
+        connected: true, spawned: true, host: "", port: 0, dimension: "minecraft:overworld", position,
+        changes: { spots: 2, job: "work", progress: { done: jobDone, total: 2, left: 2 - jobDone } },
+      });
+      const backend = fakeBackend({
+        status,
+        observe: async () => ({ inventory: [{ name: "minecraft:stick", type: 0, count: carried }], players: [], entities: [], nearbyBlocks: [], status: status() }),
+      });
+      const goal = createMinecraftTools(backend, { goals: new GoalStore(file) }).find((tool) => tool.name === "minecraft_goal")!;
+      const empty = { have: null, count: null, dimension: null, near: null, radius: null, job: null, schematic: null };
+      const measured = { have: "stick", count: 3, dimension: "overworld", job: "work" };
+      const exact = { near: origin, radius: 0 };
+      const args = {
+        mode: "set", name: "progress", text: "Track progress", from: "", step: 0, status: "open", outcome: "",
+        steps: [
+          { text: "Record the decision", check: null },
+          { text: "Finish with supplies", check: { ...empty, ...measured } },
+          { text: "Be at the exact point with supplies", check: { ...empty, ...measured, ...exact } },
+          { text: "Be near the point", check: { near: origin, radius: null } },
+          { text: "Legacy sparse check", check: exact },
+        ],
+      };
+      // Same converter and compatibility options as this GitHub Copilot Responses profile.
+      const [wire] = convertResponsesTools([goal], { supportsStrictMode: false, supportsOpenAIGrammarTools: true });
+      if (wire?.type !== "function") throw new Error("expected a Responses function tool");
+      expect(Value.Check(JSON.parse(JSON.stringify(wire.parameters)), args)).toBe(true);
+      await callGoal(goal, args);
+
+      const reloaded = new GoalStore(file);
+      const saved = reloaded.get("progress")!.steps;
+      expect(saved[0]).not.toHaveProperty("check");
+      expect(saved.slice(1).map((step) => step.check)).toEqual([measured, { ...measured, ...exact }, { near: origin }, exact]);
+      const resumed = createMinecraftTools(backend, { goals: reloaded }).find((tool) => tool.name === "minecraft_goal")!;
+      const mark = (step: number) => callGoal(resumed, { mode: "step", name: "progress", step });
+      await mark(1);
+      await expect(mark(2)).rejects.toThrow("carrying 1 of 3 stick");
+      carried = 3;
+      jobDone = 1;
+      await expect(mark(2)).rejects.toThrow("job work: 1 of 2 as planned");
+      jobDone = 2;
+      await mark(2); // all conditions passed away from the origin
+
+      position = { x: 0.25, y: 0, z: 0 };
+      await expect(mark(3)).rejects.toThrow("step 3 is not done by its check");
+      await mark(4); // null radius defaults to 8; numeric 0 does not
+      await expect(mark(5)).rejects.toThrow("step 5 is not done by its check");
+      position = origin;
+      await mark(3);
+      await mark(5);
+      expect(reloaded.get("progress")!.steps.every((step) => step.status === "done")).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses the filled-in placeholder from Responses instead of changing a goal or guessing about the origin", async () => {
+    const goals = new GoalStore(undefined);
+    const goal = createMinecraftTools(fakeBackend(), { goals }).find((tool) => tool.name === "minecraft_goal")!;
+    const args = { mode: "set", name: "progress", text: "Track progress", from: "", step: 0, status: "open", outcome: "" };
+    await callGoal(goal, { ...args, steps: [{ text: "An existing milestone" }] });
+    const original = goals.list();
+    const placeholder = {
+      have: "", count: 0, dimension: "", near: { x: 0, y: 0, z: 0 }, radius: 0, job: "",
+      schematic: { file: "", x: 0, y: 0, z: 0, rotate: 0, mirror: "none", air: "leave", threshold: 0 },
+    };
+    await expect(callGoal(goal, { ...args, steps: [{ text: "A milestone", check: placeholder }] })).rejects.toThrow(/check: null.*schematic: null.*near: null/);
+    expect(goals.list()).toEqual(original);
+
+    // Pi otherwise converts near: 0 to null, or null coordinates to the numerical origin.
+    for (const near of [0, { x: null, y: null, z: null }]) {
+      await expect(callGoal(goal, { ...args, steps: [{ text: "A milestone", check: { near } }] })).rejects.toThrow(/near: null/);
+    }
+    await expect(callGoal(goal, { ...args, steps: [{ text: "A milestone", check: { near: null, radius: 0 } }] })).rejects.toThrow(/radius: null/);
+    expect(goals.list()).toEqual(original);
+  });
+
   it("measures a goal's schematic with a build preview, and adds the whole schematic's progress to a scoped schematic build", async () => {
     const sent: Record<string, unknown>[] = [];
     const progress = { done: 40, total: 100, left: 60, unloaded: 0, leftLowestY: 65 };
@@ -321,10 +418,10 @@ describe("createMinecraftTools", () => {
       },
     });
     const schematics = { resolve: (name: string) => `/schematics/${name}` } as unknown as SchematicLibrary;
-    const tools = createMinecraftTools(backend, { goals: new GoalStore(), schematics });
+    const tools = createMinecraftTools(backend, { goals: new GoalStore(undefined), schematics });
     const goal = tools.find((tool) => tool.name === "minecraft_goal")!;
     const castle = { file: "castle.schem", x: 10, y: 64, z: -20, rotate: 90 };
-    const set = await goal.execute("call", { mode: "set", name: "castle", text: "a castle", steps: [{ text: "build it", check: { schematic: castle } }] }, undefined, undefined, undefined as never);
+    const set = await callGoal(goal, { mode: "set", name: "castle", text: "a castle", steps: [{ text: "build it", check: { near: null, radius: null, schematic: { ...castle, mirror: null, air: null, threshold: null } } }] });
     expect(sent.at(-1)).toEqual({ type: "build", parts: [{ schematic: "/schematics/castle.schem", x: 10, y: 64, z: -20, rotate: 90 }], preview: true });
     expect((set.content[0] as { text: string }).text).toContain("[check: castle.schem: 40 of 100 as planned (60 left, lowest layer left y65), not met]");
 
