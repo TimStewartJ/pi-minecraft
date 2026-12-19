@@ -624,6 +624,7 @@ final class Guardian {
 		lastEnded = null;
 		kind = null;
 		reason = null;
+		defended.clear();
 		gotAwayBecause = null;
 		target = null;
 		hit.clear();
@@ -815,6 +816,7 @@ final class Guardian {
 			return;
 		}
 		List<Threat> engaging = engaging(threats, player);
+		noteDefense(engaging);
 		if (mode == Mode.DIG) {
 			tickDig(mc, player, threats, engaging);
 			return;
@@ -871,6 +873,23 @@ final class Guardian {
 	private static final double FRIEND_RADIUS = 16;
 	/** A hostile mob this close to a friend (and after someone) is going for them. */
 	private static final double DEFEND_RADIUS = 4;
+	private final Map<Integer, Threat> defended = new LinkedHashMap<>();
+
+	private void noteDefense(List<Threat> engaging) {
+		for (Threat threat : engaging) {
+			if (threat.defending() != null) defended.put(threat.mob().getId(), threat);
+		}
+	}
+
+	/** An attacker's aggression flag can drop between blows even as it keeps striking the same friend. */
+	private boolean stillStriking(Mob mob, Player friend) {
+		Threat seen = defended.get(mob.getId());
+		if (mode == Mode.IDLE || seen == null || seen.mob() != mob || !friend.getGameProfile().name().equals(seen.defending())) {
+			return false;
+		}
+		Integer at = swungAt.get(mob.getId());
+		return mob.isSwinging() || (at != null && clock - at <= BLOW_TICKS);
+	}
 
 	private List<Threat> scan(ClientLevel level, LocalPlayer player) {
 		Entity attacker = attacker(player);
@@ -930,7 +949,8 @@ final class Guardian {
 			String defending = null;
 			if (!hurtUs && !ranged && mob instanceof Enemy) {
 				for (Player friend : friends) {
-					if (mob.distanceTo(friend) <= DEFEND_RADIUS && mob.distanceTo(friend) < distance && (creeper || mob.isAggressive())) {
+					if (mob.distanceTo(friend) <= DEFEND_RADIUS && mob.distanceTo(friend) < distance
+						&& (creeper || mob.isAggressive() || stillStriking(mob, friend))) {
 						defending = friend.getGameProfile().name();
 						break;
 					}
@@ -1272,6 +1292,8 @@ final class Guardian {
 	private void begin(Minecraft mc, LocalPlayer player, String kind, String reason, List<Threat> engaging) {
 		this.kind = kind;
 		this.reason = reason;
+		defended.clear();
+		noteDefense(engaging);
 		mode = kind.equals("eat") ? Mode.EAT : kind.equals("escape") ? Mode.ESCAPE : Mode.FIGHT;
 		startedNanos = System.nanoTime();
 		startHealth = player.getHealth();
@@ -6202,7 +6224,11 @@ final class Guardian {
 		trackKills();
 		JsonObject json = new JsonObject();
 		json.addProperty("kind", kind);
-		json.addProperty("reason", reason);
+		// The target may only become apparent after engagement. Keep the original reason too.
+		List<String> others = defended.values().stream().map(Guardian::describeThreat).distinct()
+			.filter(text -> !text.equals(reason)).limit(3).toList();
+		json.addProperty("reason", others.isEmpty() ? reason : reason + "; also saw " + String.join(", ", others));
+		defended.clear();
 		List<Threat> remaining = player == null || mc.level == null ? List.of() : scan(mc.level, player);
 		List<Threat> chasing = new ArrayList<>();
 		for (Threat threat : remaining) {
