@@ -66,10 +66,11 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 	}
 
 	/**
-	 * Scenarios that measure a failure no guardian handles yet (each says why), or a long measurement (castle-slice):
+	 * Focused regressions, scenarios measuring a failure no guardian handles yet, or long measurements:
 	 * run only when named with {@code -Ponly}, not in the whole suite.
 	 */
-	static final Set<String> ON_REQUEST = Set.of("cave-skeletons", "pillager-far-flank", "castle-slice", "pillager-pack-front");
+	static final Set<String> ON_REQUEST = Set.of("cave-skeletons", "pillager-far-flank", "castle-slice", "pillager-pack-front", "melee-switches-target",
+		"melee-oscillating-stall", "delayed-melee-retreat", "delayed-melee-after-ranged");
 
 	static List<Scenario> scenarios() {
 		return List.of(
@@ -156,6 +157,12 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 		new Scenario("attack-out-of-reach-no-bow", Combat::attackOutOfReachNoBow),
 			new Scenario("fight-interrupts-actions", Combat::fightInterruptsActions),
 			new Scenario("neutral-attackers", Combat::neutralAttackers),
+			new Scenario("neutral-attackers-default", Combat::neutralAttackersDefault),
+			new Scenario("delayed-melee-retreat", Combat::delayedMeleeRetreat),
+			new Scenario("delayed-melee-after-ranged", Combat::delayedMeleeAfterRanged),
+			new Scenario("melee-returns-to-reach", Combat::meleeReturnsToReach),
+			new Scenario("melee-oscillating-stall", Combat::meleeOscillatingStall),
+			new Scenario("melee-switches-target", Combat::meleeSwitchesTarget),
 			new Scenario("crossbow-pack-retreat", Combat::crossbowPackRetreat),
 			new Scenario("crossbow-ambush-walking", Combat::crossbowAmbushWalking),
 			new Scenario("crossbow-open-retreat", Combat::crossbowOpenRetreat),

@@ -344,6 +344,7 @@ final class Guardian {
 	private int clock;
 	private double bestApproach;
 	private int approachTicks;
+	private boolean awaitingInwardLeg;
 	private int runTicks;
 	private BlockPos pillarBase;
 	/** How high this engagement's pillar goes ({@link #pillarHeightFor}). */
@@ -507,6 +508,9 @@ final class Guardian {
 	private final Set<Integer> swinging = new java.util.HashSet<>();
 	/** The clock tick of its last swing at a melee mob it holds a shield against: the shield comes down for a blow only between theirs, unless that starves it. */
 	private int struckAt;
+	private record HeelGuard(int foe, ItemStack shield, int raisedAt, int sampledAt, int blockedAt) {
+	}
+	private HeelGuard heelGuard;
 	/** This engagement: where it was knocked off its pillar and by what, for the report. */
 	private final List<String> knockedOff = new ArrayList<>();
 	/**
@@ -1342,6 +1346,7 @@ final class Guardian {
 		}
 		bestApproach = Double.MAX_VALUE;
 		approachTicks = 0;
+		awaitingInwardLeg = false;
 		shots.clear();
 		tookCoverFrom.clear();
 		walled = 0;
@@ -1583,6 +1588,7 @@ final class Guardian {
 			target = mob;
 			bestApproach = Double.MAX_VALUE;
 			approachTicks = 0;
+			awaitingInwardLeg = false;
 		}
 		double reach = player.entityInteractionRange() - 0.25;
 		double distance = Math.sqrt(mob.getBoundingBox().distanceToSqr(player.getEyePosition()));
@@ -1621,6 +1627,7 @@ final class Guardian {
 			return;
 		}
 		if (mob instanceof Enderman && !threat.outOfReach() && player.getOffhandItem().is(Items.SHIELD)) {
+			awaitingInwardLeg = false;
 			tickEnderman(mc, player, threat, engaging, distance <= reach && player.hasLineOfSight(mob), ready, toMob, flat, ledge);
 			return;
 		}
@@ -1631,6 +1638,13 @@ final class Guardian {
 			shotDueAt = ticks;
 		}
 		boolean shotComing = shield && ticks - shotDueAt <= SHIELD_AFTER_TICKS;
+		boolean inReach = distance <= reach && player.hasLineOfSight(mob);
+		if (inReach) {
+			// Measure a new approach from where the foe turns back, not from the first step away.
+			bestApproach = Double.MAX_VALUE;
+			approachTicks = 0;
+			awaitingInwardLeg = !threat.ranged();
+		}
 		if (shield && guardLunge(mc, player, engaging)) {
 			// a lunge coming (a spear lowered, coming on fast): it is stood against behind the shield, faced; walking into it adds
 			// to its force, and a swing now would lower the shield as it lands. Hit once it has passed or drawn back
@@ -1639,7 +1653,7 @@ final class Guardian {
 		// a burning mob's blow can set the body alight too: it is never walked up to, only hit as it comes in, and kept off
 		// beyond its arm's reach (out of the sun it soon goes out; in it, it burns to death on its own)
 		boolean burningFoe = !threat.ranged() && !threat.unreachable() && mob.isOnFire() && !player.hasEffect(net.minecraft.world.effect.MobEffects.FIRE_RESISTANCE);
-		if (distance <= reach && player.hasLineOfSight(mob)) {
+		if (inReach) {
 			player.lookAt(EntityAnchorArgument.Anchor.EYES, mob.getBoundingBox().getCenter());
 			// with a shield, it comes down for a hit only when no melee mob's blow can land before it is back up (each strikes at
 			// most once a second: just after its blow, or while none is near enough)
@@ -2336,6 +2350,7 @@ final class Guardian {
 		leftAlone.add(json);
 		approachTicks = 0;
 		bestApproach = Double.MAX_VALUE;
+		awaitingInwardLeg = false;
 		if (target == mob) {
 			target = null;
 		}
@@ -2388,10 +2403,13 @@ final class Guardian {
 			return;
 		}
 		if (flat < bestApproach - 0.3) {
+			if (bestApproach != Double.MAX_VALUE) awaitingInwardLeg = false;
 			bestApproach = flat;
 			approachTicks = 0;
-		} else if (++approachTicks > STUCK_TICKS) {
-			ignore(threat);
+		} else {
+			// Retreating is not progress. Allow one inward leg to find its start, without resetting the stall timer.
+			if (awaitingInwardLeg) bestApproach = Math.max(bestApproach, flat);
+			if (++approachTicks > STUCK_TICKS) ignore(threat);
 		}
 	}
 
@@ -2400,6 +2418,7 @@ final class Guardian {
 		ignoredUntil.put(threat.mob().getId(), clock + IGNORE_TICKS);
 		approachTicks = 0;
 		bestApproach = Double.MAX_VALUE;
+		awaitingInwardLeg = false;
 		target = null;
 	}
 
@@ -3680,7 +3699,8 @@ final class Guardian {
 		if (weapon >= 0 && Inventories.weaponScore(player.getInventory().getItem(weapon)) > Inventories.weaponScore(player.getMainHandItem())) {
 			Inventories.holdInMainHand(mc, player, weapon);
 		}
-		if (inReach && player.getAttackStrengthScale(0.5f) >= 0.95f && strikeWindow(player, engaging, heels)) {
+		boolean betweenBlocks = retreatBlockWindow(mc, player, engaging, heels);
+		if (inReach && betweenBlocks && player.getAttackStrengthScale(0.5f) >= 0.95f && strikeWindow(player, engaging, heels)) {
 			release(mc);
 			lowerShield(mc, player);
 			attack(mc, player, mob);
@@ -3697,6 +3717,35 @@ final class Guardian {
 		fleeFrom = player.position();
 		fleeCheck = ticks;
 		return true;
+	}
+
+	/**
+	 * In retreat against one known melee foe with no swing cue, a blind counter can land in the middle of its blows.
+	 * If an already blocking shield keeps taking wear, wait for the next block before taking the starvation counter.
+	 * A gap in guarding or a spell with no further wear returns to the ordinary fallback, as does ambiguous wear.
+	 */
+	private boolean retreatBlockWindow(Minecraft mc, LocalPlayer player, List<Threat> engaging, Threat heels) {
+		Mob mob = heels.mob();
+		ItemStack shield = player.getOffhandItem();
+		if (mode != Mode.FLEE || !shieldUp || !player.isBlocking() || player.getUsedItemHand() != InteractionHand.OFF_HAND
+			|| engaging.size() != 1 || heels.defending() != null || chargeArmed(mob) || swungAt.containsKey(mob.getId())
+			// Unknown or late wear updates cannot time a counter.
+			|| player.connection.getPlayerInfo(player.getUUID()) == null || lagTicks(player) + SHIELD_BACK_TICKS > STRIKE_AFTER_BLOW_TICKS
+			// A shooter kept only for the report doesn't make current shield wear ambiguous.
+			|| (!shooters.isEmpty() && !recentShooters(engaging, player, SHOOTER_MEMORY_TICKS).isEmpty()) || incoming(mc.level, player) != null) {
+			heelGuard = null;
+			return true;
+		}
+		int raisedAt = clock - player.getTicksUsingItem();
+		HeelGuard before = heelGuard;
+		boolean sameUse = before != null && before.foe() == mob.getId() && before.sampledAt() == clock - 1
+			&& before.raisedAt() == raisedAt && shield.getDamageValue() >= before.shield().getDamageValue()
+			&& ItemStack.matchesIgnoringComponents(shield, before.shield(), type -> type == DataComponents.DAMAGE);
+		boolean justBlocked = sameUse && shield.getDamageValue() > before.shield().getDamageValue();
+		int blockedAt = justBlocked ? clock : sameUse ? before.blockedAt() : -1;
+		heelGuard = new HeelGuard(mob.getId(), shield.copy(), raisedAt, clock, blockedAt);
+		// The packet already took time to reach us; don't spend any more of the opening if the counter is not ready now.
+		return blockedAt < 0 || clock - blockedAt > STRIKE_STARVED_TICKS || justBlocked;
 	}
 
 	// ---- holding a narrow way -------------------------------------------------------------------------------------------

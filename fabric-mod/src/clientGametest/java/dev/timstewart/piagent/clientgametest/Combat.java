@@ -7,8 +7,17 @@ import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.BiConsumer;
+import net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.minecraft.core.BlockPos;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.entity.EntitySpawnReason;
 import net.minecraft.world.entity.EntityTypes;
+import net.minecraft.world.entity.Mob;
+import net.minecraft.world.entity.ai.attributes.Attributes;
+import net.minecraft.world.entity.projectile.Projectile;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
@@ -410,10 +419,19 @@ final class Combat {
 	/**
 	 * A polar bear and a wolf are no monsters: right next to it and calm, they are left alone; once one goes for it (angry
 	 * at it, hurting it), it is a fight like any other, with the same limits for getting away. No armour, an iron sword:
-	 * a bear's hit takes 6 of 20 (two of them and it gets away), a wolf has 8 health. Then a bear with no weapon, a shield
-	 * in hand (as in the field): it gets away by the unarmed limits and lives.
+	 * a bear's hit takes 6 of 20 (two of them and it gets away), a wolf has 8 health. Against the last bear, the field
+	 * player's unarmed limit means it must get away after the first hit.
 	 */
 	static void neutralAttackers(PiAgentClientGameTests.Scenarios s) {
+		neutralAttackers(s, true);
+	}
+
+	/** The same fights at the default limit: a lone attacker can be beaten without ever meeting a retreat condition. */
+	static void neutralAttackersDefault(PiAgentClientGameTests.Scenarios s) {
+		neutralAttackers(s, false);
+	}
+
+	private static void neutralAttackers(PiAgentClientGameTests.Scenarios s, boolean fieldLimit) {
 		s.goToArea();
 		s.giveOnly(new ItemStack(Items.IRON_SWORD));
 		s.combatNight();
@@ -456,33 +474,7 @@ final class Combat {
 				Check.that(!s.alive(wolf), "the wolf is still alive: %s", wolfEnded);
 				Check.equal("deaths", s.deaths(), deaths);
 
-				// the field case: no weapon, a shield; fists will not see a bear off, so it gets away by the unarmed limits
-				s.giveOnly(new ItemStack(Items.SHIELD));
-				s.server.runOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).setHealth(20));
-				s.ctx.waitFor(mc -> mc.player.getHealth() >= 20, 100);
-				long afterUnarmed = s.lastEventSeq();
-				UUID secondBear = s.server.computeOnServer(srv -> {
-					var npc = PiAgentClientGameTests.Scenarios.npc(srv);
-					var mob = EntityTypes.POLAR_BEAR.create(srv.overworld(), net.minecraft.world.entity.EntitySpawnReason.COMMAND);
-					mob.snapTo(npc.getX() + 3, npc.getY(), npc.getZ(), 0, 0);
-					mob.setPersistenceRequired();
-					srv.overworld().addFreshEntity(mob);
-					return mob.getUUID();
-				});
-				angerAt(s, secondBear);
-				watchAggression(secondBear);
-				JsonObject unarmedEnded = s.waitForGuardianEnd(afterUnarmed, 1200);
-				// a bear now and then stops going for it by itself for a moment (its attack ends: no longer aggressive): the reflex
-				// leaves a calm bear alone, as above, and that engagement ends clear; it takes the bear up again at its next blow and
-				// gets away then. A fight that ends clear while the bear was at it throughout is still a failure.
-				for (int lapse = 0; lapse < 2 && lapsedJustBefore(unarmedEnded); lapse++) {
-					PiAgentClientGameTests.LOG.info("the polar bear stopped going for it by itself ({}) just before the fight ended clear; on to the next engagement", lapseNote);
-					angerAt(s, secondBear);
-					unarmedEnded = s.waitForGuardianEnd(unarmedEnded.get("seq").getAsLong(), 1200);
-				}
-				watched = null;
-				Check.that(Set.of("escaped", "sheltered").contains(unarmedEnded.get("outcome").getAsString()) && unarmedEnded.has("gotAwayBecause"),
-					"did not get away from the polar bear unarmed: %s", unarmedEnded);
+				unarmedBear(s, fieldLimit);
 				Check.equal("deaths", s.deaths(), deaths);
 			});
 		} finally {
@@ -491,38 +483,492 @@ final class Combat {
 		}
 	}
 
-	/** The mob {@link #watchAggression} watches; whether it is going for the NPC; when it last stopped by itself, and how. */
-	private static volatile UUID watched;
-	private static volatile boolean watchedGoesFor;
-	private static volatile long lapsedAt;
-	private static volatile String lapseNote = "";
-	private static boolean watching;
-
-	/** Notes, every server tick, when a mob that went for the NPC stops doing so (its attack ends: no longer aggressive). */
-	private static void watchAggression(UUID id) {
-		watchedGoesFor = false;
-		lapsedAt = 0;
-		watched = id;
-		if (watching) {
-			return;
-		}
-		watching = true;
-		net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents.END_SERVER_TICK.register(srv -> {
-			UUID current = watched;
-			if (current == null || !(srv.overworld().getEntity(current) instanceof net.minecraft.world.entity.Mob mob)) {
-				return;
-			}
-			if (mob.isAggressive()) {
-				watchedGoesFor = true;
-			} else if (watchedGoesFor) {
-				watchedGoesFor = false;
-				lapsedAt = System.currentTimeMillis();
+	private static void unarmedBear(PiAgentClientGameTests.Scenarios s, boolean fieldLimit) {
+		s.giveOnly(new ItemStack(Items.SHIELD));
+		s.server.runOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).setHealth(20));
+		s.ctx.waitFor(mc -> mc.player.getHealth() >= 20, 100);
+		JsonObject before = reflexLimits(s);
+		int prior = before.get("unarmedFleeAtHealth").getAsInt();
+		Check.equal("default unarmed retreat health", prior, 11);
+		try {
+			if (fieldLimit) setUnarmedHealthLimit(s, before, 15);
+			long after = s.lastEventSeq();
+			BearWatch watch = s.server.computeOnServer(srv -> {
 				var npc = PiAgentClientGameTests.Scenarios.npc(srv);
-				var target = mob.getTargetUnchecked();
-				lapseNote = String.format(java.util.Locale.ROOT, "%.1f from the NPC, target %s, sees the NPC %s, NPC health %.1f", mob.distanceTo(npc),
-					target == null ? "none" : target.getName().getString(), mob.hasLineOfSight(npc), npc.getHealth());
-				PiAgentClientGameTests.LOG.info("{} stopped going for the NPC: {}", mob.getName().getString(), lapseNote);
+				Check.equal("server health before the unarmed fight", npc.getHealth(), 20.0f);
+				var bear = EntityTypes.POLAR_BEAR.create(srv.overworld(), net.minecraft.world.entity.EntitySpawnReason.COMMAND);
+				bear.snapTo(npc.getX() + 3, npc.getY(), npc.getZ(), 0, 0);
+				bear.setPersistenceRequired();
+				srv.overworld().addFreshEntity(bear);
+				return new BearWatch(bear.getUUID(), npc.getUUID(), bear.position(), bear.getHealth());
+			});
+			watchBear(watch);
+			JsonObject ended;
+			BearReport report;
+			try {
+				angerAt(s, watch.bear);
+				ended = s.waitForGuardianEnd(after, 1200);
+				// A real server-observed lapse may end an engagement clear. Never excuse a clear during the pursuit.
+				for (int lapse = 0; lapse < 2 && lapsedJustBefore(ended, watch.lapsedAt); lapse++) {
+					PiAgentClientGameTests.LOG.info("the polar bear stopped going for it by itself just before the fight ended clear; on to the next engagement");
+					angerAt(s, watch.bear);
+					ended = s.waitForGuardianEnd(ended.get("seq").getAsLong(), 1200);
+				}
+			} finally {
+				watchedBear = null;
+				report = s.server.computeOnServer(srv -> new BearReport(watch.lowest, watch.bearLowest,
+					PiAgentClientGameTests.Scenarios.npc(srv).isAlive(), srv.overworld().getEntity(watch.bear) instanceof Mob bear && bear.isAlive(),
+					watch.movedWhileAggressive, watch.killedByNpc, watch.blocks, List.copyOf(watch.hits)));
+				PiAgentClientGameTests.LOG.info("unarmed bear at limit {}: {}", fieldLimit ? 15 : prior, report);
 			}
+			String outcome = ended.get("outcome").getAsString();
+			String why = ended.has("gotAwayBecause") ? ended.get("gotAwayBecause").getAsString() : "";
+			Check.that(report.npcAlive() && report.movedWhileAggressive() && !report.hits().isEmpty()
+				&& report.hits().getFirst().equals(new BearHit(6, 14, true)),
+				"expected a living NPC and an initial six-point hit from the moving attacker: %s", report);
+			boolean retreated = Set.of("escaped", "sheltered").contains(outcome);
+			if (fieldLimit) {
+				Check.that(retreated && why.equals("unarmed with health 14 (your limit 15)") && report.bearAlive()
+					&& report.hits().size() == 1 && report.lowest() >= 14, "did not get away unarmed at the chosen limit without another injury: %s; %s", ended, report);
+			} else if (retreated) {
+				Check.that(report.bearAlive() && measuredBearRetreat(why, report.hits(), before),
+					"unarmed retreat without a living attacker and a measured policy trigger: %s; %s", ended, report);
+			} else {
+				var kills = ended.getAsJsonObject("killed");
+				Check.that(outcome.equals("won") && kills.has("minecraft:polar_bear") && kills.get("minecraft:polar_bear").getAsInt() == 1
+					&& report.killedByNpc() && !report.bearAlive() && report.hits().size() == 1 && report.lowest() > prior
+					&& report.lowest() > before.get("fleeAtHealth").getAsInt() && !ended.has("gotAwayBecause"),
+					"unarmed fight ended without a justified retreat or a verified win above the retreat limits: %s; %s", ended, report);
+			}
+		} finally {
+			if (fieldLimit) setUnarmedHealthLimit(s, before, prior);
+			Check.equal("restored original limits", reflexLimits(s), before);
+		}
+	}
+
+	/** The reason must match a threshold actually crossed, not just mention a limit. */
+	private static boolean measuredBearRetreat(String why, List<BearHit> hits, JsonObject limits) {
+		int unarmed = limits.get("unarmedFleeAtHealth").getAsInt();
+		int lowHealth = limits.get("fleeAtHealth").getAsInt();
+		float hardest = 0;
+		for (int i = 0; i < hits.size(); i++) {
+			BearHit hit = hits.get(i);
+			if (i > 0) hardest = Math.max(hardest, hit.damage()); // the first hit starts the fight, rather than landing during it
+			int health = Math.round(hit.health());
+			if (hit.health() <= lowHealth && why.equals("health " + health + " at or below your limit " + lowHealth)
+				|| hit.health() <= unarmed && why.equals("unarmed with health " + health + " (your limit " + unarmed + ")")
+				|| limits.get("fleeWhenTwoHitsFromDeath").getAsBoolean() && hardest >= 3 && hit.health() <= 2 * hardest
+					&& why.equals("two more hits like the hardest so far (" + Math.round(hardest) + ") would kill (fleeWhenTwoHitsFromDeath)")) return true;
+		}
+		return false;
+	}
+
+	private static void setUnarmedHealthLimit(PiAgentClientGameTests.Scenarios s, JsonObject before, int health) {
+		Api.Response set = s.api.act("{\"type\":\"reflex_policy\",\"unarmedFleeAtHealth\":%d}", health);
+		Check.that(set.ok() && set.data().get("unarmedFleeAtHealth").getAsInt() == health, "setting the unarmed retreat limit: %s", set.json());
+		JsonObject expected = before.deepCopy();
+		expected.addProperty("unarmedFleeAtHealth", health);
+		Check.equal("limits with only the unarmed health changed", reflexLimits(s), expected);
+	}
+
+	private static JsonObject reflexLimits(PiAgentClientGameTests.Scenarios s) {
+		return s.api.get("/status").json().getAsJsonObject("guardian").getAsJsonObject("limits");
+	}
+
+	/** The same silent melee fight, after a real shooter has left clear range but is still in report memory. */
+	static void delayedMeleeAfterRanged(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.SHIELD));
+		s.combatNight();
+		s.atNormalSpeed(() -> {
+			BlockPos refuge = s.area.south(40);
+			List<BlockPos> wall = new ArrayList<>();
+			for (int x = -1; x <= 1; x++) {
+				for (int y = 0; y < 3; y++) wall.add(refuge.offset(x, y, -1));
+			}
+			s.setBlocks(Blocks.STONE, wall.toArray(BlockPos[]::new));
+			int before = s.ctx.computeOnClient(mc -> mc.player.tickCount);
+			long after = s.lastEventSeq();
+			UUID archer = s.spawn(EntityTypes.SKELETON, 0, 12, new ItemStack(Items.BOW));
+			s.ctx.waitFor(mc -> findClient(mc, archer) instanceof Mob mob
+				&& !mc.level.getEntitiesOfClass(Projectile.class, mc.player.getBoundingBox().inflate(24), arrow -> arrow.getOwner() == mob).isEmpty(), 160);
+			JsonObject started = s.findEvent(after, "guardian_started");
+			Check.that(started != null && started.get("reason").getAsString().contains("skeleton"),
+				"the real arrow did not come from an engaged shooter: %s", started);
+			Mob tracked = s.ctx.computeOnClient(mc -> (Mob)findClient(mc, archer));
+			s.server.runOnServer(srv -> {
+				ServerLevel level = srv.overworld();
+				Mob mob = (Mob)level.getEntity(archer);
+				for (Projectile arrow : level.getEntitiesOfClass(Projectile.class, mob.getBoundingBox().inflate(32), shot -> shot.getOwner() == mob)) {
+					arrow.discard();
+				}
+				mob.stopUsingItem();
+				mob.setTarget(null);
+				mob.setAggressive(false);
+				mob.setNoAi(true);
+				mob.snapTo(refuge.getX() + 0.5, GROUND, refuge.getZ() + 0.5, 0, 0);
+				mob.setYHeadRot(0);
+			});
+			s.ctx.waitFor(mc -> tracked.isAlive() && tracked.distanceTo(mc.player) > 24 && !mc.player.hasLineOfSight(tracked), 100);
+			int hidden = s.ctx.computeOnClient(mc -> mc.player.tickCount);
+			s.waitForGuardianEnd(after, 200);
+			s.ctx.waitTicks(220);
+			s.ctx.runOnClient(mc -> {
+				int now = mc.player.tickCount;
+				Check.that(findClient(mc, archer) == tracked && tracked.isAlive() && tracked.distanceTo(mc.player) > 24
+					&& !mc.player.hasLineOfSight(tracked) && !tracked.isAggressive() && !tracked.isUsingItem(),
+					"the former archer must still be loaded, alive, and unable to shoot at the player");
+				Check.that(now - hidden > 200 && now - before < 700, "expected stale but unexpired shooter memory, age %s–%s ticks", now - hidden, now - before);
+				PiAgentClientGameTests.LOG.info("former shooter {}: real arrow and engagement, same loaded skeleton hidden for {}–{} client ticks at {} blocks; prelude health {}",
+					tracked.getId(), now - hidden, now - before, tracked.distanceTo(mc.player), mc.player.getHealth());
+			});
+		});
+		delayedMeleeRetreat(s);
+	}
+
+	/** Real melee without a swing cue: several safe beats, a delayed one, and then room to get away. */
+	static void delayedMeleeRetreat(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.SHIELD));
+		s.combatNight();
+		int deaths = s.deaths();
+		JsonObject limits = reflexLimits(s);
+		int prior = limits.get("unarmedFleeAtHealth").getAsInt();
+		setUnarmedHealthLimit(s, limits, 15);
+		try {
+			s.atNormalSpeed(() -> {
+				long after = s.lastEventSeq();
+				DelayedMelee fight = s.server.computeOnServer(srv -> {
+					ServerPlayer npc = PiAgentClientGameTests.Scenarios.npc(srv);
+					Mob foe = EntityTypes.ZOMBIE.create(srv.overworld(), EntitySpawnReason.COMMAND);
+					foe.snapTo(npc.getX() + 4, npc.getY(), npc.getZ(), 0, 0);
+					foe.setNoAi(true);
+					foe.setPersistenceRequired();
+					foe.getAttribute(Attributes.KNOCKBACK_RESISTANCE).setBaseValue(1);
+					foe.getAttribute(Attributes.ATTACK_DAMAGE).setBaseValue(6);
+					srv.overworld().addFreshEntity(foe);
+					return new DelayedMelee(npc, foe);
+				});
+				try {
+					s.ctx.waitFor(mc -> findClient(mc, fight.foe.getUUID()) != null
+						&& mc.player.getAttributeValue(Attributes.MOVEMENT_SPEED) == 0, 100);
+					Check.equal("before the first melee blow", s.guardianState(), "idle");
+					if (!observingDelayedMelee) {
+						ServerTickEvents.END_SERVER_TICK.register(srv -> {
+							DelayedMelee active = delayedMelee;
+							if (active != null) active.tick(srv.overworld(), srv.getTickCount());
+						});
+						observingDelayedMelee = true;
+					}
+					s.server.runOnServer(srv -> {
+						fight.start = srv.getTickCount() + 1;
+						delayedMelee = fight;
+					});
+					JsonObject ended = s.waitForGuardianEnd(after, 440);
+					List<MeleeBlow> blows = s.server.computeOnServer(srv -> List.copyOf(fight.blows));
+					Vec3 escaped = s.server.computeOnServer(srv -> fight.npc.position());
+					double separation = s.server.computeOnServer(srv -> fight.foe.distanceTo(fight.npc));
+					float foeHealth = s.server.computeOnServer(srv -> fight.foe.getHealth());
+					BlockPos goal = BlockPos.containing(escaped).west(6);
+					Api.Response walked = s.api.act("{\"type\":\"move_to\",\"position\":%s,\"range\":1,\"timeoutMs\":20000}",
+						PiAgentClientGameTests.Scenarios.posJson(goal));
+					double walkLeft = s.server.computeOnServer(srv -> fight.npc.position().distanceTo(Vec3.atBottomCenterOf(goal)));
+					PiAgentClientGameTests.LOG.info("delayed melee escape: separation {}, foe health {}, voluntary walk {} blocks left, blows {}",
+						separation, foeHealth, walkLeft, blows);
+					Check.equal("outcome", ended.get("outcome").getAsString(), "escaped");
+					Check.equal("retreat reason", ended.get("gotAwayBecause").getAsString(), "unarmed with health 14 (your limit 15)");
+					Check.that(walked.ok() && walkLeft <= 1.5 && separation >= 20 && foeHealth > 0 && foeHealth < 20,
+						"expected separation from a living countered foe and control handed back: %s", walked.json());
+					Check.equal("deaths", s.deaths(), deaths);
+					Check.equal("number of real melee attempts", blows.size(), DelayedMelee.BEATS.length);
+					Check.that(blows.stream().allMatch(b -> b.inReach() && !b.swing()), "not silent melee blows in reach: %s", blows);
+					Check.equal("damage of first blow", blows.getFirst().damage(), 6.0f);
+					Check.that(blows.stream().skip(1).allMatch(b -> b.blocking() && b.damage() == 0 && b.wear() > 0),
+						"took another injury instead of blocking during retreat: %s", blows);
+				} finally {
+					s.server.runOnServer(srv -> {
+						delayedMelee = null;
+						fight.restoreMovement();
+						fight.foe.discard();
+					});
+				}
+			});
+		} finally {
+			setUnarmedHealthLimit(s, limits, prior);
+		}
+	}
+
+	private record MeleeBlow(int beat, long wall, long worldTick, boolean inReach, boolean swing, boolean blocking, int wear, float damage, float health) {
+	}
+
+	private static volatile DelayedMelee delayedMelee;
+	private static boolean observingDelayedMelee;
+
+	private static final class DelayedMelee {
+		// Fixed server beats; no reading the guardian, reacting to a counter, or forcing a shield state.
+		static final int[] BEATS = {0, 23, 45, 80, 103, 126};
+		final ServerPlayer npc;
+		final Mob foe;
+		final double speed, resistance;
+		final List<MeleeBlow> blows = new ArrayList<>();
+		int start;
+
+		DelayedMelee(ServerPlayer npc, Mob foe) {
+			this.npc = npc;
+			this.foe = foe;
+			speed = npc.getAttribute(Attributes.MOVEMENT_SPEED).getBaseValue();
+			resistance = npc.getAttribute(Attributes.KNOCKBACK_RESISTANCE).getBaseValue();
+			npc.getAttribute(Attributes.MOVEMENT_SPEED).setBaseValue(0);
+			npc.getAttribute(Attributes.KNOCKBACK_RESISTANCE).setBaseValue(1);
+		}
+
+		void tick(ServerLevel level, int tick) {
+			int age = tick - start;
+			if (age == 141) restoreMovement();
+			if (blows.size() >= BEATS.length || age != BEATS[blows.size()]) return;
+			if (age == 0) {
+				foe.snapTo(npc.getX() + 1.25, npc.getY(), npc.getZ(), 90, 0);
+				foe.setTarget(npc);
+				foe.setAggressive(true);
+			}
+			long wall = System.currentTimeMillis();
+			boolean inReach = foe.isWithinMeleeAttackRange(npc) && foe.hasLineOfSight(npc);
+			boolean blocking = npc.isBlocking();
+			float hp = npc.getHealth();
+			int wear = npc.getOffhandItem().getDamageValue();
+			if (inReach) foe.doHurtTarget(level, npc);
+			MeleeBlow blow = new MeleeBlow(age, wall, level.getGameTime(), inReach, foe.isSwinging(), blocking,
+				npc.getOffhandItem().getDamageValue() - wear, hp - npc.getHealth(), npc.getHealth());
+			blows.add(blow);
+			PiAgentClientGameTests.LOG.info("delayed melee server: {}", blow);
+		}
+
+		void restoreMovement() {
+			npc.getAttribute(Attributes.MOVEMENT_SPEED).setBaseValue(speed);
+			npc.getAttribute(Attributes.KNOCKBACK_RESISTANCE).setBaseValue(resistance);
+		}
+	}
+
+	private record BearHit(float damage, float health, boolean fromBear) {
+	}
+
+	private record BearReport(float lowest, float bearLowest, boolean npcAlive, boolean bearAlive, boolean movedWhileAggressive,
+		boolean killedByNpc, int blocks, List<BearHit> hits) {
+	}
+
+	/** Scoped to one fight; only the timing of a real aggression lapse is read off the server thread. */
+	private static final class BearWatch {
+		final UUID bear, npc;
+		final Vec3 origin;
+		final List<BearHit> hits = new ArrayList<>();
+		float lowest = 20, bearLowest;
+		int blocks;
+		boolean aggressive, movedWhileAggressive, killedByNpc;
+		volatile long lapsedAt;
+
+		BearWatch(UUID bear, UUID npc, Vec3 origin, float bearHealth) {
+			this.bear = bear;
+			this.npc = npc;
+			this.origin = origin;
+			bearLowest = bearHealth;
+		}
+	}
+
+	private static volatile BearWatch watchedBear;
+	private static boolean observingBears;
+
+	/**
+	 * One melee foe keeps coming within striking distance. Brief stalls between chances to strike must not add up to
+	 * giving up the fight, nor may a slow return be mistaken for a stall. A foe that stays out of reach is left alone.
+	 */
+	static void meleeReturnsToReach(PiAgentClientGameTests.Scenarios s) {
+		withStillMeleeFoe(s, (foe, after) -> {
+			for (int round = 0; round < 4; round++) {
+				placeMeleeFoe(s, foe, 5, false);
+				s.ctx.waitTicks(24);
+				placeMeleeFoe(s, foe, 2.6, true);
+				s.ctx.waitTicks(10);
+			}
+			JsonObject premature = s.findEvent(after, "guardian_ended");
+			Check.that(premature == null, "gave up between chances to strike: %s", premature);
+			Check.equal("guardian state after approaches", s.guardianState(), "fight");
+
+			placeMeleeFoe(s, foe, 7, false);
+			long farAt = s.ctx.computeOnClient(mc -> mc.level.getGameTime());
+			for (int tenths = 70; tenths >= 34; tenths -= 4) {
+				if (tenths < 70) placeMeleeFoe(s, foe, tenths / 10.0, false);
+				s.ctx.waitTicks(9);
+			}
+			long outside = s.ctx.computeOnClient(mc -> mc.level.getGameTime()) - farAt;
+			Check.that(outside > 80, "the slow approach only lasted %d ticks out of reach", outside);
+			placeMeleeFoe(s, foe, 2.6, true);
+			s.ctx.waitTicks(48);
+			premature = s.findEvent(after, "guardian_ended");
+			PiAgentClientGameTests.LOG.info("melee-returns-to-reach: intermittent passed; slow re-close {} ticks outside, then 48 in reach; early end {}", outside, premature);
+			Check.that(premature == null, "gave up during a progressing re-approach: %s", premature);
+			Check.equal("guardian state after slow re-approach", s.guardianState(), "fight");
+
+			placeMeleeFoe(s, foe, 5, false);
+			s.ctx.waitTicks(50);
+			Check.that(s.findEvent(after, "guardian_ended") == null, "gave up before the sustained stall");
+			JsonObject ended = s.waitForGuardianEnd(after, 110);
+			Check.equal("outcome after a sustained stall", ended.get("outcome").getAsString(), "clear");
+		});
+	}
+
+	/** After actual contact, motion along an unreachable ledge must not start a fresh approach on every reversal. */
+	static void meleeOscillatingStall(PiAgentClientGameTests.Scenarios s) {
+		withStillMeleeFoe(s, (foe, after) -> {
+			s.setBlocks(Blocks.STONE, s.area.offset(5, 4, 0), s.area.offset(6, 4, 0));
+			placeMeleeFoe(s, foe, 6, 5, false);
+			long start = s.ctx.computeOnClient(mc -> mc.level.getGameTime());
+			JsonObject ended = null;
+			long clearObserved = -1;
+			for (int leg = 0; leg < 14; leg++) {
+				placeMeleeFoe(s, foe, leg % 2 == 0 ? 5 : 6, 5, false);
+				s.ctx.waitTicks(8);
+				if (ended == null) {
+					ended = s.findEvent(after, "guardian_ended");
+					if (ended != null) clearObserved = s.ctx.computeOnClient(mc -> mc.level.getGameTime()) - start;
+				}
+			}
+			PiAgentClientGameTests.LOG.info("melee-oscillating-stall: first end observed {} ticks into 14 legs: {}", clearObserved, ended);
+			Check.that(ended != null && ended.get("outcome").getAsString().equals("clear") && clearObserved >= 90 && clearObserved <= 160,
+				"expected a bounded clear while the foe was still oscillating: observed at %d ticks, %s", clearObserved, ended);
+		});
+	}
+
+	private static void withStillMeleeFoe(PiAgentClientGameTests.Scenarios s, BiConsumer<UUID, Long> test) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.SHIELD));
+		s.combatNight();
+		int deaths = s.deaths();
+		double speed = s.server.computeOnServer(srv -> {
+			// Hold the player still so the distance in each part is fixed, even when it tries to close in.
+			var movement = PiAgentClientGameTests.Scenarios.npc(srv).getAttribute(Attributes.MOVEMENT_SPEED);
+			double old = movement.getBaseValue();
+			movement.setBaseValue(0);
+			return old;
+		});
+		try {
+			s.ctx.waitFor(mc -> mc.player.getAttributeValue(Attributes.MOVEMENT_SPEED) == 0, 100);
+			s.atNormalSpeed(() -> {
+				long after = s.lastEventSeq();
+				UUID foe = s.server.computeOnServer(srv -> {
+					var npc = PiAgentClientGameTests.Scenarios.npc(srv);
+					var level = srv.overworld();
+					var mob = EntityTypes.ZOMBIE.create(level, net.minecraft.world.entity.EntitySpawnReason.COMMAND);
+					mob.snapTo(npc.getX() + 2.6, npc.getY(), npc.getZ(), 0, 0);
+					mob.setNoAi(true);
+					// Survive the whole test without being knocked off a measured spot.
+					mob.getAttribute(Attributes.MAX_HEALTH).setBaseValue(80);
+					mob.setHealth(80);
+					mob.getAttribute(Attributes.KNOCKBACK_RESISTANCE).setBaseValue(1);
+					mob.setPersistenceRequired();
+					level.addFreshEntity(mob);
+					mob.setTarget(npc);
+					mob.setAggressive(true);
+					return mob.getUUID();
+				});
+				try {
+					placeMeleeFoe(s, foe, 2.6, true);
+					s.ctx.waitTicks(10);
+					Check.equal("initial guardian state", s.guardianState(), "fight");
+					Check.equal("initial health", s.npcHealth(), 20.0f);
+					test.accept(foe, after);
+					Check.that(s.alive(foe), "the stalled foe was killed");
+					Check.equal("health", s.npcHealth(), 20.0f);
+					Check.equal("deaths", s.deaths(), deaths);
+				} finally {
+					s.server.runOnServer(srv -> {
+						if (srv.overworld().getEntity(foe) instanceof Mob mob) mob.discard();
+					});
+				}
+			});
+		} finally {
+			s.server.runOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).getAttribute(Attributes.MOVEMENT_SPEED).setBaseValue(speed));
+		}
+	}
+
+	private static void placeMeleeFoe(PiAgentClientGameTests.Scenarios s, UUID foe, double dx, boolean inReach) {
+		placeMeleeFoe(s, foe, dx, 0, inReach);
+	}
+
+	private static void placeMeleeFoe(PiAgentClientGameTests.Scenarios s, UUID foe, double dx, double dy, boolean inReach) {
+		s.server.runOnServer(srv -> {
+			var npc = PiAgentClientGameTests.Scenarios.npc(srv);
+			Mob mob = (Mob)srv.overworld().getEntity(foe);
+			mob.snapTo(npc.getX() + dx, npc.getY() + dy, npc.getZ(), 0, 0);
+		});
+		s.ctx.waitFor(mc -> {
+			if (!(findClient(mc, foe) instanceof Mob mob) || !mob.isAggressive() || Math.abs(mob.getX() - mc.player.getX() - dx) > 0.1
+				|| Math.abs(mob.getY() - mc.player.getY() - dy) > 0.1) {
+				return false;
+			}
+			double distance = Math.sqrt(mob.getBoundingBox().distanceToSqr(mc.player.getEyePosition()));
+			return mc.player.hasLineOfSight(mob) && (distance <= mc.player.entityInteractionRange() - 0.25) == inReach;
+		}, 40);
+	}
+
+	/** When the near foe falls, close in on the other one in the same engagement. */
+	static void meleeSwitchesTarget(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.IRON_SWORD));
+		s.combatNight();
+		int deaths = s.deaths();
+		long after = s.lastEventSeq();
+		List<UUID> foes = s.server.computeOnServer(srv -> {
+			var npc = PiAgentClientGameTests.Scenarios.npc(srv);
+			var level = srv.overworld();
+			List<UUID> ids = new ArrayList<>();
+			for (double dx : new double[] {2.6, -7}) {
+				var mob = EntityTypes.ZOMBIE.create(level, net.minecraft.world.entity.EntitySpawnReason.COMMAND);
+				mob.snapTo(npc.getX() + dx, npc.getY(), npc.getZ(), 0, 0);
+				mob.setNoAi(true);
+				mob.setHealth(4);
+				level.addFreshEntity(mob);
+				mob.setTarget(npc);
+				mob.setAggressive(true);
+				ids.add(mob.getUUID());
+			}
+			return ids;
+		});
+		JsonObject ended = s.waitForGuardianEnd(after, 600);
+		Check.equal("outcome after switching targets", ended.get("outcome").getAsString(), "won");
+		Check.equal("kills in the same engagement", ended.getAsJsonObject("killed").get("minecraft:zombie").getAsInt(), 2);
+		Check.that(foes.stream().noneMatch(s::alive), "one of the two targets was left alive: %s", ended);
+		Check.equal("deaths", s.deaths(), deaths);
+	}
+
+	private static void watchBear(BearWatch watch) {
+		watchedBear = watch;
+		if (observingBears) return;
+		observingBears = true;
+		ServerTickEvents.END_SERVER_TICK.register(srv -> {
+			var seen = watchedBear;
+			if (seen == null) return;
+			var npc = PiAgentClientGameTests.Scenarios.npc(srv);
+			seen.lowest = Math.min(seen.lowest, npc.getHealth());
+			if (srv.overworld().getEntity(seen.bear) instanceof Mob bear) {
+				seen.bearLowest = Math.min(seen.bearLowest, bear.getHealth());
+				if (seen.aggressive && !bear.isAggressive()) seen.lapsedAt = System.currentTimeMillis();
+				seen.aggressive = bear.isAggressive();
+				seen.movedWhileAggressive |= seen.aggressive && bear.getTargetUnchecked() == npc && bear.position().distanceToSqr(seen.origin) > 0.25;
+			}
+		});
+		ServerLivingEntityEvents.AFTER_DAMAGE.register((entity, source, base, dealt, blocked) -> {
+			var seen = watchedBear;
+			if (seen == null || !entity.getUUID().equals(seen.npc)) return;
+			boolean fromBear = source.getEntity() != null && source.getEntity().getUUID().equals(seen.bear);
+			if (fromBear && blocked) seen.blocks++;
+			if (dealt > 0 && !blocked) seen.hits.add(new BearHit(dealt, entity.getHealth(), fromBear));
+			seen.lowest = Math.min(seen.lowest, entity.getHealth());
+		});
+		ServerLivingEntityEvents.AFTER_DEATH.register((entity, source) -> {
+			var seen = watchedBear;
+			if (seen == null || !entity.getUUID().equals(seen.bear)) return;
+			seen.bearLowest = 0;
+			seen.killedByNpc = source.getEntity() != null && source.getEntity().getUUID().equals(seen.npc);
 		});
 	}
 
@@ -530,7 +976,7 @@ final class Combat {
 	 * An engagement that ended clear at most five seconds after the watched mob stopped going for the NPC by itself (the reflex
 	 * ends a fight after two calm seconds; a lagging server stretches them).
 	 */
-	private static boolean lapsedJustBefore(JsonObject ended) {
+	private static boolean lapsedJustBefore(JsonObject ended, long lapsedAt) {
 		long since = ended.get("timestamp").getAsLong() - lapsedAt;
 		return ended.get("outcome").getAsString().equals("clear") && lapsedAt > 0 && since >= -250 && since <= 5000;
 	}
