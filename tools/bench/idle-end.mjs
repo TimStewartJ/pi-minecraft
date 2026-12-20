@@ -1,9 +1,9 @@
 // When a run ends because the agent stopped working, the way live play would see it. A live NPC that ends its turn with
 // requests behind it gets idle reminders from the runner's IdleWatch (src/pi/idle.ts): the first after 60 s idle, each
-// next one 4x later if the last led to no work (60 s, 240 s, 960 s), none after 3 that led to no work until someone
-// asks for something new. The bench used to end a run after 60 s idle, just before the first reminder a live server
+// next one 4x later if the last led to no work (60 s, 240 s, 960 s, then hourly). A new request starts it over.
+// The bench used to end a run after 60 s idle, just before the first reminder a live server
 // gives; now a run ends as "stopped working" only once the agent is idle (not busy, quiet for the idle limit) after N
-// reminders since it last did work (--reminders=N, default 2; 0 is the old 60 s rule), or after the reminders gave up.
+// reminders since it last did work (--reminders=N, default 2; 0 is the old 60 s rule), or if a due reminder never comes.
 // The scripted player never answers questions, by design: an agent that asks one and waits gets the reminders a live
 // one would, and then the run ends. Pure functions; bench.mjs feeds them the runner's log events.
 
@@ -40,8 +40,8 @@ export const DEFAULT_REMINDERS = 2;
 export const FIRST_REMINDER_SEC = 60;
 /** IdleWatch's BACKOFF: each reminder that led to no work makes the next wait this many times longer. */
 export const REMINDER_BACKOFF = 4;
-/** IdleWatch's MAX_IDLE_MISSES: after this many reminders in a row that led to no work, it sends no more. */
-export const REMINDERS_GIVE_UP = 3;
+/** IdleWatch's MAX_IDLE_DELAY_MS, in seconds. */
+export const MAX_REMINDER_SEC = 3_600;
 /**
  * A reminder that was due this long ago and did not come will not come (IdleWatch sends one only for an agent with a
  * request behind it, and checks every 5 s): live play would leave the agent idle for good, so the run ends.
@@ -58,7 +58,7 @@ export function parseRemindersOption(value) {
 
 /** A fresh tracker for one Pi session (a restarted runner's IdleWatch starts over too). */
 export function createIdleTracker() {
-  return { notices: 0, sinceWork: 0, misses: 0, reminded: false, acted: false, routine: false, gaveUp: false, lastNoticeAt: undefined };
+  return { notices: 0, sinceWork: 0, misses: 0, reminded: false, acted: false, routine: false, lastNoticeAt: undefined };
 }
 
 /** Whether a runner log event is work done in the world. */
@@ -72,8 +72,8 @@ const ROUTINE_NOTICE = /^\[(nightfall|dark|morning|night)\]/;
 
 /**
  * Follows one runner log event (the bench's pi events: time, event name and details). Mirrors IdleWatch's own count of
- * reminders that led to no work (IdleWatch.turnEnded; resynced from each idle_notice's `misses`), to know when it has
- * given up.
+ * reminders that led to no work (IdleWatch.turnEnded; resynced from each idle_notice's `misses`), to know when the
+ * next reminder is due.
  */
 export function trackIdleEvent(tracker, at, event, details) {
   if (isWork(event, details)) {
@@ -94,13 +94,11 @@ export function trackIdleEvent(tracker, at, event, details) {
     tracker.reminded = false;
     tracker.acted = false;
     tracker.routine = false;
-    tracker.gaveUp = tracker.misses >= REMINDERS_GIVE_UP;
   } else if (event === "prompt_read") {
     if (!details?.from && ROUTINE_NOTICE.test(String(details?.text ?? ""))) tracker.routine = true;
     if (details?.from && details.from !== "server") {
       // a new request (a player's or the console's): IdleWatch starts its reminders over
       tracker.misses = 0;
-      tracker.gaveUp = false;
     }
   }
   return tracker;
@@ -122,8 +120,7 @@ export function idleEnding({ now, lastActivity, busy, idleFailSec, reminders, tr
   const idleSec = (now - Math.max(lastActivity, tracker.lastNoticeAt ?? -Infinity)) / 1000;
   if (held || idleSec < idleFailSec) return null;
   if (tracker.sinceWork >= reminders) return `stopped working: idle after ${reminders} reminder${reminders === 1 ? "" : "s"}`;
-  if (tracker.gaveUp) return `stopped working: idle after ${tracker.sinceWork} reminder${tracker.sinceWork === 1 ? "" : "s"} (the reminders gave up)`;
-  const due = FIRST_REMINDER_SEC * REMINDER_BACKOFF ** tracker.misses;
+  const due = Math.min(MAX_REMINDER_SEC, FIRST_REMINDER_SEC * REMINDER_BACKOFF ** tracker.misses);
   if (idleSec >= due + MISSING_REMINDER_GRACE_SEC) return `stopped working: idle ${Math.round(idleSec)} s and no reminder came`;
   return null;
 }

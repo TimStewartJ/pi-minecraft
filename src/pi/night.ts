@@ -26,6 +26,8 @@ export interface NightWatchDependencies {
   goal?: () => string | undefined;
   /** Its recent deaths, if any (told in the morning with what it was doing). */
   deaths?: () => string | undefined;
+  /** Repeated sightings of the same nearby hostile mobs, if any. */
+  lingering?: () => string | undefined;
   /** The latest requests players made, oldest first. */
   requests?: () => LastRequest[];
   now?: () => number;
@@ -148,6 +150,8 @@ export class NightWatch {
     if (goal) lines.push(goal);
     const deaths = this.deps.deaths?.();
     if (deaths) lines.push(deaths);
+    const lingering = this.deps.lingering?.();
+    if (lingering) lines.push(lingering);
     return lines.length ? `\n${lines.join("\n")}` : "";
   }
 
@@ -182,6 +186,8 @@ export class NightWatch {
     // deaths are most often at night (nether-from-scratch: 4 of 7 in the open after dark)
     const deaths = this.deps.deaths?.();
     if (deaths) lines.push(deaths);
+    const lingering = this.deps.lingering?.();
+    if (lingering) lines.push(lingering);
     return lines.join("\n");
   }
 

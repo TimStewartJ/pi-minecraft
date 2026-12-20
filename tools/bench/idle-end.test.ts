@@ -7,10 +7,10 @@ import {
   createIdleTracker,
   heldBody,
   idleEnding,
+  MAX_REMINDER_SEC,
   parseRemindersOption,
   PASSIVE_TOOLS,
   REMINDER_BACKOFF,
-  REMINDERS_GIVE_UP,
   trackIdleEvent,
 } from "./idle-end.mjs";
 
@@ -80,7 +80,7 @@ describe("live idle ending", () => {
     expect(ending(events, { now: s(920), lastActivity: s(315), idleFailSec: 600 })).toBe("stopped working: idle after 2 reminders");
   });
 
-  it("ends when the reminders have given up (3 with no work), however many the bench waits for", () => {
+  it("keeps waiting after three misses if more reminders are configured, with a one-hour wait plus grace", () => {
     const events = [
       ...firstTurn,
       ...remindedTurn(s(65), 0, ["minecraft_say"]),
@@ -91,10 +91,11 @@ describe("live idle ending", () => {
       [s(405), "agent_end"],
       ...remindedTurn(s(1_400), 2, ["minecraft_say"]),
     ];
-    expect(ending(events, { now: s(1_500), lastActivity: s(1_405), reminders: 5 })).toBe("stopped working: idle after 1 reminder (the reminders gave up)");
+    expect(ending(events, { now: s(5_064), lastActivity: s(1_405), reminders: 5 })).toBe(null);
+    expect(ending(events, { now: s(5_065), lastActivity: s(1_405), reminders: 5 })).toBe("stopped working: idle 3660 s and no reminder came");
     // a new request makes IdleWatch start over
     const asked = [...events, [s(1_450), "prompt_read", { from: "Steve", text: "and now?" }] as Event];
-    expect(ending(asked, { now: s(1_500), lastActivity: s(1_405), reminders: 5 })).toBe(null);
+    expect(ending(asked, { now: s(1_570), lastActivity: s(1_450), reminders: 5 })).toBe("stopped working: idle 120 s and no reminder came");
   });
 
   it("ends when a reminder was due long ago and none came (live play would leave it idle)", () => {
@@ -122,13 +123,13 @@ describe("live idle ending", () => {
     expect(heldBody({ sleeping: false, health: 20, guardian: { state: "fight" } })).toBe(true);
   });
 
-  it("matches the runner's IdleWatch (passive tools, backoff, give-up)", () => {
+  it("matches the runner's IdleWatch (passive tools, backoff, delay cap)", () => {
     const source = readFileSync(path.join(here, "..", "..", "src", "pi", "idle.ts"), "utf8");
     const list = /const PASSIVE_TOOLS = new Set\(\s*\[([\s\S]*?)\]/.exec(source)?.[1] ?? "";
     const names = [...list.matchAll(/"(\w+)"/g)].map((match) => `minecraft_${match[1]}`);
     expect(names.length).toBeGreaterThan(5);
     expect([...PASSIVE_TOOLS].sort()).toEqual(names.sort());
-    expect(Number(/const MAX_IDLE_MISSES = (\d+)/.exec(source)?.[1])).toBe(REMINDERS_GIVE_UP);
+    expect(Number(/const MAX_IDLE_DELAY_MS = ([\d_]+);/.exec(source)?.[1]?.replaceAll("_", "")) / 1000).toBe(MAX_REMINDER_SEC);
     expect(Number(/const BACKOFF = (\d+)/.exec(source)?.[1])).toBe(REMINDER_BACKOFF);
   });
 });

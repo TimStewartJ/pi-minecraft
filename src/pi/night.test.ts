@@ -7,7 +7,7 @@ import path from "node:path";
 import { NightWatch, type LastRequest } from "./night.js";
 import { SleepRuleStore } from "./sleep-rule.js";
 
-function setup(options: { streaming?: boolean; status?: Partial<NpcStatus>; sleepRule?: SleepRuleStore; requests?: LastRequest[]; goal?: string } = {}) {
+function setup(options: { streaming?: boolean; status?: Partial<NpcStatus>; sleepRule?: SleepRuleStore; requests?: LastRequest[]; goal?: string; lingering?: string } = {}) {
   let now = 1_000_000;
   const queued: string[] = [];
   const keys: (string | undefined)[] = [];
@@ -63,6 +63,7 @@ function setup(options: { streaming?: boolean; status?: Partial<NpcStatus>; slee
     sleepRule: options.sleepRule,
     requests: () => options.requests ?? [],
     goal: () => options.goal,
+    lingering: () => options.lingering,
     now: () => now,
   });
   return { watch, queued, keys, acts, advance: (ms: number) => (now += ms), status };
@@ -89,6 +90,25 @@ describe("NightWatch", () => {
     const { watch, queued } = setup({ goal: "Your goal nether_trip: 1 of 3 steps done; next: 2. Build and light a portal; spent $0.80." });
     await watch.handle({ type: "dusk", timestamp: 0, day: 12_600 });
     expect(queued[0]?.split("\n").at(-1)).toBe("Your goal nether_trip: 1 of 3 steps done; next: 2. Build and light a portal; spent $0.80.");
+  });
+
+  it("adds the lingering hostiles fact at dawn, on waking, at nightfall and in a storm", async () => {
+    const lingering = "Hostile mobs repeatedly seen within 48 blocks horizontally: 1 test_roamer (sightings span at least 15 min).";
+    const { watch, queued, advance } = setup({ lingering });
+    await watch.handle({ type: "dawn", timestamp: 0, day: 0 });
+    advance(20 * 60_000);
+    await watch.handle({ type: "woke", timestamp: 0, dark: false, day: 0 });
+    await watch.handle({ type: "dusk", timestamp: 0, day: 12_600 });
+    advance(20 * 60_000);
+    await watch.handle({ type: "dusk", timestamp: 0, day: 6_000 });
+    expect(queued.slice(0, 2)).toEqual([
+      `[morning] It is light again (time 0 of 24000).\n${lingering}`,
+      `[morning] You got out of bed: it is light again (time 0 of 24000).\n${lingering}`,
+    ]);
+    expect(queued.slice(2).map((notice) => [notice.split(" ")[0], notice.split("\n").at(-1)])).toEqual([
+      ["[nightfall]", lingering],
+      ["[dark]", lingering],
+    ]);
   });
 
   it("tells the morning when the sky gets light without a bed, once (not again right after getting up)", async () => {

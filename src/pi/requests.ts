@@ -36,20 +36,21 @@ export class RequestLog {
 
 /**
  * What a new session is told when there was something going on before it: the requests made before (newest first),
- * the open job, the goal being worked on, and what it put down only for itself that still stands (a pillar a build cut
- * short by the restart left). Facts; what to pick up again is the agent's call. Undefined when there is nothing to tell.
+ * the open job, the goal being worked on, recent deaths and lingering hostiles if known, and what it put down only for
+ * itself that still stands. Facts; what to pick up again is the agent's call. Undefined when there is nothing to tell.
  */
 export function restartNotice(options: {
   requests: Request[];
   job?: string | undefined;
   goal?: string | undefined;
   deaths?: string | undefined;
+  lingering?: string | undefined;
   litter?: { count: number; nearest: LitterEntry[] } | undefined;
   now: number;
 }): string | undefined {
-  const { requests, job, goal, deaths, litter, now } = options;
+  const { requests, job, goal, deaths, lingering, litter, now } = options;
   const leftovers = litter && litter.count > 0 ? litter : undefined;
-  if (requests.length === 0 && !job && !goal && !deaths && !leftovers) return undefined;
+  if (requests.length === 0 && !job && !goal && !deaths && !lingering && !leftovers) return undefined;
   const lines = ["[restart] This is a new session: the conversation before it is gone (a restart or a crash). What you kept (notebook, goals, areas) is in your instructions."];
   if (requests.length) {
     const described = [...requests].reverse().map((request) => {
@@ -61,6 +62,7 @@ export function restartNotice(options: {
   if (job) lines.push(`Your open job: ${job}.`);
   if (goal) lines.push(goal);
   if (deaths) lines.push(deaths);
+  if (lingering) lines.push(lingering);
   if (leftovers) {
     const nearest = leftovers.nearest
       .map((entry) => `${entry.block.replace(/^minecraft:/, "")} at ${entry.position.x} ${entry.position.y} ${entry.position.z} (${entry.why}${entry.distance === undefined ? "" : `, ${entry.distance} blocks away`})`)

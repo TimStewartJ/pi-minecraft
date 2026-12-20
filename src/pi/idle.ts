@@ -24,6 +24,8 @@ export interface IdleWatchDependencies {
   lastWords?: () => string | undefined;
   /** Its recent deaths, if any (where, how, how often). */
   deaths?: () => string | undefined;
+  /** Repeated sightings of the same nearby hostile mobs, if any. */
+  lingering?: () => string | undefined;
   /** Who else is online, in a line (looked up when a reminder is written). */
   players?: () => Promise<string | undefined>;
   now?: () => number;
@@ -65,8 +67,8 @@ const PASSIVE_TOOLS = new Set(
  */
 const ROUTINE_NOTICE = /^\[(nightfall|dark|morning|night)\]/;
 
-/** After this many reminders in a row that led to no work, no more until someone asks for something new. */
-const MAX_IDLE_MISSES = 3;
+/** Cap on the real-time idle wait before another reminder is due: 60 minutes. */
+const MAX_IDLE_DELAY_MS = 3_600_000;
 /** Each reminder that led to no work makes the next wait this many times longer. */
 const BACKOFF = 4;
 
@@ -74,11 +76,12 @@ const BACKOFF = 4;
  * Tells an agent that has stopped, with requests not long behind it, that it is idle and what was asked: an agent tends
  * to end its turn after each piece of a long job and wait for someone to say "go on". Facts only (how long idle, the
  * recent requests, its open job, its last words); whether there is more to do is its call. Reminders that lead to no
- * work make the next one wait longer, and after a few it stops until a new request arrives, so an agent with nothing
- * left to do is left in peace.
+ * work make the next one wait longer, up to one hour; a new request starts the backoff over. Routine day/night turns
+ * neither reset the backoff nor postpone a reminder indefinitely. On 2026-12-20, Dobby idled for 6+ hours under siege
+ * after exhausting the reminders, with only routine notices left.
  */
 export class IdleWatch {
-  private lastTurnEnd: number | undefined;
+  private idleSince: number | undefined;
   private acted = false;
   private reminded = false;
   private routine = false;
@@ -97,14 +100,17 @@ export class IdleWatch {
 
   /** The agent's turn is over: what it did decides how soon it is reminded again. */
   turnEnded(): void {
-    if (this.reminded) this.misses = this.acted ? 0 : this.misses + 1;
     // a turn that answered a night or morning notice (going to bed, getting up) is no sign of work being taken up again:
     // on the live server each 20-minute game day's bed reset the reminders, 94 idle notices in 9.5 idle hours (2026-11-14)
-    else if (this.acted && !this.routine) this.misses = 0;
+    if (!this.routine) {
+      if (this.acted) this.misses = 0;
+      else if (this.reminded) this.misses++;
+    }
+    // Routine turns must not slide the deadline either: morning and nightfall can both come before the cap.
+    if (!this.routine || this.reminded || this.idleSince === undefined) this.idleSince = this.now();
     this.reminded = false;
     this.acted = false;
     this.routine = false;
-    this.lastTurnEnd = this.now();
   }
 
   /** A turn begins with a night or morning notice (not a reminder, not a request). */
@@ -117,10 +123,9 @@ export class IdleWatch {
     if (ROUTINE_NOTICE.test(prompt)) this.routineTurnStarted();
   }
 
-  /** How long after a turn the next reminder comes, or undefined when none will. */
-  nextDelayMs(): number | undefined {
-    if (this.misses >= MAX_IDLE_MISSES) return undefined;
-    return (this.deps.delayMs ?? 60_000) * BACKOFF ** this.misses;
+  /** How long a spell of idleness lasts before the next reminder is due. */
+  nextDelayMs(): number {
+    return Math.min(MAX_IDLE_DELAY_MS, (this.deps.delayMs ?? 60_000) * BACKOFF ** this.misses);
   }
 
   /** Called every few seconds: reminds the agent when it has been idle long enough. */
@@ -133,10 +138,9 @@ export class IdleWatch {
       this.requestSeen = latest.at;
       this.misses = 0;
     }
-    const delay = this.nextDelayMs();
-    if (delay === undefined || this.lastTurnEnd === undefined || this.reminded) return;
-    const idle = this.now() - this.lastTurnEnd;
-    if (idle < delay) return;
+    if (this.idleSince === undefined || this.reminded) return;
+    const idle = this.now() - this.idleSince;
+    if (idle < this.nextDelayMs()) return;
     if (this.deps.session.isStreaming) return;
     const queue = this.deps.queue.status();
     if (queue.running || queue.queued > 0) return;
@@ -144,7 +148,6 @@ export class IdleWatch {
     if (!status.spawned || (status.health ?? 1) <= 0 || status.sleeping) return;
     if (status.guardian && status.guardian.state !== "idle") return;
     this.reminded = true;
-    this.lastTurnEnd = undefined;
     const notice = this.notice(idle, requests, status.changes);
     const send = (players: string | undefined) => {
       this.deps.queue.enqueue(players ? `${notice}\n${players}` : notice, { notice: true, key: "idle" });
@@ -155,7 +158,7 @@ export class IdleWatch {
   }
 
   private notice(idleMs: number, requests: IdleRequest[], changes: NpcStatus["changes"]): string {
-    const lines = [`[idle] Your last turn ended ${duration(idleMs)} ago and nothing has happened since; no one has asked anything new.`];
+    const lines = [`[idle] You have been idle for ${duration(idleMs)}, apart from routine day/night notices; no one has asked anything new.`];
     const asked = requests
       .slice(-3)
       .reverse()
@@ -169,6 +172,8 @@ export class IdleWatch {
     if (words) lines.push(`Your last words: "${words.length > 300 ? `${words.slice(0, 300)}…` : words}"`);
     const deaths = this.deps.deaths?.();
     if (deaths) lines.push(deaths);
+    const lingering = this.deps.lingering?.();
+    if (lingering) lines.push(lingering);
     return lines.join("\n");
   }
 }

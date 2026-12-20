@@ -6,6 +6,11 @@ import { ChatRouter } from "./chat-router.js";
 import { RequestLog, restartNotice } from "./requests.js";
 
 describe("requests across restarts", () => {
+  it("includes repeated sightings in a restart notice even if there is nothing else to tell", () => {
+    const lingering = "Hostile mobs repeatedly seen within 48 blocks horizontally: 1 test_roamer (sightings span at least 15 min).";
+    expect(restartNotice({ requests: [], lingering, now: 0 })?.split("\n").at(-1)).toBe(lingering);
+  });
+
   it("keeps the latest requests in a file the next session reads, and tells the new session what was going on", () => {
     const file = path.join(mkdtempSync(path.join(tmpdir(), "requests-")), "Alex.requests.json");
     const log = new RequestLog(file);

@@ -1710,9 +1710,14 @@ function isObject(value: unknown): value is Record<string, unknown> {
  * What the goal checks measure: the inventory, the dimension, the position, jobs' plan progress where the mod reports
  * it, and the goals' schematics (a build preview of each: it changes nothing and does not stop a running action).
  */
-export async function goalFacts(backend: MinecraftBackend, goals?: GoalStore, schematics?: SchematicLibrary): Promise<GoalFacts> {
+export async function goalFacts(
+  backend: MinecraftBackend,
+  goals?: GoalStore,
+  schematics?: SchematicLibrary,
+  observe = () => backend.observe({ maxBlocks: 0, maxEntities: 0, maxPlayers: 0 }),
+): Promise<GoalFacts> {
   const status = backend.status();
-  const observation = await backend.observe({ maxBlocks: 0, maxEntities: 0, maxPlayers: 0 }).catch(() => undefined);
+  const observation = await observe().catch(() => undefined);
   const changes = status.changes as { job?: string; progress?: { done?: number; total?: number } } | undefined;
   const jobs = changes?.job && changes.progress && typeof changes.progress.done === "number" && typeof changes.progress.total === "number"
     ? [{ name: changes.job, done: changes.progress.done, total: changes.progress.total }]

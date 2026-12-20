@@ -20,6 +20,7 @@ import { buildNpcSystemPrompt } from "./npc-prompt.js";
 import { personalityVoice, resolvePersonality } from "./personalities.js";
 import { SurvivalWatchdog } from "./survival-watchdog.js";
 import { IdleWatch } from "./idle.js";
+import { LingeringHostiles } from "./lingering.js";
 import { RequestLog, restartNotice } from "./requests.js";
 import { type GoalFacts, GoalStore, limitNotice, StepWatch } from "./goals.js";
 import { Inbox } from "./inbox.js";
@@ -364,10 +365,14 @@ async function main(): Promise<void> {
   const sleepFile = process.env.PI_MINECRAFT_SLEEP_FILE?.trim() || (memory ? memory.file.replace(/\.json$/i, "") + ".sleep.json" : undefined);
   // what the goal checks last measured (refreshed in the background: notices are written without waiting for the world)
   let lastFacts: GoalFacts = {};
+  const lingering = new LingeringHostiles(backend);
+  const lingeringLine = () => lingering.describe();
+  // Use the same observation for inventory checks and nearby entities (at startup and every 30 seconds).
+  const readFacts = () => goalFacts(backend, goals, schematics, () => lingering.observe());
   // an open step's check newly met by the world is told once (marking it done stays the agent's word)
   const steps = new StepWatch(goals);
   const refreshFacts = () =>
-    void goalFacts(backend, goals, schematics).then(
+    void readFacts().then(
       (facts) => {
         lastFacts = facts;
         const met = steps.update(facts);
@@ -398,15 +403,16 @@ async function main(): Promise<void> {
   });
   const deathLine = () => deaths.describe();
   const whoIsOnline = async () => players(await backend.observe({ maxBlocks: 0, maxEntities: 0, maxPlayers: 16 }), backend.status().username);
-  idle = new IdleWatch({ backend, session, queue, logger, requests: () => chat.recentRequests(), lastWords: () => lastWords, goal: goalLine, deaths: deathLine, players: whoIsOnline });
+  idle = new IdleWatch({ backend, session, queue, logger, requests: () => chat.recentRequests(), lastWords: () => lastWords, goal: goalLine, deaths: deathLine, lingering: lingeringLine, players: whoIsOnline });
   const idleTimer = setInterval(() => idle?.check(), 5_000);
   idleTimer.unref();
-  const night = new NightWatch({ backend, session, queue, logger, sleepRule: new SleepRuleStore(sleepFile), requests: () => chat.recentRequests(), goal: goalLine, deaths: deathLine });
+  const night = new NightWatch({ backend, session, queue, logger, sleepRule: new SleepRuleStore(sleepFile), requests: () => chat.recentRequests(), goal: goalLine, deaths: deathLine, lingering: lingeringLine });
   let toldRestart = false;
   const dimensions = new DimensionWatch({ backend, queue, logger, crossings, areas: () => areas.get() });
   for await (const event of backend.events()) {
     logEvent(event);
     logger.info("minecraft_event", event as unknown as JsonValue);
+    lingering.handleEvent(event);
     watchdog.handleEvent(event);
     if (event.type === "dusk" || event.type === "dawn" || event.type === "slept" || event.type === "woke" || event.type === "sleep_status") {
       void night.handle(event).catch((error: unknown) => logger.error("night_notice_failed", { message: error instanceof Error ? error.message : String(error) }));
@@ -430,9 +436,13 @@ async function main(): Promise<void> {
       // the first time in the world this session: if anything was going on before, the new session hears what
       if (!toldRestart) {
         toldRestart = true;
-        void goalFacts(backend, goals, schematics).then((facts) => {
+        void readFacts().then((facts) => {
           lastFacts = facts;
-          const notice = restartNotice({ requests: requestsBefore, job: backend.status().changes?.job, goal: goals.summary(facts), deaths: deaths.describe(), litter: backend.status().litter, now: Date.now() });
+          const status = backend.status();
+          const notice = restartNotice({
+            requests: requestsBefore, job: status.changes?.job, goal: goals.summary(facts), deaths: deathLine(),
+            lingering: lingeringLine(), litter: status.litter, now: Date.now(),
+          });
           if (!notice) return;
           logger.info("restart_notice", { requests: requestsBefore.length });
           queue.enqueue(notice, { notice: true, key: "restart" });
@@ -445,6 +455,7 @@ async function main(): Promise<void> {
   }
   watchdog.stop();
   clearInterval(stallTimer);
+  clearInterval(factsTimer);
   clearInterval(idleTimer);
   controlServer?.close();
 }

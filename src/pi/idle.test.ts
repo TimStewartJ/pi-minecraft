@@ -4,7 +4,7 @@ import type { NpcStatus } from "../protocol/types.js";
 import { IdleWatch, type IdleRequest } from "./idle.js";
 import { NightWatch } from "./night.js";
 
-function setup(options: { requests?: IdleRequest[]; status?: Partial<NpcStatus> } = {}) {
+function setup(options: { requests?: IdleRequest[]; status?: Partial<NpcStatus>; lingering?: string } = {}) {
   let now = 10_000_000;
   const queued: string[] = [];
   const session = { isStreaming: false };
@@ -26,13 +26,14 @@ function setup(options: { requests?: IdleRequest[]; status?: Partial<NpcStatus> 
     logger: { info: () => {}, error: () => {} },
     requests: () => requests,
     lastWords: () => "Dobby cleared another 44 blocks and stored the drops, master.",
+    lingering: () => options.lingering,
     now: () => now,
   });
   return { watch, queued, session, requests, advance: (ms: number) => (now += ms), now: () => now, status };
 }
 
 describe("IdleWatch", () => {
-  it("lets a bedtime turn leave the back-off as it was: three ignored reminders stay three across nights (the live server 2026-11-14: 94 reminders in 9.5 idle hours)", () => {
+  it("keeps the capped reminder due through routine day/night turns without resetting the backoff", () => {
     const { watch, queued, advance } = setup();
     watch.turnEnded();
     for (const wait of [60_000, 240_000, 960_000]) {
@@ -41,17 +42,19 @@ describe("IdleWatch", () => {
       watch.turnEnded();
     }
     expect(queued).toHaveLength(3);
-    expect(watch.nextDelayMs()).toBeUndefined();
-    // nightfall: it goes to bed (an action), then the morning: it gets up
-    for (let night = 0; night < 3; night++) {
-      watch.routineTurnStarted();
+    expect(watch.nextDelayMs()).toBe(3_600_000);
+    // Three game days worth of nightfalls and mornings arrive inside the capped real-time wait.
+    for (let turn = 0; turn < 6; turn++) {
+      advance(10 * 60_000);
+      watch.noticeTurnStarted(turn % 2 ? "[morning]" : "[nightfall]");
       watch.toolStarted("minecraft_activate_block");
       watch.turnEnded();
-      advance(20 * 60_000);
+      expect(watch.nextDelayMs()).toBe(3_600_000);
       watch.check();
+      expect(queued).toHaveLength(turn < 5 ? 3 : 4);
     }
-    expect(queued).toHaveLength(3);
-    expect(watch.nextDelayMs()).toBeUndefined();
+    watch.turnEnded();
+    expect(watch.nextDelayMs()).toBe(3_600_000);
     // real work of its own still starts the reminders over
     watch.toolStarted("minecraft_build");
     watch.turnEnded();
@@ -68,7 +71,7 @@ describe("IdleWatch", () => {
     watch.check();
     expect(queued).toEqual([
       [
-        "[idle] Your last turn ended 60 s ago and nothing has happened since; no one has asked anything new.",
+        "[idle] You have been idle for 60 s, apart from routine day/night notices; no one has asked anything new.",
         'Latest requests, newest first: you, 41 min ago: "how is it going and why did you stop"; thimble, 3 h ago: "continue the quarry dobby".',
         "Your open job: quarry_strip_z70.",
         'Your last words: "Dobby cleared another 44 blocks and stored the drops, master."',
@@ -78,6 +81,15 @@ describe("IdleWatch", () => {
     advance(120_000);
     watch.check();
     expect(queued).toHaveLength(1);
+  });
+
+  it("adds a fact about lingering hostile mobs when there is one", () => {
+    const lingering = "Hostile mobs repeatedly seen within 48 blocks horizontally: 1 test_roamer (sightings span at least 15 min).";
+    const { watch, queued, advance } = setup({ lingering });
+    watch.turnEnded();
+    advance(60_000);
+    watch.check();
+    expect(queued[0]?.split("\n").at(-1)).toBe(lingering);
   });
 
   it("adds its recent deaths and who else is online when it has them", async () => {
@@ -123,39 +135,43 @@ describe("IdleWatch", () => {
     );
   });
 
-  it("waits longer each time a reminder leads to no work, stops after three, and starts over when something new is asked", () => {
+  it("backs off to hourly reminders after repeated misses, then starts over when something new is asked", () => {
     const { watch, queued, advance, requests, now } = setup();
     watch.turnEnded();
     const remindAfter = (ms: number) => {
+      const before = queued.length;
       advance(ms - 1_000);
       watch.check();
-      const before = queued.length;
+      expect(queued).toHaveLength(before);
       advance(1_000);
       watch.check();
-      return queued.length > before;
+      expect(queued).toHaveLength(before + 1);
     };
-    expect(remindAfter(60_000)).toBe(true);
+    remindAfter(60_000);
     // it only looked and talked: nothing left to do, it seems
     watch.toolStarted("minecraft_status");
     watch.toolStarted("minecraft_say");
     watch.turnEnded();
     expect(watch.nextDelayMs()).toBe(240_000);
-    expect(remindAfter(240_000)).toBe(true);
+    remindAfter(240_000);
     watch.turnEnded();
-    expect(remindAfter(960_000)).toBe(true);
+    remindAfter(960_000);
     watch.turnEnded();
-    expect(watch.nextDelayMs()).toBeUndefined();
-    advance(10 * 3_600_000);
-    watch.check();
-    expect(queued).toHaveLength(3);
+    for (let miss = 0; miss < 3; miss++) {
+      expect(watch.nextDelayMs()).toBe(3_600_000);
+      remindAfter(3_600_000);
+      watch.turnEnded();
+    }
 
     requests.push({ from: "thimble", text: "now build a wall", at: now() });
     watch.check();
     expect(watch.nextDelayMs()).toBe(60_000);
-    // it works on the new request, stops, and a reminder that leads to work resets the wait too
-    watch.toolStarted("minecraft_build");
+    // Even if it does not take any action in the new turn, the wait is short again.
     watch.turnEnded();
-    expect(remindAfter(60_000)).toBe(true);
+    remindAfter(60_000);
+    watch.turnEnded();
+    remindAfter(240_000);
+    // A reminder that leads to work resets the wait too.
     watch.toolStarted("minecraft_build");
     watch.turnEnded();
     expect(watch.nextDelayMs()).toBe(60_000);
