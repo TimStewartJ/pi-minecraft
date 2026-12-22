@@ -84,7 +84,7 @@ describe("IdleWatch", () => {
   });
 
   it("adds a fact about lingering hostile mobs when there is one", () => {
-    const lingering = "Hostile mobs repeatedly seen within 48 blocks horizontally: 1 test_roamer (sightings span at least 15 min).";
+    const lingering = "Hostile mobs repeatedly seen within 72 blocks horizontally: 1 test_roamer (sightings span at least 15 min; last seen at 100 64 -100, level with you).";
     const { watch, queued, advance } = setup({ lingering });
     watch.turnEnded();
     advance(60_000);

@@ -7,7 +7,7 @@ import { RequestLog, restartNotice } from "./requests.js";
 
 describe("requests across restarts", () => {
   it("includes repeated sightings in a restart notice even if there is nothing else to tell", () => {
-    const lingering = "Hostile mobs repeatedly seen within 48 blocks horizontally: 1 test_roamer (sightings span at least 15 min).";
+    const lingering = "Hostile mobs repeatedly seen within 72 blocks horizontally: 1 test_roamer (sightings span at least 15 min; last seen at 100 64 -100, level with you).";
     expect(restartNotice({ requests: [], lingering, now: 0 })?.split("\n").at(-1)).toBe(lingering);
   });
 

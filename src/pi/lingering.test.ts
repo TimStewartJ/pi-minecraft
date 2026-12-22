@@ -5,7 +5,7 @@ import { LingeringHostiles } from "./lingering.js";
 const MINUTE = 60_000;
 const here = { x: 100, y: 64, z: -100 };
 const roamer: SerializedEntity = { id: 1, uuid: "roamer-1", name: "minecraft:test_roamer", type: "hostile", position: here };
-const oneRoamer = (span: string) => `Hostile mobs repeatedly seen within 48 blocks horizontally: 1 test_roamer (sightings span at least ${span}).`;
+const oneRoamer = (span: string, at = "100 64 -100, level with you") => `Hostile mobs repeatedly seen within 72 blocks horizontally: 1 test_roamer (sightings span at least ${span}; last seen at ${at}).`;
 
 function setup() {
   let now = 1_000_000;
@@ -56,7 +56,7 @@ describe("LingeringHostiles", () => {
     await sample(1, [...group, sentry]);
     await keepSeeing(40, [...group, sentry]);
     expect(tracker.describe()).toBe(
-      "Hostile mobs repeatedly seen within 48 blocks horizontally: 6 test_roamer (sightings span at least 6.2 h), 1 test_sentry (sightings span at least 40 min).",
+      "Hostile mobs repeatedly seen within 72 blocks horizontally: 6 test_roamer (sightings span at least 6.2 h; nearest last seen at 100 64 -100, level with you), 1 test_sentry (sightings span at least 40 min; last seen at 100 64 -100, level with you).",
     );
   });
 
@@ -86,14 +86,25 @@ describe("LingeringHostiles", () => {
 
   it("uses horizontal distance from the NPC, ignoring non-hostile mobs", async () => {
     const { tracker, sample, keepSeeing } = setup();
-    const high = { ...roamer, position: { ...here, x: here.x + 48, y: here.y + 80 }, distance: 93 };
-    const outside = { ...roamer, id: 2, uuid: "other-2", position: { ...here, x: here.x + 40, z: here.z + 40 } };
+    const high = { ...roamer, position: { ...here, x: here.x + 48, y: here.y + 80, z: here.z + 48 }, distance: 105 };
+    const outside = { ...roamer, id: 2, uuid: "other-2", position: { ...here, x: here.x + 60, z: here.z + 60 } };
     const passive = { ...roamer, id: 3, uuid: "other-3", type: "passive" };
     await sample(0, [high, outside, passive]);
     await keepSeeing(15, [high, outside, passive]);
-    expect(tracker.describe()).toBe(oneRoamer("15 min"));
+    expect(tracker.describe()).toBe(oneRoamer("15 min", "148 144 -52, 80 blocks above you"));
     await sample(1, [{ ...outside, uuid: high.uuid }]); // positively seen leaving the radius, not just absent
     expect(tracker.describe()).toBeUndefined();
+  });
+
+  it("leaves out mobs deep below the NPC and gives the nearest position of a group", async () => {
+    const { tracker, sample, keepSeeing } = setup();
+    const at = (id: number, dx: number, dy: number) => ({ ...roamer, id, uuid: `r-${id}`, position: { ...here, x: here.x + dx, y: here.y + dy } });
+    const mobs = [at(1, 5, -33), at(2, 60, 21), at(3, 50, -32)];
+    await sample(0, mobs);
+    await keepSeeing(15, mobs);
+    expect(tracker.describe()).toBe(
+      "Hostile mobs repeatedly seen within 72 blocks horizontally: 2 test_roamer (sightings span at least 15 min; nearest last seen at 150 32 -100, 32 blocks below you).",
+    );
   });
 
   it.each([
