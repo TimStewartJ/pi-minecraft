@@ -897,6 +897,7 @@ public final class ActionRunner {
 		int seen = Seen.forget(Minecraft.getInstance());
 		boolean bed = SpawnBed.forget();
 		int hurts = Hurts.forget();
+		WornOut.take();
 		Deaths.forget();
 		Doors.forget();
 		Footing.forget();
@@ -1821,9 +1822,23 @@ public final class ActionRunner {
 		}
 	}
 
-	/** An action's result with what it left standing, the respawn bed it broke, what hurt it and what it broke by hand. */
+	/** An action's result with what it left standing, the respawn bed it broke, what hurt it, what it broke by hand and what wore out. */
 	private static ActionResult finalResult(Minecraft mc, Running run, ActionResult result) {
-		return withLeftStanding(mc, run, withSpawnBed(withHurts(mc, run, withHandBreaking(mc, run, result))));
+		return withLeftStanding(mc, run, withSpawnBed(withHurts(mc, run, withWornOut(run, withHandBreaking(mc, run, result)))));
+	}
+
+	/** What the player held or wore that broke since the last result (in this action or a fight before it), added to its result. */
+	private static ActionResult withWornOut(Running run, ActionResult result) {
+		List<String> broken = run.reflex ? List.of() : WornOut.take();
+		if (broken.isEmpty()) {
+			return result;
+		}
+		JsonObject data = result.data() == null ? new JsonObject() : result.data();
+		JsonArray items = new JsonArray();
+		broken.forEach(items::add);
+		data.add("wornOut", items);
+		String note = "your " + String.join(" and ", broken).replace("minecraft:", "") + " wore out and broke";
+		return new ActionResult(result.ok(), result.action(), (result.message() == null ? "" : result.message()) + "; " + note, data);
 	}
 
 	/**

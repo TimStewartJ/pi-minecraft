@@ -350,8 +350,16 @@ final class Inventories {
 		return best;
 	}
 
+	/**
+	 * How much faster than a hand the stack breaks {@code state}. A sword counts as a hand where it is only half as fast
+	 * again (leaves, vines, melons): that saves a tenth of a second and costs the weapon two uses a block. Bamboo and
+	 * cobwebs, which it cuts at once, are its to cut.
+	 */
 	static float toolSpeed(ItemStack stack, BlockState state) {
-		return stack.isEmpty() ? 1.0f : stack.getDestroySpeed(state);
+		if (stack.isEmpty() || stack.is(net.minecraft.tags.ItemTags.SWORDS) && state.is(net.minecraft.tags.BlockTags.SWORD_EFFICIENT)) {
+			return 1.0f;
+		}
+		return stack.getDestroySpeed(state);
 	}
 
 	/** Uses left at which a tool counts as worn out: Baritone stops mining with it there (its item saver). */

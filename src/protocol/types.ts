@@ -15,6 +15,9 @@ export interface SerializedItem {
   count: number;
   metadata?: number | undefined;
   slot?: number | undefined;
+  /** Uses before a tool, weapon or armor piece breaks, and how many a new one has. */
+  usesLeft?: number | undefined;
+  usesNew?: number | undefined;
 }
 
 export interface SerializedEntity {

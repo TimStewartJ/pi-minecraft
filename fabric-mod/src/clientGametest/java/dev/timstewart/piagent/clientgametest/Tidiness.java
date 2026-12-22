@@ -213,6 +213,69 @@ final class Tidiness {
 	}
 
 	/**
+	 * A sword cuts leaves a little faster than a hand, at two uses a block: Dobby, 2026-12-22, wore his only iron sword out
+	 * clearing leaves around spruces. Held or carried, it is left alone for leaves, by one dig and by a whole felling.
+	 */
+	static void swordSparedOnLeaves(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.clearAround(14);
+		s.giveOnly(new ItemStack(Items.IRON_SWORD), new ItemStack(Items.STONE_AXE));
+		BlockPos leaf = s.area.offset(2, 0, 0);
+		s.server.runOnServer(srv -> srv.overworld().setBlockAndUpdate(leaf, Blocks.SPRUCE_LEAVES.defaultBlockState()
+			.setValue(net.minecraft.world.level.block.LeavesBlock.PERSISTENT, true)));
+		s.waitForBlock(leaf, Blocks.SPRUCE_LEAVES);
+		Check.that(s.api.act("{\"type\":\"equip_item\",\"item\":\"iron_sword\",\"destination\":\"hand\",\"timeoutMs\":10000}").ok(), "hold the sword");
+		Api.Response one = dig(s, leaf);
+		Check.that(one.ok(), "dig the leaves: %s", one.json());
+		Check.equal("sword wear from one leaf block", wear(s, Items.IRON_SWORD), 0);
+		Gathering.tree(s, s.area.offset(4, 0, 2), Blocks.SPRUCE_LOG, Blocks.SPRUCE_LEAVES, 7, 1);
+		Api.Response felled = s.api.act("{\"type\":\"collect_block\",\"block\":\"minecraft:spruce_log\",\"count\":1,\"radius\":16,\"timeoutMs\":120000}");
+		Check.that(felled.ok() && s.serverCount(Items.SPRUCE_LOG) == 7, "fell the spruce: %s", felled.json());
+		Check.equal("sword wear from a felling", wear(s, Items.IRON_SWORD), 0);
+		Check.that(wear(s, Items.STONE_AXE) > 0, "the axe did not cut the logs");
+	}
+
+	/**
+	 * What a player sees on the bar under a tool and hears when it breaks: the uses left are in the inventory, and the
+	 * result of the action a pickaxe broke in says so, once (Dobby, 2026-12-22, looked for a sword and an axe that had
+	 * worn out, told only that they were no longer there).
+	 */
+	static void toolWearTold(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		ItemStack last = new ItemStack(Items.STONE_PICKAXE);
+		last.setDamageValue(last.getMaxDamage() - 1);
+		s.giveOnly(last, new ItemStack(Items.IRON_SWORD), new ItemStack(Items.BREAD, 3));
+		Check.that(s.api.act("{\"type\":\"equip_item\",\"item\":\"stone_pickaxe\",\"destination\":\"hand\",\"timeoutMs\":10000}").ok(), "hold the stone pickaxe");
+		for (com.google.gson.JsonElement element : s.api.post("/observe", "{\"radius\":4,\"maxBlocks\":1,\"maxEntities\":0}").json().getAsJsonArray("inventory")) {
+			JsonObject item = element.getAsJsonObject();
+			String name = item.get("name").getAsString();
+			if (name.equals("minecraft:bread")) {
+				Check.that(!item.has("usesLeft"), "bread has uses: %s", item);
+			} else {
+				Check.that(item.has("usesLeft") && item.get("usesLeft").getAsInt() == (name.equals("minecraft:stone_pickaxe") ? 1 : item.get("usesNew").getAsInt())
+					&& item.get("usesNew").getAsInt() > 100, "uses left: %s", item);
+			}
+		}
+		s.setBlocks(Blocks.STONE, s.area.offset(2, 0, 0), s.area.offset(2, 0, 2));
+		Api.Response broke = dig(s, s.area.offset(2, 0, 0));
+		Check.equal("pickaxes left", s.serverCount(Items.STONE_PICKAXE), 0);
+		Check.that(broke.ok() && broke.message().contains("stone_pickaxe wore out and broke") && broke.data().has("wornOut"), "the pickaxe broke unsaid: %s", broke.json());
+		Api.Response next = dig(s, s.area.offset(2, 0, 2));
+		Check.that(next.ok() && !next.message().contains("wore out"), "said twice: %s", next.json());
+	}
+
+	private static int wear(PiAgentClientGameTests.Scenarios s, net.minecraft.world.item.Item item) {
+		return s.server.computeOnServer(srv -> {
+			var inventory = PiAgentClientGameTests.Scenarios.npc(srv).getInventory();
+			for (int i = 0; i < inventory.getContainerSize(); i++) {
+				if (inventory.getItem(i).is(item)) {
+					return inventory.getItem(i).getDamageValue();
+				}
+			}
+			return -1;
+		});
+	}
+	/**
 	 * Taking down a ladder tower (a post, a ladder up it and two footholds beside its top), as one build of air: Dobby,
 	 * 2026-12-22, stepped off the last foothold for the ladder top beside it, went over it and fell fifteen blocks.
 	 */

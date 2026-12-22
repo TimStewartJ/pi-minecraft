@@ -419,7 +419,7 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
     defineTool({
       name: "minecraft_inventory",
       label: "Minecraft Inventory",
-      description: "List the NPC's inventory: item names, display names, counts and slots.",
+      description: "List the NPC's inventory: item names, display names, counts and slots, and for tools, weapons and armor the uses left before they break (usesLeft) and when new (usesNew).",
       promptSnippet: "minecraft_inventory: list exactly what items you carry.",
       parameters: Type.Object({}),
       async execute() {

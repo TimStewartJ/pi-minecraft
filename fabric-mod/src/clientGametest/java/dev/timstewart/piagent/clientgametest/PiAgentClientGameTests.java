@@ -272,6 +272,8 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 			new Scenario("pick-up-after-death", Tidiness::pickUpAfterDeath),
 			new Scenario("worn-tool-stops", Tidiness::wornToolStops),
 			new Scenario("worn-tool-drop-told", Tidiness::wornToolDropTold),
+			new Scenario("sword-spared-on-leaves", Tidiness::swordSparedOnLeaves),
+			new Scenario("tool-wear-told", Tidiness::toolWearTold),
 			new Scenario("ladder-tower-cleared", Tidiness::ladderTowerCleared),
 			new Scenario("foothold-beside-ladder", Tidiness::footholdBesideLadder),
 			new Scenario("ladder-from-walkway", Tidiness::ladderFromWalkway),

@@ -195,6 +195,11 @@ final class Observer {
 		json.addProperty("type", BuiltInRegistries.ITEM.getId(stack.getItem()));
 		json.addProperty("count", stack.getCount());
 		json.addProperty("slot", slot);
+		if (stack.isDamageableItem()) {
+			// what the bar under a tool, weapon or armor piece shows a player
+			json.addProperty("usesLeft", stack.getMaxDamage() - stack.getDamageValue());
+			json.addProperty("usesNew", stack.getMaxDamage());
+		}
 		return json;
 	}
 

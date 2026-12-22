@@ -11,6 +11,7 @@
 		"EdgeGuardMixin",
 		"LadderHoldMixin",
 		"HealthChangeMixin",
+		"ItemBrokeMixin",
 		"BiomeManagerAccessor",
 		"ClientLevelAccessor",
 		"BlockStatePredictionAccessor",
