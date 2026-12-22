@@ -1385,18 +1385,23 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 		/**
 		 * Teleports the NPC to this scenario's area and waits until the client has it and the terrain around it. A body still
 		 * running from the last scenario's fight steps off the spot once it is there: it is put back until it stays.
+		 * A block on the spot (a round's own wall, still standing) pushes it out beside it: at rest there will do.
 		 */
 		void goToArea() {
 			BlockPos to = area;
+			Vec3 last = null;
 			for (int waited = 0; ; waited += 5) {
 				if (waited % 100 == 0 && !ctx.computeOnClient(mc -> standsAt(mc, to))) {
 					server.runOnServer(srv -> npc(srv).teleportTo(srv.overworld(), to.getX() + 0.5, GROUND, to.getZ() + 0.5, Set.of(), 0, 0, true));
 				}
 				ctx.waitTicks(5);
-				if (ctx.computeOnClient(mc -> standsAt(mc, to) && chunksLoaded(mc, to, 3))) {
+				Vec3 now = ctx.computeOnClient(mc -> mc.player.position());
+				boolean beside = waited >= 20 && now.equals(last) && now.distanceToSqr(to.getX() + 0.5, GROUND, to.getZ() + 0.5) < 1;
+				last = now;
+				if (ctx.computeOnClient(mc -> (beside || standsAt(mc, to)) && chunksLoaded(mc, to, 3))) {
 					break;
 				}
-				Check.that(waited < 1200, "not at the scenario's area %s with its terrain loaded: at %s", to, ctx.computeOnClient(mc -> mc.player.position()));
+				Check.that(waited < 1200, "not at the scenario's area %s with its terrain loaded: at %s", to, now);
 			}
 			ctx.waitTicks(10);
 		}
