@@ -10,6 +10,7 @@ import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.tags.BlockTags;
 import net.minecraft.tags.FluidTags;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.Entity;
@@ -50,8 +51,8 @@ public final class Footing {
 		return landing.water() ? 0 : box.minY - landing.top();
 	}
 
-	/** Where a fall onto these columns would end: the top of what it lands on, and whether that is water. */
-	private record Landing(double top, boolean water) {
+	/** Where a fall onto these columns would end: the top of what it lands on, and whether that is water or a ladder it is held by. */
+	private record Landing(double top, boolean water, boolean ladder) {
 	}
 
 	/**
@@ -283,6 +284,92 @@ public final class Footing {
 	}
 
 	/**
+	 * The way the player pushes this tick (as {@code travel} takes it: sideways and ahead of where it looks), changed where
+	 * it would carry it over the top of a ladder and down the far side. A ladder holds only what falls through its own
+	 * block: stepping onto one from beside its top a player slows down at the edge, and in the air and then on the ladder
+	 * pushes back against its drift until it hangs still. Called from the movement code ({@code EdgeGuardMixin}).
+	 */
+	public static Vec3 steer(LocalPlayer player, Vec3 input) {
+		Minecraft mc = Minecraft.getInstance();
+		if (lettingGo || mc.level == null || player != mc.player || player.isInWater() || player.isInLava() || player.isPassenger()
+			|| player.getAbilities().flying || player.isFallFlying()) {
+			return input;
+		}
+		Vec3 motion = player.getDeltaMovement();
+		if (player.onGround() || player.onClimbable()) {
+			jumping = false;
+		} else if (motion.y > 0) {
+			jumping = true;
+		}
+		Vec3 drift = new Vec3(motion.x, 0, motion.z);
+		if (jumping || drift.lengthSqr() < 1.0e-6) {
+			// a jump goes where it was meant to: over a ladder too
+			return input;
+		}
+		AABB box = player.getBoundingBox();
+		if (player.onGround()) {
+			for (int ticks = 1; ticks <= 2; ticks++) {
+				if (missesLadder(mc.level, box.move(drift.x * ticks, 0, drift.z * ticks), new Vec3(drift.x, 0, drift.z), AIR_PUSH)) {
+					return input.scale(SLOW_STEP);
+				}
+			}
+			return input;
+		}
+		if (!missesLadder(mc.level, box, motion, 0)) {
+			return input;
+		}
+		// as much as a movement key changes the speed by in the air, straight against the drift (pathfinding turns the body
+		// for its own steps, so which key that is depends on more than where the player looks)
+		player.setDeltaMovement(motion.subtract(drift.scale(Math.min(1, AIR_PUSH / drift.length()))));
+		return new Vec3(0, input.y, 0);
+	}
+
+	/** In the air from a jump (or thrown up), not from a step off something. */
+	private static boolean jumping;
+
+	/** What a push in the air changes the speed by each tick. */
+	private static final double AIR_PUSH = 0.02;
+	/** The part of a full step a careful one is (sneaking pace). */
+	private static final double SLOW_STEP = 0.3;
+	/** How near the side of the ladder's block it may come before it counts as over it. */
+	private static final double LADDER_MARGIN = 0.1;
+
+	/** How much of the body's side counts as nothing when telling what holds it. */
+	private static final double SLIVER = 0.1;
+
+	/**
+	 * Whether a body falling toward a ladder under its middle, moving like this and pushing back by {@code brake} a tick,
+	 * leaves the ladder's block, on the way down to it or sliding on once it hangs there, over more than a safe drop.
+	 */
+	private static boolean missesLadder(ClientLevel level, AABB body, Vec3 motion, double brake) {
+		// a corner of the body just over the ladder's plate, or over what is beyond it, is not standing on it: it slips off
+		AABB box = body.inflate(-SLIVER, 0, -SLIVER);
+		Landing under = landing(level, box, Set.of());
+		if (!under.ladder() || body.minY - under.top() > SAFE_DROP) {
+			return false;
+		}
+		int cellX = (int)Math.floor((box.minX + box.maxX) / 2);
+		int cellZ = (int)Math.floor((box.minZ + box.maxZ) / 2);
+		Vec3 side = new Vec3(motion.x, 0, motion.z);
+		AABB at = box;
+		for (int tick = 0; tick < 40 && side.lengthSqr() > 1.0e-6; tick++) {
+			double speed = side.length();
+			side = speed <= brake ? Vec3.ZERO : side.scale((speed - brake) / speed);
+			at = at.move(side);
+			side = side.scale(0.91);
+			double x = (at.minX + at.maxX) / 2 + Math.signum(motion.x) * LADDER_MARGIN;
+			double z = (at.minZ + at.maxZ) / 2 + Math.signum(motion.z) * LADDER_MARGIN;
+			if ((int)Math.floor(x) != cellX || (int)Math.floor(z) != cellZ) {
+				double halfX = (at.maxX - at.minX) / 2;
+				double halfZ = (at.maxZ - at.minZ) / 2;
+				Landing beyond = landing(level, new AABB(x - halfX, box.minY, z - halfZ, x + halfX, box.maxY, z + halfZ), Set.of());
+				return !beyond.water() && box.minY - beyond.top() > SAFE_DROP;
+			}
+		}
+		return false;
+	}
+
+	/**
 	 * Whether a fall from this box would end in lava: under its footprint, within {@link #SAFE_DROP} + 1 blocks, the
 	 * highest thing below is lava rather than ground or water to stand or swim on.
 	 */
@@ -353,10 +440,16 @@ public final class Footing {
 	/** Ticks of a jump's sideways drift counted: the air slows it by 9% a tick and it is back at take-off height in about twelve. */
 	private static final double AIR_DRIFT_TICKS = 8;
 
-	/** The highest landing under the box's footprint, skipping {@code gone}; a long way down when there is none. */
+	/**
+	 * The highest landing under the box's footprint, skipping {@code gone}; a long way down when there is none. Only what
+	 * is really under the box holds it: a ladder, a trapdoor or a pane beside the feet is a thin plate at one side of its
+	 * block (Dobby, 2026-12-22: the foothold dug from under its feet for the ladder beside it, fifteen blocks down).
+	 */
 	private static Landing landing(ClientLevel level, AABB box, Set<BlockPos> gone) {
 		int fromY = (int)Math.floor(box.minY - 1.0e-4);
-		Landing best = new Landing(box.minY - SEARCH, false);
+		Landing best = new Landing(box.minY - SEARCH, false, false);
+		int middleX = (int)Math.floor((box.minX + box.maxX) / 2);
+		int middleZ = (int)Math.floor((box.minZ + box.maxZ) / 2);
 		BlockPos.MutableBlockPos at = new BlockPos.MutableBlockPos();
 		for (int x = (int)Math.floor(box.minX); x <= (int)Math.floor(box.maxX - 1.0e-7); x++) {
 			for (int z = (int)Math.floor(box.minZ); z <= (int)Math.floor(box.maxZ - 1.0e-7); z++) {
@@ -367,20 +460,39 @@ public final class Footing {
 					}
 					BlockState state = level.getBlockState(at);
 					if (state.getFluidState().is(FluidTags.WATER)) {
-						Landing water = new Landing(y + state.getFluidState().getHeight(level, at), true);
+						Landing water = new Landing(y + state.getFluidState().getHeight(level, at), true, false);
 						best = water.top() > best.top() ? water : best;
 						break;
 					}
-					VoxelShape shape = state.getCollisionShape(level, at);
-					if (!shape.isEmpty()) {
-						double top = Math.min(box.minY, y + shape.max(Direction.Axis.Y));
-						// solid ground beats water at the same height
-						best = top > best.top() || (top == best.top() && best.water()) ? new Landing(top, false) : best;
+					double top = topUnder(state.getCollisionShape(level, at), at, box);
+					// falling down through a ladder's cell, it is held by the ladder
+					boolean ladder = x == middleX && z == middleZ && top < y + 1.0 && state.is(BlockTags.CLIMBABLE);
+					if (ladder) {
+						top = y + 1.0;
+					}
+					if (top > Double.NEGATIVE_INFINITY) {
+						top = Math.min(box.minY, top);
+						// solid ground beats water or a ladder at the same height
+						best = top > best.top() || (top == best.top() && !ladder && (best.water() || best.ladder())) ? new Landing(top, false, ladder) : best;
 						break;
 					}
 				}
 			}
 		}
 		return best;
+	}
+
+	/** The top of the parts of a block's shape that are under the box; negative infinity when none is. */
+	private static double topUnder(VoxelShape shape, BlockPos at, AABB box) {
+		double[] top = {Double.NEGATIVE_INFINITY};
+		if (!shape.isEmpty()) {
+			shape.forAllBoxes((minX, minY, minZ, maxX, maxY, maxZ) -> {
+				if (at.getX() + maxX > box.minX + 1.0e-7 && at.getX() + minX < box.maxX - 1.0e-7 && at.getZ() + maxZ > box.minZ + 1.0e-7
+					&& at.getZ() + minZ < box.maxZ - 1.0e-7) {
+					top[0] = Math.max(top[0], at.getY() + maxY);
+				}
+			});
+		}
+		return top[0];
 	}
 }

@@ -654,6 +654,9 @@ final class AreaMineTask implements Task {
 
 	private void dig(Minecraft mc, LocalPlayer player, BlockPos block) {
 		breakingTicks++;
+		// on a ladder it holds on (sneaking) while it breaks, rather than sliding down out of reach (on scaffolding, sneaking goes down)
+		holdingOn = player.onClimbable() && !player.onGround() && !mc.level.getBlockState(player.blockPosition()).is(net.minecraft.world.level.block.Blocks.SCAFFOLDING);
+		mc.options.keyShift.setDown(holdingOn);
 		Vec3 center = Vec3.atCenterOf(block);
 		player.lookAt(EntityAnchorArgument.Anchor.EYES, center);
 		Direction face = ActionRunner.facing(player.getEyePosition().subtract(center));
@@ -675,7 +678,14 @@ final class AreaMineTask implements Task {
 			mc.gameMode.stopDestroyBlock();
 		}
 		digStarted = false;
+		if (holdingOn) {
+			holdingOn = false;
+			mc.options.keyShift.setDown(false);
+		}
 	}
+
+	/** Sneaking to stay where it is on a ladder while it breaks a block. */
+	private boolean holdingOn;
 
 	/** The nearest item that appeared near the block after it broke: whatever it dropped (flint as well as gravel). */
 	private ItemEntity nearestDrop(Minecraft mc, LocalPlayer player) {

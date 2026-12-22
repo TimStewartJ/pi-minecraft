@@ -212,6 +212,85 @@ final class Tidiness {
 		Check.equal("pickaxe spared", s.serverCount(Items.STONE_PICKAXE), 1);
 	}
 
+	/**
+	 * Taking down a ladder tower (a post, a ladder up it and two footholds beside its top), as one build of air: Dobby,
+	 * 2026-12-22, stepped off the last foothold for the ladder top beside it, went over it and fell fifteen blocks.
+	 */
+	static void ladderTowerCleared(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		BlockPos o = s.area.offset(4, 0, 0);
+		s.command("fill %d %d %d %d %d %d minecraft:spruce_planks", o.getX(), o.getY(), o.getZ(), o.getX(), o.getY() + 18, o.getZ());
+		s.command("fill %d %d %d %d %d %d minecraft:ladder[facing=east]", o.getX() + 1, o.getY(), o.getZ(), o.getX() + 1, o.getY() + 18, o.getZ());
+		s.setBlocks(Blocks.SPRUCE_PLANKS, o.offset(0, 15, 1), o.offset(1, 15, 1));
+		s.waitForBlock(o.offset(1, 18, 0), Blocks.LADDER);
+		s.giveOnly(new ItemStack(Items.STONE_AXE), new ItemStack(Items.DIRT, 18));
+		Api.Response got = s.api.act("{\"type\":\"build\",\"timeoutMs\":240000,\"limit\":64,\"parts\":[%s,%s]}",
+			air(o, o.offset(1, 18, 0)), air(o.offset(0, 15, 1), o.offset(1, 15, 1)));
+		float health = s.server.computeOnServer(srv -> srv.getPlayerList().getPlayers().get(0).getHealth());
+		Check.that(health >= 20, "hurt taking the tower down (health %.0f): %s", health, got.json());
+		long left = s.server.computeOnServer(srv -> BlockPos.betweenClosedStream(o, o.offset(1, 18, 1)).filter(pos -> !srv.overworld().getBlockState(pos).isAir()).count());
+		Check.that(got.ok() && left == 0, "%d blocks of the tower left: %s", left, got.json());
+	}
+
+	/**
+	 * Taking out the foothold it stands on, fifteen up beside the top of a ladder, from a row of spots across the foothold:
+	 * by the ladder's plate or clear of it, it steps onto the ladder and never past it.
+	 */
+	static void footholdBesideLadder(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		BlockPos o = s.area.offset(4, 0, 0);
+		s.command("fill %d %d %d %d %d %d minecraft:spruce_planks", o.getX(), o.getY(), o.getZ(), o.getX(), o.getY() + 14, o.getZ());
+		s.command("fill %d %d %d %d %d %d minecraft:ladder[facing=east]", o.getX() + 1, o.getY(), o.getZ(), o.getX() + 1, o.getY() + 14, o.getZ());
+		s.waitForBlock(o.offset(1, 14, 0), Blocks.LADDER);
+		BlockPos foothold = o.offset(1, 15, 1);
+		s.giveOnly(new ItemStack(Items.STONE_AXE));
+		List<String> hurt = new ArrayList<>();
+		for (int hundredths = 40; hundredths <= 60; hundredths += 2) {
+			s.setBlocks(Blocks.SPRUCE_PLANKS, foothold);
+			s.command("effect give @a minecraft:instant_health 1 10");
+			s.command("tp @a %.2f %d %.2f", foothold.getX() + hundredths / 100.0, foothold.getY() + 1, foothold.getZ() + 0.3);
+			s.ctx.waitTicks(15);
+			Api.Response got = s.api.act("{\"type\":\"build\",\"timeoutMs\":60000,\"limit\":64,\"parts\":[%s]}", air(foothold, foothold));
+			float health = s.server.computeOnServer(srv -> srv.getPlayerList().getPlayers().get(0).getHealth());
+			if (!got.ok() || health < 20) {
+				hurt.add("0.%d (health %.0f, %s)".formatted(hundredths, health, got.message().replaceAll("^.*?(fell \\d+ blocks|stopped[^(]*).*$", "$1")));
+			}
+		}
+		Check.equal("starts across the foothold it was hurt from", hurt, List.of());
+	}
+
+	/**
+	 * Along a walkway one wide, fifteen up, onto a ladder at its end and down it, from each side the ladder's top can be
+	 * come at (along the wall it hangs on, both ways, and straight at the wall): never over it and down past it.
+	 */
+	static void ladderFromWalkway(PiAgentClientGameTests.Scenarios s) {
+		int[][] ways = {{0, 1}, {0, -1}, {1, 0}};
+		for (int[] way : ways) {
+			s.goToArea();
+			BlockPos o = s.area.offset(0, 0, 0);
+			s.command("fill %d %d %d %d %d %d minecraft:air", o.getX() - 8, o.getY(), o.getZ() - 8, o.getX() + 8, o.getY() + 18, o.getZ() + 8);
+			// a wall one wide with a ladder on its east side, from the ground up to the walkway's floor
+			s.command("fill %d %d %d %d %d %d minecraft:spruce_planks", o.getX(), o.getY(), o.getZ(), o.getX(), o.getY() + 14, o.getZ());
+			s.command("fill %d %d %d %d %d %d minecraft:ladder[facing=east]", o.getX() + 1, o.getY(), o.getZ(), o.getX() + 1, o.getY() + 14, o.getZ());
+			BlockPos near = o.offset(1 + way[0], 14, way[1]);
+			BlockPos far = o.offset(1 + 7 * way[0], 14, 7 * way[1]);
+			s.command("fill %d %d %d %d %d %d minecraft:spruce_planks", near.getX(), near.getY(), near.getZ(), far.getX(), far.getY(), far.getZ());
+			s.waitForBlock(far, Blocks.SPRUCE_PLANKS);
+			s.waitForBlock(o.offset(1, 14, 0), Blocks.LADDER);
+			s.command("tp @a %.1f %d %.1f", far.getX() + 0.5, far.getY() + 1, far.getZ() + 0.5);
+			s.ctx.waitTicks(20);
+			Api.Response got = s.api.act("{\"type\":\"move_to\",\"position\":{\"x\":%d,\"y\":%d,\"z\":%d},\"range\":2,\"timeoutMs\":40000}", o.getX() + 1, o.getY(), o.getZ());
+			float health = s.server.computeOnServer(srv -> srv.getPlayerList().getPlayers().get(0).getHealth());
+			Check.that(got.ok() && health >= 20, "down the ladder from the walkway %d,%d (health %.0f): %s", way[0], way[1], health, got.json());
+		}
+		s.command("fill %d %d %d %d %d %d minecraft:air", s.area.getX() - 8, s.area.getY(), s.area.getZ() - 8, s.area.getX() + 8, s.area.getY() + 18, s.area.getZ() + 8);
+	}
+
+	private static String air(BlockPos from, BlockPos to) {
+		return "{\"from\":{\"x\":%d,\"y\":%d,\"z\":%d},\"to\":{\"x\":%d,\"y\":%d,\"z\":%d},\"block\":\"air\"}".formatted(
+			from.getX(), from.getY(), from.getZ(), to.getX(), to.getY(), to.getZ());
+	}
+
 	private static Api.Response dig(PiAgentClientGameTests.Scenarios s, BlockPos pos) {
 		return s.api.act("{\"type\":\"dig_block\",\"position\":{\"x\":%d,\"y\":%d,\"z\":%d},\"pickup\":true,\"timeoutMs\":30000}", pos.getX(), pos.getY(), pos.getZ());
 	}
