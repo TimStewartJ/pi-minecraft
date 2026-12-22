@@ -1904,6 +1904,29 @@ public final class ActionRunner {
 		run.digStarted = false;
 	}
 
+	/**
+	 * Whether nothing moves the body now and nothing means it to: no movement key, no path, no follow, the guardian
+	 * leaving it alone (or only eating), and no action but one done from where it is. Walks and building move it down a
+	 * ladder by letting it slide, so while they run it is theirs. Client thread.
+	 */
+	boolean keepsStill(Minecraft mc) {
+		if (following != null || navigator != null && navigator.hasPath() || guardian != null && guardian.active() && !guardian.eating()) {
+			return false;
+		}
+		if (mc.options.keyUp.isDown() || mc.options.keyDown.isDown() || mc.options.keyLeft.isDown() || mc.options.keyRight.isDown() || mc.options.keyJump.isDown()) {
+			return false;
+		}
+		return current == null || switch (current.action) {
+			case AgentAction.PlaceBlock place -> true;
+			case AgentAction.DigBlock dig -> true;
+			case AgentAction.ActivateBlock activate -> true;
+			case AgentAction.UseItem use -> true;
+			case AgentAction.EquipItem equip -> true;
+			case AgentAction.CraftItem craft -> true;
+			default -> false;
+		};
+	}
+
 	static void releaseMovement(Minecraft mc) {
 		mc.options.keyUp.setDown(false);
 		mc.options.keyJump.setDown(false);

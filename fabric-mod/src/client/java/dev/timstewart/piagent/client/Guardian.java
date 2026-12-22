@@ -583,6 +583,11 @@ final class Guardian {
 		return mode != Mode.IDLE;
 	}
 
+	/** Whether it has the body only to eat, standing (or hanging) where it is. Client thread. */
+	boolean eating() {
+		return mode == Mode.EAT;
+	}
+
 	/** One line for a refused action: what the guardian is busy with. */
 	String describe() {
 		String what = switch (mode) {

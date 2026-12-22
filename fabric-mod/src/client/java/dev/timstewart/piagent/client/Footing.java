@@ -324,6 +324,17 @@ public final class Footing {
 		return new Vec3(0, input.y, 0);
 	}
 
+	/**
+	 * Whether the player holds on to the ladder (or vine) it hangs on instead of sliding down it, as sneaking does: while
+	 * nothing moves it (Dobby, 2026-12-22: arrived at a ladder's top to put a torch up, twelve blocks down again by the
+	 * time it did). Called from the movement code ({@code LadderHoldMixin}).
+	 */
+	public static boolean holdOn(LocalPlayer player) {
+		Minecraft mc = Minecraft.getInstance();
+		ActionRunner runner = PiAgentClient.runner();
+		return !lettingGo && runner != null && player == mc.player && !player.onGround() && !player.isInWater() && !player.isInLava() && runner.keepsStill(mc);
+	}
+
 	/** In the air from a jump (or thrown up), not from a step off something. */
 	private static boolean jumping;
 

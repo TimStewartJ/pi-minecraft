@@ -286,6 +286,48 @@ final class Tidiness {
 		s.command("fill %d %d %d %d %d %d minecraft:air", s.area.getX() - 8, s.area.getY(), s.area.getZ() - 8, s.area.getX() + 8, s.area.getY() + 18, s.area.getZ() + 8);
 	}
 
+	/**
+	 * Up a ladder to a spot on it and there it stays, as a player holding sneak does, while nothing moves it and while it
+	 * breaks and places a block from it (Dobby, 2026-12-22: up twelve blocks to light a roof, and by the next call back at
+	 * the bottom); told to go down, it goes down.
+	 */
+	static void ladderHoldsStill(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		BlockPos o = s.area.offset(0, 0, 0);
+		s.command("fill %d %d %d %d %d %d minecraft:air", o.getX() - 4, o.getY(), o.getZ() - 4, o.getX() + 4, o.getY() + 14, o.getZ() + 4);
+		s.command("fill %d %d %d %d %d %d minecraft:spruce_planks", o.getX(), o.getY(), o.getZ(), o.getX(), o.getY() + 11, o.getZ());
+		s.command("fill %d %d %d %d %d %d minecraft:ladder[facing=east]", o.getX() + 1, o.getY(), o.getZ(), o.getX() + 1, o.getY() + 11, o.getZ());
+		// what it breaks and puts back from up there: beside the wall, at eye height
+		BlockPos dirt = o.offset(0, 10, 1);
+		s.command("setblock %d %d %d minecraft:dirt", dirt.getX(), dirt.getY(), dirt.getZ());
+		s.waitForBlock(dirt, Blocks.DIRT);
+		s.waitForBlock(o.offset(1, 11, 0), Blocks.LADDER);
+		s.giveOnly(new ItemStack(Items.COBBLESTONE, 4));
+		s.command("tp @a %.1f %d %.1f", o.getX() + 3.5, o.getY(), o.getZ() + 0.5);
+		s.ctx.waitTicks(20);
+		Api.Response up = s.api.act("{\"type\":\"move_to\",\"position\":{\"x\":%d,\"y\":%d,\"z\":%d},\"range\":0.5,\"timeoutMs\":30000}", o.getX() + 1, o.getY() + 9, o.getZ());
+		Check.that(up.ok(), "up the ladder: %s", up.json());
+		double[] at = new double[4];
+		at[0] = height(s);
+		s.ctx.waitTicks(100);
+		at[1] = height(s);
+		Check.that(at[0] >= o.getY() + 8.5 && at[0] - at[1] < 0.6, "it slid down the ladder from %.1f to %.1f with nothing moving it", at[0] - o.getY(), at[1] - o.getY());
+		Api.Response dug = s.api.act("{\"type\":\"dig_block\",\"position\":{\"x\":%d,\"y\":%d,\"z\":%d},\"pickup\":false,\"timeoutMs\":20000}", dirt.getX(), dirt.getY(), dirt.getZ());
+		at[2] = height(s);
+		Api.Response placed = s.api.act("{\"type\":\"place_block\",\"position\":{\"x\":%d,\"y\":%d,\"z\":%d},\"item\":\"cobblestone\",\"timeoutMs\":20000}", dirt.getX(), dirt.getY(), dirt.getZ());
+		s.ctx.waitTicks(40);
+		at[3] = height(s);
+		Check.that(dug.ok() && placed.ok() && at[1] - at[2] < 0.6 && at[2] - at[3] < 0.6, "breaking and placing from the ladder, heights %.1f %.1f %.1f: %s %s",
+			at[1] - o.getY(), at[2] - o.getY(), at[3] - o.getY(), dug.json(), placed.json());
+		Api.Response down = s.api.act("{\"type\":\"move_to\",\"position\":{\"x\":%d,\"y\":%d,\"z\":%d},\"range\":1,\"timeoutMs\":30000}", o.getX() + 3, o.getY(), o.getZ());
+		float health = s.server.computeOnServer(srv -> srv.getPlayerList().getPlayers().get(0).getHealth());
+		Check.that(down.ok() && height(s) < o.getY() + 1 && health >= 20, "down the ladder again (health %.0f): %s", health, down.json());
+		s.command("fill %d %d %d %d %d %d minecraft:air", o.getX() - 4, o.getY(), o.getZ() - 4, o.getX() + 4, o.getY() + 14, o.getZ() + 4);
+	}
+
+	private static double height(PiAgentClientGameTests.Scenarios s) {
+		return s.server.computeOnServer(srv -> srv.getPlayerList().getPlayers().get(0).getY());
+	}
 	private static String air(BlockPos from, BlockPos to) {
 		return "{\"from\":{\"x\":%d,\"y\":%d,\"z\":%d},\"to\":{\"x\":%d,\"y\":%d,\"z\":%d},\"block\":\"air\"}".formatted(
 			from.getX(), from.getY(), from.getZ(), to.getX(), to.getY(), to.getZ());
