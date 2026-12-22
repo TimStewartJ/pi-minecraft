@@ -8,6 +8,7 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.WallTorchBlock;
 
@@ -538,7 +539,26 @@ final class Tidiness {
 			Check.that(after != null && after.get("openAbove").getAsInt() == 0 && !after.has("openAboveAt") && after.get("openAboveLight1To8").getAsInt() == 6
 				&& after.getAsJsonArray("openAboveLight1To8At").size() == 1, "the roof with a torch on one corner: %s", lit.json());
 			Check.that(lit.message().contains("open above with block light 1 to 8: 6 at ["), "the dim roof in the summary: %s", lit.message());
-			s.setBlocks(Blocks.AIR, a.offset(0, 4, 0));
+			// lower-half slabs over the roof: nothing can appear on them (no full top), nor in the space they fill, lit or not
+			// (live, Dobby 12-22: 209 of the castle's "dim roof spots" were its slab roof, and he went to light it)
+			s.command("fill %d %d %d %d %d %d minecraft:cobblestone_slab[type=bottom] replace minecraft:air", a.getX(), b.getY() + 1, a.getZ(), b.getX(), b.getY() + 1, b.getZ());
+			s.waitForBlock(b.above(), Blocks.COBBLESTONE_SLAB);
+			for (Block corner : new Block[] {Blocks.TORCH, Blocks.COBBLESTONE_SLAB}) {
+				s.setBlocks(corner, a.offset(0, 4, 0));
+				s.ctx.waitFor(mc -> mc.level.getBrightness(net.minecraft.world.level.LightLayer.BLOCK, far) == (corner == Blocks.TORCH ? 6 : 0), 1200);
+				Api.Response slabs = s.api.act("{\"type\":\"survey_area\",\"radius\":20,\"height\":6}");
+				JsonObject under = null;
+				for (var element : slabs.data().getAsJsonArray("structures")) {
+					if (element.getAsJsonObject().getAsJsonObject("from").get("x").getAsInt() == a.getX()) {
+						under = element.getAsJsonObject().getAsJsonObject("darkFloorSpots");
+					}
+				}
+				// (the torch's light falls in through the doorway: then no spot is left at all; without it the floor inside is dark)
+				boolean inside = under != null && under.get("underCover").getAsInt() == 10;
+				Check.that(inside == (corner != Blocks.TORCH) && (under == null || under.get("openAbove").getAsInt() == 0 && under.get("openAboveLight1To8").getAsInt() == 0),
+					"the roof under slabs, %s on its corner: %s", corner, slabs.json());
+			}
+			s.command("fill %d %d %d %d %d %d minecraft:air", a.getX(), b.getY() + 1, a.getZ(), b.getX(), b.getY() + 1, b.getZ());
 			s.command("fill %d %d %d %d %d %d minecraft:air", a.getX(), a.getY(), a.getZ(), b.getX(), b.getY(), b.getZ());
 		} finally {
 			s.api.act("{\"type\":\"reflex_policy\",\"torches\":true}");

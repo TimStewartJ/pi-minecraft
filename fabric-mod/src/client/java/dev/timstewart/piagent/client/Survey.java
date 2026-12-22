@@ -21,6 +21,7 @@ import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.entity.Leashable;
 import net.minecraft.world.entity.OwnableEntity;
 import net.minecraft.world.entity.SpawnPlacements;
@@ -31,6 +32,7 @@ import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.level.block.RotatedPillarBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
+import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.phys.AABB;
 
 /**
@@ -81,7 +83,7 @@ final class Survey {
 		List<Long> darkCovered = new ArrayList<>();
 		List<Long> darkOpen = new ArrayList<>();
 		List<Long> darkByDay = new ArrayList<>();
-		// floor under open sky lit only a little (block light 1 to 8): no night monsters, but a pillager patrol can appear there
+		// the top of a column lit only a little (block light 1 to 8): no night monsters, but a pillager patrol can appear there
 		List<Long> dimOpen = new ArrayList<>();
 		BlockPos.MutableBlockPos up = new BlockPos.MutableBlockPos();
 		BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
@@ -102,15 +104,16 @@ final class Survey {
 					int light = level.getBrightness(LightLayer.BLOCK, up);
 					if (light <= PATROL_LIGHT && (light == 0 ? darkCovered.size() + darkOpen.size() : dimOpen.size()) < MAX_DARK
 						&& !level.getBlockState(up).isCollisionShapeFullBlock(level, up)
-						&& SpawnPlacements.isSpawnPositionOk(net.minecraft.world.entity.EntityTypes.ZOMBIE, level, up)) {
-						boolean sky = level.canSeeSky(up);
-						if (light == 0) {
-							(sky ? darkOpen : darkCovered).add(up.asLong());
+						&& SpawnPlacements.isSpawnPositionOk(EntityTypes.ZOMBIE, level, up)) {
+						if (light > 0) {
+							if (patrolSpot(level, up)) {
+								dimOpen.add(up.asLong());
+							}
+						} else if (monsterFits(level, up)) {
+							(level.canSeeSky(up) ? darkOpen : darkCovered).add(up.asLong());
 							if (level.getBrightness(LightLayer.SKY, up) <= DAYLIGHT_SPAWN) {
 								darkByDay.add(up.asLong());
 							}
-						} else if (sky) {
-							dimOpen.add(up.asLong());
 						}
 					}
 					String path = path(state);
@@ -247,6 +250,22 @@ final class Survey {
 	private static final int DAYLIGHT_SPAWN = 7;
 	/** Block light up to which a pillager patrol can appear, by day, on the topmost block (vanilla's PatrollingMonster rule). */
 	private static final int PATROL_LIGHT = 8;
+
+	/**
+	 * A patrol appears only on top of a column (leaves aside), as vanilla's PatrolSpawner picks its spots. The space a
+	 * lower-half slab fills is not that, though the block under the slab would hold a monster: a slab roof is safe at any
+	 * light (live, Dobby 12-22: 209 of the castle's "dim roof spots" were its slab roof).
+	 */
+	private static boolean patrolSpot(ClientLevel level, BlockPos spot) {
+		return spot.getY() == level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, spot.getX(), spot.getZ());
+	}
+
+	/** Room for the body of a monster: a zombie's (narrow and tall) or a spider's (wide and low), as vanilla's NaturalSpawner asks. */
+	private static boolean monsterFits(ClientLevel level, BlockPos spot) {
+		double x = spot.getX() + 0.5;
+		double z = spot.getZ() + 0.5;
+		return level.noCollision(EntityTypes.ZOMBIE.getSpawnAABB(x, spot.getY(), z)) || level.noCollision(EntityTypes.SPIDER.getSpawnAABB(x, spot.getY(), z));
+	}
 
 	/** How far a spot is from the middle of its group (count, sums of x, y, z), squared. */
 	private static double offMiddle(int[] cell, long spot) {
@@ -699,7 +718,7 @@ final class Survey {
 						.append(", ").append(dark.get("openAbove").getAsInt()).append(" open above").append(list(dark, "openAboveAt"));
 					if (dark.get("openAboveLight1To8").getAsInt() > 0) {
 						text.append("; open above with block light 1 to 8: ").append(dark.get("openAboveLight1To8").getAsInt()).append(list(dark, "openAboveLight1To8At"))
-							.append(" (pillager patrols can appear by day on open floor with block light 0 to 8)");
+							.append(" (pillager patrols can appear by day on open floor with block light 0 to 8, never on lower-half slabs)");
 					}
 				}
 			}
