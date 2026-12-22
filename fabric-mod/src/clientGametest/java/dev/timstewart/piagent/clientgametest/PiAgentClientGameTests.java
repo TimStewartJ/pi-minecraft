@@ -167,6 +167,7 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 			new Scenario("crossbow-ambush-walking", Combat::crossbowAmbushWalking),
 			new Scenario("crossbow-open-retreat", Combat::crossbowOpenRetreat),
 			new Scenario("crossbow-patrol-open", Combat::crossbowPatrolOpen),
+			new Scenario("crossbow-in-pond", Combat::crossbowInPond),
 			new Scenario("cave-skeletons", Combat::caveSkeletons),
 			new Scenario("archer-back-through-door", Combat::archerBackThroughDoor),
 			new Scenario("pillar-trident-drowned", Combat::pillarTridentDrowned),
@@ -1381,12 +1382,27 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 			throw new AssertionError("no channel on the connection");
 		}
 
-		/** Teleports the NPC to this scenario's area and waits until the client has it and the terrain around it. */
+		/**
+		 * Teleports the NPC to this scenario's area and waits until the client has it and the terrain around it. A body still
+		 * running from the last scenario's fight steps off the spot once it is there: it is put back until it stays.
+		 */
 		void goToArea() {
 			BlockPos to = area;
-			server.runOnServer(srv -> npc(srv).teleportTo(srv.overworld(), to.getX() + 0.5, GROUND, to.getZ() + 0.5, Set.of(), 0, 0, true));
-			ctx.waitFor(mc -> mc.player.position().distanceToSqr(to.getX() + 0.5, GROUND, to.getZ() + 0.5) < 0.01 && chunksLoaded(mc, to, 3), 600);
+			for (int waited = 0; ; waited += 5) {
+				if (waited % 100 == 0 && !ctx.computeOnClient(mc -> standsAt(mc, to))) {
+					server.runOnServer(srv -> npc(srv).teleportTo(srv.overworld(), to.getX() + 0.5, GROUND, to.getZ() + 0.5, Set.of(), 0, 0, true));
+				}
+				ctx.waitTicks(5);
+				if (ctx.computeOnClient(mc -> standsAt(mc, to) && chunksLoaded(mc, to, 3))) {
+					break;
+				}
+				Check.that(waited < 1200, "not at the scenario's area %s with its terrain loaded: at %s", to, ctx.computeOnClient(mc -> mc.player.position()));
+			}
 			ctx.waitTicks(10);
+		}
+
+		private static boolean standsAt(Minecraft mc, BlockPos to) {
+			return mc.player.position().distanceToSqr(to.getX() + 0.5, GROUND, to.getZ() + 0.5) < 0.01;
 		}
 
 		/** The client holds the chunks within {@code radius} of {@code center} (ClientLevel.hasChunk is always true: it cannot tell). */

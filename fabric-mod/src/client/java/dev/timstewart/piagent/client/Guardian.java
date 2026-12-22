@@ -391,6 +391,10 @@ final class Guardian {
 	private String escapeReason;
 	private int escapeSafeTicks;
 	private BlockPos escapeTarget;
+	/** In water with shooters about: the way to the bank it makes for, and the engagement tick it was looked for. */
+	private List<BlockPos> ashore;
+	private int ashoreAt = NOT_LOOKED;
+	private static final int NOT_LOOKED = -1000;
 	private List<BlockPos> airRoute;
 	/** Ticks of this escape; ticks of it under water with nothing to swim to or dig; the engagement tick of the last hurt. */
 	private int escapeTicks;
@@ -3326,6 +3330,8 @@ final class Guardian {
 		breakOutAt = -1;
 		corneredUntil = 0;
 		dodgeHeading = null;
+		ashore = null;
+		ashoreAt = NOT_LOOKED;
 		// the tick count starts over with each engagement: a side chosen in an earlier one would hold until it caught up
 		dodgeFrom = ticks;
 		holdAt = null;
@@ -3434,6 +3440,9 @@ final class Guardian {
 			}
 		}
 		readyShield(mc, player);
+		if (swimAshore(mc, player, engaging)) {
+			return;
+		}
 		Vec3 center = Vec3.ZERO;
 		for (Threat threat : engaging) {
 			center = center.add(threat.mob().position());
@@ -3684,6 +3693,59 @@ final class Guardian {
 				}
 			}
 		}
+	}
+
+	/** A bank this near a shooter (blocks) is climbed out on only when there is no other. */
+	private static final double BANK_CLEAR = 6;
+
+	/**
+	 * In water with shooters about: out of it first, onto the nearest bank it can climb (one away from them, if there is
+	 * one), swimming with the shield down. Every way starts in water there, so none counts as open; and a swimmer behind a
+	 * raised shield sinks and gets nowhere (2026-12-22: 17 s along under the bank of a pond, shot at by six pillagers).
+	 * False when it is on dry ground, or there is no bank near it can get to.
+	 */
+	private boolean swimAshore(Minecraft mc, LocalPlayer player, List<Threat> engaging) {
+		// out of the water but still in the air (the hop onto the bank): on until it stands there
+		if (player.isInLava() || !player.isInWater() && (ashore == null || player.onGround()) || engaging.stream().noneMatch(Threat::ranged)) {
+			ashore = null;
+			ashoreAt = NOT_LOOKED;
+			return false;
+		}
+		// looked for afresh twice a second (the shooters move round), also when there was none
+		if (player.isInWater() && (ticks - ashoreAt >= 10 || ticks < ashoreAt)) {
+			ClientLevel level = mc.level;
+			List<BlockPos> way = escapeRoute(level, player, SAFE_SPOT_RADIUS, pos -> standDry(level, pos) && engaging.stream()
+				.noneMatch(threat -> threat.mob().distanceToSqr(Vec3.atBottomCenterOf(pos)) < BANK_CLEAR * BANK_CLEAR), true, false);
+			if (way == null) {
+				way = escapeRoute(level, player, SAFE_SPOT_RADIUS, pos -> standDry(level, pos), true, false);
+			}
+			if (way != null && ashore == null) {
+				PiAgentClient.LOG.info("pi-agent guardian: in the water with shooters about: out onto the bank at {} first", at(way.get(way.size() - 1)));
+			}
+			ashore = way;
+			ashoreAt = ticks;
+		}
+		if (ashore == null) {
+			return false;
+		}
+		stopNav();
+		stopEating(mc);
+		lowerShield(mc, player);
+		release(mc);
+		// the way on from the bank is chosen there
+		coverDir = null;
+		fleeFrom = null;
+		gainAt = -1;
+		shieldWalkAt = -1;
+		Vec3 to = Vec3.atBottomCenterOf(waypoint(player, ashore));
+		float yaw = (float)(Mth.atan2(to.z - player.getZ(), to.x - player.getX()) * Mth.RAD_TO_DEG) - 90.0F;
+		player.setYRot(yaw);
+		player.setYHeadRot(yaw);
+		player.setXRot(-20);
+		mc.options.keyJump.setDown(true);
+		mc.options.keyUp.setDown(true);
+		mc.options.keySprint.setDown(true);
+		return true;
 	}
 
 	/**
@@ -5922,20 +5984,25 @@ final class Guardian {
 		if (escapeRoute == null || !escapeRoute.get(escapeRoute.size() - 1).equals(escapeTarget)) {
 			return escapeTarget;
 		}
+		return waypoint(player, escapeRoute);
+	}
+
+	/** The cell of a route to steer by: the next after the one nearest the feet that is somewhere else across. */
+	private static BlockPos waypoint(LocalPlayer player, List<BlockPos> route) {
 		BlockPos feet = player.blockPosition();
 		int nearest = 0;
-		for (int i = 1; i < escapeRoute.size(); i++) {
-			if (escapeRoute.get(i).distSqr(feet) <= escapeRoute.get(nearest).distSqr(feet)) {
+		for (int i = 1; i < route.size(); i++) {
+			if (route.get(i).distSqr(feet) <= route.get(nearest).distSqr(feet)) {
 				nearest = i;
 			}
 		}
 		// steer by the next cell that is somewhere else across: going up or down is the jump key's and gravity's job
-		for (int i = nearest + 1; i < escapeRoute.size(); i++) {
-			if (Vec3.atBottomCenterOf(escapeRoute.get(i)).subtract(player.position()).horizontalDistance() > 0.5) {
-				return escapeRoute.get(i);
+		for (int i = nearest + 1; i < route.size(); i++) {
+			if (Vec3.atBottomCenterOf(route.get(i)).subtract(player.position()).horizontalDistance() > 0.5) {
+				return route.get(i);
 			}
 		}
-		return escapeTarget;
+		return route.get(route.size() - 1);
 	}
 
 	private static final int AIR_ROUTE_NODES = 6_000;

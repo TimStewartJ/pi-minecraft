@@ -1651,6 +1651,47 @@ final class Combat {
 	}
 
 	/**
+	 * Down in a pond with a pillager patrol shooting at it (chased off its pillar it had run in, and swam along under the bank
+	 * behind its raised shield for 17 s, sinking, shot at all the while: 2026-12-22): every way starts in water there, so none
+	 * counted as open. It swims to the nearest bank it can climb out on first, and gets away from there.
+	 */
+	static void crossbowInPond(PiAgentClientGameTests.Scenarios s) {
+		ShotsTaken.start();
+		s.goToArea();
+		s.clearAround(20);
+		s.fill(net.minecraft.world.level.block.Blocks.WATER, s.area.offset(-12, -2, -7), s.area.offset(-3, -1, 7));
+		try {
+			s.giveOnly(new ItemStack(Items.IRON_SWORD), new ItemStack(Items.BREAD, 8), new ItemStack(Items.COBBLESTONE, 32),
+				new ItemStack(Items.IRON_CHESTPLATE), new ItemStack(Items.IRON_HELMET), new ItemStack(Items.IRON_LEGGINGS), new ItemStack(Items.IRON_BOOTS));
+			s.server.waitFor(srv -> PiAgentClientGameTests.Scenarios.npc(srv).getItemBySlot(net.minecraft.world.entity.EquipmentSlot.FEET).is(Items.IRON_BOOTS), 400);
+			s.server.runOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).setItemSlot(net.minecraft.world.entity.EquipmentSlot.OFFHAND, new ItemStack(Items.SHIELD)));
+			s.ctx.waitFor(mc -> mc.player.getOffhandItem().is(Items.SHIELD), 100);
+			s.combatNight();
+			Check.that(s.api.act("{\"type\":\"reflex_policy\",\"fleeAtHealth\":6,\"fleeWhenShotAtHealth\":10,\"fleeFromPackOf\":3,\"escape\":\"pillar\"}").ok(),
+				"the live NPC's reflex settings");
+			int deaths = s.deaths();
+			long after = s.lastEventSeq();
+			Flight[] flight = new Flight[1];
+			s.atNormalSpeed(() -> {
+				BlockPos in = s.area.offset(-7, -1, 4);
+				s.server.runOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).teleportTo(srv.overworld(), in.getX() + 0.5, in.getY(), in.getZ() + 0.5, Set.of(), 0, 0, true));
+				s.ctx.waitFor(mc -> mc.player.isInWater(), 40);
+				s.spawn(EntityTypes.PILLAGER, 4, -4, new ItemStack(Items.CROSSBOW));
+				s.spawn(EntityTypes.PILLAGER, 6, 1, new ItemStack(Items.CROSSBOW));
+				s.spawn(EntityTypes.PILLAGER, 5, 5, new ItemStack(Items.CROSSBOW));
+				flight[0] = watchFlight(s, 400, deaths);
+			});
+			PiAgentClientGameTests.LOG.info("crossbow in pond: {} health {}; shots at it {}; ended {}", flight[0], s.npcHealth(), ShotsTaken.shots().size(),
+				s.findEvent(after, "guardian_ended"));
+			Check.equal("deaths", s.deaths(), deaths);
+			Check.that(s.findEvent(after, "guardian_started") != null, "the reflex never started");
+			Check.that(flight[0].wetTicks() <= 80, "%d ticks in the water with them shooting at it: %s", flight[0].wetTicks(), flight[0]);
+		} finally {
+			s.command("kill @e[type=minecraft:pillager]");
+			s.clearAround(20);
+		}
+	}
+	/**
 	 * As the live NPC died to skeletons in a cave (2026-11-20 11:09Z): digging a one-wide tunnel in iron armour with a shield
 	 * held, an iron sword, a bow, blocks and bread, its reflex settings flee at health 6, when shot at health 10, a pack of 3 and
 	 * escape by pillar, it opened a hole up into a large dark cave at the end of its tunnel, zombies and skeletons in it,
