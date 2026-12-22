@@ -24,6 +24,7 @@ import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
@@ -84,6 +85,8 @@ public final class ActionRunner {
 		int tick;
 		boolean digStarted;
 		boolean toolChosen;
+		/** dig_block broke its block with a tool that is faster than a hand, even if that was the tool's last use. */
+		boolean dugWithTool;
 		boolean navStarted;
 		int airTicks;
 		String brokenBlock;
@@ -1534,12 +1537,15 @@ public final class ActionRunner {
 		Direction face = directHit == null ? facing(eye.subtract(center)) : directHit.getDirection();
 		if (!run.toolChosen) {
 			run.toolChosen = true;
+			int tool = Inventories.bestTool(player, state);
+			ItemStack used = tool >= 0 ? player.getInventory().getItem(tool) : player.getMainHandItem();
+			// judged now: a tool on its last use is gone once the block breaks
+			run.dugWithTool = Inventories.toolSpeed(used, state) > 1.01f;
 			JsonObject missing = Inventories.missingTool(player, state, 2);
-			if (missing != null) {
+			if (missing != null && !used.isCorrectToolForDrops(state)) {
 				// breaking it anyway is a player's choice (clearing the way): slow, and nothing drops
 				run.note = "; " + Inventories.describeMissingTool(missing) + ", so it dropped nothing";
 			}
-			int tool = Inventories.bestTool(player, state);
 			if (tool >= 0) {
 				Inventories.holdInMainHand(mc, player, tool);
 			} else {
@@ -1851,7 +1857,7 @@ public final class ActionRunner {
 
 	/** The blocks a dig or a collection broke by hand that a tool kind not carried breaks faster, added to its result. */
 	private static ActionResult withHandBreaking(Minecraft mc, Running run, ActionResult result) {
-		if (!(run.action instanceof AgentAction.DigBlock || run.action instanceof AgentAction.CollectBlock) || mc.level == null || mc.player == null) {
+		if (!(run.action instanceof AgentAction.DigBlock || run.action instanceof AgentAction.CollectBlock) || run.dugWithTool || mc.level == null || mc.player == null) {
 			return result;
 		}
 		JsonObject byHand = HandBreaking.of(mc.player, HandBreaking.dug(mc.level, run.edits, run.action.type()), BY_HAND_MENTION_SECONDS);

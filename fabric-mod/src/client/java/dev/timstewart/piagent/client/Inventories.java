@@ -350,7 +350,7 @@ final class Inventories {
 		return best;
 	}
 
-	private static float toolSpeed(ItemStack stack, BlockState state) {
+	static float toolSpeed(ItemStack stack, BlockState state) {
 		return stack.isEmpty() ? 1.0f : stack.getDestroySpeed(state);
 	}
 

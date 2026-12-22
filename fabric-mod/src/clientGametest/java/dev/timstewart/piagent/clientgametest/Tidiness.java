@@ -185,6 +185,37 @@ final class Tidiness {
 		Check.that(s.server.computeOnServer(srv -> srv.overworld().getBlockState(s.area.offset(3, 0, 0)).is(Blocks.STONE)), "it mined anyway");
 	}
 
+	/**
+	 * Digging one block with the only pickaxe down to its last use. Held, it mines the block and the drop is there, so
+	 * the result must not say it dropped nothing (Dobby 2026-12-22 set out to craft a slab he already had). Not held,
+	 * it is spared: the block is broken by hand and the result says nothing dropped.
+	 */
+	static void wornToolDropTold(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		ItemStack last = new ItemStack(Items.STONE_PICKAXE);
+		last.setDamageValue(last.getMaxDamage() - 1);
+		s.giveOnly(last.copy());
+		BlockPos held = s.area.offset(2, 0, 0);
+		s.setBlocks(Blocks.STONE_BRICK_SLAB, held);
+		Check.that(s.api.act("{\"type\":\"equip_item\",\"item\":\"stone_pickaxe\",\"destination\":\"hand\",\"timeoutMs\":10000}").ok(), "hold the stone pickaxe");
+		Api.Response got = dig(s, held);
+		Check.that(got.ok() && !got.message().contains("dropped nothing") && !got.message().contains("by hand"), "dug with the held worn pickaxe: %s", got.json());
+		Check.equal("slab picked up", s.serverCount(Items.STONE_BRICK_SLAB), 1);
+
+		s.giveOnly(new ItemStack(Items.STICK), last.copy());
+		BlockPos spared = s.area.offset(2, 0, 2);
+		s.setBlocks(Blocks.STONE_BRICK_SLAB, spared);
+		Check.that(s.api.act("{\"type\":\"equip_item\",\"item\":\"stick\",\"destination\":\"hand\",\"timeoutMs\":10000}").ok(), "hold the stick");
+		Api.Response byHand = dig(s, spared);
+		Check.that(byHand.ok() && byHand.message().contains("dropped nothing"), "dug by hand: %s", byHand.json());
+		Check.equal("no slab by hand", s.serverCount(Items.STONE_BRICK_SLAB), 0);
+		Check.equal("pickaxe spared", s.serverCount(Items.STONE_PICKAXE), 1);
+	}
+
+	private static Api.Response dig(PiAgentClientGameTests.Scenarios s, BlockPos pos) {
+		return s.api.act("{\"type\":\"dig_block\",\"position\":{\"x\":%d,\"y\":%d,\"z\":%d},\"pickup\":true,\"timeoutMs\":30000}", pos.getX(), pos.getY(), pos.getZ());
+	}
+
 	/** In a dark stone room (no sky, no light), mining with torches carried puts torches down. */
 	static void torchWhileMining(PiAgentClientGameTests.Scenarios s) {
 		BlockPos c = darkStoneRoom(s);
