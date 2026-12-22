@@ -455,6 +455,27 @@ final class Tidiness {
 			JsonObject floor = shed.getAsJsonObject("darkFloorSpots");
 			// inside: a 3x3 floor and the doorway under cover; on the roof: 5x5 open above
 			Check.that(floor != null && floor.get("underCover").getAsInt() == 10 && floor.get("openAbove").getAsInt() == 25, "the shed's dark floor: %s", shed);
+			// and where they are: the roof is one group of 25 around its middle, the inside another
+			String roof = "%d %d %d (25; %d..%d %d %d..%d)".formatted(a.getX() + 2, b.getY() + 1, a.getZ() + 2, a.getX(), b.getX(), b.getY() + 1, a.getZ(), b.getZ());
+			Check.that(floor.getAsJsonArray("openAboveAt").size() == 1 && floor.getAsJsonArray("openAboveAt").get(0).getAsString().equals(roof), "where the roof is dark (%s): %s", roof, floor);
+			Check.that(floor.getAsJsonArray("underCoverAt").size() == 1 && floor.getAsJsonArray("underCoverAt").get(0).getAsString().contains("(10; "), "where it is dark inside: %s", floor);
+			Check.that(survey.message().contains("25 open above at [" + roof + "]"), "the roof in the summary: %s", survey.message());
+			// a torch on one corner of the roof: none of it is dark any more, but the far corner's 6 spots have light 6 to 8,
+			// where a patrol can still appear
+			s.setBlocks(Blocks.TORCH, a.offset(0, 4, 0));
+			BlockPos far = b.above();
+			s.ctx.waitFor(mc -> mc.level.getBrightness(net.minecraft.world.level.LightLayer.BLOCK, far) == 6, 1200);
+			Api.Response lit = s.api.act("{\"type\":\"survey_area\",\"radius\":20,\"height\":6}");
+			JsonObject after = null;
+			for (var element : lit.data().getAsJsonArray("structures")) {
+				if (element.getAsJsonObject().getAsJsonObject("from").get("x").getAsInt() == a.getX()) {
+					after = element.getAsJsonObject().getAsJsonObject("darkFloorSpots");
+				}
+			}
+			Check.that(after != null && after.get("openAbove").getAsInt() == 0 && !after.has("openAboveAt") && after.get("openAboveLight1To8").getAsInt() == 6
+				&& after.getAsJsonArray("openAboveLight1To8At").size() == 1, "the roof with a torch on one corner: %s", lit.json());
+			Check.that(lit.message().contains("open above with block light 1 to 8: 6 at ["), "the dim roof in the summary: %s", lit.message());
+			s.setBlocks(Blocks.AIR, a.offset(0, 4, 0));
 			s.command("fill %d %d %d %d %d %d minecraft:air", a.getX(), a.getY(), a.getZ(), b.getX(), b.getY(), b.getZ());
 		} finally {
 			s.api.act("{\"type\":\"reflex_policy\",\"torches\":true}");

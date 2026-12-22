@@ -81,6 +81,8 @@ final class Survey {
 		List<Long> darkCovered = new ArrayList<>();
 		List<Long> darkOpen = new ArrayList<>();
 		List<Long> darkByDay = new ArrayList<>();
+		// floor under open sky lit only a little (block light 1 to 8): no night monsters, but a pillager patrol can appear there
+		List<Long> dimOpen = new ArrayList<>();
 		BlockPos.MutableBlockPos up = new BlockPos.MutableBlockPos();
 		BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
 		int scanned = 0;
@@ -97,12 +99,18 @@ final class Survey {
 					}
 					scanned++;
 					up.set(x, y + 1, z);
-					if (darkCovered.size() + darkOpen.size() < MAX_DARK && level.getBrightness(LightLayer.BLOCK, up) == 0
+					int light = level.getBrightness(LightLayer.BLOCK, up);
+					if (light <= PATROL_LIGHT && (light == 0 ? darkCovered.size() + darkOpen.size() : dimOpen.size()) < MAX_DARK
 						&& !level.getBlockState(up).isCollisionShapeFullBlock(level, up)
 						&& SpawnPlacements.isSpawnPositionOk(net.minecraft.world.entity.EntityTypes.ZOMBIE, level, up)) {
-						(level.canSeeSky(up) ? darkOpen : darkCovered).add(up.asLong());
-						if (level.getBrightness(LightLayer.SKY, up) <= DAYLIGHT_SPAWN) {
-							darkByDay.add(up.asLong());
+						boolean sky = level.canSeeSky(up);
+						if (light == 0) {
+							(sky ? darkOpen : darkCovered).add(up.asLong());
+							if (level.getBrightness(LightLayer.SKY, up) <= DAYLIGHT_SPAWN) {
+								darkByDay.add(up.asLong());
+							}
+						} else if (sky) {
+							dimOpen.add(up.asLong());
 						}
 					}
 					String path = path(state);
@@ -163,12 +171,19 @@ final class Survey {
 			JsonObject to = json.getAsJsonObject("to");
 			AABB box = new AABB(from.get("x").getAsInt(), from.get("y").getAsInt(), from.get("z").getAsInt(),
 				to.get("x").getAsInt() + 1, to.get("y").getAsInt() + 2, to.get("z").getAsInt() + 1);
-			int covered = inside(darkCovered, box);
-			int open = inside(darkOpen, box);
-			if (covered + open > 0) {
+			List<Long> covered = inside(darkCovered, box);
+			List<Long> open = inside(darkOpen, box);
+			List<Long> dim = inside(dimOpen, box);
+			if (covered.size() + open.size() + dim.size() > 0) {
+				// where they are too, not only how many: a count alone sent the bot building its way from roof to roof to
+				// survey each again (live, Dobby 12-22: "5 open, locations unknown")
 				JsonObject dark = new JsonObject();
-				dark.addProperty("underCover", covered);
-				dark.addProperty("openAbove", open);
+				dark.addProperty("underCover", covered.size());
+				dark.addProperty("openAbove", open.size());
+				dark.addProperty("openAboveLight1To8", dim.size());
+				where(dark, "underCoverAt", level, center, covered);
+				where(dark, "openAboveAt", level, center, open);
+				where(dark, "openAboveLight1To8At", level, center, dim);
 				json.add("darkFloorSpots", dark);
 			}
 		}
@@ -230,6 +245,8 @@ final class Survey {
 	private static final int MAX_DARK = 60_000;
 	/** Sky light up to which monsters can spawn by day (the overworld's spawn light test draws 0 to 7). */
 	private static final int DAYLIGHT_SPAWN = 7;
+	/** Block light up to which a pillager patrol can appear, by day, on the topmost block (vanilla's PatrollingMonster rule). */
+	private static final int PATROL_LIGHT = 8;
 
 	/** How far a spot is from the middle of its group (count, sums of x, y, z), squared. */
 	private static double offMiddle(int[] cell, long spot) {
@@ -239,14 +256,40 @@ final class Survey {
 		return dx * dx + dy * dy + dz * dz;
 	}
 
-	private static int inside(List<Long> spots, AABB box) {
-		int count = 0;
-		for (long spot : spots) {
-			if (box.contains(BlockPos.getX(spot) + 0.5, BlockPos.getY(spot) + 0.5, BlockPos.getZ(spot) + 0.5)) {
-				count++;
-			}
+	private static List<Long> inside(List<Long> spots, AABB box) {
+		return spots.stream().filter(spot -> box.contains(BlockPos.getX(spot) + 0.5, BlockPos.getY(spot) + 0.5, BlockPos.getZ(spot) + 0.5)).toList();
+	}
+
+	/** Adds where these spots of a structure are: their connected groups, the nearest and the biggest, and how many more there are. */
+	private static void where(JsonObject dark, String name, ClientLevel level, BlockPos center, List<Long> spots) {
+		if (spots.isEmpty()) {
+			return;
 		}
-		return count;
+		List<JsonObject> groups = groups(level, center, spots);
+		List<JsonObject> shown = nearestAndBiggest(groups, 4);
+		JsonArray list = new JsonArray();
+		shown.forEach(group -> list.add(groupText(group)));
+		if (groups.size() > shown.size()) {
+			list.add((groups.size() - shown.size()) + " more groups (survey a smaller area for them)");
+		}
+		dark.add(name, list);
+	}
+
+	/** A group of floor in a few words: its spot nearest the middle, how many spots, and its extent. */
+	private static String groupText(JsonObject group) {
+		JsonObject at = group.getAsJsonObject("around");
+		JsonObject from = group.getAsJsonObject("from");
+		JsonObject to = group.getAsJsonObject("to");
+		return at.get("x") + " " + at.get("y") + " " + at.get("z") + " (" + group.get("spots").getAsInt() + "; " + span(from, to, "x") + " "
+			+ span(from, to, "y") + " " + span(from, to, "z") + ")";
+	}
+
+	/** Up to this many of the nearest groups and as many of the biggest others, nearest first: nearest alone left out a big room further off. */
+	private static List<JsonObject> nearestAndBiggest(List<JsonObject> groups, int each) {
+		List<JsonObject> shown = new ArrayList<>(groups.stream().sorted(Comparator.comparingDouble(item -> item.get("distance").getAsDouble())).limit(each).toList());
+		groups.stream().sorted(Comparator.comparingInt((JsonObject item) -> -item.get("spots").getAsInt())).filter(item -> !shown.contains(item)).limit(each).forEach(shown::add);
+		shown.sort(Comparator.comparingDouble(item -> item.get("distance").getAsDouble()));
+		return shown;
 	}
 
 	/** A dark-floor group stops growing at this many spots (a vast cave becomes several groups, nearest part first). */
@@ -259,6 +302,23 @@ final class Survey {
 	 * the bot dug. Floor dark only at night is counted on structures (their darkFloorSpots): all open land is dark at night.
 	 */
 	private static JsonObject darkness(ClientLevel level, BlockPos center, List<Long> spots, boolean capped) {
+		List<JsonObject> groups = groups(level, center, spots);
+		int dug = groups.stream().mapToInt(group -> group.has("whereYouDug") ? group.get("whereYouDug").getAsInt() : 0).sum();
+		JsonObject json = new JsonObject();
+		json.addProperty("darkByDay", spots.size());
+		json.addProperty("darkByDayWhereYouDug", dug);
+		json.addProperty("groups", groups.size());
+		JsonArray list = new JsonArray();
+		nearestAndBiggest(groups, 3).forEach(list::add);
+		json.add("darkByDayAround", list);
+		if (capped) {
+			json.addProperty("capped", "counted up to " + MAX_DARK + " spots; survey a smaller area for the rest");
+		}
+		return json;
+	}
+
+	/** These floor spots in groups of connected floor, each with its spot nearest its middle, its size, extent and distance. */
+	private static List<JsonObject> groups(ClientLevel level, BlockPos center, List<Long> spots) {
 		// groups by connection, not by fixed 8-block cells: cells split one dark room into neighbouring "groups" at their
 		// edges (live, Dobby 11-17: -1174 74 -112 and -1174 74 -113 listed as two groups). Floor spots touching side,
 		// corner or one step up or down are one space; floods start nearest first, so a capped group is the near part.
@@ -266,7 +326,6 @@ final class Survey {
 		List<Long> byDistance = new ArrayList<>(spots);
 		byDistance.sort(Comparator.comparingDouble(spot -> BlockPos.of(spot).distSqr(center)));
 		List<JsonObject> groups = new ArrayList<>();
-		int dug = 0;
 		for (long start : byDistance) {
 			if (!left.remove(start)) {
 				continue;
@@ -315,7 +374,6 @@ final class Survey {
 					mine++;
 				}
 			}
-			dug += mine;
 			// the group's spot: the dark floor spot nearest its middle (a real one: where a torch could stand)
 			long best = group.get(0);
 			for (long spot : group) {
@@ -335,21 +393,7 @@ final class Survey {
 			item.addProperty("distance", Math.round(Math.sqrt(at.distSqr(center))));
 			groups.add(item);
 		}
-		// the nearest and the biggest: nearest alone left a big room further off out of the list
-		List<JsonObject> shown = new ArrayList<>(groups.stream().sorted(Comparator.comparingDouble(item -> item.get("distance").getAsDouble())).limit(3).toList());
-		groups.stream().sorted(Comparator.comparingInt((JsonObject item) -> -item.get("spots").getAsInt())).filter(item -> !shown.contains(item)).limit(3).forEach(shown::add);
-		shown.sort(Comparator.comparingDouble(item -> item.get("distance").getAsDouble()));
-		JsonObject json = new JsonObject();
-		json.addProperty("darkByDay", spots.size());
-		json.addProperty("darkByDayWhereYouDug", dug);
-		json.addProperty("groups", groups.size());
-		JsonArray list = new JsonArray();
-		shown.forEach(list::add);
-		json.add("darkByDayAround", list);
-		if (capped) {
-			json.addProperty("capped", "counted up to " + MAX_DARK + " spots; survey a smaller area for the rest");
-		}
-		return json;
+		return groups;
 	}
 
 	/**
@@ -618,6 +662,11 @@ final class Survey {
 		return a == b ? Integer.toString(a) : a + ".." + b;
 	}
 
+	/** " at [...]" with the groups listed under this name, or nothing. */
+	private static String list(JsonObject dark, String name) {
+		return dark.has(name) ? " at " + dark.getAsJsonArray(name).asList().stream().map(e -> e.getAsString()).toList() : "";
+	}
+
 	private static String summary(List<JsonObject> structures, int scattered, JsonObject living, int r, JsonObject darkness, Loaded.Coverage coverage) {
 		StringBuilder text = new StringBuilder();
 		String loaded = coverage.complete() ? "" : " where loaded";
@@ -646,8 +695,12 @@ final class Survey {
 				}
 				if (json.has("darkFloorSpots")) {
 					JsonObject dark = json.getAsJsonObject("darkFloorSpots");
-					text.append("; dark floor spots (block light 0) in and on it: ").append(dark.get("underCover").getAsInt()).append(" under cover, ")
-						.append(dark.get("openAbove").getAsInt()).append(" open above");
+					text.append("; dark floor spots (block light 0) in and on it: ").append(dark.get("underCover").getAsInt()).append(" under cover").append(list(dark, "underCoverAt"))
+						.append(", ").append(dark.get("openAbove").getAsInt()).append(" open above").append(list(dark, "openAboveAt"));
+					if (dark.get("openAboveLight1To8").getAsInt() > 0) {
+						text.append("; open above with block light 1 to 8: ").append(dark.get("openAboveLight1To8").getAsInt()).append(list(dark, "openAboveLight1To8At"))
+							.append(" (pillager patrols can appear by day on open floor with block light 0 to 8)");
+					}
 				}
 			}
 		}
@@ -657,14 +710,7 @@ final class Survey {
 			text.append("\n").append(dark).append(" dark floor spots daylight hardly reaches (block light 0, sky light 7 or less, room to stand: monsters spawn there by day too)")
 				.append(dug > 0 ? ", " + dug + " of them where you dug" : "").append("; in ").append(darkness.get("groups").getAsInt())
 				.append(" connected group(s), the nearest and the biggest (spot nearest its middle, spots, extent): ")
-				.append(darkness.getAsJsonArray("darkByDayAround").asList().stream().map(e -> {
-					JsonObject group = e.getAsJsonObject();
-					JsonObject at = group.getAsJsonObject("around");
-					JsonObject from = group.getAsJsonObject("from");
-					JsonObject to = group.getAsJsonObject("to");
-					return at.get("x") + " " + at.get("y") + " " + at.get("z") + " (" + group.get("spots").getAsInt() + "; " + span(from, to, "x") + " "
-						+ span(from, to, "y") + " " + span(from, to, "z") + ")";
-				}).toList());
+				.append(darkness.getAsJsonArray("darkByDayAround").asList().stream().map(e -> groupText(e.getAsJsonObject())).toList());
 		}
 		if (scattered > 0) {
 			text.append("\n").append(scattered).append(" scattered single blocks of that kind (a torch, a lone block...)");
