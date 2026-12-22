@@ -1,6 +1,7 @@
 import type { MinecraftBackend } from "../backend/types.js";
 import type { JsonValue, MinecraftEvent, NpcStatus, Observation, SleepStatusEvent, Vec3Like } from "../protocol/types.js";
 import type { NpcLogger } from "./logger.js";
+import { requester } from "./chat-prompts.js";
 import { dimensionId, OVERWORLD } from "./dimensions.js";
 import { openJobLine } from "./job-progress.js";
 import { describeSleepRule, type SleepRuleStore } from "./sleep-rule.js";
@@ -140,7 +141,7 @@ export class NightWatch {
       const described = requests.map((request) => {
         const ago = Math.max(0, Math.round((this.now() - request.at) / 60_000));
         const text = request.text.length > 200 ? `${request.text.slice(0, 200)}…` : request.text;
-        return `${request.from ? `${request.from}, ` : ""}${ago < 1 ? "just now" : `${ago} min ago`}: "${text}"`;
+        return `${requester(request.from)}${ago < 1 ? "just now" : `${ago} min ago`}: "${text}"`;
       });
       lines.push(`Latest requests before that, newest first: ${described.join("; ")}.`);
     }

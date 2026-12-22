@@ -60,6 +60,15 @@ export function summarizePrompt(prompt: string): { from?: string | undefined; te
   return { text: prompt.replace(/\s+/g, " ").trim() };
 }
 
+/**
+ * Who made a request, as the NPC is told it ("thimble, "). The people watching are shown "you" for their own messages from
+ * outside the game; to the NPC "you" is the NPC itself.
+ */
+export function requester(from: string | undefined): string {
+  if (!from) return "";
+  return from === "you" ? "from outside the game, " : `${from}, `;
+}
+
 function stateContext(observation: Observation | undefined): string {
   return observation
     ? `\nCurrent NPC state:\n${JSON.stringify({

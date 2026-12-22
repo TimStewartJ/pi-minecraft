@@ -191,7 +191,7 @@ describe("NightWatch", () => {
     });
     await busy.watch.handle({ type: "woke", timestamp: 0, day: 6, dark: false });
     expect(busy.queued).toEqual([
-      '[morning] You got out of bed: it is light again (time 6 of 24000).\nLatest requests before that, newest first: you, 1 min ago: "any andesite you can see?"; thimble, 3 min ago: "continue the quarry dobby".\nYour open job: quarry.',
+      '[morning] You got out of bed: it is light again (time 6 of 24000).\nLatest requests before that, newest first: from outside the game, 1 min ago: "any andesite you can see?"; thimble, 3 min ago: "continue the quarry dobby".\nYour open job: quarry.',
     ]);
     // one key for every morning: a newer morning replaces one not read yet
     expect(busy.keys).toEqual(["night:morning"]);

@@ -1,5 +1,6 @@
 import type { MinecraftBackend } from "../backend/types.js";
 import type { NpcStatus } from "../protocol/types.js";
+import { requester } from "./chat-prompts.js";
 import { openJobLine } from "./job-progress.js";
 import type { NpcLogger } from "./logger.js";
 
@@ -162,7 +163,7 @@ export class IdleWatch {
     const asked = requests
       .slice(-3)
       .reverse()
-      .map((request) => `${request.from ? `${request.from}, ` : ""}${duration(this.now() - request.at)} ago: "${request.text.length > 200 ? `${request.text.slice(0, 200)}…` : request.text}"`);
+      .map((request) => `${requester(request.from)}${duration(this.now() - request.at)} ago: "${request.text.length > 200 ? `${request.text.slice(0, 200)}…` : request.text}"`);
     lines.push(`Latest requests, newest first: ${asked.join("; ")}.`);
     const job = openJobLine(changes);
     if (job) lines.push(job);

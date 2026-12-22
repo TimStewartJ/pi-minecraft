@@ -72,7 +72,7 @@ describe("IdleWatch", () => {
     expect(queued).toEqual([
       [
         "[idle] You have been idle for 60 s, apart from routine day/night notices; no one has asked anything new.",
-        'Latest requests, newest first: you, 41 min ago: "how is it going and why did you stop"; thimble, 3 h ago: "continue the quarry dobby".',
+        'Latest requests, newest first: from outside the game, 41 min ago: "how is it going and why did you stop"; thimble, 3 h ago: "continue the quarry dobby".',
         "Your open job: quarry_strip_z70.",
         'Your last words: "Dobby cleared another 44 blocks and stored the drops, master."',
       ].join("\n"),

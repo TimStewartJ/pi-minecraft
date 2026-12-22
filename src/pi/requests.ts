@@ -1,4 +1,5 @@
 import type { LitterEntry } from "../protocol/types.js";
+import { requester } from "./chat-prompts.js";
 import type { Request } from "./chat-router.js";
 import { readJsonDurable, writeJsonDurable } from "./durable-json.js";
 
@@ -55,7 +56,7 @@ export function restartNotice(options: {
   if (requests.length) {
     const described = [...requests].reverse().map((request) => {
       const text = request.text.length > 200 ? `${request.text.slice(0, 200)}…` : request.text;
-      return `${request.from ? `${request.from}, ` : ""}${ago(now - request.at)}: "${text}"`;
+      return `${requester(request.from)}${ago(now - request.at)}: "${text}"`;
     });
     lines.push(`Latest requests before it, newest first: ${described.join("; ")}.`);
   }

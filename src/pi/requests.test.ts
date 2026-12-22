@@ -31,7 +31,7 @@ describe("requests across restarts", () => {
     const before = new RequestLog(file).list();
     expect(before).toEqual([{ from: "you", text: "please dig out the quarry", at: 1_000_000 }]);
     expect(restartNotice({ requests: before, job: "quarry", goal: "Your goal quarry_floor: 1 of 3 steps done.", now: 1_000_000 + 600_000 })).toBe(
-      '[restart] This is a new session: the conversation before it is gone (a restart or a crash). What you kept (notebook, goals, areas) is in your instructions.\nLatest requests before it, newest first: you, 10 min ago: "please dig out the quarry".\nYour open job: quarry.\nYour goal quarry_floor: 1 of 3 steps done.',
+      '[restart] This is a new session: the conversation before it is gone (a restart or a crash). What you kept (notebook, goals, areas) is in your instructions.\nLatest requests before it, newest first: from outside the game, 10 min ago: "please dig out the quarry".\nYour open job: quarry.\nYour goal quarry_floor: 1 of 3 steps done.',
     );
     // nothing going on before: nothing to tell
     expect(restartNotice({ requests: [], now: 0 })).toBeUndefined();

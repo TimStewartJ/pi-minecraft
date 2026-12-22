@@ -373,7 +373,12 @@ export function createMinecraftTools(rawBackend: MinecraftBackend, options: Mine
       }),
       async execute(_toolCallId, params) {
         const result = await backend.act({ type: "chat", message: params.message });
-        return actionResult(result, "Message sent");
+        const sent = actionResult(result, "Message sent");
+        // Dobby asked an empty server for a snow block and stood waiting for it (2026-12-22): "said" alone reads as heard
+        const seen = await backend.observe({ maxBlocks: 0, maxEntities: 0, maxPlayers: 16 }).catch(() => undefined);
+        const alone = seen?.status.connected && seen.players.every((player) => player.username === seen.status.username);
+        if (alone) sent.content.push({ type: "text", text: "No other players are online: nobody in the game sees this message." });
+        return sent;
       },
     }),
     defineTool({

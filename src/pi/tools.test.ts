@@ -32,6 +32,22 @@ async function callGoal(tool: MinecraftTool, args: Record<string, unknown>) {
 }
 
 describe("createMinecraftTools", () => {
+  it("tells the NPC when nobody else is online to see what it says", async () => {
+    const say = async (players: Array<{ username: string }>, connected = true) => {
+      const status = { connected, spawned: connected, host: "", port: 0, username: "Alex" };
+      const backend = fakeBackend({
+        act: async () => ({ ok: true, action: "chat", message: "said: hello" }),
+        observe: async () => ({ inventory: [], players, entities: [], nearbyBlocks: [], status }),
+      });
+      const result = await callGoal(createMinecraftTools(backend).find((tool) => tool.name === "minecraft_say")!, { message: "hello" });
+      return result.content.map((part) => (part.type === "text" ? part.text : "")).join("\n");
+    };
+    expect(await say([{ username: "Alex" }])).toBe("said: hello\nNo other players are online: nobody in the game sees this message.");
+    expect(await say([{ username: "Alex" }, { username: "thimble" }])).toBe("said: hello");
+    // who is online is unknown: nothing is claimed
+    expect(await say([], false)).toBe("said: hello");
+  });
+
   it("offers the NPC's survival-player tools and no raw API or single-purpose build tools", () => {
     const toolNames = createMinecraftTools(fakeBackend()).map((tool) => tool.name).sort();
 
