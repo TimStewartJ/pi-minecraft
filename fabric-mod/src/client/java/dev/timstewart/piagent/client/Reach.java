@@ -24,6 +24,8 @@ final class Reach {
 	private boolean navStarted;
 	private boolean navDone;
 	private boolean triedNear;
+	/** It was within reach in an open door or gate, and walks on to right beside the block instead. */
+	private boolean leavingDoorway;
 	private String failure;
 
 	Reach(ActionRunner runner, BlockPos target) {
@@ -135,8 +137,21 @@ final class Reach {
 
 	Status tick(Minecraft mc, LocalPlayer player) {
 		if (inReach(player, target) && closeEnough(player)) {
-			stop(mc);
-			return Status.IN_REACH;
+			// not from in a doorway while there is a spot further on: the door stays open for as long as it stands there
+			if (runner.navigator() == null || navDone || !Doors.inDoorway(mc.level, player)) {
+				stop(mc);
+				return Status.IN_REACH;
+			}
+			if (!leavingDoorway) {
+				leavingDoorway = true;
+				navStarted = true;
+				runner.navigator().goToReach(target);
+				return Status.RUNNING;
+			}
+			if (runner.navigator().poll().phase() != Navigator.Phase.RUNNING) {
+				navDone = true;
+			}
+			return Status.RUNNING;
 		}
 		Vec3 center = Vec3.atCenterOf(target);
 		Vec3 eye = player.getEyePosition();

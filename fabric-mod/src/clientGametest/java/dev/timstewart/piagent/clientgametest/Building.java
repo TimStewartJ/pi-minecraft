@@ -198,6 +198,58 @@ final class Building {
 	}
 
 	/**
+	 * Using a barrel that is within reach from the doorway, from inside the room and from outside the gate (Dobby's
+	 * refuge, live 2026-12-23: it stopped in the doorway to use the chest, stayed there a minute, and the door and gate
+	 * stood open from then on): it goes on through, so both are shut while it stands at the barrel, after a long stay
+	 * there, back in the room and outside, in both of two rounds.
+	 */
+	static void usesBarrelPastDoorway(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly();
+		BlockPos c = s.area.offset(6, 0, 0);
+		BlockPos door = c.offset(-2, 0, 0);
+		BlockPos gate = c.offset(-10, 0, 0);
+		// four blocks on from both: within reach from the middle of the doorway and of the gateway, not before them
+		BlockPos barrel = c.offset(-6, 0, 1);
+		s.command("fill %d %d %d %d %d %d minecraft:oak_planks hollow", c.getX() - 2, GROUND - 1, c.getZ() - 2, c.getX() + 2, GROUND + 3, c.getZ() + 2);
+		for (int side : new int[] {-1, 1}) {
+			s.command("fill %d %d %d %d %d %d minecraft:oak_planks", gate.getX(), GROUND, c.getZ() + side, door.getX() - 1, GROUND + 2, c.getZ() + side);
+		}
+		s.command("setblock %d %d %d minecraft:barrel[facing=north]", barrel.getX(), barrel.getY(), barrel.getZ());
+		s.command("setblock %d %d %d minecraft:oak_fence_gate[facing=west]", gate.getX(), gate.getY(), gate.getZ());
+		s.command("setblock %d %d %d minecraft:oak_door[facing=west,half=lower]", door.getX(), door.getY(), door.getZ());
+		s.command("setblock %d %d %d minecraft:oak_door[facing=west,half=upper]", door.getX(), door.getY() + 1, door.getZ());
+		s.ctx.waitFor(mc -> mc.level.getBlockState(door).is(Blocks.OAK_DOOR) && mc.level.getBlockState(gate).is(Blocks.OAK_FENCE_GATE), 100);
+		Check.that(s.api.act("{\"type\":\"reflex_policy\",\"closeDoors\":true}").ok(), "habit");
+		String walk = "{\"type\":\"move_to\",\"position\":{\"x\":%d,\"y\":%d,\"z\":%d},\"range\":0.5,\"timeoutMs\":30000}";
+		String inside = walk.formatted(c.getX() + 1, GROUND, c.getZ());
+		String outside = walk.formatted(c.getX() - 14, GROUND, c.getZ());
+		String use = "{\"type\":\"container_contents\",\"position\":{\"x\":%d,\"y\":%d,\"z\":%d},\"timeoutMs\":30000}".formatted(barrel.getX(), barrel.getY(), barrel.getZ());
+		s.server.runOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).teleportTo(srv.overworld(), c.getX() + 1.5, GROUND, c.getZ() + 0.5, java.util.Set.of(), 90, 0, true));
+		s.ctx.waitFor(mc -> mc.player.blockPosition().equals(c.offset(1, 0, 0)), 100);
+		List<String> left = new ArrayList<>();
+		String[][] steps = {{"at the barrel from inside", use, "40"}, {"a long stay there", null, "660"}, {"back inside", inside, "40"}, {"outside", outside, "40"},
+			{"at the barrel from outside", use, "40"}, {"outside again", outside, "40"}, {"home", inside, "40"}};
+		for (int round = 1; round <= 2; round++) {
+			for (String[] step : steps) {
+				if (step[1] != null) {
+					Api.Response did = s.api.act("%s", step[1]);
+					Check.that(did.ok(), "%s: %s", step[0], did.json());
+				}
+				s.ctx.waitTicks(Integer.parseInt(step[2]));
+				for (BlockPos pos : new BlockPos[] {gate, door}) {
+					if (s.server.computeOnServer(srv -> srv.overworld().getBlockState(pos).getValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.OPEN))) {
+						left.add("round %d, %s: the %s (feet %s)".formatted(round, step[0], pos == gate ? "gate" : "door", s.ctx.computeOnClient(mc -> mc.player.position().subtract(c.getX(), GROUND, c.getZ()).toString())));
+					}
+				}
+			}
+		}
+		s.command("fill %d %d %d %d %d %d minecraft:air", gate.getX(), GROUND, c.getZ() - 2, c.getX() + 2, GROUND + 3, c.getZ() + 2);
+		s.command("fill %d %d %d %d %d %d minecraft:grass_block", c.getX() - 2, GROUND - 1, c.getZ() - 2, c.getX() + 2, GROUND - 1, c.getZ() + 2);
+		Check.equal("left open", left, List.of());
+	}
+
+	/**
 	 * A closed plank room (7 by 7, a doorway in the west wall), the bot outside: clearing a strip of its ceiling with
 	 * build, and one more ceiling block with dig_block, from inside standing on the floor, reaching up.
 	 */

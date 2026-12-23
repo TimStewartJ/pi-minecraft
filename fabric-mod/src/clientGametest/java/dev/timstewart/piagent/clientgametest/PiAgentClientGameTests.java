@@ -317,6 +317,7 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 			new Scenario("wide-roof-from-inside", Building::wideRoofFromInside),
 			new Scenario("closes-door-behind", Building::closesDoorBehind),
 			new Scenario("closes-gate-and-door-behind", Building::closesGateAndDoorBehind),
+			new Scenario("uses-barrel-past-doorway", Building::usesBarrelPastDoorway),
 			new Scenario("clear-ceiling-from-inside", Building::clearCeilingFromInside),
 			new Scenario("storey-on-house", Building::storeyOnHouse),
 			new Scenario("roof-off-house", Building::roofOffHouse),
@@ -434,6 +435,7 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 				String outcome;
 				try {
 					LOG.info("[{}] starting", scenario.name());
+					s.rejoinIfDropped();
 					scenario.body().run(s);
 					outcome = "PASS";
 				} catch (Throwable t) {
@@ -1308,14 +1310,30 @@ public final class PiAgentClientGameTests implements FabricClientGameTest {
 			Check.that(!s.api.get("/status").json().get("connected").getAsBoolean(), "status still says connected");
 
 			// the client keeps running after a graceful disconnect: join again (the test harness also expects it)
-			String address = "localhost:" + SERVER_PORT;
-			s.ctx.runOnClient(mc -> ConnectScreen.startConnecting(new TitleScreen(), mc, ServerAddress.parseString(address),
-				new ServerData("pi-agent test", address, ServerData.Type.OTHER), false, null));
-			s.ctx.waitFor(mc -> mc.player != null && mc.level != null && mc.player.onGround(), 1200);
+			s.join();
 			Check.that(s.api.get("/status").json().get("spawned").getAsBoolean(), "not spawned again after rejoining");
 		}
 
 		// ---- helpers --------------------------------------------------------------------------------------------
+
+		private void join() {
+			String address = "localhost:" + SERVER_PORT;
+			ctx.runOnClient(mc -> ConnectScreen.startConnecting(new TitleScreen(), mc, ServerAddress.parseString(address),
+				new ServerData("pi-agent test", address, ServerData.Type.OTHER), false, null));
+			ctx.waitFor(mc -> mc.player != null && mc.level != null && mc.player.onGround(), 1200);
+		}
+
+		/**
+		 * The connection timed out in an earlier scenario (the PC slept, 2026-12-23: that one and the 194 after it
+		 * failed): joins again, so only the scenario it happened in fails.
+		 */
+		void rejoinIfDropped() {
+			if (ctx.computeOnClient(mc -> mc.getConnection() == null)) {
+				LOG.warn("the connection to the test server was lost: joining again");
+				server.waitFor(srv -> srv.getPlayerList().getPlayerByName(NPC) == null, 1200);
+				join();
+			}
+		}
 
 		static ServerPlayer npc(MinecraftServer server) {
 			return Check.notNull(server.getPlayerList().getPlayerByName(NPC), "%s is not on the server", NPC);

@@ -24,7 +24,8 @@ import net.minecraft.world.phys.Vec3;
 /**
  * Closing the doors and gates it walks through, as a player does (pathfinding opens them and walks on): a door or
  * gate that was shut when the bot came up to it and is open once the bot has gone through is shut again, unless
- * another player is next to it: a few steps on, or, where it stops nearer than that, once it stands still there.
+ * another player is next to it: a few steps on, or, where it stops nearer than that, once it stands still there
+ * (on either side: it may turn back in the doorway).
  * With animals on the bot's lead it is held open until they are through too ({@link LeadTask} waits by it). The
  * {@code closeDoors} habit. Client thread.
  */
@@ -39,6 +40,8 @@ final class Doors {
 	private static final Map<BlockPos, Integer> opened = new HashMap<>();
 	/** The side of each opened door or gate the bot was on when it opened (see {@link #side}). */
 	private static final Map<BlockPos, Double> openedFrom = new HashMap<>();
+	/** The opened doors and gates the bot has been in or through since. */
+	private static final java.util.Set<BlockPos> entered = new java.util.HashSet<>();
 	private static int clock;
 	private static Vec3 stoodAt = Vec3.ZERO;
 	private static int stoodTicks;
@@ -51,6 +54,7 @@ final class Doors {
 		shut.clear();
 		opened.clear();
 		openedFrom.clear();
+		entered.clear();
 	}
 
 	static void tick(Minecraft mc) {
@@ -58,9 +62,7 @@ final class Doors {
 		LocalPlayer player = mc.player;
 		ClientLevel level = mc.level;
 		if (!Habits.closeDoors || player == null || level == null || mc.gameMode == null || player.isDeadOrDying()) {
-			shut.clear();
-			opened.clear();
-			openedFrom.clear();
+			forget();
 			return;
 		}
 		stoodTicks = player.position().distanceToSqr(stoodAt) < 1.0E-4 ? stoodTicks + 1 : 0;
@@ -80,6 +82,7 @@ final class Doors {
 			} else if (shut.containsKey(at) && !opened.containsKey(at) && clock - shut.get(at) <= FORGET_TICKS) {
 				opened.put(at, clock);
 				openedFrom.put(at, side(at, state, player));
+				entered.remove(at);
 			}
 		}
 		List<Entity> herd = opened.isEmpty() ? List.of() : LeadTask.herd(level, player);
@@ -87,19 +90,27 @@ final class Doors {
 			Map.Entry<BlockPos, Integer> entry = it.next();
 			BlockPos pos = entry.getKey();
 			BlockState state = level.getBlockState(pos);
-			if (!closable(state) || !state.getValue(BlockStateProperties.OPEN) || clock - entry.getValue() > FORGET_TICKS * 3 && herd.isEmpty()) {
+			Vec3 center = Vec3.atCenterOf(pos);
+			double distance = player.position().distanceTo(center);
+			// one it still stands by is not forgotten, however long it stays there (live, Dobby 12-23: a minute in the doorway)
+			boolean outOfReach = distance > Reach.reach(player) - 0.3;
+			if (!closable(state) || !state.getValue(BlockStateProperties.OPEN) || clock - entry.getValue() > FORGET_TICKS * 3 && herd.isEmpty() && outOfReach) {
 				it.remove();
 				openedFrom.remove(pos);
+				entered.remove(pos);
 				shut.remove(pos);
 				continue;
 			}
-			Vec3 center = Vec3.atCenterOf(pos);
-			double distance = player.position().distanceTo(center);
 			// animals on the lead: once the bot is through, held open until they are through too, then shut as soon as nobody is in the way
 			double side = side(pos, state, player);
-			boolean past = side != 0 && side != openedFrom.getOrDefault(pos, 0.0) && !player.getBoundingBox().intersects(cell(pos));
-			boolean clear = herd.isEmpty() || side == 0 ? distance >= GONE || past && stopped : past && through(player, pos, state, herd);
-			if (!clear || distance > Reach.reach(player) - 0.3 || someoneElseAt(level, player, center)) {
+			boolean otherSide = side != 0 && side != openedFrom.getOrDefault(pos, 0.0);
+			boolean past = otherSide && !player.getBoundingBox().intersects(cell(pos));
+			boolean inIt = side != 0 && (feet.equals(pos) || feet.equals(pos.above()));
+			if (otherSide || inIt) {
+				entered.add(pos);
+			}
+			boolean clear = herd.isEmpty() || side == 0 ? distance >= GONE || entered.contains(pos) && !inIt && stopped : past && through(player, pos, state, herd);
+			if (!clear || outOfReach || someoneElseAt(level, player, center)) {
 				continue;
 			}
 			// through it and still within reach: shut it behind
@@ -108,6 +119,7 @@ final class Doors {
 			player.swing(InteractionHand.MAIN_HAND, player.getMainHandItem().getInteractAnimation(), false);
 			it.remove();
 			openedFrom.remove(pos);
+			entered.remove(pos);
 			shut.put(pos, clock);
 			return;
 		}
@@ -212,6 +224,29 @@ final class Doors {
 		shut.remove(at);
 		opened.remove(at);
 		openedFrom.remove(at);
+		entered.remove(at);
+	}
+
+	/** This near the middle of a door or gate that was opened to go through, a body that stops still slides into it. */
+	private static final double AT_DOORWAY = 1.3;
+
+	/**
+	 * Whether the feet are in an open door or gate, or right at one that was opened on the way: no place to stop, since
+	 * it cannot be shut from in it.
+	 */
+	static boolean inDoorway(ClientLevel level, LocalPlayer player) {
+		BlockState state = level.getBlockState(player.blockPosition());
+		if (isOpen(state) && !(state.getBlock() instanceof TrapDoorBlock)) {
+			return true;
+		}
+		for (BlockPos pos : opened.keySet()) {
+			BlockState at = level.getBlockState(pos);
+			if (isOpen(at) && !(at.getBlock() instanceof TrapDoorBlock) && Math.abs(player.getY() - pos.getY()) < 1
+				&& Math.hypot(player.getX() - pos.getX() - 0.5, player.getZ() - pos.getZ() - 0.5) < AT_DOORWAY) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	private static boolean someoneElseAt(ClientLevel level, LocalPlayer self, Vec3 center) {
