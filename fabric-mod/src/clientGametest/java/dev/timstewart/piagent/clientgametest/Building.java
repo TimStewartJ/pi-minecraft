@@ -154,6 +154,50 @@ final class Building {
 	}
 
 	/**
+	 * Home through a gate, a stop two blocks past it (at a chest there), and through a door to a spot right behind it
+	 * (Dobby's refuge, live 2026-12-23: it stopped nearer to both than it shut them from, so they stood open while it
+	 * slept), and out again: at every stop both are shut again, in every one of three rounds.
+	 */
+	static void closesGateAndDoorBehind(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly();
+		BlockPos c = s.area.offset(6, 0, 0);
+		BlockPos door = c.offset(-2, 0, 0);
+		BlockPos gate = c.offset(-6, 0, 0);
+		s.command("fill %d %d %d %d %d %d minecraft:oak_planks hollow", c.getX() - 2, GROUND - 1, c.getZ() - 2, c.getX() + 2, GROUND + 3, c.getZ() + 2);
+		for (int side : new int[] {-1, 1}) {
+			s.command("fill %d %d %d %d %d %d minecraft:oak_planks", gate.getX(), GROUND, c.getZ() + side, door.getX() - 1, GROUND + 2, c.getZ() + side);
+		}
+		s.command("setblock %d %d %d minecraft:oak_fence_gate[facing=west]", gate.getX(), gate.getY(), gate.getZ());
+		s.command("setblock %d %d %d minecraft:oak_door[facing=west,half=lower]", door.getX(), door.getY(), door.getZ());
+		s.command("setblock %d %d %d minecraft:oak_door[facing=west,half=upper]", door.getX(), door.getY() + 1, door.getZ());
+		s.ctx.waitFor(mc -> mc.level.getBlockState(door).is(Blocks.OAK_DOOR) && mc.level.getBlockState(gate).is(Blocks.OAK_FENCE_GATE), 100);
+		Check.that(s.api.act("{\"type\":\"reflex_policy\",\"closeDoors\":true}").ok(), "habit");
+		BlockPos outside = c.offset(-10, 0, 0);
+		BlockPos inside = c.offset(-1, 0, 0);
+		s.server.runOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).teleportTo(srv.overworld(), outside.getX() + 0.5, GROUND, outside.getZ() + 0.5, java.util.Set.of(), -90, 0, true));
+		s.ctx.waitFor(mc -> mc.player.blockPosition().equals(outside), 100);
+		List<String> left = new ArrayList<>();
+		BlockPos between = gate.offset(2, 0, 0);
+		for (int round = 1; round <= 3; round++) {
+			for (BlockPos to : new BlockPos[] {between, inside, outside}) {
+				String stop = to == between ? "past the gate" : to == inside ? "behind the door" : "outside";
+				Api.Response walk = s.api.act("{\"type\":\"move_to\",\"position\":{\"x\":%d,\"y\":%d,\"z\":%d},\"range\":0.5,\"timeoutMs\":30000}", to.getX(), GROUND, to.getZ());
+				Check.that(walk.ok(), "walk to %s: %s", stop, walk.json());
+				s.ctx.waitTicks(40);
+				for (BlockPos pos : new BlockPos[] {gate, door}) {
+					if (s.server.computeOnServer(srv -> srv.overworld().getBlockState(pos).getValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.OPEN))) {
+						left.add("round %d, %s: the %s, %s".formatted(round, stop, pos == gate ? "gate" : "door", s.server.computeOnServer(srv -> srv.overworld().getBlockState(pos).toString())));
+					}
+				}
+			}
+		}
+		s.command("fill %d %d %d %d %d %d minecraft:air", gate.getX(), GROUND, c.getZ() - 2, c.getX() + 2, GROUND + 3, c.getZ() + 2);
+		s.command("fill %d %d %d %d %d %d minecraft:grass_block", c.getX() - 2, GROUND - 1, c.getZ() - 2, c.getX() + 2, GROUND - 1, c.getZ() + 2);
+		Check.equal("left open", left, List.of());
+	}
+
+	/**
 	 * A closed plank room (7 by 7, a doorway in the west wall), the bot outside: clearing a strip of its ceiling with
 	 * build, and one more ceiling block with dig_block, from inside standing on the floor, reaching up.
 	 */

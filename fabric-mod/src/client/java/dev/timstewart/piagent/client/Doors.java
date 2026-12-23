@@ -24,19 +24,24 @@ import net.minecraft.world.phys.Vec3;
 /**
  * Closing the doors and gates it walks through, as a player does (pathfinding opens them and walks on): a door or
  * gate that was shut when the bot came up to it and is open once the bot has gone through is shut again, unless
- * another player is next to it. With animals on the bot's lead it is held open until they are through too
- * ({@link LeadTask} waits by it). The {@code closeDoors} habit. Client thread.
+ * another player is next to it: a few steps on, or, where it stops nearer than that, once it stands still there.
+ * With animals on the bot's lead it is held open until they are through too ({@link LeadTask} waits by it). The
+ * {@code closeDoors} habit. Client thread.
  */
 final class Doors {
 	/** Doors and gates seen shut within this distance, with the tick they were last seen so. */
 	private static final double NEAR = 2.5;
 	private static final double GONE = 2.6;
 	private static final int FORGET_TICKS = 200;
+	/** Standing still this long just past a door, the bot has stopped there and shuts it (live, Dobby 12-23: in bed with it open). */
+	private static final int STOPPED_TICKS = 10;
 	private static final Map<BlockPos, Integer> shut = new HashMap<>();
 	private static final Map<BlockPos, Integer> opened = new HashMap<>();
 	/** The side of each opened door or gate the bot was on when it opened (see {@link #side}). */
 	private static final Map<BlockPos, Double> openedFrom = new HashMap<>();
 	private static int clock;
+	private static Vec3 stoodAt = Vec3.ZERO;
+	private static int stoodTicks;
 
 	private Doors() {
 	}
@@ -58,6 +63,9 @@ final class Doors {
 			openedFrom.clear();
 			return;
 		}
+		stoodTicks = player.position().distanceToSqr(stoodAt) < 1.0E-4 ? stoodTicks + 1 : 0;
+		stoodAt = player.position();
+		boolean stopped = stoodTicks >= STOPPED_TICKS && !player.isUsingItem() && !player.isSleeping() && player.containerMenu == player.inventoryMenu;
 		BlockPos feet = player.blockPosition();
 		for (BlockPos pos : BlockPos.betweenClosed(feet.offset(-2, -1, -2), feet.offset(2, 1, 2))) {
 			BlockState state = level.getBlockState(pos);
@@ -88,8 +96,9 @@ final class Doors {
 			Vec3 center = Vec3.atCenterOf(pos);
 			double distance = player.position().distanceTo(center);
 			// animals on the lead: once the bot is through, held open until they are through too, then shut as soon as nobody is in the way
-			boolean clear = herd.isEmpty() || side(pos, state, player) == 0 ? distance >= GONE
-				: side(pos, state, player) != openedFrom.getOrDefault(pos, 0.0) && through(player, pos, state, herd) && !player.getBoundingBox().intersects(cell(pos));
+			double side = side(pos, state, player);
+			boolean past = side != 0 && side != openedFrom.getOrDefault(pos, 0.0) && !player.getBoundingBox().intersects(cell(pos));
+			boolean clear = herd.isEmpty() || side == 0 ? distance >= GONE || past && stopped : past && through(player, pos, state, herd);
 			if (!clear || distance > Reach.reach(player) - 0.3 || someoneElseAt(level, player, center)) {
 				continue;
 			}
