@@ -76,6 +76,17 @@ public final class WorldEdits {
 		private record Edit(Pending change, BlockState after) { }
 		private final List<Edit> confirmed = new ArrayList<>();
 
+		/** Whether the last thing this action did at {@code pos} was to put a block there. */
+		boolean placed(BlockPos pos) {
+			for (int i = pending.size() - 1; i >= 0; i--) {
+				if (pending.get(i).batch == this && pending.get(i).at.equals(pos)) return pending.get(i).expected != Blocks.AIR;
+			}
+			for (int i = confirmed.size() - 1; i >= 0; i--) {
+				if (confirmed.get(i).change.at.equals(pos)) return confirmed.get(i).change.expected != Blocks.AIR;
+			}
+			return false;
+		}
+
 		List<Changes.Entry> net(ClientLevel level, int from, String cause) {
 			List<Edit> seen = new ArrayList<>(confirmed);
 			for (Pending p : pending) {

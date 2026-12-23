@@ -47,6 +47,50 @@ final class Planning {
 	}
 
 	/**
+	 * A wall the bot built itself, in an area it protects, is no scaffolding: shut in behind it, a plan for a block outside
+	 * does not break out through it (live, Dobby 2026-12-23: after leaves on a tree its build went through three blocks of
+	 * the castle it had built, 22 blocks off, inside a protected area). Without the area it may, and does.
+	 */
+	static void ownBuildProtected(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.clearAround(12);
+		BlockPos c = s.area;
+		BlockPos target = c.offset(-6, 0, 0);
+		List<BlockPos> own = List.of(c.offset(-2, 0, 0), c.offset(-2, 1, 0));
+		s.command("fill %d %d %d %d %d %d minecraft:bedrock hollow", c.getX() - 2, GROUND - 1, c.getZ() - 2, c.getX() + 2, GROUND + 3, c.getZ() + 2);
+		s.command("fill %d %d %d %d %d %d minecraft:air", c.getX() - 2, GROUND, c.getZ(), c.getX() - 2, GROUND + 1, c.getZ());
+		// buried: only to such a block does the work dig its way
+		s.command("fill %d %d %d %d %d %d minecraft:stone", target.getX() - 1, GROUND, target.getZ() - 1, target.getX() + 1, GROUND + 1, target.getZ() + 1);
+		s.command("setblock %d %d %d minecraft:dirt", target.getX(), target.getY(), target.getZ());
+		s.waitForBlock(target, Blocks.DIRT);
+		s.giveOnly(new ItemStack(Items.OAK_PLANKS, 2), new ItemStack(Items.IRON_AXE), new ItemStack(Items.IRON_PICKAXE));
+		try {
+			for (BlockPos pos : own) {
+				Api.Response put = s.api.act("{\"type\":\"place_block\",\"position\":%s,\"item\":\"oak_planks\"}", pos(pos));
+				Check.that(put.ok(), "shut the gap: %s", put.json());
+			}
+			s.ctx.waitTicks(10);
+			for (boolean guarded : new boolean[] {true, false}) {
+				Api.Response area = s.api.act(guarded ? "{\"type\":\"area_policy\",\"areas\":[{\"name\":\"home\",\"kind\":\"protect\",\"from\":%s,\"to\":%s}]}" : "{\"type\":\"area_policy\",\"areas\":[]}",
+					pos(c.offset(-2, -1, -2)), pos(c.offset(2, 3, 2)));
+				Check.that(area.ok(), "areas: %s", area.json());
+				Api.Response built = s.api.act("{\"type\":\"build\",\"parts\":[%s],\"timeoutMs\":20000}", box(target, target, "\"block\":\"air\""));
+				PiAgentClientGameTests.LOG.info("own build, {}: {}", guarded ? "protected" : "not protected", built.message());
+				if (guarded) {
+					Check.equal("its own wall broken in its protected area", notOf(s, own, Blocks.OAK_PLANKS), List.of());
+				} else {
+					Check.that(built.ok(), "not a plan it can work: %s", built.json());
+					Check.equal("the block outside still there with nothing protected", notOf(s, List.of(target), Blocks.AIR), List.of());
+				}
+			}
+		} finally {
+			s.api.act("{\"type\":\"area_policy\",\"areas\":[]}");
+			s.command("fill %d %d %d %d %d %d minecraft:air", c.getX() - 7, GROUND, c.getZ() - 2, c.getX() + 2, GROUND + 3, c.getZ() + 2);
+			s.command("fill %d %d %d %d %d %d minecraft:grass_block", c.getX() - 2, GROUND - 1, c.getZ() - 2, c.getX() + 2, GROUND - 1, c.getZ() + 2);
+		}
+	}
+
+	/**
 	 * A cellar dug into a mound of dirt as a job with a plan: an air box with the ground above it kept, and a doorway in
 	 * from the side. The job's progress starts at 0 of 31 in its answer and the status, the plan is saved with the job,
 	 * build job: true works toward it (20 spots a call) until it is done: the room and doorway are air, the kept ground

@@ -213,8 +213,10 @@ final class Areas {
 		if (litter != null && mc.level != null && litter.isEntry(mc.level, pos)) {
 			return true;
 		}
-		if (keep != null && mc.level != null && Changes.placedByBot(mc.level, pos)) {
-			// its own scaffolding and footholds
+		WorldEdits.Batch edits = PiAgentClient.runner().edits();
+		if (keep != null && edits != null && edits.placed(pos)) {
+			// the scaffolding and footholds of this very action (older ones are on the litter list); not whatever it once
+			// placed: that is also what it built and protects (live, Dobby 12-23: three blocks of its own castle)
 			return true;
 		}
 		String where = area != null ? "the protected area " + area.name : "a part of the plan to keep";
