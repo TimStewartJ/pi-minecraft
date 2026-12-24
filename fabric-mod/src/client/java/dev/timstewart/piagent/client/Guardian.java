@@ -311,6 +311,8 @@ final class Guardian {
 	/** While running from shooters: the way to cover, and when it was chosen. */
 	private Vec3 coverDir;
 	private int coverAt;
+	/** The way chosen is only the next step out of where it is hemmed in ({@link #dryStep}). */
+	private boolean hemmedIn;
 	/** The last cover decision logged (logged when it changes). */
 	private String coverLogged;
 	/** Running across the shooters' line of fire: the side (1 or -1) it runs to now, since when, and the heading it runs side to side about. */
@@ -322,18 +324,36 @@ final class Guardian {
 	 * the threats then, when it last did; and until when it runs instead.
 	 */
 	private int shieldWalkAt = -1;
-	private double shieldWalkApart;
+	private Gap shieldWalkGap;
 	private int shieldUpAt;
 	private int runUntil;
-	/** The break-out run under way: when it began (-1 for none) and how far from them it was then; cornered until this tick. */
+	/** The break-out run under way: when it began (-1 for none) and how far from each of them it was then; cornered until this tick. */
 	private int breakOutAt = -1;
-	private double breakOutApart;
+	private Gap breakOutGap;
 	private int corneredUntil;
 	/** A break-out run that got it no further from them leaves it cornered this long (the next run that gains ends it). */
 	private static final int CORNERED_TICKS = 200;
 	/** Getting away from shooters, running or behind the shield: since when it last checked its gain on them (-1: not), and how far off it was then. */
 	private int gainAt = -1;
-	private double gainApart;
+	private Gap gainGap;
+
+	/** How far off each of those it runs from was at a moment. */
+	private record Gap(Map<Mob, Double> from) {
+		static Gap of(List<Threat> threats) {
+			Map<Mob, Double> from = new HashMap<>();
+			threats.forEach(threat -> from.put(threat.mob(), threat.distance()));
+			return new Gap(from);
+		}
+
+		/**
+		 * How much further off, on average, those same ones still about are now: one that joined or fell out of the chase
+		 * meanwhile is no step nearer or further. With none of them left, it got away from them.
+		 */
+		double gained(LocalPlayer player) {
+			return from.entrySet().stream().filter(entry -> entry.getKey().isAlive() && !entry.getKey().isRemoved())
+				.mapToDouble(entry -> entry.getKey().distanceTo(player) - entry.getValue()).average().orElse(SHIELD_WALK_GAIN);
+		}
+	}
 	private int calmTicks;
 	private boolean weaponChosen;
 	private boolean fled;
@@ -1094,6 +1114,12 @@ final class Guardian {
 		return reach > 0 && Math.sqrt(player.getBoundingBox().distanceToSqr(mob.getEyePosition().add(0, MOB_JUMP, 0))) <= reach;
 	}
 
+	/** How fast (blocks a second) the player goes toward the mob, from where it was a tick ago; negative going away. */
+	private static double movingToward(LocalPlayer player, Mob mob) {
+		Vec3 to = mob.position().subtract(player.position()).multiply(1, 0, 1);
+		return to.lengthSqr() < 1e-6 ? 0 : player.position().subtract(player.xo, player.yo, player.zo).multiply(1, 0, 1).dot(to.normalize()) * 20;
+	}
+
 	/** How fast (blocks a second) the mob comes nearer the player, from where it was a tick ago; negative going away. */
 	private static double closing(Mob mob, LocalPlayer player) {
 		Vec3 to = player.position().subtract(mob.position()).multiply(1, 0, 1);
@@ -1630,7 +1656,14 @@ final class Guardian {
 		boolean ready = player.getAttackStrengthScale(0.5f) >= 0.95f;
 		Vec3 toMob = mob.position().subtract(player.position()).multiply(1, 0, 1);
 		double flat = toMob.length();
+		if (guardBlast(mc, player, engaging)) {
+			return;
+		}
 		if (threat.creeper()) {
+			if (runTicks == 0 && !lit((Creeper)mob) && !(distance <= reach && ready) && shieldFromShots(mc, player, engaging, true)) {
+				// an archer's shot lands before the creeper is near enough to hit or to light its fuse
+				return;
+			}
 			lowerShield(mc, player);
 			tickCreeper(mc, player, (Creeper)mob, distance, reach, ready, toMob);
 			return;
@@ -2076,6 +2109,40 @@ final class Guardian {
 	}
 
 	/**
+	 * Getting away, a shooter within arm's length: struck when the swing is charged and no shot can land before a shield is back
+	 * up (the caller sees to that), as one that strikes at its heels is ({@link #guardHeels}). It knocks it back, and boxed in
+	 * with one it is the only way out (2026-12-24, cave-skeletons: 60 s in one corner, two skeletons 1-2 blocks off for half of
+	 * it, shot down to 4 without a blow struck). Whether it struck.
+	 */
+	private boolean strikeNearShooter(Minecraft mc, LocalPlayer player, List<Threat> engaging) {
+		for (Threat threat : engaging) {
+			Mob mob = threat.mob();
+			if (!threat.ranged() || threat.creeper() || !player.hasLineOfSight(mob)
+				|| Math.sqrt(mob.getBoundingBox().distanceToSqr(player.getEyePosition())) > player.entityInteractionRange() - 0.25) {
+				continue;
+			}
+			int weapon = Inventories.bestWeapon(player);
+			if (weapon >= 0 && Inventories.weaponScore(player.getInventory().getItem(weapon)) > Inventories.weaponScore(player.getMainHandItem())) {
+				// (it charges anew in the hand)
+				Inventories.holdInMainHand(mc, player, weapon);
+				return false;
+			}
+			if (player.getAttackStrengthScale(0.5f) < 0.95f) {
+				return false;
+			}
+			stopNav();
+			stopEating(mc);
+			release(mc);
+			lowerShield(mc, player);
+			player.lookAt(EntityAnchorArgument.Anchor.EYES, mob.getBoundingBox().getCenter());
+			attack(mc, player, mob);
+			PiAgentClient.LOG.info("pi-agent guardian: struck the {} within arm's length as it got away", name(mob));
+			return true;
+		}
+		return false;
+	}
+
+	/**
 	 * Standing its ground: a shooter within arm's length (come up to its walls) is struck between shots, the best weapon in
 	 * hand, once the swing has recharged. True while it is at that.
 	 */
@@ -2194,7 +2261,9 @@ final class Guardian {
 		}
 		double apart = Math.max(Math.abs(mob.getX() - player.getX()), Math.abs(mob.getZ() - player.getZ()));
 		double reach = mob.getBbWidth() / 2 + player.getBbWidth() / 2 + MOB_ARM;
-		return apart <= reach + Math.max(0, closing(mob, player)) * SHIELD_BACK_TICKS / 20.0 + BLOW_MARGIN;
+		// (the body going toward it closes the gap as well: turning back past it in a corner, 2026-12-24)
+		double together = closing(mob, player) + movingToward(player, mob);
+		return apart <= reach + Math.max(0, Math.max(closing(mob, player), together)) * SHIELD_BACK_TICKS / 20.0 + BLOW_MARGIN;
 	}
 
 	/** Whether a melee mob could land a blow while the shield is down: an enderman within 6 blocks, another within {@link #blowSoon}. */
@@ -2337,6 +2406,56 @@ final class Guardian {
 		if (ready && distance > reach && (toMob.length() > 3.5 || approachTicks > CREEPER_WAIT_TICKS)) {
 			approach(mc, player, toMob, false);
 		}
+	}
+
+	/** A creeper's blast hurts out to twice its power (3, a charged one 6): this far off (blocks), and it hardly does any more. */
+	private static final double BLAST_REACH = 6;
+	/** A creeper's fuse in ticks, and the part of it {@link Creeper#getSwelling} counts to 1. */
+	private static final int FUSE_TICKS = 30;
+	private static final int FUSE_SHOWN_TICKS = 28;
+
+	/**
+	 * With a shield: a creeper near with its fuse about to run out, no further from it than a shield raised now would be up
+	 * in time for, with a line to it. Whatever else is about, the shield goes up toward that one (a blast in the back takes
+	 * it from full health to nothing on hard, one on the shield takes nothing), backing away. Until then the run or the hit
+	 * that keeps it from going off goes on. True while it does that.
+	 */
+	private boolean guardBlast(Minecraft mc, LocalPlayer player, List<Threat> engaging) {
+		if (!player.getOffhandItem().is(Items.SHIELD)) {
+			return false;
+		}
+		Creeper blast = null;
+		float soonest = Float.MAX_VALUE;
+		for (Threat threat : engaging) {
+			if (threat.mob() instanceof Creeper creeper && creeper.getSwellDir() > 0 && threat.distance() <= (creeper.isPowered() ? 2 : 1) * BLAST_REACH && exposedTo(creeper, player)) {
+				float left = FUSE_TICKS - creeper.getSwelling(1.0f) * FUSE_SHOWN_TICKS;
+				if (left <= shieldLead(player) + 2 && left < soonest) {
+					blast = creeper;
+					soonest = left;
+				}
+			}
+		}
+		if (blast == null) {
+			return false;
+		}
+		stopNav();
+		stopEating(mc);
+		stopDrawing(mc, player);
+		Vec3 to = blast.position().subtract(player.position()).multiply(1, 0, 1);
+		if (to.lengthSqr() > 1e-6) {
+			float yaw = (float)(Mth.atan2(to.z, to.x) * Mth.RAD_TO_DEG) - 90.0F;
+			player.setYRot(yaw);
+			player.setYHeadRot(yaw);
+			player.setXRot(pitchOffUsable(mc.level, player, yaw));
+		}
+		raiseShield(mc, player, true);
+		release(mc);
+		if (!stuckUp) {
+			walkToward(mc, player, to.scale(-1));
+		}
+		fleeFrom = player.position();
+		fleeCheck = ticks;
+		return true;
 	}
 
 	/** A creeper with its fuse burning. */
@@ -3349,6 +3468,9 @@ final class Guardian {
 	 * further from them (a pack's shots come one after another) gives way to a run.
 	 */
 	private void tickFlee(Minecraft mc, LocalPlayer player, List<Threat> engaging) {
+		if (guardBlast(mc, player, engaging)) {
+			return;
+		}
 		if (mode == Mode.FLEE && pillarWanted && player.onGround() && canPillar(mc.level, player, pillarHeightFor(engaging))
 			&& (nearestMelee(engaging) >= PILLAR_ROOM || ticks - pillarRoomFrom >= PILLAR_ROOM_TICKS)) {
 			// far enough ahead to put a pillar in before they get here
@@ -3392,7 +3514,9 @@ final class Guardian {
 			// up where no step takes it off (a pillar higher than a harmless drop): a run gets nowhere there and only lowers the
 			// shield (2026-11-21: on its pillar by a lake, it ran on the spot from trident drowned, the shield down between, and
 			// died). It stands behind the shield across the shooters while a shot can come, and walls itself in on their side
-			// between shots: a shield wears out (a trident blocked on hard takes 13 of its 336). The same where it stands its
+			// between shots: a shield wears out (a trident blocked on hard takes 13 of its 336), and one held up for the shot due
+			// next as well leaves no gap to put a block in (2026-12-24, scaffold-skeletons: behind it for 15 s on end, no wall
+			// finished, shot off its column from the side it did not cover). The same where it stands its
 			// ground on the ground (standAt): shooters that keep up with a run shoot it in the back
 			stopNav();
 			release(mc);
@@ -3405,7 +3529,7 @@ final class Guardian {
 				// a meal is not finished before the shot lands: the shield comes first
 				stopEating(mc);
 			}
-			if (eat == null && shieldFromShots(mc, player, engaging, standing)) {
+			if (eat == null && shieldFromShots(mc, player, engaging, true)) {
 				return;
 			}
 			if (eat == null) {
@@ -3443,11 +3567,12 @@ final class Guardian {
 		if (swimAshore(mc, player, engaging)) {
 			return;
 		}
+		List<Threat> pressing = pressing(engaging);
 		Vec3 center = Vec3.ZERO;
-		for (Threat threat : engaging) {
+		for (Threat threat : pressing) {
 			center = center.add(threat.mob().position());
 		}
-		center = center.scale(1.0 / engaging.size());
+		center = center.scale(1.0 / pressing.size());
 		Vec3 toThreats = center.subtract(player.position()).multiply(1, 0, 1);
 		swapWornShield(mc, player, engaging);
 		if (holdAgainst(mc, player, engaging, toThreats)) {
@@ -3456,7 +3581,7 @@ final class Guardian {
 		// shooters that can see it: run where something solid comes between them soonest, not straight across the open
 		List<Mob> shooters = new ArrayList<>();
 		List<Mob> hideFrom = new ArrayList<>();
-		for (Threat threat : engaging) {
+		for (Threat threat : pressing) {
 			if (threat.ranged() && threat.mob().hasLineOfSight(player)) {
 				shooters.add(threat.mob());
 				hideFrom.add(threat.mob());
@@ -3465,10 +3590,13 @@ final class Guardian {
 				hideFrom.add(threat.mob());
 			}
 		}
-		if ((!hideFrom.isEmpty() || engaging.stream().anyMatch(Threat::ranged)) && toThreats.lengthSqr() > 1e-6) {
+		if ((!hideFrom.isEmpty() || pressing.stream().anyMatch(Threat::ranged)) && toThreats.lengthSqr() > 1e-6) {
 			// chosen afresh twice a second, and at once when the way chosen meets water or a wall within 3 blocks (knocked aside, or the
 			// pack moved round)
-			if (coverDir == null || ticks - coverAt >= 10 || !clearWay(mc.level, player, coverDir, 3)) {
+			// (hemmed in, no way is clear that far: it keeps to the step it took while that is open, instead of turning back and
+			// forth on the spot at every look, 2026-12-24)
+			if (coverDir == null || ticks - coverAt >= 10 || !(hemmedIn ? clearWay(mc.level, player, coverDir, 1, false) : clearWay(mc.level, player, coverDir, 3))) {
+				hemmedIn = false;
 				Vec3 away = toThreats.scale(-1);
 				Vec3 cover = hideFrom.isEmpty() ? null : coverDirection(mc.level, player, hideFrom, away);
 				String decision;
@@ -3501,6 +3629,7 @@ final class Guardian {
 						// that is nearest, before anything else
 						Vec3 dry = dryStep(mc.level, player, away);
 						coverDir = dry != null ? dry : away.normalize();
+						hemmedIn = dry != null;
 						decision = dry != null ? "turned " + Math.round(turned(away, dry)) + " degrees to stay on dry ground" : "straight away (no cover near, no open way)";
 					} else {
 						if (across && turn != 0) {
@@ -3525,35 +3654,34 @@ final class Guardian {
 		fleeAway = toThreats;
 		boolean meleeClose = meleeClose(engaging);
 		boolean shield = player.getOffhandItem().is(Items.SHIELD);
-		Threat heels = shield ? blowComing(player, engaging) : null;
-		if (heels != null && guardHeels(mc, player, engaging, heels, toThreats)) {
-			// a melee mob at its heels (one as fast as a run, a baby zombie, or the way out hemmed in): with its back to it, every
-			// blow lands (2026-11-24: hit in the back running from zombies, the shield down, until it was alight and burned)
-			return;
+		List<Mob> exposed = shooters;
+		if (shield) {
+			// past an edge or in the air, a shooter's line to the body can be open before its line to the eyes
+			for (Threat threat : engaging) {
+				Mob mob = threat.mob();
+				if (threat.ranged() && !shooters.contains(mob) && threat.distance() <= shotRange(mob) && exposedTo(mob, player)) {
+					if (exposed == shooters) {
+						exposed = new ArrayList<>(shooters);
+					}
+					exposed.add(mob);
+				}
+			}
 		}
-		Mob next = nextShooter(shooters, player);
-		Projectile flying = incoming(mc.level, player);
-		int soonest = Math.min(next == null ? Integer.MAX_VALUE : shotIn(next), flying == null ? Integer.MAX_VALUE : 0);
-		if (soonest <= (shieldUp ? SHIELD_HOLD_TICKS : SHIELD_LEAD_TICKS)) {
-			shotDueAt = ticks;
-		}
-		// a shot is due (or one is in the air): the shield stays up a moment after, for the shot just loosed; and a lunge coming
-		// (a spear lowered, coming on faster than a run gets away): faced behind the shield, close as it is
-		Mob lunging = shield ? recentLunger(engaging, player) : null;
-		// walking behind the shield that has got it no further from them (shots come one after another from a pack, so the
-		// shield never comes down; or it stands where it cannot step off, up on its pillar): it runs for a while instead
-		double apart = center.subtract(player.position()).horizontalDistance();
+		Mob next = nextShooter(exposed, player);
+		Projectile flying = incoming(mc.level, player, shield);
+		int soonest = flying != null ? 0 : next == null ? Integer.MAX_VALUE : shotIn(next);
 		boolean breakOut = ticks < runUntil;
 		// how far each break-out run got it from them: one that got it no further (a wall behind, the way off past them) leaves
 		// it cornered for a while, where a run only turns its back on shots due
 		if (breakOut && breakOutAt < 0) {
 			breakOutAt = ticks;
-			breakOutApart = apart;
+			breakOutGap = Gap.of(pressing);
 		} else if (!breakOut && breakOutAt >= 0) {
-			if (apart - breakOutApart < SHIELD_WALK_GAIN) {
+			double gained = breakOutGap.gained(player);
+			if (gained < SHIELD_WALK_GAIN) {
 				if (ticks >= corneredUntil) {
 					PiAgentClient.LOG.info("pi-agent guardian: a {} s run got it {} blocks further off: cornered, behind the shield while a shot is due",
-						(ticks - breakOutAt) / 20, String.format(Locale.ROOT, "%.1f", apart - breakOutApart));
+						(ticks - breakOutAt) / 20, String.format(Locale.ROOT, "%.1f", gained));
 				}
 				corneredUntil = ticks + CORNERED_TICKS;
 			} else {
@@ -3561,37 +3689,52 @@ final class Guardian {
 			}
 			breakOutAt = -1;
 		}
-		boolean cornered = ticks < corneredUntil;
+		// The shield is up in time for every shot due: raised once the arrow is seen, from a few blocks off, it is still within
+		// its block delay when the arrow lands (2026-11-25, bolt after bolt through a shield it logged as up; 2026-12-24,
+		// cave-skeletons: most arrows that hit it running). But a break-out run in the open goes on between their shots, turning
+		// only for one in the air: it gets it away, where stopping for each shot due keeps a pack with it (2026-12-24,
+		// crossbow-pack-retreat: they walked with it for 45 s and it never got to eat). Cornered, hemmed in or with one that
+		// strikes close by, a run gets it nowhere, and the shot comes first
+		boolean running = breakOut && ticks >= corneredUntil && !hemmedIn && !meleeClose;
+		boolean shotDue = shield && (flying != null || !running && soonest <= Math.max(SHIELD_LEAD_TICKS, shieldLead(player)));
+		if (shotDue || shieldUp && !breakOut && !meleeClose && soonest <= SHIELD_HOLD_TICKS) {
+			shotDueAt = ticks;
+		}
+		Vec3 shotFace = !shield || flying == null ? null : strikeFacing(player, flying, incomingAll(mc.level, player));
+		Threat heels = shield ? blowComing(player, engaging) : null;
+		// (a shield need only face a shot as it lands: until then it covers the blow)
+		if (heels != null && guardHeels(mc, player, engaging, heels, toThreats, shotDue, flying != null && landsIn(flying, player) <= SHOT_LANDS_TICKS + lagTicks(player) ? shotFace : null)) {
+			// a melee mob at its heels (one as fast as a run, a baby zombie, or the way out hemmed in): with its back to it, every
+			// blow lands (2026-11-24: hit in the back running from zombies, the shield down, until it was alight and burned)
+			return;
+		}
+		// a shot is due (or one is in the air): the shield stays up a moment after, for the shot just loosed; and a lunge coming
+		// (a spear lowered, coming on faster than a run gets away): faced behind the shield, close as it is
+		Mob lunging = shield ? recentLunger(engaging, player) : null;
 		// getting away from shooters (running, or behind the shield) that get it no further from them in a while: they keep up
 		// with it, or it is hemmed in where it runs (2026-11-22: three pillagers kept within 2-8 blocks of it in a hollow for
 		// 45 s, and shot it dead in the back as it ran). It stands its ground instead, where it can
-		if (engaging.stream().anyMatch(Threat::ranged) && !meleeClose) {
+		if (pressing.stream().anyMatch(Threat::ranged) && !meleeClose) {
 			if (gainAt < 0) {
 				gainAt = ticks;
-				gainApart = apart;
+				gainGap = Gap.of(pressing);
 			} else if (ticks - gainAt >= SHIELD_WALK_TICKS) {
-				if (apart - gainApart < SHIELD_WALK_GAIN && canStand(player, engaging)) {
-					standHere(player, String.format(Locale.ROOT, "%d s getting away got it %.1f blocks further off", (ticks - gainAt) / 20, apart - gainApart));
+				double gained = gainGap.gained(player);
+				if (gained < SHIELD_WALK_GAIN && canStand(player, engaging)) {
+					standHere(player, String.format(Locale.ROOT, "%d s getting away got it %.1f blocks further off", (ticks - gainAt) / 20, gained));
 					return;
 				}
 				// no gain, but not where it can stand this moment (in the air at a jump, say): the next moments are checked too
-				if (apart - gainApart >= SHIELD_WALK_GAIN || ticks - gainAt >= 2 * SHIELD_WALK_TICKS) {
+				if (gained >= SHIELD_WALK_GAIN || ticks - gainAt >= 2 * SHIELD_WALK_TICKS) {
 					gainAt = ticks;
-					gainApart = apart;
+					gainGap = Gap.of(pressing);
 				}
 			}
 		} else {
 			gainAt = -1;
 		}
-		// a shot in the air coming at it keeps the shield up, a break-out run too: lowered then, the shot lands (a pack of
-		// fliers' volley, 2026-11-20: the shield came down between its second and third fireball, which set it alight).
-		// Cornered (its last run got it no further), a run goes on only while no shot can come before a shield raised then would
-		// block: raised only for a bolt already loosed from 5-8 blocks, the shield is still within its block delay when the bolt
-		// lands (live 2026-11-25: a wall behind it, bolt after bolt through a shield it logged as up, the shooter in front). Out in
-		// the open the run gets it away, and goes on between their shots
-		boolean block = shield && (lunging != null || !meleeClose && (!breakOut || flying != null || cornered && soonest <= shieldLead(player))
-			&& ticks - shotDueAt <= SHIELD_AFTER_TICKS);
-		if (eat != null && cornered && shield && !meleeClose && soonest <= SHIELD_LEAD_TICKS) {
+		boolean block = shield && (lunging != null || (!running || flying != null) && ticks - shotDueAt <= SHIELD_AFTER_TICKS);
+		if (eat != null && block) {
 			// a meal is not finished before the shot lands: the shield comes first
 			stopEating(mc);
 		}
@@ -3604,6 +3747,9 @@ final class Guardian {
 			fleeCheck = ticks;
 			return;
 		}
+		if (heels == null && lunging == null && flying == null && soonest > shieldLead(player) && strikeNearShooter(mc, player, engaging)) {
+			return;
+		}
 		if (block) {
 			// a shot is coming: shield up toward it, backing away; the run goes on between shots
 			stopNav();
@@ -3611,16 +3757,15 @@ final class Guardian {
 				faceShield(player, lunging, engaging);
 				raiseShield(mc, player, true);
 			} else {
-				// the shield blocks across the level, whichever way it looks up or down: looked at with the crosshair off blocks, so
-				// it goes up (on a block the use key would work that block instead; down in a hollow the way to a shooter below
-				// crossed the ground in reach, and it ran on with the shield down, shot again and again: 2026-11-22)
-				Vec3 face = shieldFacing(player, shooters, next, flying, toThreats);
-				float yaw = (float)(Mth.atan2(face.z, face.x) * Mth.RAD_TO_DEG) - 90.0F;
-				float pitch = pitchOffBlocks(mc.level, player, yaw, (float)(-Mth.atan2(face.y, Math.max(1e-3, face.horizontalDistance())) * Mth.RAD_TO_DEG));
-				player.setYRot(yaw);
-				player.setYHeadRot(yaw);
-				player.setXRot(pitch);
-				raiseShield(mc, player, !blockAlong(mc.level, player, pitch, yaw));
+				Vec3 face = shotFace != null ? shotFace : shieldFacing(player, exposed, next, toThreats);
+				for (Threat threat : engaging) {
+					if (!threat.ranged() && !threat.creeper() && !threat.unreachable() && threat.distance() <= SHIELD_COVER_DISTANCE) {
+						// and, turned a little, the nearest that strikes (engaging is nearest first)
+						face = coveringToo(face, threat.mob().position().subtract(player.position()));
+						break;
+					}
+				}
+				faceRetreatShield(mc, player, face);
 			}
 			if (shieldUp) {
 				mc.options.keySprint.setDown(false);
@@ -3631,23 +3776,24 @@ final class Guardian {
 				if (lunging == null) {
 					if (shieldWalkAt < 0 || ticks - shieldUpAt > SHIELD_WALK_GAP) {
 						shieldWalkAt = ticks;
-						shieldWalkApart = apart;
+						shieldWalkGap = Gap.of(pressing);
 					} else if (ticks - shieldWalkAt >= SHIELD_WALK_TICKS) {
-						if (apart - shieldWalkApart < SHIELD_WALK_GAIN) {
+						double gained = shieldWalkGap.gained(player);
+						if (gained < SHIELD_WALK_GAIN) {
 							if (canStand(player, engaging)) {
 								// they keep up with it: a run gets no further either, only with its back to them and the shield down
 								// between (2026-11-22: three pillagers kept within 2-8 blocks of it for 45 s, and shot it dead in the
 								// back). It stands its ground here and walls itself in on their side between their shots
 								standHere(player, String.format(Locale.ROOT, "%d s behind the shield got it %.1f blocks further off", SHIELD_WALK_TICKS / 20,
-									apart - shieldWalkApart));
+									gained));
 								return;
 							}
 							runUntil = ticks + BREAK_OUT_TICKS;
 							PiAgentClient.LOG.info("pi-agent guardian: {} s behind the shield got it {} blocks further off: running", SHIELD_WALK_TICKS / 20,
-								String.format(Locale.ROOT, "%.1f", apart - shieldWalkApart));
+								String.format(Locale.ROOT, "%.1f", gained));
 						}
 						shieldWalkAt = ticks;
-						shieldWalkApart = apart;
+						shieldWalkGap = Gap.of(pressing);
 					}
 					shieldUpAt = ticks;
 				}
@@ -3670,8 +3816,8 @@ final class Guardian {
 			fleeFrom = player.position();
 			fleeCheck = ticks;
 		}
-		boolean running = runAway(mc, player, toThreats);
-		if (running && player.onGround() && !player.isInWater() && player.isSprinting() && !player.horizontalCollision
+		boolean stepped = runAway(mc, player, toThreats);
+		if (stepped && player.onGround() && !player.isInWater() && player.isSprinting() && !player.horizontalCollision
 			&& Footing.safeToJump(mc.level, player, Vec3.directionFromRotation(0, player.getYRot())) && !cloudOverJump(mc.level, player)
 			&& (coverDir == null || clearWay(mc.level, player, Vec3.directionFromRotation(0, player.getYRot()), 4))) {
 			// jumping at a sprint is faster than a sprint: a pack that keeps up with one falls behind (not from shooters with
@@ -3683,7 +3829,7 @@ final class Guardian {
 			boolean stuck = player.position().distanceTo(fleeFrom) < 2.5;
 			fleeFrom = player.position();
 			fleeCheck = ticks;
-			if ((stuck || !running) && nav != null) {
+			if ((stuck || !stepped) && nav != null) {
 				release(mc);
 				nav.runAway(BlockPos.containing(center), 24);
 				fleeNav = true;
@@ -3694,6 +3840,19 @@ final class Guardian {
 			}
 		}
 	}
+
+	/**
+	 * The threats it runs from: while some can get at it soon (a shooter within its range, one that strikes near), only those. An archer far out of its range is no reason to run from it into the zombie at its heels, nor far enough
+	 * off a sign that it got away (2026-12-24, cave-skeletons: round and round in a pocket of the cave for 15 s, a zombie at it,
+	 * away from two skeletons 34 and 43 blocks off).
+	 */
+	private static List<Threat> pressing(List<Threat> engaging) {
+		List<Threat> near = engaging.stream().filter(threat -> threat.distance() <= (threat.ranged() ? shotRange(threat.mob()) : PRESSING_NEAR)).toList();
+		return near.isEmpty() ? engaging : near;
+	}
+
+	/** A melee mob this near (blocks) is at it in a couple of seconds. */
+	private static final double PRESSING_NEAR = 10;
 
 	/** A bank this near a shooter (blocks) is climbed out on only when there is no other. */
 	private static final double BANK_CLEAR = 6;
@@ -3756,6 +3915,11 @@ final class Guardian {
 	 * cannot go up here (the crosshair on a block that does something when used): it runs on.
 	 */
 	private boolean guardHeels(Minecraft mc, LocalPlayer player, List<Threat> engaging, Threat heels, Vec3 toThreats) {
+		return guardHeels(mc, player, engaging, heels, toThreats, false, null);
+	}
+
+	/** {@code shotDue}: a shot can land before a shield lowered now is back up (no counter then); {@code shotFace}: the way to face one in the air, or null. */
+	private boolean guardHeels(Minecraft mc, LocalPlayer player, List<Threat> engaging, Threat heels, Vec3 toThreats, boolean shotDue, Vec3 shotFace) {
 		stopNav();
 		stopEating(mc);
 		Mob mob = heels.mob();
@@ -3767,15 +3931,20 @@ final class Guardian {
 			Inventories.holdInMainHand(mc, player, weapon);
 		}
 		boolean betweenBlocks = retreatBlockWindow(mc, player, engaging, heels);
-		if (inReach && betweenBlocks && player.getAttackStrengthScale(0.5f) >= 0.95f && strikeWindow(player, engaging, heels)) {
+		if (!shotDue && inReach && betweenBlocks && player.getAttackStrengthScale(0.5f) >= 0.95f && strikeWindow(player, engaging, heels)) {
 			release(mc);
 			lowerShield(mc, player);
 			attack(mc, player, mob);
 			struckAt = clock;
 			return true;
 		}
-		faceShield(player, mob, engaging);
-		raiseShield(mc, player);
+		if (shotFace != null) {
+			// one in the air first, turned as far toward the mob at its heels as still covers it
+			faceRetreatShield(mc, player, coveringToo(shotFace, mob.position().subtract(player.position())));
+		} else {
+			faceShield(player, mob, engaging);
+			raiseShield(mc, player);
+		}
 		if (!shieldUp) {
 			return false;
 		}
@@ -3784,6 +3953,43 @@ final class Guardian {
 		fleeFrom = player.position();
 		fleeCheck = ticks;
 		return true;
+	}
+
+	/** With a mob at its heels, a shot this few ticks (and the lag) from landing is what the shield faces. */
+	private static final int SHOT_LANDS_TICKS = 3;
+
+	/** In how many ticks a shot in the air gets to the player, at the speed it flies now. */
+	private static double landsIn(Projectile projectile, LocalPlayer player) {
+		return projectile.position().distanceTo(player.getBoundingBox().getCenter()) / Math.max(0.1, projectile.getDeltaMovement().length());
+	}
+
+	/**
+	 * {@code face}, turned toward {@code other} no further than it takes for a shield to cover both (a half circle, with the
+	 * margin of {@link #SHIELD_COVER_DEGREES}); {@code face} itself when one way cannot cover both.
+	 */
+	private static Vec3 coveringToo(Vec3 face, Vec3 other) {
+		double off = offFacing(face, other);
+		double turn = Math.abs(off) - SHIELD_COVER_DEGREES;
+		if (turn <= 0 || turn > SHIELD_COVER_DEGREES) {
+			return face;
+		}
+		// offFacing counts to the right (clockwise from above); yRot turns to the left
+		return face.yRot((float)Math.toRadians(off > 0 ? -turn : turn));
+	}
+
+	/**
+	 * Behind the shield while walking away, faced at a shot. The shield blocks across the level, whichever way it looks up or
+	 * down: looked at with the crosshair off blocks, so it goes up (on a block the use key would work that block instead; down
+	 * in a hollow the way to a shooter below crossed the ground in reach, and it ran on with the shield down, shot again and
+	 * again: 2026-11-22).
+	 */
+	private void faceRetreatShield(Minecraft mc, LocalPlayer player, Vec3 face) {
+		float yaw = (float)(Mth.atan2(face.z, face.x) * Mth.RAD_TO_DEG) - 90.0F;
+		float pitch = pitchOffBlocks(mc.level, player, yaw, (float)(-Mth.atan2(face.y, Math.max(1e-3, face.horizontalDistance())) * Mth.RAD_TO_DEG));
+		player.setYRot(yaw);
+		player.setYHeadRot(yaw);
+		player.setXRot(pitch);
+		raiseShield(mc, player, !blockAlong(mc.level, player, pitch, yaw));
 	}
 
 	/**
@@ -4531,11 +4737,16 @@ final class Guardian {
 	 * of fire, it runs into a shot that would have passed by where it was). The nearest such, or null.
 	 */
 	private static Projectile incoming(ClientLevel level, LocalPlayer player) {
+		return incoming(level, player, false);
+	}
+
+	/** {@code curved}: one that will drop onto it too ({@link #headingFor}), seen as soon as it is loosed. */
+	private static Projectile incoming(ClientLevel level, LocalPlayer player, boolean curved) {
 		Vec3 body = player.getBoundingBox().getCenter();
 		Vec3 moving = player.getDeltaMovement().multiply(1, 0, 1);
 		Projectile nearest = null;
 		for (Projectile projectile : level.getEntitiesOfClass(Projectile.class, player.getBoundingBox().inflate(SHIELD_RANGE), Entity::isAlive)) {
-			if (projectile.getOwner() != player && (straightAt(projectile, body, Vec3.ZERO) || straightAt(projectile, body, moving))
+			if (projectile.getOwner() != player && (straightAt(projectile, body, Vec3.ZERO) || straightAt(projectile, body, moving) || curved && headingFor(projectile, body))
 				&& (nearest == null || projectile.distanceToSqr(player) < nearest.distanceToSqr(player))) {
 				nearest = projectile;
 			}
@@ -4691,10 +4902,7 @@ final class Guardian {
 	 * soonest, or, when another that can shoot within the second stands too far off to its side for a shield (it covers
 	 * a half circle), in between them; else toward the threats.
 	 */
-	private Vec3 shieldFacing(LocalPlayer player, List<Mob> shooters, Mob next, Projectile flying, Vec3 toThreats) {
-		if (flying != null) {
-			return strikeFacing(player, flying, incomingAll((ClientLevel)player.level(), player));
-		}
+	private Vec3 shieldFacing(LocalPlayer player, List<Mob> shooters, Mob next, Vec3 toThreats) {
 		if (next == null) {
 			return new Vec3(toThreats.x, 0, toThreats.z);
 		}

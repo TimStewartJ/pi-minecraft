@@ -1700,8 +1700,9 @@ final class Combat {
 	 * cache: {@code scenes/cave-skeleton.txt}), its tunnel and the passage it came along open; it walks in to the tunnel's end,
 	 * and three skeletons with bows, six zombies, a creeper and a spider in the cave come after it, on hard (the live
 	 * server's). Its settings decide that it gets away; what is tested is how: alive after 60 s, never down to its own
-	 * flee-at-health limit (6). The guardian of 23c9cda fails it 4 times in 10 (run12 cave-skeleton-2-report.md): it runs on
-	 * request only ({@code -Ponly=cave-skeletons}) until a guardian passes it.
+	 * flee-at-health limit (6). The guardian of 87c350f failed it 3 times in 10 and died twice (2026-12-24: blown up by the
+	 * creeper with the shield down, then shot); the one after it, 1 time in 20 (down to 4.8), with no death. It
+	 * takes a minute and a half and is a fight with luck in it: on request only ({@code -Ponly=cave-skeletons}).
 	 */
 	static void caveSkeletons(PiAgentClientGameTests.Scenarios s) {
 		ShotsTaken.start();
@@ -1979,6 +1980,220 @@ final class Combat {
 			new ItemStack(Items.COBBLESTONE, 32)}, () -> java.util.List.of(
 				s.spawn(EntityTypes.SKELETON, 14, -3, new ItemStack(Items.BOW)),
 				s.spawn(EntityTypes.SKELETON, -6, 15, new ItemStack(Items.BOW))));
+	}
+
+	/**
+	 * Up on the same one-wide column with one skeleton on a ledge 11 blocks off that stands still, sees it over a wall two high and
+	 * shoots every two seconds: between its shots it finishes its walls on that side (beside its block, at its feet, at its head), and then no shot reaches it, rather
+	 * than standing behind the shield without a gap, which wears it and leaves its other sides open to the next archer
+	 * (2026-12-24: 15 s on end in scaffold-skeletons, then shot off the column by the second, a death).
+	 */
+	static void columnArcherWalled(PiAgentClientGameTests.Scenarios s) {
+		int height = 8;
+		int[] late = new int[1];
+		int[] walls = new int[1];
+		underFireOnColumn(s, "column archer walled", height, false, 20, 20, 10, new ItemStack[] {new ItemStack(Items.IRON_SWORD), new ItemStack(Items.COBBLESTONE, 32)}, 400,
+			() -> {
+				BlockPos ledge = s.area.offset(11, 3, -3);
+				s.fill(Blocks.DIRT, ledge.below(3), ledge);
+				UUID archer = s.spawn(EntityTypes.SKELETON, 11, -3, new ItemStack(Items.BOW));
+				s.server.runOnServer(srv -> {
+					if (srv.overworld().getEntity(archer) instanceof Mob mob) {
+						mob.teleportTo(ledge.getX() + 0.5, ledge.getY() + 1, ledge.getZ() + 0.5);
+						mob.getAttribute(Attributes.MOVEMENT_SPEED).setBaseValue(0);
+					}
+				});
+				return List.of(archer);
+			}, () -> {
+				late[0] = ShotsTaken.shots().size();
+				walls[0] = s.server.computeOnServer(srv -> (int)java.util.stream.IntStream.rangeClosed(height - 1, height + 1)
+					.filter(y -> !srv.overworld().getBlockState(s.area.offset(1, y, 0)).isAir()).count());
+			});
+		Check.equal("blocks of the wall on the archer's side", walls[0], 3);
+		Check.that(late[0] <= 5, "%d shots reached it in 20 s: it never got its walls up", late[0]);
+	}
+
+	/**
+	 * Two skeletons that hurt it are 38 blocks off to the west (far out of their range, standing still), three zombies come at it
+	 * from 7 blocks to the east, on open ground: getting away, it runs from the zombies, not from the archers into them
+	 * (2026-12-24, cave-skeletons: round and round in a pocket for 15 s with a zombie at it, away from two archers 34 and 43
+	 * blocks off). The zombies are further off after a few seconds than when they came.
+	 */
+	static void farArchersNearZombies(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.clearAround(20);
+		s.giveOnly(new ItemStack(Items.IRON_SWORD), new ItemStack(Items.IRON_CHESTPLATE), new ItemStack(Items.IRON_HELMET), new ItemStack(Items.IRON_LEGGINGS),
+			new ItemStack(Items.IRON_BOOTS));
+		s.server.waitFor(srv -> PiAgentClientGameTests.Scenarios.npc(srv).getItemBySlot(net.minecraft.world.entity.EquipmentSlot.FEET).is(Items.IRON_BOOTS), 400);
+		s.server.runOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).setItemSlot(net.minecraft.world.entity.EquipmentSlot.OFFHAND, new ItemStack(Items.SHIELD)));
+		s.ctx.waitFor(mc -> mc.player.getOffhandItem().is(Items.SHIELD), 100);
+		s.combatNight();
+		Check.that(s.api.act("{\"type\":\"reflex_policy\",\"fleeAtHealth\":6,\"fleeWhenShotAtHealth\":10,\"fleeFromPackOf\":3,\"escape\":\"run\"}").ok(),
+			"the live NPC's reflex settings, getting away on foot");
+		int deaths = s.deaths();
+		try {
+			double[] gap = {99, 0};
+			float[] lowest = {20};
+			s.atNormalSpeed(() -> {
+				List<UUID> archers = List.of(s.spawn(EntityTypes.SKELETON, -9, -2, new ItemStack(Items.BOW)), s.spawn(EntityTypes.SKELETON, -9, 2, new ItemStack(Items.BOW)));
+				for (UUID id : archers) {
+					s.server.runOnServer(srv -> {
+						Mob archer = (Mob)srv.overworld().getEntity(id);
+						archer.getAttribute(Attributes.MOVEMENT_SPEED).setBaseValue(0);
+						archer.setTarget(PiAgentClientGameTests.Scenarios.npc(srv));
+					});
+				}
+				// both seen shooting at it: it knows them for attackers from then on, near or far
+				s.ctx.waitTicks(60);
+				double x = s.server.computeOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).getX());
+				double z = s.server.computeOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).getZ());
+				s.server.runOnServer(srv -> {
+					srv.overworld().getEntity(archers.get(0)).teleportTo(x - 38, GROUND, z - 4);
+					srv.overworld().getEntity(archers.get(1)).teleportTo(x - 38, GROUND, z + 4);
+				});
+				List<UUID> zombies = new ArrayList<>();
+				for (int dz = -2; dz <= 2; dz += 2) {
+					zombies.add(s.spawn(EntityTypes.ZOMBIE, x - s.area.getX() - 0.5 + 7, z - s.area.getZ() - 0.5 + dz, null));
+				}
+				s.server.runOnServer(srv -> zombies.forEach(id -> ((Mob)srv.overworld().getEntity(id)).setTarget(PiAgentClientGameTests.Scenarios.npc(srv))));
+				for (int t = 0; t < 100; t += 5) {
+					s.ctx.waitTicks(5);
+					// (all three still after it: one gone would be no sign that it got away)
+					gap[1] = s.server.computeOnServer(srv -> zombies.stream().map(id -> srv.overworld().getEntity(id))
+						.mapToDouble(zombie -> zombie == null || !zombie.isAlive() ? 0 : zombie.distanceTo(PiAgentClientGameTests.Scenarios.npc(srv))).min().orElse(0));
+					gap[0] = Math.min(gap[0], gap[1]);
+					lowest[0] = Math.min(lowest[0], s.npcHealth());
+				}
+			});
+			PiAgentClientGameTests.LOG.info("far archers near zombies: nearest zombie {} at its nearest, {} after 5 s; lowest {}", gap[0], gap[1], lowest[0]);
+			Check.equal("deaths", s.deaths(), deaths);
+			Check.that(gap[0] > 3.5 && gap[1] > 7, "it ran into the zombies: %.1f off at the nearest, %.1f after 5 s (lowest health %.1f)", gap[0], gap[1], lowest[0]);
+		} finally {
+			s.command("kill @e[type=!minecraft:player]");
+		}
+	}
+
+	/**
+	 * Boxed in with two skeletons in a stone room 4 by 3, its settings saying to get away from any that shoot, nothing to build with: there
+	 * is nowhere to get to and they are within arm's length. It strikes them between their shots (behind the shield for each),
+	 * and lives (2026-12-24, cave-skeletons: 60 s in one corner without a blow struck at two skeletons 1-2 blocks off).
+	 */
+	static void boxedInWithArchers(PiAgentClientGameTests.Scenarios s) {
+		ShotsTaken.start();
+		s.goToArea();
+		s.clearAround(20);
+		s.fill(Blocks.STONE, s.area.offset(-1, 0, -1), s.area.offset(4, 3, 3));
+		s.fill(Blocks.AIR, s.area.offset(0, 0, 0), s.area.offset(3, 2, 2));
+		try {
+			s.standOn(s.area.offset(0, -1, 1));
+			s.giveOnly(new ItemStack(Items.IRON_SWORD), new ItemStack(Items.IRON_CHESTPLATE), new ItemStack(Items.IRON_HELMET), new ItemStack(Items.IRON_LEGGINGS),
+				new ItemStack(Items.IRON_BOOTS));
+			s.server.waitFor(srv -> PiAgentClientGameTests.Scenarios.npc(srv).getItemBySlot(net.minecraft.world.entity.EquipmentSlot.FEET).is(Items.IRON_BOOTS), 400);
+			s.server.runOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).setItemSlot(net.minecraft.world.entity.EquipmentSlot.OFFHAND, new ItemStack(Items.SHIELD)));
+			s.ctx.waitFor(mc -> mc.player.getOffhandItem().is(Items.SHIELD), 100);
+			s.combatNight();
+			Check.that(s.api.act("{\"type\":\"reflex_policy\",\"fleeAtHealth\":6,\"fleeWhenShotAtHealth\":20,\"fleeFromPackOf\":2,\"escape\":\"run\"}").ok(),
+				"reflex settings: away from any that shoot");
+			s.command("difficulty hard");
+			int deaths = s.deaths();
+			Flight[] flight = new Flight[1];
+			int[] left = new int[1];
+			s.atNormalSpeed(() -> {
+				List<UUID> archers = List.of(s.spawn(EntityTypes.SKELETON, 3, 0, new ItemStack(Items.BOW)), s.spawn(EntityTypes.SKELETON, 3, 2, new ItemStack(Items.BOW)));
+				s.server.runOnServer(srv -> archers.forEach(id -> ((Mob)srv.overworld().getEntity(id)).setTarget(PiAgentClientGameTests.Scenarios.npc(srv))));
+				flight[0] = watchFlight(s, 600, deaths);
+				left[0] = (int)archers.stream().filter(s::alive).count();
+			});
+			PiAgentClientGameTests.LOG.info("boxed in with archers: {} health {}; {} of 2 left; shots at it {}, {} got through", flight[0], s.npcHealth(), left[0],
+				ShotsTaken.shots().size(), ShotsTaken.shots().stream().filter(shot -> !shot.blocked()).count());
+			Check.equal("deaths", s.deaths(), deaths);
+			Check.equal("skeletons left after 30 s boxed in with them", left[0], 0);
+		} finally {
+			s.command("difficulty normal");
+			s.command("kill @e[type=!minecraft:player]");
+			s.clearAround(20);
+		}
+	}
+
+	/** What blasts took from the NPC ({@link #creeperInTunnel}): health lost to each, as the server counts it. */
+	private static final List<Float> blasts = new ArrayList<>();
+	private static boolean blastsRegistered;
+
+	/**
+	 * In a tunnel two wide and three high, three skeletons with bows (standing still) 9-13 blocks off at one end and a
+	 * creeper 7 blocks off toward the dead end at the other, hard, iron armour, a shield held, the live NPC's reflex settings:
+	 * getting away from the archers takes it to the creeper, which lights its fuse beside it. The blast is taken on the shield
+	 * (faced and up before the fuse runs out, whatever else is about) or got away from, not in the back at full health
+	 * (cave-skeletons, 2026-12-19: blown up from 20 health behind a shield turned to the others). It lives.
+	 */
+	static void creeperInTunnel(PiAgentClientGameTests.Scenarios s) {
+		ShotsTaken.start();
+		synchronized (blasts) {
+			blasts.clear();
+		}
+		if (!blastsRegistered) {
+			blastsRegistered = true;
+			ServerLivingEntityEvents.AFTER_DAMAGE.register((entity, source, base, taken, blocked) -> {
+				if (entity instanceof ServerPlayer player && player.getGameProfile().name().equals(PiAgentClientGameTests.NPC)
+					&& source.is(net.minecraft.tags.DamageTypeTags.IS_EXPLOSION)) {
+					PiAgentClientGameTests.LOG.info("blast at the NPC: {} of {} taken, shield {}, from {}", taken, base, blocked ? "blocked it" : "did not block it", source.getSourcePosition());
+					synchronized (blasts) {
+						blasts.add(taken);
+					}
+				}
+			});
+		}
+		s.goToArea();
+		s.clearAround(20);
+		s.fill(Blocks.STONE, s.area.offset(-10, 0, -1), s.area.offset(16, 3, 2));
+		s.fill(Blocks.AIR, s.area.offset(-8, 0, 0), s.area.offset(15, 2, 1));
+		try {
+			s.standOn(s.area.offset(0, -1, 0));
+			s.giveOnly(new ItemStack(Items.IRON_SWORD), new ItemStack(Items.COBBLESTONE, 32), new ItemStack(Items.IRON_CHESTPLATE), new ItemStack(Items.IRON_HELMET),
+				new ItemStack(Items.IRON_LEGGINGS), new ItemStack(Items.IRON_BOOTS));
+			s.server.waitFor(srv -> PiAgentClientGameTests.Scenarios.npc(srv).getItemBySlot(net.minecraft.world.entity.EquipmentSlot.FEET).is(Items.IRON_BOOTS), 400);
+			s.server.runOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).setItemSlot(net.minecraft.world.entity.EquipmentSlot.OFFHAND, new ItemStack(Items.SHIELD)));
+			s.ctx.waitFor(mc -> mc.player.getOffhandItem().is(Items.SHIELD), 100);
+			s.combatNight();
+			s.command("gamerule mob_griefing false");
+			Check.that(s.api.act("{\"type\":\"reflex_policy\",\"fleeAtHealth\":6,\"fleeWhenShotAtHealth\":10,\"fleeFromPackOf\":3,\"escape\":\"run\"}").ok(),
+				"the live NPC's reflex settings, getting away on foot");
+			s.command("difficulty hard");
+			int deaths = s.deaths();
+			long after = s.lastEventSeq();
+			Flight[] flight = new Flight[1];
+			s.atNormalSpeed(() -> {
+				List<UUID> mobs = List.of(s.spawn(EntityTypes.SKELETON, 9, 0, new ItemStack(Items.BOW)), s.spawn(EntityTypes.SKELETON, 11, 1, new ItemStack(Items.BOW)),
+					s.spawn(EntityTypes.SKELETON, 13, 0, new ItemStack(Items.BOW)), s.spawn(EntityTypes.CREEPER, -7, 0, null));
+				s.server.runOnServer(srv -> {
+					var npc = PiAgentClientGameTests.Scenarios.npc(srv);
+					for (UUID id : mobs) {
+						if (srv.overworld().getEntity(id) instanceof Mob mob) {
+							if (!(mob instanceof net.minecraft.world.entity.monster.Creeper)) {
+								mob.getAttribute(Attributes.MOVEMENT_SPEED).setBaseValue(0);
+							}
+							mob.setTarget(npc);
+						}
+					}
+				});
+				flight[0] = watchFlight(s, 300, deaths);
+			});
+			List<Float> taken;
+			synchronized (blasts) {
+				taken = List.copyOf(blasts);
+			}
+			PiAgentClientGameTests.LOG.info("creeper in tunnel: {} health {}; blasts {}; shots at it {}, {} got through; ended {}", flight[0], s.npcHealth(), taken,
+				ShotsTaken.shots().size(), ShotsTaken.shots().stream().filter(shot -> !shot.blocked()).count(), s.findEvent(after, "guardian_ended"));
+			Check.equal("deaths", s.deaths(), deaths);
+			Check.that(s.findEvent(after, "guardian_started") != null, "the reflex never started");
+			Check.that(!taken.isEmpty(), "no blast near it: the creeper never came to it (%s)", flight[0]);
+			Check.that(taken.stream().allMatch(health -> health < 4), "a creeper's blast taken without the shield: %s, %s", taken, flight[0]);
+		} finally {
+			s.command("difficulty normal");
+			s.command("gamerule mob_griefing true");
+			s.command("kill @e[type=!minecraft:player]");
+			s.clearAround(20);
+		}
 	}
 
 	/**
@@ -2798,6 +3013,13 @@ final class Combat {
 	 */
 	private static void underFireOnColumn(PiAgentClientGameTests.Scenarios s, String label, int height, boolean lake, float health, int food, float floor,
 		ItemStack[] kit, java.util.function.Supplier<java.util.List<UUID>> spawn) {
+		underFireOnColumn(s, label, height, lake, health, food, floor, kit, 1200, spawn, () -> {
+		});
+	}
+
+	/** The same for {@code watch} ticks, {@code then} run while all of it still stands. */
+	private static void underFireOnColumn(PiAgentClientGameTests.Scenarios s, String label, int height, boolean lake, float health, int food, float floor,
+		ItemStack[] kit, int watch, java.util.function.Supplier<java.util.List<UUID>> spawn, Runnable then) {
 		ShotsTaken.start();
 		s.goToArea();
 		s.clearAround(20);
@@ -2849,7 +3071,8 @@ final class Combat {
 						}
 					}
 				});
-				flight[0] = watchFlight(s, 1200, deaths);
+				flight[0] = watchFlight(s, watch, deaths);
+				then.run();
 			});
 			String top = s.server.computeOnServer(srv -> {
 				StringBuilder put = new StringBuilder();
