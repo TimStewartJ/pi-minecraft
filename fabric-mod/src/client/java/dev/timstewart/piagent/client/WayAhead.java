@@ -157,8 +157,8 @@ final class WayAhead {
 
 	/**
 	 * The spot nearest {@code goal} that the player can walk to from where it stands (level steps, a step up with room
-	 * over its head, a drop of up to {@link Footing#SAFE_DROP}; nothing broken or placed), when it is at least a block
-	 * nearer than where it stands; else null.
+	 * over its head, a drop of up to {@link Footing#SAFE_DROP}, through a door or gate that opens by hand, never to stop in
+	 * one; nothing broken or placed), when it is at least a block nearer than where it stands; else null.
 	 */
 	static BlockPos nearestWalkable(ClientLevel level, LocalPlayer player, BlockPos goal) {
 		BlockPos start = player.blockPosition();
@@ -173,12 +173,20 @@ final class WayAhead {
 		while (!open.isEmpty() && seen.size() < NEAR_CELLS) {
 			BlockPos at = open.poll();
 			for (net.minecraft.core.Direction side : net.minecraft.core.Direction.Plane.HORIZONTAL) {
-				BlockPos next = step(level, at, at.relative(side));
+				BlockPos beside = at.relative(side);
+				boolean doorway = Loaded.at(level, beside) && Doors.through(level, beside, side);
+				if (!doorway && Doors.opensByHand(level.getBlockState(at)) && !Doors.through(level, at, side)) {
+					continue;
+				}
+				BlockPos next = doorway ? beside : step(level, at, beside);
 				if (next == null || Math.abs(next.getX() - start.getX()) > NEAR_RADIUS || Math.abs(next.getZ() - start.getZ()) > NEAR_RADIUS
 					|| Math.abs(next.getY() - start.getY()) > NEAR_HEIGHT || !seen.add(next)) {
 					continue;
 				}
 				open.add(next);
+				if (Doors.opensByHand(level.getBlockState(next))) {
+					continue;
+				}
 				double distance = Vec3.atBottomCenterOf(next).distanceTo(target);
 				if (distance <= bestDistance) {
 					best = next;

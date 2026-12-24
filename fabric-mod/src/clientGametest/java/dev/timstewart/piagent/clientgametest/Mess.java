@@ -878,7 +878,8 @@ final class Mess {
 		BlockPos feet = s.area;
 		Api.Response atFeet = s.api.act("{\"type\":\"place_block\",\"position\":%s,\"item\":\"dirt\",\"timeoutMs\":20000}", pos(feet));
 		Check.that(atFeet.ok(), "place where the feet are: %s", atFeet.json());
-		Check.equal("the block at the feet", serverBlock(s, feet), Blocks.DIRT);
+		// grass spreads onto placed dirt now and then before the look
+		Check.that(List.of(Blocks.DIRT, Blocks.GRASS_BLOCK).contains(serverBlock(s, feet)), "the block at the feet: %s", serverBlock(s, feet));
 		BlockPos stood = s.server.computeOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).blockPosition());
 		Check.that(!stood.equals(feet) && stood.getY() >= GROUND - 1 && stood.getY() <= GROUND + 1, "stepped aside to %s", stood.toShortString());
 

@@ -250,6 +250,47 @@ final class Building {
 	}
 
 	/**
+	 * A walk to a spot in a shut room that something fills (Dobby's bed, live 2026-12-24: from its crafting table outside
+	 * the bedroom it stayed where it was, the shut door counted as a wall): it goes in through the door and stops beside
+	 * the spot, the door shut behind it. A shut iron door does not open by hand: there it stops outside.
+	 */
+	static void walksNearThroughDoor(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly();
+		BlockPos c = s.area.offset(6, 0, 0);
+		BlockPos door = c.offset(-2, 0, 0);
+		// from this near: from further off the path finder's own unfinished path already leads in
+		BlockPos outside = c.offset(-4, 0, 0);
+		Check.that(s.api.act("{\"type\":\"reflex_policy\",\"closeDoors\":true}").ok(), "habit");
+		try {
+			for (String kind : new String[] {"oak_door", "iron_door"}) {
+				s.command("fill %d %d %d %d %d %d minecraft:oak_planks hollow", c.getX() - 2, GROUND - 1, c.getZ() - 2, c.getX() + 2, GROUND + 3, c.getZ() + 2);
+				s.command("setblock %d %d %d minecraft:hay_block", c.getX(), c.getY(), c.getZ());
+				s.command("setblock %d %d %d minecraft:%s[facing=west,half=lower]", door.getX(), door.getY(), door.getZ(), kind);
+				s.command("setblock %d %d %d minecraft:%s[facing=west,half=upper]", door.getX(), door.getY() + 1, door.getZ(), kind);
+				s.ctx.waitFor(mc -> mc.level.getBlockState(door.above()).is(kind.equals("oak_door") ? Blocks.OAK_DOOR : Blocks.IRON_DOOR) && mc.level.getBlockState(c).is(Blocks.HAY_BLOCK), 100);
+				s.server.runOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).teleportTo(srv.overworld(), outside.getX() + 0.5, GROUND, outside.getZ() + 0.5, java.util.Set.of(), -90, 0, true));
+				s.ctx.waitFor(mc -> mc.player.blockPosition().equals(outside), 100);
+				Api.Response walk = s.api.act("{\"type\":\"move_to\",\"position\":{\"x\":%d,\"y\":%d,\"z\":%d},\"range\":0.5,\"timeoutMs\":30000}", c.getX(), GROUND, c.getZ());
+				PiAgentClientGameTests.LOG.info("walk to the filled spot behind the {}: {}", kind, walk.json());
+				s.ctx.waitTicks(40);
+				net.minecraft.world.phys.Vec3 at = s.server.computeOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).position());
+				Check.that(!walk.ok() && walk.message().contains("hay_block at ") && walk.message().contains("fills it"), "%s: does not say what fills the spot: %s", kind, walk.json());
+				Check.that(walk.message().contains("went as near the goal as walking gets"), "%s: does not say it went as near as it could: %s", kind, walk.json());
+				if (kind.equals("oak_door")) {
+					Check.that(at.distanceTo(net.minecraft.world.phys.Vec3.atBottomCenterOf(c)) < 1.6, "not beside the spot (server): %s; %s", at, walk.json());
+				} else {
+					Check.that(at.x < door.getX(), "through an iron door (server): %s", at);
+				}
+				Check.that(!s.server.computeOnServer(srv -> srv.overworld().getBlockState(door).getValue(net.minecraft.world.level.block.DoorBlock.OPEN)), "the %s stands open", kind);
+			}
+		} finally {
+			s.command("fill %d %d %d %d %d %d minecraft:air", c.getX() - 2, GROUND, c.getZ() - 2, c.getX() + 2, GROUND + 3, c.getZ() + 2);
+			s.command("fill %d %d %d %d %d %d minecraft:grass_block", c.getX() - 2, GROUND - 1, c.getZ() - 2, c.getX() + 2, GROUND - 1, c.getZ() + 2);
+		}
+	}
+
+	/**
 	 * Smelting at a furnace within reach from just past a gate (Dobby's refuge, live 2026-12-23: the gate stood open for
 	 * the 160 s that 16 potatoes took, since a door is not shut with a screen open): the gate is shut before the furnace
 	 * is opened, so it is shut for as long as the smelting takes.

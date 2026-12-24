@@ -212,6 +212,23 @@ final class Doors {
 			&& !state.is(net.minecraft.world.level.block.Blocks.IRON_TRAPDOOR);
 	}
 
+	/** A door or gate (not a trapdoor) that a player opens by hand, open or shut. */
+	static boolean opensByHand(BlockState state) {
+		return closable(state) && !(state.getBlock() instanceof TrapDoorBlock);
+	}
+
+	/** Whether the block at the feet is a door or gate that opens by hand, on a floor, that is walked through going {@code way}. */
+	static boolean through(ClientLevel level, BlockPos feet, Direction way) {
+		BlockState state = level.getBlockState(feet);
+		if (!opensByHand(state) || !lowerHalf(state) || state.getValue(BlockStateProperties.HORIZONTAL_FACING).getAxis() != way.getAxis()) {
+			return false;
+		}
+		BlockState head = level.getBlockState(feet.above());
+		BlockPos floor = feet.below();
+		return (opensByHand(head) || head.getCollisionShape(level, feet.above()).isEmpty())
+			&& !level.getBlockState(floor).getCollisionShape(level, floor).isEmpty();
+	}
+
 	private static boolean lowerHalf(BlockState state) {
 		return !state.hasProperty(BlockStateProperties.DOUBLE_BLOCK_HALF)
 			|| state.getValue(BlockStateProperties.DOUBLE_BLOCK_HALF) == net.minecraft.world.level.block.state.properties.DoubleBlockHalf.LOWER;
