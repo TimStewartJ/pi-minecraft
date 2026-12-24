@@ -161,7 +161,11 @@ player's hands do, and the agent plans around it (`Guardian.java`).
   blocks is looked in the eyes (where the server has it), which makes an enderman teleport away from the player it is
   after, so they come one at a time. One more than 4 blocks off that does not come is walked up to behind the shield. An
   angry enderman below its feet (it up on a pillar) cannot strike it, but one within a sword's reach is still fought,
-  struck from above. It never shoots at an enderman (an arrow never hits one: it teleports away), nor does `attack` (out
+  struck from above. Two or more that can get at it at once are fought that way from the start: it goes up on a pillar
+  (4 blocks) first and strikes them from up there, since on the ground there is no safe moment to lower the shield (one
+  that has got to its target begins its attack anew and strikes again a few ticks after its last blow) and one shield
+  does not face two. Not with a shooter, a creeper or a flier at it too, where no pillar can go up, or when `escape` is `run`. It
+  never shoots at an enderman (an arrow never hits one: it teleports away), nor does `attack` (out
   of reach, it says so instead).
 - **Creepers:** hit, then sprint away well past the fuse range; unarmed, keep away. A creeper that stays put while the
   swing is charged is stepped up to (where the step is safe); one neither in reach nor any nearer for 5 s, fuse unlit
@@ -523,7 +527,7 @@ Baritone paths around a wall, digging behind a wall, digging and picking up the 
 equipping and placing, crafting (2x2, then at a placed table), a chest, dropping and looking, eating (and the hunger
 reflex), attacking and retreating, a lever, respawning after death, and disconnecting. More scenarios pit the guardian against
 real mobs at night on normal difficulty with nobody driving: a zombie (wooden sword), a creeper (no explosion), a
-skeleton with a bow (with and without a shield), a zombie whose drop is picked up afterwards, four zombies with dirt and a shield and a skeleton coming along once it is up on its pillar (at least half the arrows up there come at the shield raised), three zombies with only dirt (pillars up and stays up a game minute; knocked off the pillar mid-fight, it pillars up again and says by what), calm endermen with their eyes at its eye height left calm while it looks at a player in front of one and walks toward another, the End's kit against one angry enderman (killed behind the shield, health 14 or more, no arrows) and two at once (alive a minute, health 6 or more), three zombies with nothing (runs
+skeleton with a bow (with and without a shield), a zombie whose drop is picked up afterwards, four zombies with dirt and a shield and a skeleton coming along once it is up on its pillar (at least half the arrows up there come at the shield raised), three zombies with only dirt (pillars up and stays up a game minute; knocked off the pillar mid-fight, it pillars up again and says by what), calm endermen with their eyes at its eye height left calm while it looks at a player in front of one and walks toward another, the End's kit against one angry enderman (killed behind the shield, health 14 or more, no arrows) and two at once (fought from up on a pillar: alive a minute, health 8 or more), three zombies with nothing (runs
 and stays alive), a zombie on a narrow platform 6 up (won without falling), a zombie villager, a baby zombie and a zombie alight at sunrise on hard in the 2-high room the live NPC sleeps in (from its Baritone cache, its door open; iron and a shield, its reflex settings: alive a minute, never down to 6), five zombies (one with an iron sword) coming at it there from 9-12 blocks off up the passage and from the courtyard, as when it died up from its bed after a storm (same kit and settings, dark: alive a minute, never down to 6), five zombies (one with an iron sword) coming at it down a 3-wide, 2-high mine tunnel near its dead end, a 1-wide side branch beside it (same kit and settings: alive a minute, never down to 6), digging and collecting where a fall would
 hurt (the block under its feet on a ledge 7 up broken from beside it, a lone block 7 up refused with the drop named, the
 top of a pillar still dug; dirt overhanging a 7-block drop collected without stepping on it; walking with a run-up down

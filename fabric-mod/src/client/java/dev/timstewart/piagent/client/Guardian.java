@@ -1551,11 +1551,35 @@ final class Guardian {
 			// still nothing it can hit or shoot back at: stay in cover
 			return;
 		}
+		if (fightsFromAbove(mc.level, player, engaging, shotAt)) {
+			PiAgentClient.LOG.info("pi-agent guardian: up on a pillar to fight {} from there", engaging.stream().filter(Guardian::strikingEnderman).count() > 1 ? "endermen" : "an enderman");
+			pillarWithRoom(mc, player, engaging);
+			return;
+		}
 		Mode next = first.creeper() ? Mode.CREEPER : Mode.FIGHT;
 		if (mode == Mode.FLEE || mode == Mode.COVER) {
 			stopNav();
 		}
 		mode = next;
+	}
+
+	/**
+	 * Two endermen or more at once are fought from up on a pillar, out of reach of their blows and within a sword's reach of
+	 * their heads. On the ground there is no moment to lower the shield for a hit: an enderman that has got to its target
+	 * begins its attack anew, and strikes again with no pause (a few ticks after its last blow, not the second between
+	 * blows on the way), and one shield does not face two (2026-12-24, endermen-pack-survives: 57 of 70, about four blows a
+	 * fight). Knocked off it, it goes up again, also with one left at it (the other may have teleported off for the moment).
+	 * Not where no pillar can go up, with other mobs at it that a pillar does not keep off, or when the agent's way of
+	 * getting away is to run.
+	 */
+	private boolean fightsFromAbove(ClientLevel level, LocalPlayer player, List<Threat> engaging, boolean shotAt) {
+		return (mode == Mode.FIGHT || mode == Mode.FLEE) && !shotAt && !Policy.escape.equals("run") && engaging.stream().filter(Guardian::strikingEnderman).count() >= (pillarTries > 0 ? 1 : 2)
+			&& engaging.stream().noneMatch(Threat::creeper) && canPillar(level, player, pillarHeightFor(engaging)) && pillarFlier(level, player) == null;
+	}
+
+	/** An angry enderman that can get at it here. */
+	private static boolean strikingEnderman(Threat threat) {
+		return threat.mob() instanceof Enderman && !threat.unreachable();
 	}
 
 	/** A creeper close by first, then whatever hurt the player, then the nearest; one it can hit before one it cannot. */

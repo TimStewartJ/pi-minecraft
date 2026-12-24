@@ -3948,8 +3948,9 @@ final class Combat {
 	}
 
 	/**
-	 * The End's kit against two angry endermen at once, the agent's limits as they come: for a minute it stays alive with
-	 * health to spare, fighting or getting away as the limits say, and never shoots at them.
+	 * The End's kit against two angry endermen at once, the agent's limits as they come: it goes up on a pillar to fight
+	 * them from there, for a minute stays alive with health to spare (8 or more: fought on the ground, 47 runs of 70), and
+	 * never shoots at them.
 	 */
 	static void endermenPackSurvives(PiAgentClientGameTests.Scenarios s) {
 		endKit(s);
@@ -3984,7 +3985,7 @@ final class Combat {
 		java.util.List<JsonObject> ended = guardianEnds(s, after);
 		PiAgentClientGameTests.LOG.info("endermen pack: lowest {} now {}; {}", lowest[0], s.npcHealth(), ended);
 		Check.equal("deaths", s.deaths(), deaths);
-		Check.that(lowest[0] >= 6, "down to health %.1f against two endermen: %s", lowest[0], ended);
+		Check.that(lowest[0] >= 8, "down to health %.1f against two endermen: %s", lowest[0], ended);
 		Check.that(ended.stream().noneMatch(end -> end.has("shots")), "shot arrows: %s", ended);
 	}
 }
