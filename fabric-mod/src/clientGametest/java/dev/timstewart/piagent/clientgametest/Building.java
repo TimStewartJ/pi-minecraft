@@ -250,6 +250,48 @@ final class Building {
 	}
 
 	/**
+	 * Smelting at a furnace within reach from just past a gate (Dobby's refuge, live 2026-12-23: the gate stood open for
+	 * the 160 s that 16 potatoes took, since a door is not shut with a screen open): the gate is shut before the furnace
+	 * is opened, so it is shut for as long as the smelting takes.
+	 */
+	static void smeltsPastGate(PiAgentClientGameTests.Scenarios s) {
+		s.goToArea();
+		s.giveOnly(new ItemStack(Items.RAW_IRON, 2), new ItemStack(Items.COAL, 1));
+		BlockPos gate = s.area.offset(0, 0, 0);
+		BlockPos furnace = gate.offset(4, 0, 1);
+		for (int side : new int[] {-1, 1}) {
+			s.command("fill %d %d %d %d %d %d minecraft:oak_planks", gate.getX(), GROUND, gate.getZ() + side, gate.getX() + 6, GROUND + 2, gate.getZ() + side);
+		}
+		s.command("fill %d %d %d %d %d %d minecraft:oak_planks", gate.getX() + 6, GROUND, gate.getZ(), gate.getX() + 6, GROUND + 2, gate.getZ());
+		s.command("setblock %d %d %d minecraft:furnace[facing=north]", furnace.getX(), furnace.getY(), furnace.getZ());
+		s.command("setblock %d %d %d minecraft:oak_fence_gate[facing=west]", gate.getX(), gate.getY(), gate.getZ());
+		s.ctx.waitFor(mc -> mc.level.getBlockState(gate).is(Blocks.OAK_FENCE_GATE) && mc.level.getBlockState(furnace).is(Blocks.FURNACE), 100);
+		Check.that(s.api.act("{\"type\":\"reflex_policy\",\"closeDoors\":true}").ok(), "habit");
+		s.server.runOnServer(srv -> PiAgentClientGameTests.Scenarios.npc(srv).teleportTo(srv.overworld(), gate.getX() - 7.5, GROUND, gate.getZ() + 0.5, java.util.Set.of(), -90, 0, true));
+		s.ctx.waitFor(mc -> mc.player.blockPosition().equals(gate.offset(-8, 0, 0)), 100);
+		java.util.concurrent.CompletableFuture<java.net.http.HttpResponse<String>> pending = s.api.actLater(
+			"{\"type\":\"smelt\",\"item\":\"raw_iron\",\"count\":2,\"position\":{\"x\":%d,\"y\":%d,\"z\":%d},\"timeoutMs\":60000}", furnace.getX(), furnace.getY(), furnace.getZ());
+		int screen = 0;
+		int open = 0;
+		double from = 0;
+		while (!pending.isDone()) {
+			s.ctx.waitTick();
+			if (s.ctx.computeOnClient(mc -> mc.player.containerMenu != mc.player.inventoryMenu)) {
+				screen++;
+				from = s.ctx.computeOnClient(mc -> mc.player.position().distanceTo(net.minecraft.world.phys.Vec3.atCenterOf(gate)));
+				if (s.server.computeOnServer(srv -> srv.overworld().getBlockState(gate).getValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.OPEN))) {
+					open++;
+				}
+			}
+		}
+		Api.Response smelted = s.api.await(pending);
+		s.command("fill %d %d %d %d %d %d minecraft:air", gate.getX(), GROUND, gate.getZ() - 1, gate.getX() + 6, GROUND + 2, gate.getZ() + 1);
+		Check.that(smelted.ok() && smelted.data().get("smelted").getAsInt() == 2, "smelt past the gate: %s", smelted.json());
+		Check.that(screen > 300, "the furnace was open only %d ticks", screen);
+		Check.that(open == 0, "the gate stood open for %d of the %d ticks the furnace was open (%.2f blocks from it)", open, screen, from);
+	}
+
+	/**
 	 * A closed plank room (7 by 7, a doorway in the west wall), the bot outside: clearing a strip of its ceiling with
 	 * build, and one more ceiling block with dig_block, from inside standing on the floor, reaching up.
 	 */

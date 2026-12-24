@@ -98,7 +98,7 @@ final class CraftTask implements Task {
 					yield ActionResult.fail(action.type(), Inventories.id(item) + " needs a crafting table and there is none within " + action.radius()
 						+ " blocks, and putting down the one carried failed: " + placed.message());
 				}
-				reach = new Reach(runner, table);
+				reach = new Reach(runner, table).shuttingDoors();
 				next(Phase.APPROACH_TABLE);
 				yield null;
 			}
@@ -241,7 +241,7 @@ final class CraftTask implements Task {
 				Inventories.id(Items.CRAFTING_TABLE), 20_000));
 			next(Phase.PUT_TABLE);
 		} else if (table != null) {
-			reach = new Reach(runner, table);
+			reach = new Reach(runner, table).shuttingDoors();
 			next(Phase.APPROACH_TABLE);
 		} else {
 			next(Phase.PLACE);

@@ -26,6 +26,10 @@ final class Reach {
 	private boolean triedNear;
 	/** It was within reach in an open door or gate, and walks on to right beside the block instead. */
 	private boolean leavingDoorway;
+	/** How long to wait for the doors it came through to be shut ({@link Doors}) before what keeps it from shutting them. */
+	private static final int DOORS_TICKS = 30;
+	private boolean shutDoors;
+	private int doorsTicks;
 	private String failure;
 
 	Reach(ActionRunner runner, BlockPos target) {
@@ -36,6 +40,15 @@ final class Reach {
 		this.runner = runner;
 		this.target = target;
 		this.feetRange = feetRange;
+	}
+
+	/**
+	 * For a bed or a screen (a chest, a furnace, a crafting table), which it may lie in or keep open for minutes: in reach
+	 * only once the doors and gates it came through are shut behind it, or it waited {@link #DOORS_TICKS} for that.
+	 */
+	Reach shuttingDoors() {
+		shutDoors = true;
+		return this;
 	}
 
 	boolean closeEnough(LocalPlayer player) {
@@ -140,6 +153,10 @@ final class Reach {
 			// not from in a doorway while there is a spot further on: the door stays open for as long as it stands there
 			if (runner.navigator() == null || navDone || !Doors.inDoorway(mc.level, player)) {
 				stop(mc);
+				if (shutDoors && !Doors.openBehind(mc.level, player).isEmpty() && doorsTicks++ < DOORS_TICKS) {
+					Inventories.closeContainer(player);
+					return Status.RUNNING;
+				}
 				return Status.IN_REACH;
 			}
 			if (!leavingDoorway) {

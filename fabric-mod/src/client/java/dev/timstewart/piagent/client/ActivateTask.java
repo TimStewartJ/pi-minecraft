@@ -52,9 +52,6 @@ final class ActivateTask implements Task {
 	/** Once asleep, how long to wait for the server's word on how many must sleep (it never comes in single player). */
 	private static final int SLEEP_NOTICE_TICKS = 10;
 	private int asleepTicks;
-	/** How long to wait by a bed for the doors it came through to be shut ({@link Doors}) before lying down. */
-	private static final int DOORS_TICKS = 30;
-	private int doorsTicks;
 	/** A tool's click held back by the shield in the off hand, made again sneaking (null otherwise). */
 	private BlockUse.SneakClick sneakClick;
 	private boolean sneaked;
@@ -71,7 +68,7 @@ final class ActivateTask implements Task {
 		// the game lets a player into a bed only from within about 3 blocks of it, closer than arm's reach
 		Minecraft mc = Minecraft.getInstance();
 		boolean bed = mc.level != null && mc.level.getBlockState(target).getBlock() instanceof net.minecraft.world.level.block.BedBlock;
-		this.reach = bed ? new Reach(runner, target, BED_FEET_RANGE) : new Reach(runner, target);
+		this.reach = bed ? new Reach(runner, target, BED_FEET_RANGE).shuttingDoors() : new Reach(runner, target);
 		this.watchDeadlineMs = System.currentTimeMillis() + Math.max(0, action.timeoutMs() - 2_000);
 	}
 
@@ -129,10 +126,6 @@ final class ActivateTask implements Task {
 				case IN_REACH -> {
 					mc.options.keyShift.setDown(false);
 					Inventories.closeContainer(player);
-					if (!action.direct() && mc.level.getBlockState(target).getBlock() instanceof net.minecraft.world.level.block.BedBlock
-						&& !Doors.openBehind(mc.level, player).isEmpty() && doorsTicks++ < DOORS_TICKS) {
-						return null;
-					}
 					if (item != null && !player.getMainHandItem().is(item) && !Inventories.holdInMainHand(mc, player, item)) {
 						return ActionResult.fail(action.type(), "no " + Inventories.id(item) + " in the inventory");
 					}

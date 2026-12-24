@@ -56,7 +56,7 @@ final class TidyTask implements Task {
 		this.action = action;
 		this.housekeeping = housekeeping;
 		this.chest = action.chest() == null ? null : new BlockPos(action.chest().x(), action.chest().y(), action.chest().z());
-		this.reach = chest == null ? null : new Reach(runner, chest);
+		this.reach = chest == null ? null : new Reach(runner, chest).shuttingDoors();
 		List<String> unknown = new ArrayList<>();
 		this.keep = action.keep().isEmpty() ? null : Housekeeping.matcher(String.join(",", action.keep()), unknown);
 		if (!unknown.isEmpty()) {

@@ -247,7 +247,7 @@ final class SmeltTask implements Task {
 		if (before == null) {
 			before = InventorySnapshot.of(player);
 		}
-		reach = new Reach(runner, furnace);
+		reach = new Reach(runner, furnace).shuttingDoors();
 		next(Phase.APPROACH);
 	}
 

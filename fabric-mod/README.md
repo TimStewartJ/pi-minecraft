@@ -406,7 +406,7 @@ way to another block, is not counted: game test `collect-lost-drop-picked-up`). 
 `unarmedFleeFrom`, `unarmedFleeAtHealth`, `reset`) sets when the guardian gets away (defaults 6, 10, 4, either, true, 2,
 11), and the habits (`Habits.java`): `eatAtFood` (6; 0 never), `stopWhenHurtAtHealth` (8; 0 never: the running action
 stops when something other than a fight hurt the player during it down to this health, saying what, `Hurts.java`), `torches`, `replant`, `cleanUpWhenIdle`, `defendPlayers`, `closeDoors` (`Doors.java`: a door
-or gate it saw shut and that opened as it walked through is shut again once it is past (a few steps on, or standing still just beside it, on either side; a walk to use a block does not end in the doorway), unless another player is next
+or gate it saw shut and that opened as it walked through is shut again once it is past (a few steps on, or standing still just beside it, on either side; a walk to use a block does not end in the doorway, and a bed or a screen such as a chest or furnace is opened only once the doors behind are shut), unless another player is next
 to it; with animals on its lead, once the bot and they are all through it and out of its block) (all on). The
 TypeScript backend keeps two more habits from the same action: `replaceWornTools` and `carryOnAfterFights` (on; never
 after an escape from lava or fire, whose report has `hazard` lava or fire: the job's result then says it was not carried on).

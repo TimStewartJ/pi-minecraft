@@ -52,7 +52,7 @@ final class ContainerTask implements Task {
 	ContainerTask(ActionRunner runner, AgentAction.ContainerAction action) {
 		this.action = action;
 		this.target = new BlockPos(action.position().x(), action.position().y(), action.position().z());
-		this.reach = new Reach(runner, target);
+		this.reach = new Reach(runner, target).shuttingDoors();
 	}
 
 	private boolean depositing() {
