@@ -125,7 +125,7 @@ player's hands do, and the agent plans around it (`Guardian.java`).
   rest of the fight, toward the pack too, tracked up to 64 blocks (a ghast shoots from that far)), or whatever just hurt it. Neutral
   mobs count only once provoked. A mob that is no monster (polar bear, wolf, iron golem, bee, goat, llama, panda,
   dolphin...) is left alone however close until it hurts the player (what a mob targets is not visible to a player):
-  then it is fought, or got away from, like any other, and for 30 s after a hit it counts again while it is still at it
+  then it is fought, or got away from, like any other, and for 30 s after a hit (in a fight, for as long as it is aggressive within 8 blocks, its blows on the shield too) it counts again while it is still at it
   (synced "aggressive", or a spitting llama that hit it this fight), so one that comes back is taken up before it
   hits; the pillar is not taken down with one about. Players are never attacked. A melee mob below the player's feet
   cannot reach it and is ignored (an angry enderman within a sword's reach excepted: see Endermen).

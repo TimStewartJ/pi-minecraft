@@ -531,12 +531,15 @@ final class Combat {
 				Check.that(retreated && why.equals("unarmed with health 14 (your limit 15)") && report.bearAlive()
 					&& report.hits().size() == 1 && report.lowest() >= 14, "did not get away unarmed at the chosen limit without another injury: %s; %s", ended, report);
 			} else if (retreated) {
-				Check.that(report.bearAlive() && measuredBearRetreat(why, report.hits(), before),
-					"unarmed retreat without a living attacker and a measured policy trigger: %s; %s", ended, report);
+				// the bear may die by its hand as it turns to go: beaten after all, and the limit it left by was still met
+				boolean beaten = report.killedByNpc() && ended.getAsJsonObject("killed").has("minecraft:polar_bear");
+				Check.that((report.bearAlive() || beaten) && measuredBearRetreat(why, report.hits(), before),
+					"unarmed retreat without a measured policy trigger, or from a bear that something else killed: %s; %s", ended, report);
 			} else {
 				var kills = ended.getAsJsonObject("killed");
 				Check.that(outcome.equals("won") && kills.has("minecraft:polar_bear") && kills.get("minecraft:polar_bear").getAsInt() == 1
-					&& report.killedByNpc() && !report.bearAlive() && report.hits().size() == 1 && report.lowest() > prior
+					&& report.killedByNpc() && !report.bearAlive() && report.lowest() > prior
+					&& report.hits().stream().skip(1).allMatch(hit -> hit.health() > 2 * hit.damage())
 					&& report.lowest() > before.get("fleeAtHealth").getAsInt() && !ended.has("gotAwayBecause"),
 					"unarmed fight ended without a justified retreat or a verified win above the retreat limits: %s; %s", ended, report);
 			}

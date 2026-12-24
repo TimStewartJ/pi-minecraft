@@ -6,6 +6,7 @@ import dev.timstewart.piagent.AgentAction;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -801,14 +802,12 @@ final class TreeTask implements Task {
 		Vec3 center = Vec3.atBottomCenterOf(treeBase);
 		for (ItemEntity item : mc.level.getEntitiesOfClass(ItemEntity.class, new net.minecraft.world.phys.AABB(treeBase).inflate(SWEEP_RADIUS, 12, SWEEP_RADIUS),
 			ItemEntity::isAlive)) {
-			if (wanted(item) && !noWayTo.contains(item.getId()) && item.position().distanceTo(center) <= SWEEP_RADIUS + 4
+			if (wanted(item) && !noWayTo(item) && item.position().distanceTo(center) <= SWEEP_RADIUS + 4
 				&& (nearest == null || item.distanceToSqr(player) < nearest.distanceToSqr(player))) {
 				nearest = item;
 			}
 		}
 		if (nearest == null || phaseTicks > SWEEP_LIMIT_TICKS + 4 * tree.size()) {
-			leftLying += (int)mc.level.getEntitiesOfClass(ItemEntity.class, new net.minecraft.world.phys.AABB(treeBase).inflate(SWEEP_RADIUS, MAX_PILLAR + 4, SWEEP_RADIUS),
-				item -> item.isAlive() && item.getItem().is(logItem)).stream().mapToInt(item -> item.getItem().getCount()).sum();
 			noWayTo.clear();
 			sweepingFor = -1;
 			setPhase(Phase.REPLANT);
@@ -832,7 +831,7 @@ final class TreeTask implements Task {
 				return;
 			}
 			if (!nearest.getItem().is(logItem)) {
-				noWayTo.add(nearest.getId());
+				noWayTo.put(nearest.getId(), to);
 				return;
 			}
 		}
@@ -847,21 +846,29 @@ final class TreeTask implements Task {
 		}
 		if (navStarted && sweepingFor == nearest.getId() && nav.poll().phase() == Navigator.Phase.FAILED) {
 			// no walkable way to it (up on the leaves): the rest first
-			noWayTo.add(nearest.getId());
+			noWayTo.put(nearest.getId(), sweepingTo);
 			cancelNav();
 			return;
 		}
 		if (!navStarted || sweepingFor != nearest.getId() || nav.poll().phase() != Navigator.Phase.RUNNING) {
 			navStarted = true;
 			sweepingFor = nearest.getId();
+			sweepingTo = to;
 			nav.goTo(nearest.blockPosition(), 1);
 		}
 	}
 
-	/** The item the sweep is walking to, the items it found no way to, and logs left lying after the sweeps. */
+	/** The item the sweep is walking to and where it lay then, the items it found no way to (and where), and logs left lying. */
 	private int sweepingFor = -1;
-	private final Set<Integer> noWayTo = new HashSet<>();
+	private Vec3 sweepingTo = Vec3.ZERO;
+	private final Map<Integer, Vec3> noWayTo = new HashMap<>();
 	private int leftLying;
+
+	/** No way was found to the item where it is now: one that was still falling, or was knocked down since, is another matter. */
+	private boolean noWayTo(ItemEntity item) {
+		Vec3 where = noWayTo.get(item.getId());
+		return where != null && where.distanceToSqr(item.position()) < 0.25;
+	}
 
 	private boolean wanted(ItemEntity entity) {
 		Housekeeping housekeeping = runner.housekeeping();
@@ -957,6 +964,9 @@ final class TreeTask implements Task {
 
 	/** Counts what was planted for this tree (and, for a trunk two wide, notes fewer than the four it grows from) and goes on. */
 	private void endReplant(ClientLevel level, LocalPlayer player) {
+		// counted here, not as the sweep ends: a log it found no way to is often picked up on the way to plant
+		leftLying += level.getEntitiesOfClass(ItemEntity.class, new net.minecraft.world.phys.AABB(treeBase).inflate(SWEEP_RADIUS, MAX_PILLAR + 4, SWEEP_RADIUS),
+			item -> item.isAlive() && item.getItem().is(logItem)).stream().mapToInt(item -> item.getItem().getCount()).sum();
 		int planted = (int)trunkSpots.stream().filter(spot -> planted(level, spot)).count();
 		replanted += planted;
 		if (planted > 0 && trunkSpots.size() == 4 && planted < 4) {

@@ -285,6 +285,12 @@ final class Guardian {
 	 * and again within this many ticks of that while it is still at it: what it targets is not visible to a player.
 	 */
 	private static final int PROVOKED_TICKS = 600;
+	/**
+	 * In a fight, a mob that is no monster and still aggressive this near is still at it, whether its blows hurt or not: with
+	 * every one of them on the shield for 30 s, a polar bear was taken for gone and the shield came down in front of it
+	 * (2026-12-24, neutral-attackers-default 2 of 10).
+	 */
+	private static final double STILL_AT_IT_RADIUS = 8;
 	private static final Set<String> HAZARDS = Set.of("minecraft:fire", "minecraft:soul_fire", "minecraft:magma_block", "minecraft:cactus",
 		"minecraft:sweet_berry_bush", "minecraft:powder_snow", "minecraft:campfire", "minecraft:soul_campfire", "minecraft:wither_rose");
 	/** Stepping away from a cactus or magma block that hurt it: at most this many ticks at a time, within this long of the hurt. */
@@ -937,6 +943,9 @@ final class Guardian {
 		}
 		if (attacker != null && !(attacker instanceof Enemy)) {
 			provokedAt.put(attacker.getId(), clock);
+		}
+		if (mode != Mode.IDLE) {
+			provokedAt.replaceAll((id, at) -> level.getEntity(id) instanceof Mob mob && mob.isAlive() && mob.isAggressive() && mob.distanceTo(player) <= STILL_AT_IT_RADIUS ? clock : at);
 		}
 		provokedAt.values().removeIf(at -> clock - at > PROVOKED_TICKS);
 		List<Threat> threats = new ArrayList<>();
