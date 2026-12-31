@@ -1,31 +1,41 @@
 # pi-minecraft
 
-An AI player for Minecraft that you talk to in chat. Its brain is a [Pi](https://pi.dev) agent; its body is a real
-Minecraft 26.3 client, usually running without a window. It plays by a survival player's rules: no commands, no
-teleporting, no items out of nowhere.
+**An AI player for Minecraft that you talk to in chat.** Ask for something in your own words, and it goes and does it.
 
-Ask it for four logs, a house, a quarry or a trip to the Nether, in your own words. It looks around, plans, does the
-work with the same keys and clicks you have, fights off what attacks it, and tells you how it went.
+<img src="docs/images/cabin.webp" width="100%" alt="Steve asks for a cosy cabin by the lake. Alex says 'On it!', builds it with a porch, lanterns and a stone chimney, and reports back as the sun goes down.">
 
-![The dashboard: Alex has just built a small lookout from a request in plain words](docs/images/dashboard.png)
+It plays the way you do, with real key presses and clicks in a real Minecraft client. No commands, no teleporting, no
+items out of nowhere. Its brain is a [Pi](https://pi.dev) agent, which looks around, makes a plan, does the work and
+tells you how it went.
 
-## What it can do
+## It builds big things
 
-- **Work from plain requests.** About 50 small tools, each something a player does: move, dig, craft, smelt, build, farm,
-  trade, fish, use chests, fight. There is no "build a house" tool; the plan is the model's own.
-- **Take on long jobs.** Quarries, buildings and whole schematics, across nights and restarts, with its own goals,
-  notebook and protected areas.
-- **Stay alive.** A reflex inside the client handles fights, lava, drowning and hunger in game ticks, because a model
-  thinks in seconds.
-- **Clean up after itself.** Every block it changes is recorded, so it can review a job, undo it and take its
-  scaffolding down.
-- **Join a private server.** An optional server mod lets the bot in without a Minecraft account of its own.
+<img src="docs/images/castle.webp" width="100%" alt="A castle with white walls and grey spires rises among red and orange trees as the sun comes up">
+
+On our own survival server it spent weeks building this castle: more than 24,000 blocks, from a design made with
+[The Mighty Architect](https://github.com/TimStewartJ/TheMightyArchitectury). It worked in survival mode, slept through the
+nights, died 33 times, and added a basement of its own design.
+
+## It looks after itself
+
+<img src="docs/images/fight.webp" width="100%" alt="Alex, in iron armour, fights off zombies and a skeleton, then hops up a pillar of cobblestone out of their reach">
+
+Fights are too fast for a language model, so a reflex handles them. It blocks, strikes back, runs, or climbs out of
+reach when it is outnumbered.
+
+## What else it can do
+
+- **Everyday jobs.** About 50 small tools, each something a player does: dig, craft, smelt, farm, trade, fish, use
+  chests. There is no "build a house" tool; the plan is the model's own.
+- **Remember.** It keeps a notebook, its own goals and the places you name, across nights and restarts.
+- **Clean up.** Every block it changes is recorded, so it can undo a job and take its scaffolding down.
+- **Join your server.** An optional server mod lets the bot in without a Minecraft account of its own.
 
 How well it does, from the recorded runs:
 
 | Test | Result |
 | --- | --- |
-| On a live survival server, for weeks | about 98.5 % of a 24,436-block castle built from a schematic, plus a basement of its own design (and 33 deaths) |
+| The castle, on a live survival server | about 98.5 % of its 24,436 blocks in place |
 | From nothing to the Nether and back | 20 of 21 runs over 20 worlds (Nov 2026) |
 | Natural-terrain requests used in development | 24 of 30 (95 % interval 63 to 90 %, Nov 2026) |
 | Requests it was never tuned on | 11 of 16 (44 to 86 %, Nov 2026) |
@@ -61,8 +71,10 @@ When the console says `Alex is in the world`, join `localhost` from Minecraft (M
 Alex, could you bring me 4 logs?
 ```
 
-You can also type in the console, or open the dashboard at <http://127.0.0.1:3334>. Ctrl+C stops everything and saves
-the world.
+You can also type in the console. Ctrl+C stops everything and saves the world. The dashboard at <http://127.0.0.1:3334>
+shows what it is doing and thinking:
+
+![The dashboard: health, chat, a map, and what Alex is doing](docs/images/dashboard.png)
 
 **It spends model credits while it runs**, also when it is only keeping watch. In its last week on a server, mostly idle,
 that was about $9 a day at list prices; busy days cost more. `/limit <goal> <dollars>` in the console
@@ -71,9 +83,9 @@ sets a budget for a goal: the agent is told when it is spent, but nothing stops 
 ## Make it yours
 
 ```powershell
-npm run npc:local -- --name=Dobby --personality=house-elf    # or dwarf, butler, explorer, or your own description
-npm run npc:local -- --seed=123 --difficulty=normal          # world options, used when a world is made
-npm run npc:local -- --server=mc.example.org --name=Dobby    # join your own server instead
+npm run npc:local -- --name=Dobby --personality=house-elf   # or dwarf, butler, explorer
+npm run npc:local -- --seed=123 --difficulty=normal         # for a new world
+npm run npc:local -- --server=mc.example.org --name=Dobby   # your own server
 ```
 
 An online-mode server needs the small [pi-bot-login](server-mod/README.md) mod first. Only let it onto servers whose
@@ -115,6 +127,13 @@ tool descriptions or the decision code name particular goals.
 - It still dies: several crossbow pillagers at close range on hard difficulty are usually fatal.
 - It is a hobby project for your own world or a private server. Nobody has hardened it for public servers.
 - Chat reaches the model, so anyone who can talk to it can ask it to do things.
+
+## About the clips
+
+The cabin is one request, edited from two takes; the 12 minutes of building are sped up. The castle clip is a replay in a
+separate world, made from the finished castle's block map and the bot's own build log. The log only goes back to the last
+third of the build, so the order before that is approximate, and the trees around it were added to. The fight was staged
+for the camera; the moves are the bot's own. Filmed with [Complementary](https://www.complementary.dev) and Bliss shaders.
 
 ## Credits and licence
 
