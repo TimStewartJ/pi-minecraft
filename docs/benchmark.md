@@ -13,7 +13,7 @@ stops working (idle after the idle reminders a live server would give it: 2 by d
 time runs out. The scripted player never answers questions.
 
 ```powershell
-npm run bench                                  # every scenario once (~8 min)
+npm run bench                                  # every scenario once
 npm run bench -- --scenario=dock --runs=5      # the acceptance smoke test, 5 times
 npm run bench -- --model=claude-sonnet-5       # another model from the Pi profile (or provider/model)
 npm run bench -- --thinking=low                 # the model's reasoning effort (off, low, medium, high, xhigh, max)

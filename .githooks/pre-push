@@ -1,0 +1,16 @@
+#!/bin/sh
+# Refuses a push whose new commits (text or messages) hold a word from .headless/private-words.txt: one word a line, kept
+# on this machine only (git-ignored), such as a private server's address or players' names. No file: no check.
+words=.headless/private-words.txt
+[ -s "$words" ] || exit 0
+zero=0000000000000000000000000000000000000000
+while read -r _ new _ old; do
+  [ "$new" = "$zero" ] && continue
+  if [ "$old" = "$zero" ]; then range="$new --not --remotes"; else range="$old..$new"; fi
+  # shellcheck disable=SC2086
+  if git log -p --format='commit %h%n%B' $range | grep -E '^(commit |\+|[^ @-])' | grep -inF -f "$words" >&2; then
+    echo "push refused: the new commits hold a word from $words" >&2
+    exit 1
+  fi
+done
+exit 0
