@@ -21,7 +21,7 @@ const round = (value, digits = 3) => Math.round(value * 10 ** digits) / 10 ** di
  * meanwhile is a notice: nightfall, the storm's dark, the morning, idle reminders. Counts the model turns (and steps,
  * cost) in the idle hour and what started each one. Passes when it took no more turns than the runner is meant to give
  * it: one notice when it gets dark (night or storm) and one morning each time, at most three idle reminders after the
- * last request. the live server (2026-11-14, before 222d7d3): 9.5 idle hours, 49 nightfall, 49 morning and 94 idle turns, about
+ * last request. On the live server (2026-11-14, before a998a26): 9.5 idle hours, 49 nightfall, 49 morning and 94 idle turns, about
  * 21 an hour.
  */
 export default {

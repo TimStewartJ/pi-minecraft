@@ -23,6 +23,7 @@
     "build": "npm run clean && tsc -p tsconfig.json",
     "dev:npc": "tsx src/pi/npc-runner.ts",
     "npc:local": "npm run build && node tools/npc-local.mjs",
+    "pi": "node tools/pi.mjs",
     "check": "npm run build && npm run test",
     "test": "vitest run",
     "test:fast": "tsc -p tsconfig.json --noEmit && vitest run && node tools/gradle.mjs test --console=plain -q && node tools/gradle.mjs --project=server-mod test --console=plain -q",
@@ -43,10 +44,17 @@
     "agent",
     "npc"
   ],
-  "author": "",
+  "author": "Tim Stewart",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/TimStewartJ/pi-minecraft.git"
+  },
+  "engines": {
+    "node": ">=22.19.0"
+  },
   "dependencies": {
-    "@earendil-works/pi-coding-agent": "^1.4.0",
+    "@earendil-works/pi-coding-agent": "^1.12.0",
     "typebox": "1.3.27"
   },
   "devDependencies": {

@@ -1,6 +1,6 @@
 # The pi-minecraft benchmark: method (draft v0.1, 2026-11-13)
 
-What this benchmark measures, how, and what it does not claim. The README's Benchmark section has the commands; this
+What this benchmark measures, how, and what it does not claim. [`benchmark.md`](benchmark.md) has the commands; this
 page is the method a reader needs to trust (or doubt) a score.
 
 ## What is measured
@@ -136,8 +136,9 @@ server would not face ten unskippable minutes of dark each night.
 ## Development and held-out sets
 
 Development scenarios (`tools/bench/scenarios`, `tools/bench/field`) are the ones the harness is improved against. The
-held-out set (`bench-heldout/`) was written by a separate agent; the agent developing the harness does not read it,
-and its results are reported separately (`npm run bench:heldout`). A gap between the two is the honest measure of how
+held-out set was written by a separate agent; the agent developing the harness does not read it, and its results are
+reported separately. It is not in this repository, so that it stays unseen: `npm run bench:heldout` runs the scenarios
+you put in `bench-heldout/` (git-ignored, same format). A gap between the two is the honest measure of how
 much of the development score is fitting.
 
 ## Known limits

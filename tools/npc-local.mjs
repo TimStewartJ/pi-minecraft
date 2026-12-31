@@ -491,7 +491,7 @@ async function picture(pathname) {
   return { image: decodePng(new Uint8Array(await response.arrayBuffer())), caption: decodeURIComponent(response.headers.get("x-caption") ?? "") };
 }
 
-/** Frames a second for /stream unless told otherwise (measured: see the README's console section). */
+/** Frames a second for /stream unless told otherwise (measured: see docs/running.md, The console). */
 const STREAM_FPS = 10;
 /** The map changes slowly: fetched at most this often while streaming. */
 const STREAM_MAP_MS = 1_000;

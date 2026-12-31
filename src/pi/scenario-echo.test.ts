@@ -10,7 +10,7 @@ import { describeReflexes, ReflexStore } from "./reflexes.js";
 import { createMinecraftTools } from "./tools.js";
 import { readFileSync } from "node:fs";
 // @ts-expect-error a plain .mjs module without types
-import { loadScenarios } from "../../tools/bench/format.mjs";
+import { hasHeldout, loadScenarios } from "../../tools/bench/format.mjs";
 
 /**
  * The benchmark guard's second half (AGENTS.md, "Generalization rules"): what the model is given must not echo the
@@ -110,7 +110,7 @@ describe("benchmark guard: what the model is given does not echo the benchmark's
     const echoes: string[] = [];
     const allGoals: Array<{ label: string; text: string; hidden?: boolean }> = [];
     let goals = 0;
-    for (const suite of ["flat", "field", "heldout"]) {
+    for (const suite of ["flat", "field", ...(hasHeldout() ? ["heldout"] : [])]) {
       // fail closed: a suite that does not load, or loads empty, would let this guard pass without checking it
       const scenarios = (await loadScenarios(suite)) as Array<{ name: string; goal: string | string[] | null }>;
       expect(scenarios.length, `suite ${suite} has scenarios`).toBeGreaterThan(0);

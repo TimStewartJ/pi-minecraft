@@ -1,18 +1,18 @@
 import { readdirSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { CATEGORIES, loadScenarios, planJobs, scenarioProblems, SUITES } from "./format.mjs";
+import { CATEGORIES, hasHeldout, loadScenarios, planJobs, scenarioProblems, SUITES } from "./format.mjs";
 import { scoreScenario, scoreSuite, wilson } from "./scores.mjs";
 
 describe("bench scenario format", () => {
-  // heldout: bench-heldout/ (only loaded and validated here; its goals are not for reading while developing)
-  it.each(["flat", "field", "heldout"])("every %s scenario loads and is valid", async (suite) => {
+  // heldout: bench-heldout/ (only loaded and validated here; its goals are not for reading while developing), where it is
+  it.each(["flat", "field", ...(hasHeldout() ? ["heldout"] : [])])("every %s scenario loads and is valid", async (suite) => {
     const scenarios = await loadScenarios(suite);
     expect(scenarios.length).toBeGreaterThan(0);
     for (const scenario of scenarios) expect(CATEGORIES).toContain(scenario.category);
   });
 
-  it("does not load retired held-out scenarios, and no held-out scenario reuses a retired name", async () => {
+  it.runIf(hasHeldout())("does not load retired held-out scenarios, and no held-out scenario reuses a retired name", async () => {
     const retiredDir = path.join(SUITES.heldout.dir, "retired");
     const retired = readdirSync(retiredDir).filter((name) => name.endsWith(".mjs")).map((name) => path.basename(name, ".mjs"));
     expect(retired.length).toBeGreaterThan(0);

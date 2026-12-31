@@ -2,7 +2,7 @@
 
 A client-side Fabric mod for Minecraft 26.3 that lets Pi control the player of the client it is installed in, through a
 localhost-only HTTP API. It is the NPC's body: the NPC is a real Minecraft client,
-so it supports whatever version the mod is built for. Plan: Bridge doc `minecraft-agent/headless-client-plan`.
+so it supports whatever version the mod is built for.
 
 Status: Phase 2 complete. Every action of the TypeScript protocol, plus a combat reflex (the guardian, below). An unattended client respawns after dying and rejoins after a kick (see Config).
 
@@ -511,8 +511,7 @@ reconnect pauses are real time; waits for the game to react (a block staying bro
 
 ## Build and test
 
-Needs JDK 25 for Gradle (`JAVA_HOME=%USERPROFILE%\.jdks\jdk-25.0.3+9` on this PC; `node ../tools/gradle.mjs <task>`
-sets it for you).
+Needs JDK 25 for Gradle (`JAVA_HOME`; `node ../tools/gradle.mjs <task>` finds it and sets it for you).
 
 ```
 gradlew test               # unit tests only (protocol parsing, event log), a few seconds
@@ -573,7 +572,7 @@ tools\headless\hmc.ps1 launch fabric 26.3 --headless --offline -eula --server 12
 ```
 
 The token is in `.headless\mc\fabric-26.3\config\pi-agent.json`. The NPC client needs every mod the server adds content
-with (Fabric API's registry sync disconnects otherwise): the live server needs `mightyarchitect-2.1.1+mc26.3-fabric.jar`. For a
+with (Fabric API's registry sync disconnects otherwise): a server running The Mighty Architect needs `mightyarchitect-2.1.1+mc26.3-fabric.jar`. For a
 local test world,
 `tools\headless\hmc.ps1 server add -n npc-test vanilla 26.3` installs a server and `tools\headless\server-host.ps1`
 runs it with a scriptable console (offline mode, flat survival, `spawn-protection=0`; 26.3 servers start with the

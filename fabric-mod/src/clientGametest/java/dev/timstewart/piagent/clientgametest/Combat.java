@@ -1703,7 +1703,7 @@ final class Combat {
 	 * cache: {@code scenes/cave-skeleton.txt}), its tunnel and the passage it came along open; it walks in to the tunnel's end,
 	 * and three skeletons with bows, six zombies, a creeper and a spider in the cave come after it, on hard (the live
 	 * server's). Its settings decide that it gets away; what is tested is how: alive after 60 s, never down to its own
-	 * flee-at-health limit (6). The guardian of 87c350f failed it 3 times in 10 and died twice (2026-12-24: blown up by the
+	 * flee-at-health limit (6). The guardian of 4f1490b failed it 3 times in 10 and died twice (2026-12-24: blown up by the
 	 * creeper with the shield down, then shot); the one after it, 1 time in 20 (down to 4.8), with no death. It
 	 * takes a minute and a half and is a fight with luck in it: on request only ({@code -Ponly=cave-skeletons}).
 	 */
@@ -1811,9 +1811,8 @@ final class Combat {
 				ShotsTaken.shots().size(), through, Math.round(at.x - ox), Math.round(at.y - oy), Math.round(at.z - oz), s.findEvent(after, "guardian_ended"));
 			Check.equal("deaths", s.deaths(), deaths);
 			Check.that(s.findEvent(after, "guardian_started") != null, "the reflex never started");
-			// whether it went back into its tunnel when it ran is logged (marked), not checked: on 5ff6a52 it ran deeper into the cave in
-			// most runs and survived; going back along the way it came (tried 2026-11-20) got it cornered where that way ended (run12
-			// cave-skeleton-report.md)
+			// whether it went back into its tunnel when it ran is logged (marked), not checked: on 4998cc3 it ran deeper into the cave in
+			// most runs and survived; going back along the way it came (tried 2026-11-20) got it cornered where that way ended
 			Check.that(flight[0].lowest() >= 6, "health down to %.1f in the cave (now %.1f): %s", flight[0].lowest(), s.npcHealth(), flight[0]);
 		} finally {
 			s.command("difficulty normal");
@@ -1957,9 +1956,8 @@ final class Combat {
 	 * food, its reflex settings flee at health 6, when shot at health 10, a pack of 3 and escape by pillar: drowned with
 	 * tridents in the lake 18-24 blocks off come for it. A trident through that armour takes 7.7, so two kill it from 12; a
 	 * shield blocks about 26 of them before it breaks. It lives through 60 s of it and is never down to 3. The guardian of
-	 * 7f7519c failed 9 of 10 (died in 5, down to 1.3 or less in 4 more): on the pillar's top it ran on the spot from them,
-	 * and shot back, with the shield down; with the fix it walls itself in on their side and was at 12 in 10 of 10 (run12
-	 * trident-pillar-report.md).
+	 * 53ca0a6 failed 9 of 10 (died in 5, down to 1.3 or less in 4 more): on the pillar's top it ran on the spot from them,
+	 * and shot back, with the shield down; with the fix it walls itself in on their side and was at 12 in 10 of 10.
 	 */
 	static void pillarTridentDrowned(PiAgentClientGameTests.Scenarios s) {
 		underFireOnColumn(s, "pillar trident drowned", 6, true, 12, 17, 3, new ItemStack[] {new ItemStack(Items.IRON_SWORD), new ItemStack(Items.STONE_PICKAXE),
@@ -1975,7 +1973,7 @@ final class Combat {
 	 * Up on a one-wide scaffold column (feet 8 above the ground), as when building something tall, in iron armour with a
 	 * shield in the off-hand, an iron sword and the cobblestone it builds with, health 20 on hard, the live NPC's reflex
 	 * settings: two skeletons 14-16 blocks off come for it at night. No step takes it off up there; it lives through 60 s
-	 * and is never down to 10. The guardian of 7f7519c failed 6 of 10 (died in 2), running on the spot up there with the
+	 * and is never down to 10. The guardian of 53ca0a6 failed 6 of 10 (died in 2), running on the spot up there with the
 	 * shield down between shots; with the fix 10 of 10, lowest 16.9.
 	 */
 	static void scaffoldSkeletons(PiAgentClientGameTests.Scenarios s) {
@@ -2209,10 +2207,9 @@ final class Combat {
 	 * where it died, in a nook at the floor's north-west corner, at a chest set in the wall and under a block jutting over
 	 * its head (the live NPC was at a chest when they came, and ran rather than pillared); three pillagers with crossbows 6-7
 	 * blocks off across the floor come for it. Its settings decide that it gets away; what is tested is how: alive after 60
-	 * s, never down to its own flee-at-health limit (6). The guardian of 34b21a7 failed 9 of 10 (6 died): run in the back
+	 * s, never down to its own flee-at-health limit (6). The guardian of 85e004b failed 9 of 10 (6 died): run in the back
 	 * with the shield down (its look at a shooter below crossed the ground in reach, so the shield stayed down), or turned
-	 * away from them on its pillar by its own blocked bolts bouncing back; with the fix 10 of 10, lowest 7.5 (run12
-	 * pillager-close-report.md).
+	 * away from them on its pillar by its own blocked bolts bouncing back; with the fix 10 of 10, lowest 7.5.
 	 */
 	static void pillagerTrioClose(PiAgentClientGameTests.Scenarios s) {
 		ShotsTaken.start();
@@ -2309,12 +2306,12 @@ final class Combat {
 	 * it stands in a nook in a wall (walls 3 high behind it and either side, a roof over it), five pillagers with crossbows
 	 * 5-8 blocks in front of it on open ground, its blocks spent and a spare shield carried. Its settings decide that it
 	 * gets away; what is tested is how: alive after 60 s, never down to its own flee-at-health limit (6), and no bolt strikes
-	 * a shield it raised too late to block. The guardian of 5fa3c42 fails it 10 times in 10, all dead in 24-32 s, 7-11 bolts
+	 * a shield it raised too late to block. The guardian of 060e60c fails it 10 times in 10, all dead in 24-32 s, 7-11 bolts
 	 * each on a shield up 1-4 of its 5 ticks. A guardian that keeps the shield up through a break-out run whenever a shot is
 	 * due within the shield's block delay (and the round trip), with worn shields no longer swapped back and forth, blocks
 	 * five times as many bolts, all but one in time, and lasts 58 s on average, but still died 4 times in 10 once both
 	 * shields wore through (five crossbows loose some 100 bolts a minute into the nook), and got away worse from packs in
-	 * the open (run12 shield-blocking-report.md). Held only once a run has got it no further (cornered), it still dies 10 in
+	 * the open. Held only once a run has got it no further (cornered), it still dies 10 in
 	 * 10 but lasts 49 s rather than 17, blocks 86 bolts rather than 15, 3 rather than 10 on a late shield. It runs on request only
 	 * ({@code -Ponly=pillager-pack-front}) until a guardian passes it.
 	 */
@@ -2398,7 +2395,7 @@ final class Combat {
 	 * the carried one a little fresher, and four pillagers with crossbows shooting into its nook ({@link #buildNook}): a
 	 * shield is swapped only for one meaningfully fresher, so the two are not swapped back and forth with each bolt (the
 	 * shield down and raised again each time, every bolt meanwhile through); the one held is used up and the spare goes in
-	 * when it breaks. The guardian of a734179 swapped back and forth every second (run12 shield-blocking-report.md).
+	 * when it breaks. The guardian of 834f8a9 swapped back and forth every second.
 	 */
 	static void wornShieldsNoFlip(PiAgentClientGameTests.Scenarios s) {
 		ShotsTaken.start();
@@ -2499,7 +2496,7 @@ final class Combat {
 	 * spread 60 degrees round it, their crossbows loaded (as the live ones had loaded when it went at them; a pillager
 	 * loads only within 8 blocks, and a loaded one shoots as soon as it sees its target, from however far). Its settings
 	 * decide that it gets away (a pillar where it has room, as here); what is tested is how: alive after 60 s, never down
-	 * to its own flee-at-health limit (6). The guardian of 4007075 fails it 2 times in 10, 1 dead (run12 far-shooter-report.md: on its
+	 * to its own flee-at-health limit (6). The guardian of f4d9f4b fails it 2 times in 10, 1 dead (on its
 	 * pillar with the four 5-7 blocks round it, bolts get through the raised shield from 95-145 degrees off, it walls one
 	 * block, and when the shield breaks it runs off into them); walling in up there from the first shot, or staying to wall
 	 * in once hurt, kept it in their range and did worse. It runs on request only ({@code -Ponly=pillager-far-flank}) until a
@@ -2644,7 +2641,7 @@ final class Combat {
 	 * by pillar. A zombie villager comes at it down the passage from 9 blocks, a baby zombie (one was by where it died) and a
 	 * zombie from the courtyard 14-17 blocks off, all alight (the sun keeps those in the open burning). Through iron on hard
 	 * each blow takes 2.2, and a burning one's sets it alight. Its settings decide whether it fights or gets away; what is
-	 * tested is how: alive after 60 s, never down to its own flee-at-health limit (6). The guardian of 0dc608d ran from the
+	 * tested is how: alive after 60 s, never down to its own flee-at-health limit (6). The guardian of 20d7a12 ran from the
 	 * three with the shield down, the baby zombie at its back the whole way (it keeps up with a sprint), and died.
 	 */
 	static void zombieTrioSunrise(PiAgentClientGameTests.Scenarios s) {
@@ -2787,8 +2784,8 @@ final class Combat {
 	 * escape by pillar. Five zombies (one with an iron sword: live, one blow took 5.8 through its iron) come at it from
 	 * 9-12 blocks off, up the passage from the south and from the courtyard east (the house's one way in is that door; dark,
 	 * so none burns). Through iron on hard each plain blow takes 2.2. Its settings decide that it gets away; what is tested
-	 * is how: alive after 60 s, never down to its own flee-at-health limit (6). The guardian of 4007075 fails it 3 times in
-	 * 10, all 3 dead (run12 melee-hold-report.md): it runs from them into the room beyond, a dead end pitted with holes, and
+	 * is how: alive after 60 s, never down to its own flee-at-health limit (6). The guardian of f4d9f4b fails it 3 times in
+	 * 10, all 3 dead: it runs from them into the room beyond, a dead end pitted with holes, and
 	 * backs into a corner there with all five round it, the shield up but never a blow back, until the shield wears through.
 	 */
 	static void zombiePackBasement(PiAgentClientGameTests.Scenarios s) {
@@ -2933,7 +2930,7 @@ final class Combat {
 	 * pillar) from 11-17 blocks down it, as it stands 3 blocks from the tunnel's dead end, by a 1-wide side tunnel 5 long
 	 * (a branch dug off it, a dead end too); the live NPC's kit and settings ({@link #packKit}, hard, iron and a shield).
 	 * Its settings decide that it gets away; what is tested is how: alive after 60 s, never down to its own flee-at-health
-	 * limit (6). The guardian of 4007075 fails it 7 times in 8, all 7 dead (run12 melee-hold-report.md): it runs to the
+	 * limit (6). The guardian of f4d9f4b fails it 7 times in 8, all 7 dead: it runs to the
 	 * dead end and they crowd round it there.
 	 */
 	static void zombiePackTunnel(PiAgentClientGameTests.Scenarios s) {

@@ -11,7 +11,7 @@ $out = "$Dir\console-out.log"
 Set-Content $in '' -Encoding ascii
 Set-Content $out '' -Encoding utf8
 
-$psi = [Diagnostics.ProcessStartInfo]::new("$env:USERPROFILE\.jdks\jdk-25.0.3+9\bin\java.exe")
+$psi = [Diagnostics.ProcessStartInfo]::new((node "$PSScriptRoot\..\gradle.mjs" --java))
 foreach ($a in '-Xmx2G', '-jar', 'server.jar', 'nogui') { $psi.ArgumentList.Add($a) }
 $psi.WorkingDirectory = $Dir
 $psi.UseShellExecute = $false

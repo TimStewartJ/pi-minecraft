@@ -1231,7 +1231,7 @@ final class Building {
 	 * and no way up: the next two courses of its wall, on that floor round a corner (fifteen spots a course), put on in
 	 * calls of five spots, as the live NPC built a castle tower's top (2026-11-27: calls of 3 to 5 spots on rings 16 to 21 over the
 	 * ground, each spot a pillar of its own from the ground three or four out and a whole descent, 0.85 blocks placed a
-	 * climb, 704 ticks a block; run12 build-climb-report.md). It works along at the courses' height from one pillar a call
+	 * climb, 704 ticks a block). It works along at the courses' height from one pillar a call
 	 * (climbing on, a short bridge of its own at the pillar's top, or the floor itself), rather than coming down and
 	 * climbing again for the rest of a call. All placed, nothing of the tower broken, no fall of more than three blocks or
 	 * hurt, no scaffolding left standing and nothing lying, one climb from the ground a call; the game ticks, climbs from
@@ -1344,8 +1344,7 @@ final class Building {
 	 * only air), as live. Live it placed the log and fell to its death (28 blocks) as the build ended: the temporary block
 	 * the log went on was taken down into a cell sealed by the log, and it pushed at that drop round the ring's corner until
 	 * it went over. The log placed, no fall of more than three blocks, not hurt, still up on the tower, no scaffolding left
-	 * standing and nothing it put down left lying (before: the sealed drop left lying in 33 of 35, after pushing at it; run12
-	 * build-fall-report.md).
+	 * standing and nothing it put down left lying (before: the sealed drop left lying in 33 of 35, after pushing at it).
 	 */
 	static void buildHighOnTower(PiAgentClientGameTests.Scenarios s) {
 		s.goToArea();

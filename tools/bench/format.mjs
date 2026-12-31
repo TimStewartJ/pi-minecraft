@@ -18,7 +18,7 @@
 //   tier          short (minutes), long (hours) or open (days)
 //   category      gather, build, help (a player), survive, explore, long-goal or chat
 // Optional: setup, start, tick, after (functions); playerAt, biome, time, workArea, idleFailSec.
-import { readdirSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -103,9 +103,13 @@ export function scenarioProblems(scenario, { suite, file }) {
   return problems;
 }
 
+/** Whether the held-out scenarios are here: they are kept out of the public repository so they stay unseen. */
+export const hasHeldout = () => existsSync(SUITES.heldout.dir);
+
 /** Every scenario of a suite, validated and in the suite's order; throws one error listing every problem. */
 export async function loadScenarios(suite) {
   const { dir, order } = SUITES[suite];
+  if (suite === "heldout" && !hasHeldout()) throw new Error(`the held-out scenarios are not part of this repository; put your own in ${dir} (docs/benchmark-method.md)`);
   const scenarios = [];
   const problems = [];
   for (const file of readdirSync(dir).filter((name) => name.endsWith(".mjs")).sort()) {

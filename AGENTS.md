@@ -56,7 +56,8 @@ included: the test reads them so nobody has to), or when one phrase shares three
 paraphrase: 2026-11-13, build's examples described dig-room's cellar). An overlap that is a fact about using an item
 or a tool, not a plan for a scenario, goes in `src/pi/scenario-echo.allow.json` with its reason.
 
-Held-out benchmark goals live in `bench-heldout/` at the repo root. An agent developing the NPC never reads, lists or
+Held-out benchmark goals live in `bench-heldout/` at the repo root, where there are any: they are git-ignored and kept
+in a repository of their own (in this one they would be public, and seen). An agent developing the NPC never reads, lists or
 searches that folder, so its goals measure generalization rather than fitting.
 
 ## Validation
@@ -66,7 +67,7 @@ cross the stack. In-game and live tests must check results on the server, not on
 
 ## Helper worktrees
 
-Work in parallel goes in a git worktree beside this one (`E:\pi-mc-<name>`). Before it can run game tests or benches
+Work in parallel goes in a git worktree beside this one (`..\pi-mc-<name>`). Before it can run game tests or benches
 it needs junctions `.headless\mc\{assets,libraries,versions}` to this repository's (never `mc\fabric-26.3`, the live
 NPC's game folder), a copy of `.headless\mc\fabric-26.3\options.txt`, and copies of `.pi\agent\{auth,models,settings}.json`.
 Each one takes ~0.4 GB, so remove it once its branch is in master: `node tools/worktree-prune.mjs --apply <folder>`

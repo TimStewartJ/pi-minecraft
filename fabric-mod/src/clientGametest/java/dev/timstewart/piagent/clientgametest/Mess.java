@@ -741,7 +741,7 @@ final class Mess {
 	 * (teleported here; a respawn, a portal or a current does the same), it leaves that pillar for later rather than walk
 	 * all the way back to it: within 1 s the clean-up has ended, it stays where it was put, and the pillar is still listed
 	 * as its own (not forgotten as taken away). Before: the clean-up walked back ('Path goes for 99.0 blocks'), and the
-	 * harness's goToArea had to cancel it (9111a66).
+	 * harness's goToArea had to cancel it (0ad3be4).
 	 */
 	static void cleanUpLeftBehind(PiAgentClientGameTests.Scenarios s) {
 		s.goToArea();
