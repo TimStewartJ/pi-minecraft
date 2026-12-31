@@ -12,7 +12,7 @@ npm run npc:local -- --personality=house-elf   # companion (default), house-elf,
 
 This starts a vanilla 26.3 server on `localhost:25565` with a persistent world (`npc-local`; `--fresh` starts a new
 one, `--flat`/`--seed=` shape a new world, `--difficulty=` defaults to easy), the headless NPC client as the offline
-player `Alex` (`--name=` or `PI_NPC_NAME`), and Pi on the Fabric backend with your `.pi\agent` profile (gpt-6.1-terra). Join from your own
+player `Alex` (`--name=` or `PI_NPC_NAME`), and Pi on the Fabric backend with your `.pi\agent` profile (see "Pi auth"). Join from your own
 26.3 game (vanilla is fine) with Multiplayer > Direct Connection > `localhost` and talk to Alex in chat. The server listens on 127.0.0.1 only and in offline mode, so only this PC can join. A client or Pi that exits is
 restarted (pauses grow from 5 s to 5 min while it keeps failing; it never gives up), a client out of the world for 10
 min is restarted, Alex respawns after dying and rejoins after a kick. `launcher.log` beside the other logs keeps the
