@@ -7,7 +7,7 @@ teleporting, no items out of nowhere.
 Ask it for four logs, a house, a quarry or a trip to the Nether, in your own words. It looks around, plans, does the
 work with the same keys and clicks you have, fights off what attacks it, and tells you how it went.
 
-<!-- screenshot -->
+![The dashboard: Alex has just built a small lookout from a request in plain words](docs/images/dashboard.png)
 
 ## What it can do
 
@@ -39,7 +39,7 @@ You need:
 
 - Windows 10 or 11. Linux and macOS are untested for play.
 - [Node.js](https://nodejs.org) 22.19 or newer and a [JDK 25](https://adoptium.net).
-- About 6 GB of free memory and 3 GB of disk.
+- About 6 GB of free memory and 2 GB of disk.
 - A model provider Pi can sign in to, such as GitHub Copilot.
 - Minecraft: Java Edition 26.3, to join and talk to it.
 

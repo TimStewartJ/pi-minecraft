@@ -208,6 +208,10 @@ async function main(): Promise<void> {
   const wantedThinking = process.env.PI_MINECRAFT_THINKING?.trim().toLowerCase();
   if (wantedThinking) session.setThinkingLevel(wantedThinking as Parameters<PiSession["setThinkingLevel"]>[0]);
   logger.info("npc_model", { model: session.model?.id ?? null, thinking: session.thinkingLevel, available: session.getAvailableThinkingLevels() });
+  // a first start before signing in: every request would fail one by one, so say it once, with what to do (the console shows stderr)
+  if ((await session.modelRuntime.getAvailable()).length === 0) {
+    console.error("No model is signed in, so the NPC cannot think yet. Stop this, run: npm run pi   then use /login and /model, quit Pi and start again.");
+  }
   const contextBudget = applyContextBudget(session, logger);
   const triageSpec = process.env.PI_MINECRAFT_TRIAGE_MODEL?.trim();
   const triageModel = triageSpec ? await findModel(session, triageSpec, "PI_MINECRAFT_TRIAGE_MODEL") : undefined;
